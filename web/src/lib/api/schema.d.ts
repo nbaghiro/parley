@@ -21,10 +21,286 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login */
+        post: operations["login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Logout
+         * @description Clear the session cookie. Works whether or not anyone is signed in.
+         */
+        post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Me */
+        get: operations["me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset
+         * @description `{email}` mails a reset link and always answers 202. `{token, password}` sets the new
+         *     password, signs out every other session and signs this one in.
+         */
+        post: operations["reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/searches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Searches
+         * @description Newest first; closed searches last.
+         */
+        get: operations["list_searches"];
+        put?: never;
+        /** Create Search */
+        post: operations["create_search"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/searches/{search_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Search */
+        get: operations["get_search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Search */
+        patch: operations["patch_search"];
+        trace?: never;
+    };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Settings */
+        get: operations["read_settings"];
+        /**
+         * Update Settings
+         * @description Replace the rules. The body is the whole object, as `GET` returns it.
+         */
+        put: operations["update_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/signup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signup */
+        post: operations["signup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify
+         * @description `{token, password}` confirms the email and signs the recruiter in. The password must be the
+         *     one the account was created with: a wrong one answers 401 `wrong_password` and counts
+         *     toward the lockout. A link for an address that is already confirmed answers 409
+         *     `already_verified` without a session, so the recruiter signs in with their password.
+         *     `{email}` sends the link again and always answers 202, whether or not the address has an
+         *     account.
+         */
+        post: operations["verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Accepted */
+        Accepted: {
+            /**
+             * Status
+             * @default sent
+             * @constant
+             */
+            status: "sent";
+        };
+        /** Brief */
+        Brief: {
+            criteria: components["schemas"]["Section_Criteria_"];
+            handoff: components["schemas"]["Section_list_str__"];
+            line: components["schemas"]["Section_int_"];
+            objective: components["schemas"]["Section_str_"];
+            role: components["schemas"]["Section_Role_"];
+            rubric: components["schemas"]["Section_list_RubricLine__"];
+            sequence: components["schemas"]["Section_list_Step__"];
+            source: components["schemas"]["Section_Source_"];
+        };
+        /**
+         * ConnectionSummary
+         * @description Only the provider and status are ever returned (plan section 10).
+         */
+        ConnectionSummary: {
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "gmail" | "pdl" | "apollo" | "findymail" | "millionverifier";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "failed";
+        };
+        /** Criteria */
+        Criteria: {
+            /** Companies */
+            companies: string[];
+            /** Exclude */
+            exclude: string[];
+            /** Locations */
+            locations: string[];
+            /** Must */
+            must: string[];
+            /** Nice */
+            nice: string[];
+            /** Titles */
+            titles: string[];
+        };
+        /** ErrorBody */
+        ErrorBody: {
+            detail: components["schemas"]["ErrorDetail"];
+        };
+        /** ErrorDetail */
+        ErrorDetail: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /**
+         * Footer
+         * @description Printed under every outbound email. The postal address is required by CAN-SPAM.
+         */
+        "Footer-Input": {
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+        };
+        /**
+         * Footer
+         * @description Printed under every outbound email. The postal address is required by CAN-SPAM.
+         */
+        "Footer-Output": {
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+        };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
         /** Health */
         Health: {
             /**
@@ -37,6 +313,366 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "degraded";
+        };
+        /** LoginBody */
+        LoginBody: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+        };
+        /** Me */
+        Me: {
+            /** Connections */
+            connections: components["schemas"]["ConnectionSummary"][];
+            rules: components["schemas"]["Rules-Output"];
+            user: components["schemas"]["UserOut"];
+        };
+        /** NewSearch */
+        NewSearch: {
+            /** Title */
+            title?: string | null;
+        };
+        /** QuietHours */
+        "QuietHours-Input": {
+            /**
+             * From
+             * @default 19:00
+             */
+            from: string;
+            /**
+             * To
+             * @default 08:00
+             */
+            to: string;
+            /**
+             * Tz
+             * @default America/Toronto
+             */
+            tz: string;
+        };
+        /** QuietHours */
+        "QuietHours-Output": {
+            /**
+             * From
+             * @default 19:00
+             */
+            from: string;
+            /**
+             * To
+             * @default 08:00
+             */
+            to: string;
+            /**
+             * Tz
+             * @default America/Toronto
+             */
+            tz: string;
+        };
+        /** ResendVerification */
+        ResendVerification: {
+            /** Email */
+            email: string;
+        };
+        /** ResetConfirm */
+        ResetConfirm: {
+            /** Password */
+            password: string;
+            /** Token */
+            token: string;
+        };
+        /** ResetRequest */
+        ResetRequest: {
+            /** Email */
+            email: string;
+        };
+        /** Role */
+        Role: {
+            /**
+             * Company
+             * @default
+             */
+            company: string;
+            /**
+             * Level
+             * @default
+             */
+            level: string;
+            /**
+             * Location
+             * @default
+             */
+            location: string;
+            /**
+             * Salary
+             * @default
+             */
+            salary: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
+        /** RubricLine */
+        RubricLine: {
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+            /** Line */
+            line: string;
+            /** Weight */
+            weight: number;
+        };
+        /** Rules */
+        "Rules-Input": {
+            /**
+             * Approval
+             * @default every_message
+             * @enum {string}
+             */
+            approval: "every_message" | "intro_only";
+            /**
+             * Brief At
+             * @default 07:00
+             */
+            brief_at: string;
+            /**
+             * Daily Limit
+             * @default 40
+             */
+            daily_limit: number;
+            footer?: components["schemas"]["Footer-Input"];
+            /** Handoff */
+            handoff?: string[];
+            quiet_hours?: components["schemas"]["QuietHours-Input"];
+        };
+        /** Rules */
+        "Rules-Output": {
+            /**
+             * Approval
+             * @default every_message
+             * @enum {string}
+             */
+            approval: "every_message" | "intro_only";
+            /**
+             * Brief At
+             * @default 07:00
+             */
+            brief_at: string;
+            /**
+             * Daily Limit
+             * @default 40
+             */
+            daily_limit: number;
+            footer: components["schemas"]["Footer-Output"];
+            /** Handoff */
+            handoff: string[];
+            quiet_hours: components["schemas"]["QuietHours-Output"];
+        };
+        /** SearchOut */
+        SearchOut: {
+            brief: components["schemas"]["Brief"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Next Source At */
+            next_source_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "live" | "paused" | "closed";
+            /** Title */
+            title: string;
+        };
+        /** SearchPatch */
+        SearchPatch: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "live" | "paused" | "closed";
+        };
+        /** SearchSummary */
+        SearchSummary: {
+            /** Id */
+            id: string;
+            /** Needs */
+            needs: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "live" | "paused" | "closed";
+            /** Title */
+            title: string;
+        };
+        /** Section[Criteria] */
+        Section_Criteria_: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            value: components["schemas"]["Criteria"];
+        };
+        /** Section[Role] */
+        Section_Role_: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            value: components["schemas"]["Role"];
+        };
+        /** Section[Source] */
+        Section_Source_: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            value: components["schemas"]["Source"];
+        };
+        /** Section[int] */
+        Section_int_: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            /** Value */
+            value: number;
+        };
+        /** Section[list[RubricLine]] */
+        Section_list_RubricLine__: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            /** Value */
+            value: components["schemas"]["RubricLine"][];
+        };
+        /** Section[list[Step]] */
+        Section_list_Step__: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            /** Value */
+            value: components["schemas"]["Step"][];
+        };
+        /** Section[list[str]] */
+        Section_list_str__: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            /** Value */
+            value: string[];
+        };
+        /** Section[str] */
+        Section_str_: {
+            /** At */
+            at: string | null;
+            /** By */
+            by: ("user" | "planner") | null;
+            /** Value */
+            value: string;
+        };
+        /** SignupBody */
+        SignupBody: {
+            /** Email */
+            email: string;
+            /** Name */
+            name: string;
+            /** Password */
+            password: string;
+        };
+        /**
+         * SignupResult
+         * @description No session yet: the account can't be used until the email is confirmed. `email_sent` is
+         *     false when the mail couldn't be delivered, so the web app can lead with "send it again".
+         */
+        SignupResult: {
+            /** Email */
+            email: string;
+            /** Email Sent */
+            email_sent: boolean;
+        };
+        /** Source */
+        Source: {
+            /** File */
+            file: string | null;
+            /**
+             * Kind
+             * @default paste
+             * @enum {string}
+             */
+            kind: "paste" | "file";
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+        };
+        /** Step */
+        Step: {
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "email" | "linkedin";
+            /** Day */
+            day: number;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+        };
+        /** UserOut */
+        UserOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Email */
+            email: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Verified */
+            verified: boolean;
+        };
+        /** ValidationError */
+        ValidationError: {
+            /** Context */
+            ctx?: Record<string, never>;
+            /** Input */
+            input?: unknown;
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+        };
+        /**
+         * VerifyToken
+         * @description The link alone isn't enough: the password the account was created with proves the person
+         *     clicking also created the account (see `app.auth`).
+         */
+        VerifyToken: {
+            /** Password */
+            password: string;
+            /** Token */
+            token: string;
         };
     };
     responses: never;
@@ -63,6 +699,546 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    me: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetConfirm"] | components["schemas"]["ResetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_searches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchSummary"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_search: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewSearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_search: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                search_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_search: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                search_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rules-Output"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Rules-Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rules-Output"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    signup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignupBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    verify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyToken"] | components["schemas"]["ResendVerification"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

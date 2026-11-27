@@ -1,34 +1,126 @@
-/* The Focus shell (d2-parley-focus.html): a 232px sidebar and one 720px column, centered. */
+/* Routes and the session gate. Signed-out visitors see the auth pages; everyone else gets the
+   Focus shell (d2-parley-focus.html) around the screen for the current path. */
 
+import { useEffect, type ReactNode } from "react";
+
+import { SessionProvider } from "@/app/SessionProvider";
+import { Shell } from "@/app/Shell";
+import { Offline } from "@/screens/Offline";
+import { NotYet } from "@/screens/NotYet";
+import { Settings } from "@/screens/Settings";
+import { Today } from "@/screens/Today";
+import { Reset } from "@/screens/auth/Reset";
+import { SignIn } from "@/screens/auth/SignIn";
+import { SignUp } from "@/screens/auth/SignUp";
+import { Verify } from "@/screens/auth/Verify";
+import { PUBLIC_ROUTES, matchRoute, navigate, redirectFor, useLocation, type Route } from "@/lib/router";
+import { useSession } from "@/lib/session";
+import { Link } from "@/ui/Link";
 import { MarkTile } from "@/ui/Mark";
-import { ThemeSwitch } from "@/ui/ThemeSwitch";
-import { Home } from "@/screens/Home";
 
 export function App() {
   return (
-    <div className="grid h-screen grid-cols-[232px_minmax(0,1fr)] overflow-hidden max-md:grid-cols-[minmax(0,1fr)]">
-      <aside className="flex flex-col overflow-hidden border-r border-line bg-side px-2.5 py-3 max-md:hidden">
-        <div className="flex items-center gap-[9px] px-1.5 pt-1 pb-3.5">
-          <MarkTile />
-          <b className="text-base font-semibold tracking-[-0.01em]">Parley</b>
-        </div>
-        <div className="flex-1" />
-      </aside>
+    <SessionProvider>
+      <Router />
+    </SessionProvider>
+  );
+}
 
-      <main className="relative flex flex-col overflow-hidden bg-bg">
-        <header className="flex h-[52px] flex-none items-center gap-2.5 pr-4 pl-5">
-          <span className="hidden items-center gap-[9px] max-md:flex">
-            <MarkTile size={24} markSize={15} />
-            <b className="text-[15px] font-semibold">Parley</b>
-          </span>
-          <div className="ml-auto flex items-center gap-1.5">
-            <ThemeSwitch />
-          </div>
-        </header>
-        <div className="flex-1 overflow-auto">
-          <Home />
-        </div>
-      </main>
+function Router() {
+  const { pathname, href } = useLocation();
+  const { status } = useSession();
+  const route = matchRoute(pathname);
+  const redirect = redirectFor(route, status, href);
+
+  useEffect(() => {
+    if (redirect) navigate(redirect, { replace: true });
+  }, [redirect]);
+
+  if (status === "loading" || redirect) return <Splash />;
+  if (status === "offline" && !PUBLIC_ROUTES.has(route.name)) return <Offline />;
+
+  switch (route.name) {
+    case "signin":
+      return <SignIn />;
+    case "signup":
+      return <SignUp />;
+    case "verify":
+      return <Verify />;
+    case "reset":
+      return <Reset />;
+    default:
+      return <Shell route={route}>{screenFor(route)}</Shell>;
+  }
+}
+
+function screenFor(route: Route): ReactNode {
+  switch (route.name) {
+    case "today":
+      return <Today />;
+    case "settings":
+      return <Settings />;
+    case "rules":
+      return (
+        <NotYet title="Ground rules">
+          <p>
+            This page will gather your approval mode, limits, hand-off rules, the never-contact list and recent
+            decisions in one place. For now your rules live in Settings.
+          </p>
+          <p>
+            <Link to="/settings" className="font-medium text-ink underline underline-offset-[3px]">
+              Open Settings
+            </Link>
+          </p>
+        </NotYet>
+      );
+    case "needs":
+      return (
+        <NotYet title="Needs you">
+          <p>Approvals, drafts and replies from every search will collect here for review, one card at a time.</p>
+          <p>Nothing can need you until a search is running, and searches aren't available yet.</p>
+        </NotYet>
+      );
+    case "new":
+      return (
+        <NotYet title="New search">
+          <p>
+            Starting a search from a job description isn't available yet. When it is, you'll paste or attach the
+            description here and Parley will reply with a plan you can edit.
+          </p>
+        </NotYet>
+      );
+    case "search":
+      return (
+        <NotYet title="Search">
+          <p>Search conversations aren't available yet.</p>
+        </NotYet>
+      );
+    case "devCards":
+      return (
+        <NotYet title="Cards">
+          <p>The card gallery arrives with the card registry.</p>
+        </NotYet>
+      );
+    default:
+      return (
+        <NotYet title="Page not found">
+          <p>There's nothing at this address.</p>
+          <p>
+            <Link to="/" className="font-medium text-ink underline underline-offset-[3px]">
+              Go to Today
+            </Link>
+          </p>
+        </NotYet>
+      );
+  }
+}
+
+function Splash() {
+  return (
+    <div className="grid h-full place-items-center bg-bg" aria-busy="true" aria-label="Loading">
+      <span className="opacity-40">
+        <MarkTile size={32} markSize={20} />
+      </span>
     </div>
   );
 }

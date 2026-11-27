@@ -7,6 +7,7 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import app.tables  # noqa: F401  (registers the models on Base.metadata)
 from app.db import Base
 from app.settings import get_settings
 
@@ -15,7 +16,6 @@ if config.config_file_name is not None:
     # Keep the app's loggers working when migrations run inside another process (the tests).
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# app.tables registers the models on Base.metadata once it exists (M1).
 target_metadata = Base.metadata
 
 

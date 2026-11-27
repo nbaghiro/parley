@@ -1,0 +1,14 @@
+import { clampFit } from "@/lib/spark";
+
+/** The fit score as a short bar and a number, right-aligned in a candidate row. */
+export function FitScore({ score }: { score: number }) {
+  const fit = clampFit(score);
+  return (
+    <span className="flex items-center justify-end gap-2" aria-label={`Fit ${fit} of 100`}>
+      <span className="h-1 w-16 overflow-hidden rounded-sm bg-soft2">
+        <i className="block h-full rounded-sm bg-acc" style={{ width: `${fit}%` }} />
+      </span>
+      <b className="w-[22px] text-right font-mono text-[13px] font-medium">{fit}</b>
+    </span>
+  );
+}

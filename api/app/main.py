@@ -8,7 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
 from app.db import dispose_engine
-from app.routes.health import router as health_router
+from app.routes import auth, health, searches
+from app.routes import settings as settings_routes
 from app.settings import get_settings
 
 
@@ -48,7 +49,8 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type"],
     )
 
-    app.include_router(health_router)
+    for router in (health.router, auth.router, settings_routes.router, searches.router):
+        app.include_router(router)
     return app
 
 

@@ -5,8 +5,10 @@ description, Parley turns it into a search plan, scores candidates against it, d
 from the recruiter's Gmail and handles replies, and the recruiter approves each step. The
 implementation plan is in `.docs/plan.md`.
 
-This repository is at milestone M0: the API serves a health check, the web app serves an empty
-page in light and dark themes, and CI runs both sides. Nothing else is built yet.
+This repository is at milestone M1, foundations. The database has the seven tables from the
+plan, a recruiter can sign up, confirm their email, sign in, reset a password and edit their
+rules, and the worker runs its claiming loop with no jobs yet. There's no agent, no candidates
+and no outreach so far; those arrive in M2 to M5.
 
 ## Layout
 
@@ -24,8 +26,9 @@ make install      # backend and frontend dependencies
 make up api web   # Postgres and Mailpit, then the API and the web app; Ctrl-C stops both
 ```
 
-The web app is on http://localhost:8300 and proxies `/api` to the API on http://localhost:8301.
-`GET /api/health` reports whether the API can reach Postgres.
+`make up` also applies the database migrations. The web app is on http://localhost:8300 and
+proxies `/api` to the API on http://localhost:8301. `GET /api/health` reports whether the API can
+reach Postgres.
 
 | Service | Port |
 |---|---|
@@ -38,6 +41,15 @@ The web app is on http://localhost:8300 and proxies `/api` to the API on http://
 Every setting has a local default, so a `.env` is optional. To override something, copy
 `.env.example` to `.env` at the repository root. Production refuses to start without a real
 `SECRET_KEY` and https URLs.
+
+## Accounts and mail
+
+Sign-up sends a confirmation link, and the account can't sign in until it's confirmed. Without a
+`RESEND_API_KEY`, account mail goes over SMTP to Mailpit, so in development you open
+http://localhost:8304 and click the link there. Password reset works the same way.
+
+Five failed sign-ins lock an address for 15 minutes, and the anonymous auth routes are also
+throttled per IP and per address. A password reset signs the account out everywhere else.
 
 If `~/.cache/uv` isn't writable on your machine, prefix uv commands with
 `UV_CACHE_DIR=/tmp/uv-cache`.
@@ -53,7 +65,10 @@ make gen-api      # regenerate web/src/lib/api/schema.d.ts from the API's OpenAP
 ```
 
 The backend tests run against a real Postgres, in a `parley_test` database they create on first
-use. They never call Anthropic, Google or any other external service: provider keys are blanked
+use and rebuild from the migrations at the start of each run. A test also checks that
+`app/tables.py` still matches the migrations, and a recruiter isolation harness walks every API
+route: each private route must refuse a request without a session, and each route that takes an
+id must answer 404 for another recruiter's ids. They never call Anthropic, Google or any other external service: provider keys are blanked
 in the test setup, so a local `.env` can't reach a live service.
 
 CI runs the same checks on every push, with Postgres as a service, and fails if the generated

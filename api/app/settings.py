@@ -47,6 +47,20 @@ class Settings(BaseSettings):
     smtp_port: int = 8305
     mail_from: str = "Parley <hello@parley.local>"
 
+    # Account links and sessions.
+    verify_ttl_minutes: int = 60 * 48
+    reset_ttl_minutes: int = 60
+    session_ttl_days: int = 14
+
+    # Per-IP and per-address throttles on the anonymous auth routes (app.throttle). Tests that
+    # aren't about throttling switch them off.
+    auth_throttles: bool = True
+
+    @property
+    def cookie_secure(self) -> bool:
+        """Send the session cookie over HTTPS only, whenever the web app is served over HTTPS."""
+        return self.app_url.startswith("https://")
+
     def production_errors(self) -> list[str]:
         """Reasons this configuration is unsafe to serve in production; empty when it's fine."""
         if self.environment != "production":

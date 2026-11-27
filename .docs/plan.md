@@ -293,7 +293,7 @@ unsubscribe.
 POST   /api/signup                 {email, name, password}
 POST   /api/login                  {email, password}
 POST   /api/logout
-POST   /api/verify                 {token}
+POST   /api/verify                 {token, password}  /  {email}  (the link needs the sign-up password too)
 POST   /api/reset                  {email}  /  {token, password}
 GET    /api/me                     user, rules, connections summary
 

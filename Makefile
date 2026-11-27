@@ -12,7 +12,7 @@ NPM ?= npm
 	gen-api migrate revision e2e check
 
 help:
-	@echo "up          start Postgres 18 and Mailpit (docker compose), wait until healthy"
+	@echo "up          start Postgres 18 and Mailpit (docker compose), then apply migrations"
 	@echo "down        stop them"
 	@echo "install     install backend (uv) and frontend (npm) dependencies"
 	@echo "api         run the API on :8301 with reload"
@@ -30,6 +30,7 @@ help:
 
 up:
 	docker compose up -d --wait
+	cd api && $(UV) run alembic upgrade head
 
 down:
 	docker compose down

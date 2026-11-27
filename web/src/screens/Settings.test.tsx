@@ -1,0 +1,101 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { App } from "@/App";
+import { resetSearches } from "@/lib/searches";
+import { resetThemeStore } from "@/ui/theme";
+import { AVERY, fakeApi, type FakeCall } from "@/test/fakeApi";
+
+let restore: (() => void) | undefined;
+let calls: FakeCall[] = [];
+
+function start(settings: unknown = AVERY.rules, put: { status?: number; body?: unknown } = {}) {
+  const api = fakeApi({
+    "GET /api/me": { body: AVERY },
+    "GET /api/searches": { body: [] },
+    "GET /api/settings": { body: settings },
+    "PUT /api/settings": (body) => ({ status: put.status ?? 200, body: put.body ?? body }),
+  });
+  restore = api.restore;
+  calls = api.calls;
+  window.history.replaceState(null, "", "/settings");
+  render(<App />);
+}
+
+beforeEach(() => {
+  resetSearches();
+  resetThemeStore();
+  localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  restore?.();
+  window.history.replaceState(null, "", "/");
+});
+
+function saveButtons() {
+  return screen.getAllByRole("button", { name: "Save changes" });
+}
+
+describe("Settings", () => {
+  it("starts clean, saves a changed rule and confirms it", async () => {
+    start({ ...AVERY.rules, daily_limit: 40 });
+    await screen.findByRole("heading", { name: "Settings" });
+    expect(saveButtons()[0]!.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.click(screen.getByRole("radio", { name: /Intros only/ }));
+    fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText("Postal address"), { target: { value: "100 King St W, Toronto ON" } });
+    expect(screen.getByText("You have unsaved changes.")).toBeTruthy();
+    fireEvent.click(saveButtons()[0]!);
+
+    expect(await screen.findByText("Your rules are saved. They apply from the next action.")).toBeTruthy();
+    const put = calls.find((c) => c.method === "PUT");
+    expect(put?.body).toMatchObject({
+      approval: "intro_only",
+      daily_limit: 25,
+      footer: { name: "Avery Chen", address: "100 King St W, Toronto ON" },
+    });
+  });
+
+  it("blocks saving a broken rule and says why", async () => {
+    start();
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "0" } });
+    fireEvent.click(saveButtons()[0]!);
+    expect(await screen.findByText("Use a whole number from 1 to 200.")).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
+  it("adds and removes hand-off rules", async () => {
+    start();
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.change(screen.getByLabelText("New hand-off rule"), { target: { value: "asks about visas" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect((screen.getByLabelText("Hand-off rule 4") as HTMLInputElement).value).toBe("asks about visas");
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
+    fireEvent.click(saveButtons()[0]!);
+    await screen.findByText(/Your rules are saved/);
+    expect((calls.find((c) => c.method === "PUT")?.body as { handoff: string[] }).handoff).toEqual([
+      "asks to speak to a person",
+      "wants to reschedule",
+      "asks about visas",
+    ]);
+  });
+
+  it("shows the API's error when saving fails", async () => {
+    start(AVERY.rules, { status: 500, body: { detail: "boom" } });
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "30" } });
+    fireEvent.click(saveButtons()[0]!);
+    expect(await screen.findByText("Your rules couldn't be saved. Try again.")).toBeTruthy();
+  });
+
+  it("switches the theme", async () => {
+    start();
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.click(screen.getByRole("button", { name: "Dark" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+});

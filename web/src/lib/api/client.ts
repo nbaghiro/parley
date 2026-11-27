@@ -1,15 +1,20 @@
 /* Typed API client. Paths and shapes come from schema.d.ts, generated from the API's OpenAPI
-   schema. Requests go to the same origin: Vite proxies /api to the API on port 8301 in
-   development, and the session cookie rides along. */
+   schema with `make gen-api`. Requests go to the same origin: Vite proxies /api to the API on
+   port 8301 in development, and the session cookie rides along. */
 
 import createClient from "openapi-fetch";
 
-import type { paths } from "./schema";
+import { send } from "./http";
+import type { components, paths } from "./schema";
 
 export const api = createClient<paths>({
   baseUrl: typeof window === "undefined" ? "http://localhost:8300" : window.location.origin,
   credentials: "include",
+  fetch: (request) => send(request),
 });
+
+/** A response shape from the API's OpenAPI schema. */
+export type Schema<K extends keyof components["schemas"]> = components["schemas"][K];
 
 export type ApiStatus =
   | { state: "checking" }
@@ -34,4 +39,16 @@ export async function checkHealth(client: typeof api = api): Promise<ApiStatus> 
   } catch {
     return { state: "down", reason: "not_running" };
   }
+}
+
+const DOWN_COPY: Record<Extract<ApiStatus, { state: "down" }>["reason"], string> = {
+  not_running: "The API isn't running. Start it with make api, then reload.",
+  database: "The API can't reach Postgres. Start it with make up, then reload.",
+  error: "The API answered with an error. Check its log, then reload.",
+};
+
+export function offlineLine(status: ApiStatus): string {
+  if (status.state === "checking") return "Checking the API.";
+  if (status.state === "up") return "The API is answering again. Reload to continue.";
+  return DOWN_COPY[status.reason];
 }

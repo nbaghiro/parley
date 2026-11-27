@@ -59,3 +59,12 @@ describe("checkHealth", () => {
     expect(await checkHealth(degraded)).toEqual({ state: "down", reason: "database" });
   });
 });
+
+describe("offlineLine", () => {
+  it("explains each state", async () => {
+    const { offlineLine } = await import("./client");
+    expect(offlineLine({ state: "down", reason: "database" })).toMatch(/Postgres/);
+    expect(offlineLine({ state: "down", reason: "not_running" })).toMatch(/make api/);
+    expect(offlineLine({ state: "up" })).toMatch(/Reload/);
+  });
+});

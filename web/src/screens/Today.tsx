@@ -1,0 +1,106 @@
+/* Today (plan section 1, M1): the centered prompt with the date, the question and the composer,
+   and what needs the recruiter underneath. The agent isn't wired in yet, so sending explains
+   that instead of starting the Today thread. */
+
+import { useState } from "react";
+
+import { totalNeeds } from "@/lib/api/endpoints";
+import { formatDayLine, todayQuestion } from "@/lib/format";
+import { approvalLine } from "@/lib/rules";
+import { useSearches } from "@/lib/searches";
+import { useMe } from "@/lib/session";
+import { Composer } from "@/thread/Composer";
+import { Icon } from "@/ui/Icon";
+import { Link } from "@/ui/Link";
+import { TopBar } from "@/ui/TopBar";
+
+export const NOT_YET_NOTE = "Parley can't answer messages yet. That part of the app is still being built.";
+
+export function Today({ now = new Date() }: { now?: Date }) {
+  const me = useMe();
+  const searches = useSearches();
+  const [draft, setDraft] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const needs = totalNeeds(searches.searches);
+  const waiting = searches.searches.filter((s) => s.needs > 0);
+
+  return (
+    <>
+      <TopBar parts={["Today"]} need={needs} />
+      <div className="flex-1 overflow-auto">
+        <div className="mx-auto max-w-[720px] px-6 pt-[12vh] pb-24 max-md:px-4 max-md:pt-8">
+          <div className="text-center text-[13px] text-faint">{formatDayLine(now)}</div>
+          <h1 className="mx-0 mt-2.5 mb-[26px] text-center font-prose text-[44px] leading-[1.1] font-normal tracking-[-0.02em] max-md:text-[34px]">
+            {todayQuestion(me.user.name, me.user.email)}
+          </h1>
+
+          <Composer
+            big
+            value={draft}
+            onChange={(value) => {
+              setDraft(value);
+              if (note) setNote(null);
+            }}
+            onSubmit={() => setNote(NOT_YET_NOTE)}
+            placeholder="Describe a role, ask about a search, or give an instruction"
+            autonomy={approvalLine(me.rules.approval)}
+          />
+          {note ? (
+            <p role="status" className="mt-3 mb-0 text-center text-[13px] text-mute">
+              {note}
+            </p>
+          ) : null}
+
+          <section aria-labelledby="needs-title" className="mt-[34px] rounded-[14px] border border-line bg-card">
+            <header className="flex items-center gap-2.5 border-b border-line py-[11px] pr-3 pl-4 text-[13.5px]">
+              <b id="needs-title" className="font-semibold">
+                Needs you
+              </b>
+              <span className="text-mute">
+                {needs === 0 ? "Nothing waiting" : `${needs} item${needs === 1 ? "" : "s"}`}
+              </span>
+            </header>
+            {waiting.length === 0 ? (
+              <div className="grid grid-cols-[30px_minmax(0,1fr)] items-center gap-3 py-[11px] pr-3 pl-4">
+                <span className="grid size-[30px] place-items-center rounded-[9px] bg-soft text-mute">
+                  <Icon name="check" size={15} />
+                </span>
+                <div>
+                  <b className="block text-sm font-medium">Nothing needs you right now</b>
+                  <small className="text-[13px] text-mute">
+                    {searches.status === "failed"
+                      ? "Your searches couldn't be loaded, so this list may be incomplete."
+                      : "People to approve, drafts and replies will appear here once a search is running."}
+                  </small>
+                </div>
+              </div>
+            ) : (
+              waiting.map((s) => (
+                <div
+                  key={s.id}
+                  className="grid grid-cols-[30px_minmax(0,1fr)_auto] items-center gap-3 border-t border-line py-[11px] pr-3 pl-4 first-of-type:border-t-0"
+                >
+                  <span className="grid size-[30px] place-items-center rounded-[9px] bg-hl text-hl-ink">
+                    <Icon name="inbox" size={15} />
+                  </span>
+                  <div className="min-w-0">
+                    <b className="block truncate text-sm font-medium">{s.title}</b>
+                    <small className="text-[13px] text-mute">
+                      {s.needs} item{s.needs === 1 ? "" : "s"} waiting for you
+                    </small>
+                  </div>
+                  <Link
+                    to={`/searches/${encodeURIComponent(s.id)}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line2 bg-card px-2.5 py-[5px] text-[13px] font-medium text-ink no-underline hover:border-faint"
+                  >
+                    Open
+                  </Link>
+                </div>
+              ))
+            )}
+          </section>
+        </div>
+      </div>
+    </>
+  );
+}
