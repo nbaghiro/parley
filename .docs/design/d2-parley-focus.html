@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parley Focus</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&family=Inter:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a quiet assistant app for recruiters, calm enough to keep open all day
+   IDEA one centered conversation with a capable colleague; everything else opens only when asked
+   PICTURE the centered thread itself, with calm entity cards and a floating composer
+   COLOUR neutral white, near-black for primary actions, a muted ink-blue for scores and links, soft amber for anything waiting on you
+   TYPE Source Serif 4 for the agent's prose, Inter for interface, Geist Mono for figures
+   LAYOUT quiet 232px sidebar, a 720px column centered in the remaining space, context as a slide-over on demand */
+:root{--fd:"Source Serif 4",Georgia,serif;--fu:"Inter",system-ui,sans-serif;--fm:"Geist Mono",ui-monospace,monospace}
+[data-skin=light]{color-scheme:light;--bg:#ffffff;--side:#f8f8f7;--card:#ffffff;--soft:#f5f5f4;--soft2:#ececea;--ink:#1b1b1a;--mute:#6b6b68;--faint:#9a9a96;--line:#e9e9e6;--line2:#dededa;--pri:#1b1b1a;--pri-ink:#ffffff;--acc:#34507d;--acc-soft:#eef2f8;--hl:#fbf3dc;--hl-line:#efdfae;--hl-ink:#6b4f00;--good:#2d7a4f;--warn:#a5660a;--bad:#b64330;--av-l:90%;--av-t:30%;--pop:0 1px 2px rgba(0,0,0,.04),0 12px 32px rgba(0,0,0,.08);--comp:0 1px 2px rgba(0,0,0,.04),0 6px 20px rgba(0,0,0,.06)}
+[data-skin=dark]{color-scheme:dark;--bg:#1a1a19;--side:#151514;--card:#222221;--soft:#262625;--soft2:#30302e;--ink:#ececea;--mute:#a3a39f;--faint:#75756f;--line:#2e2e2c;--line2:#3a3a37;--pri:#ececea;--pri-ink:#1a1a19;--acc:#93acd6;--acc-soft:#25303f;--hl:#3a321c;--hl-line:#5a4b22;--hl-ink:#f1d88f;--good:#6fcf97;--warn:#e9b45c;--bad:#f08a75;--av-l:32%;--av-t:88%;--pop:0 1px 2px rgba(0,0,0,.3),0 16px 40px rgba(0,0,0,.4);--comp:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.3)}
+[data-skin=warm]{color-scheme:light;--bg:#f5f3ef;--side:#eeebe5;--card:#fdfcfa;--soft:#efece6;--soft2:#e6e2da;--ink:#24211d;--mute:#6d675e;--faint:#9b958b;--line:#e3ded5;--line2:#d7d1c6;--pri:#24211d;--pri-ink:#fdfcfa;--acc:#45566d;--acc-soft:#e8eaec;--hl:#f6ecd2;--hl-line:#e6d4a3;--hl-ink:#664c08;--good:#3c7650;--warn:#9c6410;--bad:#ad4630;--av-l:86%;--av-t:30%;--pop:0 1px 2px rgba(36,33,29,.05),0 12px 32px rgba(36,33,29,.08);--comp:0 1px 2px rgba(36,33,29,.05),0 6px 20px rgba(36,33,29,.06)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 var(--fu);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit}
+a{color:inherit}
+.mono{font-family:var(--fm)}
+.mute{color:var(--mute)}
+.faint{color:var(--faint)}
+
+/* ---------- shell ---------- */
+.app{display:grid;grid-template-columns:232px minmax(0,1fr) auto;height:100vh;overflow:hidden;position:relative}
+.app.collapsed{grid-template-columns:60px minmax(0,1fr) auto}
+.side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 10px;overflow:hidden}
+.sbrand{display:flex;align-items:center;gap:9px;padding:4px 6px 14px}
+.sbrand b{font:600 16px var(--fu);letter-spacing:-.01em}
+.sbrand .col-btn{margin-left:auto}
+.sitem{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;padding:7px 8px;border-radius:8px;cursor:pointer;text-align:left;color:var(--mute);font-size:13.5px;white-space:nowrap}
+.sitem:hover{background:var(--soft2);color:var(--ink)}
+.sitem.on{background:var(--soft2);color:var(--ink);font-weight:500}
+.sitem .t{flex:1;overflow:hidden;text-overflow:ellipsis}
+.sitem .n{font:500 12px var(--fm);color:var(--faint)}
+.sitem.on .n,.sitem .n.hot{color:var(--hl-ink)}
+.snew{border:1px solid var(--line2);background:var(--card);color:var(--ink);margin-bottom:8px}
+.snew:hover{background:var(--card);border-color:var(--faint)}
+.snew kbd{margin-left:auto}
+.slab{font-size:12px;color:var(--faint);padding:16px 8px 6px}
+.srows{flex:1;overflow:auto}
+.srow{padding:6px 8px;font-size:13.5px}
+.srow .st{width:6px;height:6px;border-radius:50%;background:var(--good);flex:none}
+.srow .st.p{background:var(--line2)}
+.sfoot{border-top:1px solid var(--line);padding-top:8px;display:flex;flex-direction:column;gap:2px}
+.me{display:flex;align-items:center;gap:10px;padding:6px 8px}
+.me b{font-weight:500;font-size:13px;display:block}
+.me small{color:var(--faint);font-size:12px}
+.collapsed .sitem .t,.collapsed .sitem .n,.collapsed .sbrand b,.collapsed .slab,.collapsed .srows,.collapsed .me div,.collapsed .snew kbd{display:none}
+.collapsed .sitem{justify-content:center;padding:8px}
+.collapsed .sbrand{flex-direction:column;gap:12px}
+.collapsed .sbrand .col-btn{margin:0}
+kbd{font:500 11px var(--fm);color:var(--faint);border:1px solid var(--line2);border-bottom-width:2px;border-radius:5px;padding:0 5px;background:var(--card)}
+
+.main{position:relative;display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
+.top{height:52px;display:flex;align-items:center;gap:10px;padding:0 16px 0 20px;flex:none}
+.ctxchip{display:inline-flex;align-items:center;gap:8px;border:1px solid transparent;background:none;border-radius:8px;padding:5px 10px;cursor:pointer;font-size:13.5px;max-width:70%}
+.ctxchip:hover,.ctxchip.on{background:var(--soft);border-color:var(--line)}
+.ctxchip b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctxchip .sep{color:var(--line2)}
+.ctxchip span{color:var(--mute);white-space:nowrap}
+.ctxchip .hot{color:var(--hl-ink);background:var(--hl);border-radius:999px;padding:0 8px;font-weight:500;font-size:12.5px}
+.top .acts{margin-left:auto;display:flex;gap:6px;align-items:center}
+.iconbtn{width:32px;height:32px;display:grid;place-items:center;border:0;background:none;border-radius:8px;cursor:pointer;color:var(--mute)}
+.iconbtn:hover{background:var(--soft2);color:var(--ink)}
+.scroll{flex:1;overflow:auto;scroll-behavior:auto}
+.col{max-width:720px;margin:0 auto;padding:20px 24px 220px}
+.col.wide{max-width:760px}
+
+/* ---------- messages ---------- */
+.day{display:flex;justify-content:center;margin:20px 0 12px;font-size:12px;color:var(--faint)}
+.msg{margin:0 0 28px;animation:rise .45s both;animation-delay:calc(var(--i,0)*45ms)}
+.who{display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:6px}
+.who b{font-weight:600}
+.who .via{color:var(--mute)}
+.who time{color:var(--faint);font:12px var(--fm);margin-left:auto}
+.mk{width:22px;height:22px;border-radius:7px;background:var(--pri);color:var(--pri-ink);display:grid;place-items:center;flex:none}
+.prose{font:400 17px/1.62 var(--fd);color:var(--ink)}
+.prose p{margin:0 0 10px}
+.prose p:last-child{margin-bottom:0}
+.prose b{font-weight:600}
+.prose h2{font:500 30px/1.15 var(--fd);letter-spacing:-.015em;margin:0 0 12px}
+.memsg{display:flex;flex-direction:column;align-items:flex-end}
+.bubble{background:var(--soft);border-radius:18px 18px 6px 18px;padding:10px 15px;max-width:80%;font-size:14.5px;line-height:1.55}
+.memsg .file{max-width:80%}
+.memsg .metaline{font:12px var(--fm);color:var(--faint);margin-top:4px}
+.file{display:flex;gap:12px;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-top:8px;background:var(--card)}
+.file .fi{width:34px;height:40px;border-radius:6px;background:var(--soft);display:grid;place-items:center;color:var(--mute);flex:none}
+.file pre{margin:8px 0 0;white-space:pre-wrap;font:12.5px/1.55 var(--fu);color:var(--mute);max-height:96px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 60%,transparent)}
+
+/* ---------- cards ---------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-top:14px;overflow:hidden;transition:opacity .3s,border-color .2s}
+.card.need{border-color:var(--hl-line)}
+.card.need .card-h{background:linear-gradient(var(--hl),var(--hl))}
+.card-h{display:flex;align-items:center;gap:8px;padding:11px 16px;font-size:13.5px;color:var(--mute)}
+.card-h b{color:var(--ink);font-weight:600}
+.card-h .r{margin-left:auto;display:flex;gap:6px;align-items:center}
+.card-h svg{color:var(--faint)}
+.card-b{padding:4px 16px 16px}
+.card-f{display:flex;gap:8px;align-items:center;padding:10px 12px 10px 16px;border-top:1px solid var(--line)}
+.card-f .l{margin-right:auto;font-size:12.5px;color:var(--faint)}
+.card.cleared{opacity:.55}
+.card.cleared .card-h{background:none}
+.card.focus{border-color:var(--pri);box-shadow:0 0 0 3px var(--soft2)}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line2);background:var(--card);border-radius:8px;padding:7px 12px;font-size:13.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s}
+.btn:hover{border-color:var(--faint)}
+.btn.sm{padding:5px 10px;font-size:13px}
+.btn.lg{padding:11px 18px;font-size:15px;border-radius:10px}
+.btn.pri{background:var(--pri);color:var(--pri-ink);border-color:var(--pri)}
+.btn.pri:hover{opacity:.88}
+.btn.ghost{border-color:transparent;background:none;color:var(--mute)}
+.btn.ghost:hover{background:var(--soft2);color:var(--ink)}
+.btn.done{background:none;border-color:transparent;color:var(--good)}
+.pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:500;border-radius:999px;padding:2px 9px;background:var(--soft);color:var(--mute);white-space:nowrap}
+.pill.good{color:var(--good)}
+.pill.hl{background:var(--hl);color:var(--hl-ink)}
+.av{width:30px;height:30px;border-radius:50%;display:inline-grid;place-items:center;font-size:11.5px;font-weight:600;flex:none;background:hsl(var(--h,220) 45% var(--av-l));color:hsl(var(--h,220) 45% var(--av-t))}
+.av.sm{width:24px;height:24px;font-size:10px}
+.av.lg{width:52px;height:52px;font-size:17px}
+.crow{display:grid;grid-template-columns:22px 30px minmax(0,1fr) 108px;gap:12px;align-items:center;padding:10px 16px;border-top:1px solid var(--line)}
+.crow:first-of-type{border-top:0}
+.crow .why{grid-column:3/5;font-size:13px;color:var(--mute);margin-top:-4px}
+.nm{font-weight:600;font-size:14px}
+.nm a{text-decoration:none}
+.nm a:hover{text-decoration:underline}
+.ti{font-size:12.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chk{width:18px;height:18px;border-radius:5px;border:1.5px solid var(--line2);background:var(--card);display:grid;place-items:center;cursor:pointer;color:transparent;padding:0}
+.chk.on{background:var(--pri);border-color:var(--pri);color:var(--pri-ink)}
+.score{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.score b{font:500 13px var(--fm);width:22px;text-align:right}
+.bar{width:64px;height:4px;border-radius:2px;background:var(--soft2);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc);border-radius:2px;transform-origin:left;animation:grow .7s both}
+.draft{padding:2px 16px 16px}
+.draft .subj{font-weight:600;font-size:14px;margin-bottom:8px}
+.draft .body{white-space:pre-wrap;font:400 15.5px/1.6 var(--fd);border-radius:8px;outline:none}
+.draft .body[contenteditable=true]{background:var(--soft);padding:10px 12px;box-shadow:inset 0 0 0 1px var(--line2)}
+.ba{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.ba>div{border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:400 14.5px/1.55 var(--fd)}
+.ba .after{border-color:var(--acc);background:var(--acc-soft)}
+.ba .lb{display:flex;justify-content:space-between;font:500 12px var(--fu);color:var(--mute);margin-bottom:6px}
+.funnel{display:flex;flex-direction:column;gap:7px;padding-top:6px}
+.frow{display:grid;grid-template-columns:90px minmax(0,1fr) 44px;gap:12px;align-items:center;font-size:13px;color:var(--mute)}
+.frow .tr{height:8px;background:var(--soft);border-radius:4px;overflow:hidden}
+.frow .tr i{display:block;height:100%;background:var(--acc);opacity:var(--o);border-radius:4px;transform-origin:left;animation:grow .7s both}
+.frow .v{font:500 13px var(--fm);color:var(--ink);text-align:right}
+.tref{display:flex;gap:12px;padding:4px 16px 16px}
+.tref q{font:400 16px/1.55 var(--fd);quotes:none}
+.notice{display:flex;gap:12px;align-items:flex-start;padding:14px 16px}
+.notice .ic{color:var(--warn);margin-top:2px}
+.needlist{display:flex;flex-direction:column}
+.needrow{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 12px 10px 16px;border-top:1px solid var(--line)}
+.needrow .n{font:500 20px var(--fd)}
+.needrow .d{font-weight:500}
+.needrow small{display:block;color:var(--mute);font-weight:400;font-size:12.5px}
+.sumtab{width:100%;border-collapse:collapse;font-size:13px}
+.sumtab th{text-align:left;font-weight:500;color:var(--faint);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.sumtab td{padding:9px 10px;border-bottom:1px solid var(--line)}
+.sumtab td:not(:first-child),.sumtab th:not(:first-child){text-align:right;font-family:var(--fm)}
+.sumtab tr:last-child td{border-bottom:0}
+.sumtab tbody tr:hover td{background:var(--soft)}
+
+/* ---------- composer ---------- */
+.compwrap{position:absolute;left:0;right:0;bottom:0;padding:36px 24px 18px;background:linear-gradient(to bottom,transparent,var(--bg) 30px);pointer-events:none}
+.compin{max-width:720px;margin:0 auto;pointer-events:auto}
+.sugg{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.sugg button{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:5px 12px;font-size:12.5px;color:var(--mute);cursor:pointer}
+.sugg button:hover{color:var(--ink);border-color:var(--line2)}
+.composer{border:1px solid var(--line2);background:var(--card);border-radius:16px;box-shadow:var(--comp);padding:12px 12px 8px 16px}
+.composer textarea{width:100%;border:0;outline:none;resize:none;background:none;font:15px/1.5 var(--fu);color:var(--ink);height:26px}
+.composer textarea::placeholder{color:var(--faint)}
+.compbar{display:flex;align-items:center;gap:8px;margin-top:6px}
+.compbar .auto{font-size:12px;color:var(--faint);display:flex;align-items:center;gap:6px}
+.compbar .auto i{width:6px;height:6px;border-radius:50%;background:var(--good)}
+.send{margin-left:auto;width:32px;height:32px;border-radius:10px;border:0;background:var(--pri);color:var(--pri-ink);display:grid;place-items:center;cursor:pointer}
+.foot-note{text-align:center;font-size:11.5px;color:var(--faint);margin-top:8px}
+
+/* ---------- context slide-over ---------- */
+.ctx{width:0;overflow:hidden;border-left:1px solid transparent;background:var(--card);transition:width .25s ease}
+.ctx.open{width:380px;border-left-color:var(--line)}
+.ctxin{width:380px;height:100%;overflow:auto;padding:16px 22px 28px}
+.ctxh{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.ctxh h3{margin:0;font:600 15px var(--fu)}
+.sec{padding:16px 0;border-top:1px solid var(--line)}
+.ctxh+.sec,.sec:first-child{border-top:0}
+.sec h4{margin:0 0 10px;font-size:12.5px;font-weight:500;color:var(--faint);display:flex;align-items:center;gap:6px}
+.own{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--mute)}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.num b{display:block;font:500 22px var(--fd)}
+.num span{font-size:12px;color:var(--mute)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:4px 9px;font-size:12.5px;cursor:default}
+button.chip{cursor:pointer}
+button.chip:hover{border-color:var(--line2)}
+.chip.must{border-color:var(--line2);font-weight:500}
+.chip.x{color:var(--mute);text-decoration:line-through;text-decoration-color:var(--line2)}
+.wrow{display:grid;grid-template-columns:130px minmax(0,1fr) 36px;gap:10px;align-items:center;font-size:13px;padding:4px 0}
+.wrow .tr{height:5px;background:var(--soft2);border-radius:3px;overflow:hidden}
+.wrow .tr i{display:block;height:100%;background:var(--acc);border-radius:3px}
+.wrow .v{font:12.5px var(--fm);text-align:right;color:var(--mute)}
+.seq{display:flex;flex-direction:column;gap:2px}
+.step{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:10px;align-items:center;padding:6px 0;font-size:13px}
+.step small{display:block;color:var(--mute);font-size:12px}
+.step .si{width:24px;height:24px;border-radius:7px;border:1px solid var(--line);display:grid;place-items:center;color:var(--mute)}
+.step.done .si{background:var(--soft2);border-color:var(--soft2);color:var(--ink)}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 16px;margin:0;font-size:13px}
+.kv dt{color:var(--mute)}
+.kv dd{margin:0;text-align:right}
+.act{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;font-size:13px;padding:6px 0;line-height:1.45}
+.act time{font:12px var(--fm);color:var(--faint)}
+.keys{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;font-size:13px;align-items:center}
+
+/* ---------- popover ---------- */
+.pop{position:absolute;top:48px;left:20px;width:420px;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--pop);padding:6px 18px 12px;z-index:20;animation:fade .15s}
+
+/* ---------- memo (brief) ---------- */
+.memo{border:1px solid var(--line);border-radius:14px;background:var(--card);margin-top:14px;overflow:hidden}
+.memo-h{padding:16px 20px 12px}
+.memo-h h3{margin:0;font:500 22px/1.2 var(--fd);letter-spacing:-.01em}
+.memo-h p{margin:4px 0 0;color:var(--mute);font-size:13px}
+.ms{display:grid;grid-template-columns:140px minmax(0,1fr);gap:16px;padding:14px 20px;border-top:1px solid var(--line)}
+.ms h5{margin:0;font:600 13px var(--fu);display:flex;flex-direction:column;gap:4px}
+.ms h5 small{font:400 12px var(--fu);color:var(--faint);display:inline-flex;gap:4px;align-items:center}
+.ms .lbl{font-size:12px;color:var(--faint);margin:10px 0 6px}
+.ms .lbl:first-child{margin-top:0}
+.obj{font:400 15.5px/1.55 var(--fd)}
+.edit-in{border-bottom:1.5px dashed var(--line2);padding:0 2px;cursor:text;font-weight:500}
+.edit-in:hover{border-bottom-color:var(--acc);color:var(--acc)}
+.est{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}
+.est b{font:500 26px var(--fd)}
+.est span{font-size:13px}
+.sample{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;align-items:center}
+.sample>div{display:flex;gap:8px;align-items:center}
+.sample small{display:block;color:var(--mute)}
+.seqline{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.seqline>div{border:1px solid var(--line);border-radius:10px;padding:9px 10px;font-size:12.5px}
+.seqline b{display:flex;align-items:center;gap:5px;font-weight:600;margin-bottom:2px}
+.seqline small{display:block;color:var(--mute);margin-top:2px;line-height:1.35}
+.typing{display:inline-flex;gap:4px;padding:6px 0}
+.typing i{width:6px;height:6px;border-radius:50%;background:var(--faint);animation:blink 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.2s}
+.typing i:nth-child(3){animation-delay:.4s}
+.skel{height:10px;border-radius:5px;background:linear-gradient(90deg,var(--soft2),var(--soft),var(--soft2));background-size:200% 100%;animation:shimmer 1.6s infinite linear;margin:8px 0}
+.caret{display:inline-block;width:2px;height:1.05em;background:var(--ink);vertical-align:-2px;margin-left:2px;animation:blink 1s steps(1) infinite}
+
+/* ---------- review ---------- */
+.rhead h1{font:500 32px/1.15 var(--fd);letter-spacing:-.015em;margin:12px 0 6px}
+.rhead p{margin:0;color:var(--mute);font-size:14.5px}
+.progress{height:4px;background:var(--soft2);border-radius:2px;overflow:hidden;margin:18px 0 8px}
+.progress i{display:block;height:100%;background:var(--pri);transition:width .35s}
+.rvtabs{display:flex;gap:4px;margin:18px 0 4px;border-bottom:1px solid var(--line)}
+.rvtab{border:0;background:none;padding:8px 10px 10px;font-size:13.5px;color:var(--mute);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;display:flex;gap:6px;align-items:center}
+.rvtab b{font:500 12px var(--fm);color:var(--faint)}
+.rvtab.on{color:var(--ink);border-bottom-color:var(--ink);font-weight:500}
+.keybar{display:flex;gap:14px;align-items:center;font-size:12.5px;color:var(--mute);margin:14px 0 0}
+.keybar span{display:flex;gap:6px;align-items:center}
+
+/* ---------- conversation ---------- */
+.summary{display:flex;gap:12px;align-items:flex-start;background:var(--soft);border-radius:12px;padding:12px 14px;font-size:14px;margin:6px 0 24px}
+.letter{border:1px solid var(--line);border-radius:14px;margin:0 0 12px;background:var(--card)}
+.letter.them{border-color:var(--line2)}
+.letter-h{display:flex;align-items:center;gap:9px;padding:11px 16px 4px;font-size:13px}
+.letter-h b{font-weight:600}
+.letter-h .ch{margin-left:auto;display:inline-flex;gap:5px;align-items:center;color:var(--mute);font-size:12px}
+.letter-h time{font:12px var(--fm);color:var(--faint)}
+.letter-b{padding:4px 16px 14px 49px;white-space:pre-wrap;font:400 15.5px/1.6 var(--fd)}
+.chsw{display:flex;align-items:center;gap:6px;justify-content:center;font-size:12px;color:var(--faint);margin:6px 0 14px}
+.offer{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.offer button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 10px;font-size:12.5px;display:inline-flex;gap:5px;align-items:center;cursor:pointer;color:var(--mute)}
+.offer button.on{border-color:var(--pri);color:var(--ink);font-weight:500}
+.hlx{background:var(--hl);border-radius:3px;padding:0 2px}
+
+/* ---------- candidate sheet ---------- */
+.scrim{position:absolute;inset:0;background:rgba(20,20,18,.28);z-index:30;animation:fade .2s}
+.sheet{position:absolute;top:10px;right:10px;bottom:10px;width:600px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:var(--pop);z-index:31;display:flex;flex-direction:column;overflow:hidden;animation:slide .3s both}
+.sheet-h{display:flex;gap:16px;align-items:flex-start;padding:22px 24px 18px;border-bottom:1px solid var(--line)}
+.sheet-h h2{margin:0;font:500 26px/1.15 var(--fd);letter-spacing:-.01em}
+.sheet-b{flex:1;overflow:auto;padding:4px 24px 12px}
+.ring{position:relative;width:68px;height:68px;flex:none}
+.ring svg{width:68px;height:68px}
+.ring b{position:absolute;inset:0;display:grid;place-items:center;font:500 22px var(--fd);padding-bottom:12px}
+.ring small{position:absolute;left:0;right:0;bottom:13px;text-align:center;font-size:10.5px;color:var(--mute)}
+.ev{display:grid;grid-template-columns:22px 150px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px}
+.ev:first-of-type{border-top:0}
+.ev .st{width:20px;height:20px;border-radius:50%;display:grid;place-items:center}
+.ev .st.y{background:color-mix(in srgb,var(--good) 14%,transparent);color:var(--good)}
+.ev .st.p{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
+.ev .st.n{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
+.ev .v{font-size:12px;color:var(--faint)}
+.tl{display:flex;flex-direction:column}
+.tl>div{display:grid;grid-template-columns:104px 14px minmax(0,1fr);gap:10px;padding:0 0 14px;position:relative}
+.tl time{font:12px var(--fm);color:var(--faint);padding-top:2px}
+.tl i{width:9px;height:9px;border-radius:50%;border:2px solid var(--line2);background:var(--card);margin-top:5px;position:relative;z-index:1}
+.tl>div:first-child i{border-color:var(--acc);background:var(--acc)}
+.tl>div:not(:last-child)::after{content:"";position:absolute;left:122px;top:14px;bottom:-2px;width:1px;background:var(--line)}
+.tl small{display:block;color:var(--mute);font-size:12.5px;margin-top:2px}
+.reach{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.reach>div{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--mute)}
+.reach b{display:flex;gap:6px;align-items:center;color:var(--ink);font-weight:600;font-size:13px;margin-bottom:3px}
+
+/* ---------- ground rules ---------- */
+.rules h1{font:500 34px/1.15 var(--fd);letter-spacing:-.015em;margin:12px 0 8px}
+.rules .lede{color:var(--mute);font-size:15px;margin:0 0 8px;max-width:60ch}
+.rsec{margin-top:34px}
+.rsec h3{font:600 14px var(--fu);margin:0 0 10px;display:flex;align-items:baseline;gap:10px}
+.rsec h3 small{font-weight:400;color:var(--faint);font-size:12.5px}
+.sentence{display:flex;align-items:center;gap:12px;padding:13px 16px;border-top:1px solid var(--line);font:400 16.5px/1.5 var(--fd)}
+.sentence:first-child{border-top:0}
+.val{display:inline-flex;border-bottom:1.5px dashed var(--line2);padding:0 2px}
+.val input{width:3.2ch;border:0;background:none;font:600 16.5px var(--fd);color:var(--ink);text-align:center;outline:none;padding:0}
+.val.txt{font-weight:600}
+.meter{margin-left:auto;width:72px;height:4px;border-radius:2px;background:var(--soft2);overflow:hidden;flex:none}
+.meter i{display:block;height:100%;background:var(--acc)}
+.auto3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.auto3 button{text-align:left;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:14px;font-size:12.5px;color:var(--mute);cursor:pointer;line-height:1.45}
+.auto3 button b{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:13.5px;font-weight:600;margin-bottom:6px}
+.auto3 .rd{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--line2);flex:none}
+.auto3 button.on{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
+.auto3 button.on .rd{border:4px solid var(--pri)}
+.tog{margin-left:auto;width:34px;height:20px;border-radius:999px;border:0;background:var(--line2);position:relative;cursor:pointer;flex:none;transition:background .2s}
+.tog::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .2s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.tog.on{background:var(--pri)}
+.tog.on::after{transform:translateX(14px);background:var(--pri-ink)}
+.seats{width:100%;border-collapse:collapse;font-size:13px}
+.seats th{text-align:left;font-weight:500;color:var(--faint);padding:10px 16px;border-bottom:1px solid var(--line)}
+.seats td{padding:10px 16px;border-bottom:1px solid var(--line)}
+.seats tr:last-child td{border-bottom:0}
+.hstat{display:inline-flex;align-items:center;gap:6px}
+.hstat i{width:6px;height:6px;border-radius:50%;background:var(--good)}
+.hstat.warning i{background:var(--warn)}
+.hstat.none i{background:var(--line2)}
+.hstat.none{color:var(--faint)}
+.audit{display:grid;grid-template-columns:110px minmax(0,1fr);gap:14px;padding:12px 16px;border-top:1px solid var(--line);font-size:13px}
+.audit:first-child{border-top:0}
+.audit time{font:12px var(--fm);color:var(--faint);padding-top:2px}
+.audit b{font-weight:500}
+.audit small{display:block;color:var(--mute);font-size:12.5px}
+
+/* ---------- marketing + brand pages ---------- */
+.page{height:100vh;overflow:auto;background:var(--bg)}
+.wrap{max-width:1160px;margin:0 auto;padding:0 40px}
+.mnav{display:flex;align-items:center;gap:26px;padding:20px 0;font-size:14px}
+.mnav b{font:600 17px var(--fu);margin-left:-16px;letter-spacing:-.01em}
+.mnav a{text-decoration:none;color:var(--mute)}
+.mnav a:hover{color:var(--ink)}
+.hero{text-align:center;padding:64px 0 0}
+.hero h1{font:500 60px/1.04 var(--fd);letter-spacing:-.025em;margin:0 auto 18px;max-width:15ch}
+.hero p{font-size:18px;color:var(--mute);max-width:56ch;margin:0 auto 26px;line-height:1.55}
+.hero .ctas{display:flex;gap:10px;justify-content:center}
+.hero .fine{font-size:13px;color:var(--faint);margin-top:16px}
+.window{margin:52px auto 0;max-width:1040px;border:1px solid var(--line);border-radius:16px 16px 0 0;border-bottom:0;background:var(--card);box-shadow:var(--pop);overflow:hidden;text-align:left}
+.wbar{display:flex;gap:6px;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--side)}
+.wbar i{width:10px;height:10px;border-radius:50%;background:var(--line2)}
+.wgrid{display:grid;grid-template-columns:190px minmax(0,1fr);height:440px}
+.wside{background:var(--side);border-right:1px solid var(--line);padding:14px 10px;font-size:12.5px;color:var(--mute)}
+.wside div{padding:6px 8px;border-radius:7px}
+.wside .on{background:var(--soft2);color:var(--ink);font-weight:500}
+.wside .lab{font-size:11px;color:var(--faint);padding-top:14px}
+.wmain{overflow:hidden;padding:24px 0}
+.wmain .col{padding:0 24px;max-width:560px}
+.wmain .prose{font-size:15px}
+.wmain .crow{grid-template-columns:28px minmax(0,1fr) 100px;padding:8px 14px}
+.wmain .bar i{animation:none}
+.band{padding:88px 0;border-top:1px solid var(--line)}
+.band h2{font:500 38px/1.1 var(--fd);letter-spacing:-.02em;margin:0 0 12px}
+.band .lede{font-size:16.5px;color:var(--mute);max-width:60ch;margin:0 0 40px}
+.steps4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px}
+.steps4 .k{font:500 13px var(--fm);color:var(--faint)}
+.steps4 h3{font:600 16px var(--fu);margin:10px 0 6px}
+.steps4 p{margin:0;color:var(--mute);font-size:14px;line-height:1.55}
+.trust-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.trust-grid>div{background:var(--card);padding:24px}
+.trust-grid svg{color:var(--acc)}
+.trust-grid h3{font:600 15px var(--fu);margin:12px 0 6px}
+.trust-grid p{margin:0;color:var(--mute);font-size:13.5px;line-height:1.55}
+.prices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.price{border:1px solid var(--line);border-radius:14px;padding:24px;background:var(--card);display:flex;flex-direction:column}
+.price.feat{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
+.price h3{margin:0;font:500 24px var(--fd)}
+.price .p{color:var(--mute);font-size:13.5px;margin:4px 0 16px}
+.price ul{list-style:none;padding:0;margin:0 0 22px;display:flex;flex-direction:column;gap:9px;font-size:13.5px;flex:1}
+.price li{display:flex;gap:8px;align-items:center}
+.price li svg{color:var(--good)}
+.mfoot{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:24px;padding:48px 0 64px;border-top:1px solid var(--line);font-size:13.5px;color:var(--mute)}
+.mfoot b{display:block;color:var(--ink);font-weight:600;margin-bottom:10px}
+.mfoot a{display:block;text-decoration:none;padding:3px 0}
+.bsec{padding:52px 0;border-top:1px solid var(--line)}
+.bsec h2{font:500 28px/1.15 var(--fd);margin:0 0 8px;letter-spacing:-.01em}
+.bsec>p{color:var(--mute);margin:0 0 26px;max-width:64ch;font-size:15px}
+.lockups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.lock{border:1px solid var(--line);border-radius:14px;min-height:190px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;position:relative}
+.lock small{position:absolute;left:14px;bottom:10px;font-size:12px}
+.icons{display:flex;align-items:flex-end;gap:22px;flex-wrap:wrap}
+.icons>div{display:flex;flex-direction:column;align-items:center;gap:8px;font:12px var(--fm);color:var(--faint)}
+.pal{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.palc{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card)}
+.palc .swb{display:grid;grid-template-columns:2fr 1fr 1fr;height:120px}
+.palc .swb div{display:flex;align-items:flex-end;padding:10px;font:11px var(--fm)}
+.palc .sws{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));height:44px}
+.palc .sws div{display:flex;align-items:center;justify-content:center;font:11px var(--fm)}
+.palc .cap{padding:14px 16px;font-size:13px}
+.palc .cap b{display:block;font-size:14px;margin-bottom:3px}
+.spec{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.spec>div{border:1px solid var(--line);border-radius:14px;padding:20px;background:var(--card)}
+.spec .big{font-size:76px;line-height:1.05;margin:10px 0 12px}
+.voice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.voice>div{border:1px solid var(--line);border-radius:12px;padding:16px 18px;font:400 16px/1.5 var(--fd);background:var(--card)}
+.voice small{display:block;font:500 12px var(--fu);color:var(--good);margin-bottom:4px}
+.voice small.n{color:var(--bad);margin-top:12px}
+.voice .no{color:var(--faint);text-decoration:line-through;text-decoration-color:var(--line2)}
+.alts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.alts>div{border:1px solid var(--line);border-radius:12px;padding:18px;font-size:13.5px;background:var(--card)}
+.alts b{display:block;font:500 24px var(--fd);margin-bottom:6px}
+
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes grow{from{transform:scaleX(0)}}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+@keyframes shimmer{to{background-position:-200% 0}}
+@keyframes fade{from{opacity:0}}
+@keyframes slide{from{transform:translateX(30px);opacity:0}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+
+<div id="root"></div>
+
+<script src="data.js"></script>
+<script>
+{
+const P = new URLSearchParams(location.search);
+const THEMES = ["light", "dark", "warm"];
+const S = {
+    screen: SW_SCREENS.some(s => s[0] === P.get("screen")) ? P.get("screen") : "home",
+    theme: THEMES.includes(P.get("theme")) ? P.get("theme") : "light",
+    side: true,
+    ctx: null,
+    pop: false,
+    picked: new Set(["c1", "c2", "c3"]),
+    cleared: new Set(),
+    autonomy: "assisted",
+    editing: false,
+    tab: "all",
+    focus: 0,
+};
+document.documentElement.dataset.skin = S.theme;
+const I = (n, s = 16, w) => SW_ICON(n, s, w);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const s1 = SW.searches[0];
+const C = SW.cand;
+const fmt = n => n.toLocaleString("en-US");
+const av = (c, cls = "") => `<span class="av ${cls}" style="--h:${c.hue}">${esc(c.initials)}</span>`;
+const agentName = id => (SW.agents.find(a => a.id === id) || {}).name || "";
+
+/* the mark: two speech forms meeting, the overlap is the agreement (the original Parley mark) */
+const mark = (size = 22, fg = "currentColor", hl = "var(--hl)") => `<svg width="${size}" height="${size}" viewBox="0 0 32 32" aria-hidden="true">
+  <path d="M4 6.5A4.5 4.5 0 0 1 8.5 2h9A4.5 4.5 0 0 1 22 6.5v7a4.5 4.5 0 0 1-4.5 4.5H10l-5 4v-4.4A4.5 4.5 0 0 1 4 13.5z" fill="${fg}"/>
+  <path d="M28 16.5a4.5 4.5 0 0 0-4.5-4.5h-9a4.5 4.5 0 0 0-4.5 4.5v7a4.5 4.5 0 0 0 4.5 4.5H22l5 4v-4.4a4.5 4.5 0 0 0 1-2.6z" fill="${fg}" opacity=".55"/>
+  <path d="M14.5 12H22v1.5a4.5 4.5 0 0 1-4.5 4.5H10v-1.5a4.5 4.5 0 0 1 4.5-4.5z" fill="${hl}"/>
+</svg>`;
+
+const spark = (arr, w = 70, h = 22) => {
+    const mx = Math.max(...arr, 1), st = w / (arr.length - 1);
+    const pts = arr.map((v, i) => `${(i * st).toFixed(1)},${(h - 2 - (v / mx) * (h - 4)).toFixed(1)}`).join(" ");
+    return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${pts}" fill="none" stroke="var(--acc)" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+};
+
+/* ---------- message primitives ---------- */
+let mi = 0;
+const agentMsg = (via, time, body, cards = "") => `<div class="msg" style="--i:${mi++}">
+  <div class="who"><span class="mk">${mark(14, "var(--pri-ink)", "var(--pri)")}</span><b>Parley</b>${via ? `<span class="via">${esc(via)}</span>` : ""}<time>${esc(time)}</time></div>
+  ${body ? `<div class="prose">${body}</div>` : ""}${cards}</div>`;
+const meMsg = (time, body, extra = "") => `<div class="msg memsg" style="--i:${mi++}"><div class="bubble">${body}</div>${extra}<div class="metaline">Avery · ${esc(time)}</div></div>`;
+const day = t => `<div class="day">${esc(t)}</div>`;
+
+/* ---------- entity cards ---------- */
+function candidateCard(ids, opts = {}) {
+    const list = ids.map(C);
+    const n = list.filter(c => S.picked.has(c.id)).length;
+    return `<div class="card ${opts.need ? "need" : ""}" data-card="cands" data-type="people">
+    <div class="card-h">${I("users", 15)}<b>${esc(opts.title || "Proposed people")}</b><span>${esc(opts.sub || "")}</span>
+      <span class="r"><button class="btn ghost sm" data-act="selall">Select all</button></span></div>
+    ${list.map(c => `<div class="crow">
+      <button class="chk ${S.picked.has(c.id) ? "on" : ""}" data-pick="${c.id}" aria-label="Select ${esc(c.name)}">${I("check", 12, 3)}</button>
+      ${av(c)}
+      <div><div class="nm"><a href="#" data-go="candidate">${esc(c.name)}</a></div><div class="ti">${esc(c.title)} at ${esc(c.company)} · ${c.years} yrs · ${esc(c.location)}</div></div>
+      <div class="score"><span class="bar"><i style="width:${c.score}%"></i></span><b>${c.score}</b></div>
+      ${opts.why === false ? "" : `<div class="why">${esc(c.why)}</div>`}
+    </div>`).join("")}
+    <div class="card-f"><span class="l">${opts.more ? esc(opts.more) + " · " : ""}<span data-count>${n}</span> selected</span>
+      <button class="btn ghost sm" data-go="review">One by one</button>
+      <button class="btn pri sm" data-act="approve">${I("check", 14, 2.2)} Approve selected</button></div></div>`;
+}
+function draftCard(d, opts = {}) {
+    const c = C(d.to);
+    return `<div class="card ${opts.need ? "need" : ""}" data-card="draft-${d.id}" data-type="messages">
+    <div class="card-h">${I(d.channel === "email" ? "mail" : "linkedin", 15)}<b>${esc(d.step)} to ${esc(c.name)}</b><span>${d.channel === "email" ? "from your Gmail" : "from your LinkedIn seat"}</span>
+      <span class="r"><span class="pill">${c.score} fit</span></span></div>
+    <div class="draft">${d.subject ? `<div class="subj">${esc(d.subject)}</div>` : ""}<div class="body">${esc(d.body)}</div></div>
+    <div class="card-f"><span class="l">${opts.note || "Written from the approved intro template"}</span>
+      <button class="btn ghost sm" data-act="skip">Skip</button><button class="btn sm" data-act="edit">Edit</button><button class="btn pri sm" data-act="clear">Approve and send</button></div></div>`;
+}
+function strategyCard(opts = {}) {
+    return `<div class="card ${opts.need ? "need" : ""}" data-card="strategy" data-type="changes">
+    <div class="card-h">${I("sparkle", 15)}<b>Change the follow-up</b><span>Sequence, step 3</span><span class="r"><span class="pill">You own this step</span></span></div>
+    <div class="card-b"><div class="ba">
+      <div><div class="lb"><span>Now</span><span class="mono">12% replies</span></div>“Hi {first}, just following up on my note about the Payments Platform role. Do you have time for a quick chat this week?”</div>
+      <div class="after"><div class="lb"><span>Proposed</span><span class="mono">est. 18 to 22%</span></div>“Hi {first}, one detail I left out: the team settles about $4B a day across 11 million accounts. If that scale interests you, I'd be glad to talk.”</div>
+    </div><p style="margin:12px 0 0;font-size:13.5px;color:var(--mute)">The intro gets 31% replies and the follow-up 12%. Replies to the intro mention scale more than anything else, so the new follow-up leads with it and drops the ask for a call.</p></div>
+    <div class="card-f"><span class="l">Applies to the 41 people who haven't reached step 3</span><button class="btn ghost sm" data-act="skip">Dismiss</button><button class="btn sm">Edit first</button><button class="btn pri sm" data-act="clear">Apply</button></div></div>`;
+}
+function funnelCard(s = s1) {
+    const f = s.funnel, rows = [["Sourced", f.sourced], ["Qualified", f.qualified], ["Contacted", f.contacted], ["Replied", f.replied], ["Interested", f.interested], ["Handed off", f.handedOff]];
+    return `<div class="card"><div class="card-h">${I("chart", 15)}<b>Pipeline</b><span>since ${esc(s.opened)}</span><span class="r"><span class="pill">${s.replyRate}% reply rate</span></span></div>
+    <div class="card-b"><div class="funnel">${rows.map(([l, v], i) => `<div class="frow"><span>${l}</span><span class="tr"><i style="width:${Math.max(2, v / f.sourced * 100)}%;--o:${1 - i * .12};animation-delay:${i * 70}ms"></i></span><span class="v">${fmt(v)}</span></div>`).join("")}</div></div></div>`;
+}
+function replyRef(opts = {}) {
+    const c = C("c5");
+    return `<div class="card ${opts.need ? "need" : ""}" data-card="reply" data-type="replies">
+    <div class="card-h">${I("message", 15)}<b>${esc(c.name)} replied</b><span>by email · 9:38</span><span class="r"><span class="pill good">Interested</span></span></div>
+    <div class="tref">${av(c)}<div><q>“I'm interested in hearing more. Before a call, can you tell me what on-call looks like for the team? I'm coming off a rough rotation.”</q>
+    <p style="margin:10px 0 0;font-size:13.5px;color:var(--mute)">I drafted an answer from the role brief and offered two times from your calendar.</p></div></div>
+    <div class="card-f"><span class="l">Outreach to Fatima is paused while you reply</span><button class="btn pri sm" data-go="conversation">Review draft</button></div></div>`;
+}
+function noticeCard(opts = {}) {
+    return `<div class="card ${opts.need ? "need" : ""}" data-card="notice" data-type="checks"><div class="notice"><span class="ic">${I("alert", 16)}</span><div style="flex:1">
+    <b style="font-weight:600">LinkedIn paused on Riley Park's seat</b><div style="color:var(--mute);font-size:13.5px;margin-top:2px">LinkedIn showed a warning at 7:02. I stopped LinkedIn on that seat and moved Staff Data Engineer follow-ups to email. Riley needs to reconnect before LinkedIn can resume.</div></div>
+    <button class="btn sm" data-act="clear">Ask Riley</button></div></div>`;
+}
+
+/* ---------- shell ---------- */
+function side() {
+    const on = { home: "today", brief: "new", search: "s1", candidate: "s1", conversation: "s1", review: "needs", control: "rules" }[S.screen];
+    const it = (key, go, icon, label, right = "", cls = "") => `<button class="sitem ${cls} ${on === key ? "on" : ""}" ${go ? `data-go="${go}"` : ""} title="${esc(label)}">${icon}<span class="t">${label}</span>${right}</button>`;
+    return `<aside class="side">
+    <div class="sbrand"><span class="mk" style="width:26px;height:26px;border-radius:8px">${mark(16, "var(--pri-ink)", "var(--pri)")}</span><b>Parley</b><button class="iconbtn col-btn" data-act="side" aria-label="Collapse sidebar">${I("layers", 15)}</button></div>
+    ${it("new", "brief", I("plus", 16), "New search", "<kbd>N</kbd>", "snew")}
+    ${it("today", "home", I("home", 16), "Today")}
+    ${it("needs", "review", I("inbox", 16), "Needs you", `<span class="n hot">${SW.totals.needsYou}</span>`)}
+    <div class="slab">Searches</div>
+    <div class="srows">${SW.searches.map(s => it(s.id, s.id === "s1" ? "search" : "", "", esc(s.role), s.needs ? `<span class="n">${s.needs}</span>` : "", "srow")).join("")}</div>
+    <div class="sfoot">${it("rules", "control", I("settings", 16), "Ground rules")}
+      <div class="me"><span class="av sm" style="--h:222">AC</span><div><b>${esc(SW.org.user.name)}</b><small>${esc(SW.org.workspace)}</small></div></div></div></aside>`;
+}
+function composer(chips, ph = "Ask Parley or give an instruction") {
+    return `<div class="compwrap"><div class="compin">${chips.length ? `<div class="sugg">${chips.map(c => `<button data-chip>${esc(c)}</button>`).join("")}</div>` : ""}
+    <div class="composer"><textarea id="comp" placeholder="${esc(ph)}"></textarea>
+    <div class="compbar"><button class="iconbtn" aria-label="Attach a file">${I("plus", 17)}</button><span class="auto"><i></i>Assisted · you approve people, template messages send on schedule</span>
+    <button class="send" aria-label="Send">${I("arrowUp", 17, 2.2)}</button></div></div></div></div>`;
+}
+/* the context chip: what this thread is about, opens details on demand */
+function top(parts, acts = "", ctxKey = null) {
+    const chip = `<button class="ctxchip ${S.ctx || S.pop ? "on" : ""}" ${ctxKey ? `data-act="ctx"` : ""}>${parts.map((p, i) => (i ? `<span class="sep">·</span>` : "") + p).join("")}${ctxKey ? I("chevronDown", 14) : ""}</button>`;
+    return `<header class="top">${chip}<div class="acts">${acts}</div></header>`;
+}
+function shell(main, ctx = "", overlay = "") {
+    return `<div class="app ${S.side ? "" : "collapsed"}">${side()}<main class="main">${main}</main><aside class="ctx ${S.ctx && ctx ? "open" : ""}"><div class="ctxin">${ctx}</div></aside>${overlay}</div>`;
+}
+const closeBtn = `<button class="iconbtn" data-act="ctx" aria-label="Close details">${I("x", 16)}</button>`;
+
+/* ---------- context sheets ---------- */
+function searchCtx() {
+    const f = s1.funnel;
+    return `<div class="ctxh"><h3>About this search</h3>${closeBtn}</div>
+    <div class="sec"><h4>Objective <span class="own">${I("sparkle", 11)} Planner</span></h4><div style="font:400 16px/1.5 var(--fd)">Hire one senior backend engineer for Payments Platform, keeping 40 qualified people in the pipeline until the role is filled.</div></div>
+    <div class="sec"><h4>Pipeline</h4><div class="nums"><div class="num"><b>${f.qualified}</b><span>Qualified</span></div><div class="num"><b>${f.contacted}</b><span>Contacted</span></div><div class="num"><b>${s1.replyRate}%</b><span>Reply rate</span></div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:12.5px;color:var(--mute)"><span>Replies per day, last 12 days</span>${spark(s1.trend, 90, 22)}</div></div>
+    <div class="sec"><h4>Must have <span class="own">${I("lock", 11)} You</span></h4><div class="chips">${SW.criteria.mustHave.map(x => `<span class="chip must">${esc(x)}</span>`).join("")}</div>
+      <h4 style="margin-top:14px">Nice to have</h4><div class="chips">${SW.criteria.niceToHave.map(x => `<span class="chip">${esc(x)}</span>`).join("")}</div></div>
+    <div class="sec"><h4>Scoring rubric <span class="own">${I("sparkle", 11)} Planner</span></h4>${SW.rubric.map(r => `<div class="wrow"><span>${esc(r.label)}</span><span class="tr"><i style="width:${r.weight / 30 * 100}%"></i></span><span class="v">${r.weight}%</span></div>`).join("")}</div>
+    <div class="sec"><h4>Sequence</h4><div class="seq">${SW.sequence.map((st, i) => `<div class="step ${i < 2 ? "done" : ""}"><span class="si">${I(st.channel === "email" ? "mail" : "linkedin", 12)}</span><div>${esc(st.label)}<small>${esc(st.note)}</small></div><span class="mono faint" style="font-size:12px">day ${st.day}</span></div>`).join("")}</div></div>
+    <div class="sec"><h4>Autonomy</h4><dl class="kv"><dt>Mode</dt><dd>Assisted</dd><dt>Min fit to contact</dt><dd class="mono">80</dd><dt>Sending seat</dt><dd>Avery's Gmail</dd><dt>Sources</dt><dd>People Data Labs, LinkedIn</dd></dl></div>`;
+}
+function personCtx() {
+    const c = C("c5");
+    return `<div class="ctxh"><h3>Fatima Haddad</h3>${closeBtn}</div>
+    <div style="display:flex;gap:14px;align-items:center;padding:6px 0 4px">${av(c, "lg")}<div><div style="font-weight:500">${esc(c.title)}</div><div class="mute" style="font-size:13px">${esc(c.company)} · ${esc(c.location)} · ${c.years} yrs</div></div></div>
+    <div class="sec"><h4>Fit for Senior Backend Engineer</h4><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:10px"><b style="font:500 32px/1 var(--fd)">${c.score}</b><span class="mute" style="font-size:13px">of 100</span></div>
+      ${c.evidence.map(e => `<div style="display:flex;gap:8px;align-items:flex-start;font-size:13px;padding:4px 0"><span style="color:${e[2] === 1 ? "var(--good)" : e[2] > 0 ? "var(--warn)" : "var(--bad)"}">${I(e[2] === 1 ? "check" : e[2] > 0 ? "clock" : "x", 14, 2.2)}</span><span><b style="font-weight:500">${esc(e[0])}</b><br><span class="mute">${esc(e[1])}</span></span></div>`).join("")}</div>
+    <div class="sec"><h4>Sequence</h4><div class="seq">
+      <div class="step done"><span class="si">${I("mail", 12)}</span><div>Intro email<small>Sent Nov 21, opened twice</small></div><span></span></div>
+      <div class="step done"><span class="si">${I("linkedin", 12)}</span><div>LinkedIn note<small>Sent Nov 24</small></div><span></span></div>
+      <div class="step"><span class="si">${I("pause", 11)}</span><div>Follow-up<small>Stopped because she replied</small></div><span></span></div></div></div>
+    <div class="sec"><h4>Contact</h4><dl class="kv"><dt>Email</dt><dd>Verified</dd><dt>LinkedIn</dt><dd>2nd degree</dd><dt>Source</dt><dd>People Data Labs</dd><dt>ATS</dt><dd>Not synced yet</dd></dl></div>
+    <div class="sec"><button class="btn" style="width:100%;justify-content:center">${I("handoff", 14)} Hand off and sync to ATS</button></div>`;
+}
+function weekPop() {
+    const t = SW.totals;
+    return `<div class="pop"><div class="sec"><h4>This week, Nov 23 to 26</h4><div class="nums"><div class="num"><b>${t.sentToday}</b><span>Sent today</span></div><div class="num"><b>${t.repliesToday}</b><span>Replies today</span></div><div class="num"><b>${t.handoffs}</b><span>Hand-offs</span></div></div>
+    <p style="font-size:12.5px;color:var(--mute);margin:10px 0 0">About ${t.hoursSaved} hours of searching and writing done by the agents this week, estimated from message and profile counts.</p></div>
+    <div class="sec"><h4>What the agents did</h4>${SW.activity.slice(0, 5).map(a => `<div class="act"><time>${esc(a.t)}</time><div><b style="font-weight:500">${agentName(a.agent)}</b> <span class="mute">${esc(a.text)}</span></div></div>`).join("")}</div></div>`;
+}
+
+/* ---------- screens ---------- */
+function home() {
+    mi = 0;
+    const t = SW.totals;
+    const needs = [[12, "people to approve", "Senior Backend Engineer and Engineering Manager, Fraud", "review"], [3, "messages to approve", "Intros for Priya, Marcus and Elena", "review"], [1, "reply to answer", "Fatima Haddad asked about on-call", "conversation"], [1, "suggested change", "Shorter follow-up for Payments", "review"], [4, "quick checks", "Seat warning, two hand-offs, a paused search", "review"]];
+    const body = `${day("Thursday, November 26 · 7:00")}
+    ${agentMsg("Morning brief", "7:00", `<h2>Good morning, Avery.</h2><p>Overnight the team scored <b>${t.newPeople} new people</b>, sent <b>${t.sentToday} messages</b> and got <b>${t.repliesToday} replies</b>. Two are interested. ${t.needsYou} things need you, and most take a few seconds each.</p><p>Start with the Payments search. Fatima Haddad asked a question I can answer, and 12 strong people are waiting for approval.</p>`,
+        `<div class="card need"><div class="card-h">${I("inbox", 15)}<b>Needs you</b><span>${t.needsYou} items</span><span class="r"><button class="btn pri sm" data-go="review">Start review</button></span></div>
+        <div class="needlist">${needs.map(([n, l, d, g]) => `<div class="needrow"><span class="n">${n}</span><div class="d">${esc(l)}<small>${esc(d)}</small></div><button class="btn ghost sm" data-go="${g}">Open ${I("chevronRight", 14)}</button></div>`).join("")}</div></div>`)}
+    ${agentMsg("Writer", "9:42", `<p>Fatima replied to the LinkedIn follow-up by email. Here's her message; my draft answer is ready.</p>`, replyRef({ need: true }))}
+    ${agentMsg("Planner", "8:30", `<p>The follow-up step is underperforming. I'd change it before the next 41 people reach it on Monday.</p>`, strategyCard({ need: true }))}
+    ${agentMsg("Planner", "7:02", "", noticeCard())}
+    ${agentMsg("Planner", "7:05", `<p>Here's where every search stands. Engineering Manager, Fraud has the best reply rate but moves slowest, because every message waits for you.</p>`,
+        `<div class="card"><div style="overflow-x:auto"><table class="sumtab"><thead><tr><th>Search</th><th>Qualified</th><th>Contacted</th><th>Replied</th><th>Reply rate</th><th>Trend</th></tr></thead><tbody>
+        ${SW.searches.map(s => `<tr data-go="${s.id === "s1" ? "search" : ""}" style="cursor:pointer"><td>${esc(s.role)}${s.status === "paused" ? ` <span class="pill">Paused</span>` : ""}</td><td>${s.funnel.qualified}</td><td>${s.funnel.contacted}</td><td>${s.funnel.replied}</td><td>${s.replyRate}%</td><td>${spark(s.trend, 56, 16)}</td></tr>`).join("")}</tbody></table></div></div>`)}`;
+    return shell(`${top([`<b>Today</b>`, `<span>Morning brief</span>`, `<span class="hot">${t.needsYou} need you</span>`], `<button class="btn ghost sm" data-act="pop">${I("chart", 14)} This week</button><button class="btn ghost sm">${I("calendar", 14)} Daily at 7:00</button>`)}
+    ${S.pop ? weekPop() : ""}
+    <div class="scroll"><div class="col">${body}</div></div>${composer(["What changed since yesterday?", "Why is reply rate down on Data Engineer?", "Pause LinkedIn everywhere"])}`);
+}
+
+function brief() {
+    mi = 0;
+    const sample = ["c1", "c2", "c6"].map(C);
+    const body = `${day("Today, 10:12")}
+    ${meMsg("10:12", "New req from the Payments Platform team. Same bar as the last two hires. Can you set up the search?", `<div class="file"><span class="fi">${I("file", 18)}</span><div><b style="font-size:13.5px">Senior Backend Engineer, Payments.pdf</b><span class="mono faint" style="font-size:11.5px;margin-left:8px">2 pages</span><pre>${esc(SW.jd)}</pre></div></div>`)}
+    ${agentMsg("Planner", "10:12", `<p>I read the description and looked at the last two Payments hires for the bar. Here's the plan. Every part is editable, and nothing runs until you start it.</p>`,
+        `<div class="memo"><div class="memo-h"><h3>Senior Backend Engineer, Payments</h3><p>Northwind Bank · Payments Platform · Toronto or remote in Canada · draft</p></div>
+        <div class="ms"><h5>Objective<small>${I("sparkle", 11)} From the description</small></h5><div class="obj">Hire one senior engineer who has built payments, ledger or settlement systems. Keep <span class="edit-in">40</span> qualified people in the pipeline and aim for <span class="edit-in">6</span> interested candidates within <span class="edit-in">4 weeks</span>.</div></div>
+        <div class="ms"><h5>Who to look for<small>Click a chip to change it</small></h5><div>
+          <div class="lbl">Must have</div><div class="chips">${SW.criteria.mustHave.map(x => `<button class="chip must">${esc(x)}</button>`).join("")}</div>
+          <div class="lbl">Nice to have</div><div class="chips">${SW.criteria.niceToHave.map(x => `<button class="chip">${esc(x)}</button>`).join("")}</div>
+          <div class="lbl">Titles and companies</div><div class="chips">${SW.criteria.titles.slice(0, 3).map(x => `<span class="chip">${esc(x)}</span>`).join("")}${SW.criteria.companies.slice(0, 5).map(x => `<span class="chip">${esc(x)}</span>`).join("")}<button class="chip" style="color:var(--mute)">${I("plus", 12)} Add</button></div>
+          <div class="lbl">Never contact</div><div class="chips">${SW.criteria.exclude.map(x => `<span class="chip x">${esc(x)}</span>`).join("")}</div></div></div>
+        <div class="ms"><h5>How I'll score<small>Job-related factors only</small></h5><div>${SW.rubric.map(r => `<div class="wrow" style="grid-template-columns:150px minmax(0,1fr) 40px"><span>${esc(r.label)}</span><span class="tr"><i style="width:${r.weight / 30 * 100}%"></i></span><span class="v">${r.weight}%</span></div>`).join("")}<div style="font-size:12.5px;color:var(--mute);margin-top:6px">People scoring 80 or above are proposed to you.</div></div></div>
+        <div class="ms"><h5>Audience<small>From People Data Labs</small></h5><div><div class="est"><b>~1,240</b><span class="mute">match in Canada, about 410 above the fit threshold after exclusions</span></div>
+          <div class="sample">${sample.map(c => `<div>${av(c, "sm")}<span><b style="font-weight:600">${esc(c.name)}</b><small>${esc(c.company)} · ${c.score}</small></span></div>`).join("")}</div></div></div>
+        <div class="ms"><h5>Sequence<small>4 touches over 12 days</small></h5><div class="seqline">${SW.sequence.map(st => `<div><b>${I(st.channel === "email" ? "mail" : "linkedin", 12)} Day ${st.day}</b>${esc(st.label)}<small>${esc(st.note)}</small></div>`).join("")}</div></div>
+        <div class="ms"><h5>Autonomy<small><span class="typing" style="padding:0"><i></i><i></i><i></i></span></small></h5><div><div class="obj">I suggest <b>assisted</b>: you approve each person, and messages built from the approved templates send on schedule. Replies and anything new will wait for you<span class="caret"></span></div><div class="skel" style="width:84%"></div><div class="skel" style="width:58%"></div></div></div>
+        <div class="card-f"><span class="l">Sends from avery.chen@northwind.example and your LinkedIn seat</span><button class="btn ghost sm">Save draft</button><button class="btn pri sm">${I("play", 13)} Start search</button></div></div>`)}`;
+    return shell(`${top([`<b>New search</b>`, `<span class="hot" style="background:var(--soft);color:var(--mute)">Draft</span>`, `<span>Planner is writing the plan</span>`])}
+    <div class="scroll"><div class="col">${body}</div></div>${composer(["Make it remote anywhere in Canada", "Weight bank experience higher", "Skip LinkedIn for this one"], "Reply to adjust the plan")}`);
+}
+
+function searchThread() {
+    mi = 0;
+    const p = C("c1"), m = C("c2");
+    return `${day("Wednesday, November 12")}
+    ${meMsg("Nov 12", "Here's the Payments req. Keep it to Toronto and remote in Canada.")}
+    ${agentMsg("Planner", "Nov 12", `<p>Search started with the plan you approved. I'll keep 40 qualified people in the pipeline and check results every morning.</p>`)}
+    ${day("Today")}
+    ${agentMsg("Sourcer", "7:40", `<p>I ran four query variants against People Data Labs: exact title, adjacent titles, skills, and people at competing companies. That returned 61 people. I merged 23 duplicates and dropped 4 who were contacted by another workspace in the last 90 days.</p>`)}
+    ${agentMsg("Sourcer", "7:58", `<p>I scored the remaining 38. Twelve cleared 80, and the top three are strong on payments specifically.</p>`, candidateCard(["c1", "c2", "c3", "c7"], { title: "12 proposed people", sub: "top 4 shown", more: "+8 more", need: true }))}
+    ${agentMsg("Planner", "8:30", `<p>The pipeline is healthy. Replies are up this week, and the follow-up is the weak step.</p>`, funnelCard())}
+    ${meMsg("9:20", "Why is Marcus below Priya? He has the bank experience and she doesn't.")}
+    ${agentMsg("Planner", "9:21", `<p>Marcus gets full marks for regulated industry, where Priya is partial. He loses more on seniority: he's a Staff engineer and the role is levelled at Senior, so I scored him as a partial match there.</p><p>If you'd rather not penalize Staff engineers, I can treat Senior and Staff the same. That would put Marcus first.</p>`,
+        `<div class="card"><div class="card-h">${I("users", 15)}<b>${esc(p.name)} and ${esc(m.name)}</b><span>points by rubric line</span></div><div style="overflow-x:auto"><table class="sumtab"><thead><tr><th>Rubric line</th><th>Weight</th><th>Priya</th><th>Marcus</th></tr></thead><tbody>
+        ${[["Payments domain", 30, 30, 30], ["Language and stack", 20, 20, 20], ["Seniority", 20, 20, 10], ["Regulated industry", 15, 7.5, 15], ["Location fit", 15, 15, 15]].map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join("")}
+        <tr><td><b>Fit after evidence weighting</b></td><td></td><td><b>94</b></td><td><b>91</b></td></tr></tbody></table></div>
+        <div class="card-f"><span class="l">Changing the rubric rescores all 138 qualified people</span><button class="btn ghost sm">Keep as is</button><button class="btn pri sm">Treat Staff as Senior</button></div></div>`)}
+    ${agentMsg("Writer", "9:24", `<p>Intro drafts for the three you selected are ready. Here's Priya's. Her ledger work is the opener because it's closest to what the team is building.</p>`, draftCard(SW.drafts[0], { need: true }))}`;
+}
+function searchTop() {
+    return top([`<b>${esc(s1.role)}</b>`, `<span>Assisted</span>`, `<span class="hot">${s1.needs} need you</span>`], `<button class="btn ghost sm">${I("pause", 13)} Pause</button>`, "s1");
+}
+function search() {
+    return shell(`${searchTop()}
+    <div class="scroll"><div class="col">${searchThread()}<div class="msg" style="--i:${mi}"><div class="who"><span class="mk">${mark(14, "var(--pri-ink)", "var(--pri)")}</span><b>Parley</b><span class="via">Sourcer</span></div><div style="display:flex;align-items:center;gap:8px"><span class="typing"><i></i><i></i><i></i></span><span class="faint" style="font-size:13px">Enriching 6 profiles from the 7:40 search</span></div></div></div></div>
+    ${composer(["Find 20 more like Priya", "Why is reply rate down?", "Approve everyone above 90"])}`, searchCtx());
+}
+
+function reviewCards() {
+    return [
+        replyRef({ need: true }),
+        candidateCard(["c1", "c2", "c3", "c7"], { title: "Senior Backend Engineer, Payments", sub: "12 proposed, top 4 shown", more: "+8 more", need: true, why: false }),
+        draftCard(SW.drafts[0], { need: true }),
+        draftCard(SW.drafts[1], { need: true }),
+        draftCard(SW.drafts[2], { need: true, note: "LinkedIn connection notes are limited to 300 characters" }),
+        strategyCard({ need: true }),
+        noticeCard({ need: true }),
+    ];
+}
+function review() {
+    mi = 0;
+    const total = 21, done = S.cleared.size;
+    const tabs = [["all", "All", 21], ["people", "People", 12], ["messages", "Messages", 3], ["replies", "Replies", 1], ["changes", "Changes", 1], ["checks", "Checks", 4]];
+    const body = `<div class="rhead"><h1>Needs you</h1><p>Everything waiting on a decision, across all searches. Approvals apply right away and the agents continue from there.</p>
+      <div class="progress"><i style="width:${(done / total) * 100}%"></i></div><div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--mute)"><span><span class="mono" data-done>${done}</span> of ${total} cleared</span><span>About 6 minutes left</span></div></div>
+    <div class="rvtabs">${tabs.map(([id, l, n]) => `<button class="rvtab ${S.tab === id ? "on" : ""}" data-tab="${id}">${l}<b>${n}</b></button>`).join("")}</div>
+    <div class="keybar"><span><kbd>Y</kbd> Approve</span><span><kbd>E</kbd> Edit</span><span><kbd>S</kbd> Skip</span><span><kbd>J</kbd><kbd>K</kbd> Move</span><span style="margin-left:auto"><button class="btn sm" data-act="bulk">${I("check", 14, 2.2)} Approve all people above 90</button></span></div>
+    <div class="cardstack">${reviewCards().join("")}</div>`;
+    return shell(`${top([`<b>Needs you</b>`, `<span class="hot">${total - done} open</span>`, `<span>Updated 9:42</span>`])}
+    <div class="scroll"><div class="col">${body}</div></div>`);
+}
+
+function conversation() {
+    mi = 0;
+    const c = C("c5");
+    let prevCh = null;
+    const letters = SW.thread.map(m => {
+        const sw = prevCh && prevCh !== m.channel ? `<div class="chsw">${I(m.channel === "email" ? "mail" : "linkedin", 12)} Switched to ${m.channel === "email" ? "email" : "LinkedIn"}</div>` : "";
+        prevCh = m.channel;
+        const them = m.from === "them";
+        return `${sw}<div class="letter ${them ? "them" : ""}"><div class="letter-h">${them ? av(c, "sm") : `<span class="av sm" style="--h:222">AC</span>`}<b>${them ? esc(c.name) : "Avery Chen"}</b>${them ? "" : `<span class="faint" style="font-size:12px">written by Writer, approved by you</span>`}<span class="ch">${I(m.channel === "email" ? "mail" : "linkedin", 12)} ${m.channel === "email" ? "Email" : "LinkedIn"}</span><time>${esc(m.at)}</time></div><div class="letter-b">${esc(m.text)}</div></div>`;
+    }).join("");
+    const slots = ["Tue Dec 1, 2:00pm", "Wed Dec 2, 11:00am", "Thu Dec 3, 3:30pm"];
+    const body = `<div class="summary"><span class="mk">${mark(14, "var(--pri-ink)", "var(--pri)")}</span><div><b>Summary.</b> ${esc(SW.threadSummary)}</div></div>
+    ${letters}
+    <div style="height:16px"></div>
+    ${agentMsg("Writer", "9:43", `<p>She wants to know about on-call before agreeing to a call. I answered from the role brief: a one-week rotation every six weeks with a secondary, and about two pages a week last quarter. I also offered two times from your calendar.</p><p>Compensation didn't come up, so your hand-off rules don't require you to take over.</p>`,
+        `<div class="card need" data-card="reply-draft"><div class="card-h">${I("mail", 15)}<b>Reply to ${esc(c.name)}</b><span>same email thread</span><span class="r"><span class="pill">Sends within her working hours</span></span></div>
+        <div class="draft"><div class="subj">Re: Settlement engineering at Northwind</div><div class="body" ${S.editing ? 'contenteditable="true"' : ""}>${esc(SW.suggestedReply).replace("Tuesday at 2pm or Wednesday at 11am", `<span class="hlx">Tuesday at 2pm or Wednesday at 11am</span>`)}</div>
+        <div class="offer"><span class="faint" style="font-size:12.5px;align-self:center">Times offered</span>${slots.map((s, i) => `<button class="${i < 2 ? "on" : ""}">${I("calendar", 12)} ${s}</button>`).join("")}</div></div>
+        <div class="card-f"><span class="l">From the role brief (on-call) and your calendar</span><button class="btn ghost sm">${I("handoff", 14)} Hand off to me</button><button class="btn sm" data-act="edit">Edit</button><button class="btn pri sm" data-act="clear">${I("send", 14)} Send reply</button></div></div>`)}`;
+    return shell(`${top([av(c, "sm"), `<b>${esc(c.name)}</b>`, `<span>Senior Backend Engineer, Payments</span>`, `<span class="pill good" style="padding:0 8px">Interested</span>`], `<button class="btn ghost sm">${I("pause", 13)} Stop outreach</button>`, "c5")}
+    <div class="scroll"><div class="col">${body}</div></div>${composer(["Make it shorter", "Mention the hybrid option", "Mark not interested"], "Tell Parley how to change the reply")}`, personCtx());
+}
+
+function candidate() {
+    const c = C("c1");
+    const R = 28, L = 2 * Math.PI * R;
+    const timeline = [["2021 to now", "Senior Software Engineer, Stripe", "Treasury ledger. Led the move from nightly batch to real-time settlement."], ["2019 to 2021", "Software Engineer, Stripe", "Payouts reliability, idempotency keys across payout APIs."], ["2016 to 2019", "Backend Developer, Shopify", "Order and inventory services in Ruby, later Go."], ["2012 to 2016", "BMath, University of Waterloo", "Computer science, co-op at two fintechs."]];
+    const sheet = `<div class="scrim" data-go="search"></div><section class="sheet" aria-label="Candidate">
+    <div class="sheet-h">${av(c, "lg")}<div style="flex:1"><h2>${esc(c.name)}</h2><div class="mute" style="font-size:14px;margin-top:3px">${esc(c.title)} at ${esc(c.company)}</div>
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><span class="pill">${I("mapPin", 12)} ${esc(c.location)}</span><span class="pill">${c.years} years</span><span class="pill hl">Waiting for your approval</span></div></div>
+      <div class="ring"><svg viewBox="0 0 68 68"><circle cx="34" cy="34" r="${R}" fill="none" stroke="var(--soft2)" stroke-width="5"/><circle cx="34" cy="34" r="${R}" fill="none" stroke="var(--acc)" stroke-width="5" stroke-linecap="round" stroke-dasharray="${L}" stroke-dashoffset="${L * (1 - c.score / 100)}" transform="rotate(-90 34 34)"/></svg><b>${c.score}</b><small>fit</small></div>
+      <button class="iconbtn" data-go="search" aria-label="Close">${I("x", 16)}</button></div>
+    <div class="sheet-b">
+      <div class="sec"><h4>Why Parley proposed her</h4><div class="prose" style="font-size:16.5px">${esc(c.why)}</div></div>
+      <div class="sec"><h4>Evidence by rubric line <span class="own">Rubric v3</span></h4>${c.evidence.map(e => `<div class="ev"><span class="st ${e[2] === 1 ? "y" : e[2] > 0 ? "p" : "n"}">${I(e[2] === 1 ? "check" : e[2] > 0 ? "clock" : "x", 12, 2.4)}</span><b style="font-weight:500">${esc(e[0])}</b><span class="mute">${esc(e[1])}</span><span class="v">${e[2] === 1 ? "met" : e[2] > 0 ? "partial" : "missed"}</span></div>`).join("")}</div>
+      <div class="sec"><h4>Career</h4><div class="tl">${timeline.map(t => `<div><time>${t[0]}</time><i></i><div><b style="font-weight:500">${t[1]}</b><small>${t[2]}</small></div></div>`).join("")}</div></div>
+      <div class="sec"><h4>How to reach her</h4><div class="reach"><div><b>${I("mail", 13)} Email</b>Verified personal address</div><div><b>${I("linkedin", 13)} LinkedIn</b>2nd degree via Sam Ortiz</div><div><b>${I("clock", 13)} Best time</b>Weekday mornings, Eastern</div></div></div>
+    </div>
+    <div style="padding:14px 24px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center"><button class="btn pri">${I("check", 14, 2.2)} Approve and draft intro</button><button class="btn">Skip</button><button class="btn ghost">Not a fit, tell me why</button></div></section>`;
+    return shell(`${searchTop()}
+    <div class="scroll"><div class="col">${searchThread()}</div></div>${composer(["Find 20 more like Priya", "Would she relocate?", "Compare with Marcus"])}`, "", sheet);
+}
+
+function control() {
+    const L = SW.policy.limits;
+    const lim = (pre, i, post) => `<div class="sentence"><span>${pre} <span class="val"><input value="${L[i].value}" aria-label="${esc(L[i].label)}"></span> ${post}</span><span class="meter" title="of ${L[i].max}"><i style="width:${L[i].value / L[i].max * 100}%"></i></span></div>`;
+    const body = `<div class="rules"><h1>Ground rules</h1><p class="lede">These apply to every search in ${esc(SW.org.workspace)} unless a search overrides them. Agents read them before every action, and a change applies from the next one.</p>
+    <div class="rsec"><h3>How much the agents do on their own</h3><div class="auto3">${SW.policy.autonomy.map(a => `<button class="${S.autonomy === a.id ? "on" : ""}" data-auto="${a.id}"><b><span class="rd"></span>${esc(a.label)}</b>${esc(a.desc)}</button>`).join("")}</div></div>
+    <div class="rsec"><h3>Limits <small>Per seat, shared across workspaces</small></h3><div class="card" style="margin:0">
+      ${lim("Send at most", 0, "emails per seat per day.")}
+      ${lim("Take at most", 1, "LinkedIn actions per seat per day.")}
+      ${lim("Only contact people with a fit of", 2, "or higher.")}
+      ${lim("Follow up at most", 3, "times per person.")}
+      <div class="sentence"><span>Never send between <span class="val txt">8pm and 8am</span> in their time zone, or on <span class="val txt">weekends</span>.</span></div></div></div>
+    <div class="rsec"><h3>Hand the conversation to me when</h3><div class="card" style="margin:0">${SW.policy.handoffRules.map((r, i) => `<div class="sentence"><span>${esc(r)}.</span><button class="tog ${i < 3 ? "on" : ""}" data-tog aria-label="Toggle rule"></button></div>`).join("")}
+      <div class="sentence" style="color:var(--mute)"><span>Always: negotiation, legal questions, complaints, or when the agent isn't sure.</span><span class="pill" style="margin-left:auto">${I("lock", 11)} Built in</span></div></div></div>
+    <div class="rsec"><h3>Never contact</h3><div class="card" style="margin:0">${SW.policy.suppress.map(r => `<div class="sentence" style="font-size:15.5px"><span>${esc(r)}</span><button class="btn ghost sm" style="margin-left:auto">View</button></div>`).join("")}</div></div>
+    <div class="rsec"><h3>Sending seats</h3><div class="card" style="margin:0"><div style="overflow-x:auto"><table class="seats"><thead><tr><th>Person</th><th>Email</th><th>LinkedIn</th><th>Used today</th></tr></thead><tbody>
+      ${SW.policy.seats.map(s => `<tr><td><b style="font-weight:500">${esc(s.name)}</b><div class="mute" style="font-size:12px">${esc(s.email)}</div></td><td><span class="hstat"><i></i>Connected</span></td><td><span class="hstat ${s.linkedin}"><i></i>${s.linkedin === "ok" ? "Connected" : s.linkedin === "warning" ? "Paused after a warning" : "Not connected"}</span></td><td class="mono">${s.usedToday} / 80</td></tr>`).join("")}</tbody></table></div></div></div>
+    <div class="rsec"><h3>Recent decisions <small>Every send, score and change, with who made it and why</small><button class="btn ghost sm" style="margin-left:auto">Export log</button></h3><div class="card" style="margin:0">
+      ${SW.audit.map(a => `<div class="audit"><time>${esc(a.t)}</time><div><b>${esc(a.who)}</b>: ${esc(a.what)}<small>${esc(a.why)}</small></div></div>`).join("")}</div>
+      <p style="font-size:13px;color:var(--mute);margin:14px 0 0">Scores use job-related factors from the rubric only. Protected characteristics are never inputs, and each score keeps its reasons for review.</p></div></div>`;
+    return shell(`${top([`<b>Ground rules</b>`, `<span>${esc(SW.org.workspace)} workspace</span>`], `<button class="btn sm">${I("pause", 13)} Pause everything</button>`)}
+    <div class="scroll"><div class="col">${body}</div></div>${composer([], "Change a rule in plain words, for example: lower LinkedIn to 25 a day")}`);
+}
+
+/* ---------- marketing ---------- */
+function marketing() {
+    mi = 0;
+    const steps = [["Describe the role", "Paste a job description or write a few lines. Parley proposes criteria, a scoring rubric and a sequence, and you edit anything before it starts."], ["Approve who and what", "It searches licensed data and your LinkedIn seat, scores each person with reasons, and drafts a message for each one. You approve both."], ["It follows up", "Approved messages go out from your own mailbox within your limits and quiet hours, with follow-ups until someone replies or opts out."], ["Take over the reply", "Replies from email and LinkedIn land in one thread. Parley drafts answers to simple questions and hands you anything that needs a person."]];
+    const trust = [["shield", "An audit trail for every action", "Each score, draft, send and reply is logged with who or what made it and why. Compliance can export it."], ["users", "Job-related scoring only", "Rubrics score skills, experience and stated location. Protected characteristics are never used, and reasons are kept with each score."], ["lock", "Your controls stay in charge", "Approve every message by default. Set caps, quiet hours, hand-off rules and a pause for any search or the whole account."], ["globe", "Privacy and opt-outs", "Opt-outs and deletion requests apply immediately across every workspace. Data residency is available on request."], ["mail", "Sends from your own accounts", "Email goes from each recruiter's mailbox. LinkedIn is optional, per recruiter, capped and paused on any warning."], ["layers", "Isolation between teams", "Each department or client is its own workspace. Only an organization-wide do-not-contact list is shared."]];
+    const p = ["c1", "c2", "c3"].map(C);
+    return `<div class="page">
+    <div class="wrap"><nav class="mnav"><span class="mk" style="width:28px;height:28px;border-radius:8px">${mark(17, "var(--pri-ink)", "var(--pri)")}</span><b>Parley</b><a href="#">How it works</a><a href="#">Security</a><a href="#">Pricing</a><span style="margin-left:auto"></span><a href="#">Sign in</a><button class="btn pri">Book a demo</button></nav>
+    <section class="hero"><h1>Recruiting outreach you run by talking to it.</h1><p>Parley is an agent team for sourcing and outreach. Tell it who you're hiring. It finds the people, writes to each of them and follows up, and you approve every message before it sends.</p>
+      <div class="ctas"><button class="btn pri lg">Book a demo</button><button class="btn lg">See how it works</button></div>
+      <div class="fine">For talent teams at banks and other regulated employers. SSO, audit trail and team isolation in every plan.</div>
+      <div class="window"><div class="wbar"><i></i><i></i><i></i></div><div class="wgrid">
+        <div class="wside"><div>New search</div><div>Today</div><div>Needs you</div><div class="lab">Searches</div><div class="on">Senior Backend Engineer</div><div>Staff Data Engineer</div><div>EM, Fraud</div><div>Product Designer</div></div>
+        <div class="wmain"><div class="col">
+          <div class="who"><span class="mk">${mark(14, "var(--pri-ink)", "var(--pri)")}</span><b>Parley</b><span class="via">Sourcer</span><time>7:58</time></div>
+          <div class="prose">I scored 38 new people. Twelve cleared 80, and the top three are strong on payments specifically.</div>
+          <div class="card need"><div class="card-h"><b>12 proposed people</b><span class="r"><button class="btn pri sm">Approve selected</button></span></div>${p.map(c => `<div class="crow">${av(c)}<div><div class="nm" style="font-size:13px">${esc(c.name)}</div><div class="ti" style="font-size:12px">${esc(c.title)}, ${esc(c.company)}</div></div><div class="score"><span class="bar"><i style="width:${c.score}%"></i></span><b>${c.score}</b></div></div>`).join("")}</div>
+          <div class="composer" style="margin-top:22px"><textarea placeholder="Ask Parley or give an instruction" tabindex="-1"></textarea></div>
+        </div></div></div></div></section></div>
+    <section class="band"><div class="wrap"><h2>How it works</h2><p class="lede">You set the policy and make the decisions. The agents do the searching, scoring, writing and remembering to follow up.</p>
+      <div class="steps4">${steps.map((s, i) => `<div><span class="k">0${i + 1}</span><h3>${s[0]}</h3><p>${s[1]}</p></div>`).join("")}</div></div></section>
+    <section class="band"><div class="wrap"><h2>Made to pass a security review</h2><p class="lede">Parley is sold to teams whose security, legal and compliance groups sign off before anything goes live. These controls are part of the product.</p>
+      <div class="trust-grid">${trust.map(t => `<div>${I(t[0], 20)}<h3>${t[1]}</h3><p>${t[2]}</p></div>`).join("")}</div>
+      <p style="margin:18px 0 0;font-size:13px;color:var(--faint)">SOC 2 audit planned. SSO through SAML and OIDC today; SCIM provisioning is on the roadmap.</p></div></section>
+    <section class="band"><div class="wrap"><h2>Pricing</h2><p class="lede">Plans are priced per team, with a monthly allowance of credits. An email uses one credit, a sourced profile uses one, and a LinkedIn InMail uses two.</p>
+      <div class="prices">${[["Team", "For one recruiting team", ["Up to 5 recruiters", "Email and LinkedIn outreach", "Approve-each-message mode", "Audit trail and exports"]], ["Business", "For departments and agencies", ["Unlimited workspaces", "Assisted and full autonomy", "Org-wide do-not-contact list", "ATS sync"]], ["Enterprise", "For regulated employers", ["SSO and data residency", "Custom limits and retention", "Security review support", "Named support contact"]]].map((pl, i) => `<div class="price ${i === 1 ? "feat" : ""}"><h3>${pl[0]}</h3><div class="p">${pl[1]}</div><ul>${pl[2].map(x => `<li>${I("check", 14, 2.4)}${x}</li>`).join("")}</ul><button class="btn ${i === 1 ? "pri" : ""}" style="width:100%;justify-content:center">Talk to us</button></div>`).join("")}</div>
+      <p class="faint" style="font-size:12.5px;margin-top:14px">Plan contents are sample copy for this design exploration.</p></div></section>
+    <div class="wrap"><footer class="mfoot"><div><span class="mk" style="width:26px;height:26px;border-radius:8px">${mark(16, "var(--pri-ink)", "var(--pri)")}</span><p style="margin:12px 0 0;max-width:34ch">Agent-run sourcing and outreach for recruiting teams, with a person approving every message.</p></div>
+      <div><b>Product</b><a href="#">How it works</a><a href="#">Security</a><a href="#">Pricing</a></div><div><b>Company</b><a href="#">About</a><a href="#">Contact</a><a href="#">Careers</a></div><div><b>Legal</b><a href="#">Privacy</a><a href="#">Terms</a><a href="#">Subprocessors</a></div></footer></div></div>`;
+}
+
+/* ---------- brand ---------- */
+function brand() {
+    const pals = [["Light", "Default. White, near-black for primary actions, a muted ink-blue for scores and links, soft amber for anything waiting on you.", "#ffffff", "#1b1b1a", "#34507d", "#fbf3dc", [["#f8f8f7", "Sidebar"], ["#6b6b68", "Mute"], ["#e9e9e6", "Line"], ["#eef2f8", "Blue tint"]]],
+        ["Dark", "The same roles at night. Primary actions invert to off-white, and the blue lightens so it reads on charcoal.", "#1a1a19", "#ececea", "#93acd6", "#3a321c", [["#151514", "Sidebar"], ["#a3a39f", "Mute"], ["#2e2e2c", "Line"], ["#222221", "Card"]]],
+        ["Warm", "A stone and paper neutral for teams who find pure white harsh. Same contrast, softer ground.", "#f5f3ef", "#24211d", "#45566d", "#f6ecd2", [["#eeebe5", "Sidebar"], ["#6d675e", "Mute"], ["#e3ded5", "Line"], ["#fdfcfa", "Card"]]]];
+    const dark = ["#1b1b1a", "#24211d", "#34507d", "#45566d", "#1a1a19", "#151514", "#6b6b68", "#6d675e", "#3a321c", "#2e2e2c", "#222221", "#a3a39f"];
+    const fg = c => dark.includes(c) ? "#ffffff" : "#1b1b1a";
+    return `<div class="page"><div class="wrap">
+    <nav class="mnav"><span class="mk" style="width:28px;height:28px;border-radius:8px">${mark(17, "var(--pri-ink)", "var(--pri)")}</span><b>Parley</b><span class="mute" style="font-size:14px">Brand sheet, Focus variant</span></nav>
+    <section style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:56px;padding:36px 0 52px;align-items:center">
+      <div><h1 style="font:500 68px/1 var(--fd);letter-spacing:-.03em;margin:0 0 20px">Parley</h1>
+      <p style="font:400 19px/1.55 var(--fd);margin:0 0 12px">A parley is a conversation held to reach an agreement. Outreach works the same way: a few messages that end with two people agreeing to talk.</p>
+      <p class="mute" style="font-size:15px;margin:0">This variant keeps the name and drops the loud colour. The product is one calm conversation, so the brand is mostly type and space, with colour kept for decisions: near-black for actions and soft amber for what's waiting on you.</p></div>
+      <div class="lockups" style="grid-template-columns:1fr 1fr">
+        <div class="lock" style="grid-column:1/3;background:#1b1b1a;border-color:#1b1b1a;min-height:210px"><div style="display:flex;align-items:center;gap:16px;color:#fff">${mark(64, "#ffffff", "#1b1b1a")}<span style="font:500 64px/1 var(--fd);letter-spacing:-.025em">Parley</span></div><small style="color:#a3a39f">Primary lockup, reversed</small></div>
+        <div class="lock" style="background:#ffffff"><div style="display:flex;align-items:center;gap:10px;color:#1b1b1a">${mark(36, "#1b1b1a", "#ffffff")}<span style="font:500 34px var(--fd);letter-spacing:-.02em">Parley</span></div><small class="faint">On white</small></div>
+        <div class="lock" style="background:#f5f3ef"><div style="display:flex;align-items:center;gap:10px;color:#24211d">${mark(36, "#24211d", "#f5f3ef")}<span style="font:500 34px var(--fd);letter-spacing:-.02em">Parley</span></div><small style="color:#9b958b">On stone</small></div></div></section>
+    <section class="bsec"><h2>The mark</h2><p>Two speech shapes facing each other, the original Parley mark. The overlap is where they agree. In this variant the overlap is cut out in the background colour, so the mark stays one colour on neutral surfaces.</p>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:center">
+      <div class="icons">${[128, 64, 40, 24, 16].map(s => `<div><span style="width:${s}px;height:${s}px;border-radius:${s * .26}px;background:#1b1b1a;display:grid;place-items:center">${mark(Math.round(s * .62), "#ffffff", "#1b1b1a")}</span>${s}px</div>`).join("")}</div>
+      <div class="icons">${[128, 64, 40].map(s => `<div><span style="width:${s}px;height:${s}px;border-radius:${s * .26}px;background:#fbf3dc;border:1px solid #efdfae;display:grid;place-items:center">${mark(Math.round(s * .62), "#1b1b1a", "#fbf3dc")}</span>${s}px, notification</div>`).join("")}</div></div></section>
+    <section class="bsec"><h2>Colour</h2><p>Each theme keeps the same four roles: a ground, a near-black (or off-white) for actions, a muted blue for data such as scores and links, and amber that appears only on things waiting for a person.</p>
+      <div class="pal">${pals.map(pl => `<div class="palc"><div class="swb"><div style="background:${pl[2]};color:${fg(pl[2])};border-right:1px solid var(--line)">Ground ${pl[2]}</div><div style="background:${pl[3]};color:${fg(pl[3])}">${pl[3]}</div><div style="display:grid;grid-template-rows:1fr 1fr;padding:0"><span style="background:${pl[4]};color:${fg(pl[4])};display:flex;align-items:flex-end;padding:8px">${pl[4]}</span><span style="background:${pl[5]};color:${fg(pl[5])};display:flex;align-items:flex-end;padding:8px">${pl[5]}</span></div></div>
+        <div class="sws">${pl[6].map(([c, l]) => `<div style="background:${c};color:${fg(c)}">${l}</div>`).join("")}</div><div class="cap"><b>${pl[0]}</b><span class="mute">${pl[1]}</span></div></div>`).join("")}</div></section>
+    <section class="bsec"><h2>Type</h2><p>The agent writes in Source Serif 4, so its reports read like a note from a colleague. Everything you click is Inter. Figures and times use Geist Mono so columns line up.</p>
+      <div class="spec"><div><span class="mute" style="font-size:13px">Source Serif 4 · agent prose, headings</span><div class="big" style="font-family:var(--fd)">Aa</div><div style="font:400 18px/1.5 var(--fd)">Twelve cleared 80, and the top three are strong on payments specifically.</div></div>
+      <div><span class="mute" style="font-size:13px">Inter · interface</span><div class="big" style="font-family:var(--fu);font-weight:500">Aa</div><div style="font-size:15px">Approve selected · Hand off to me · Pause everything · Ground rules</div></div>
+      <div><span class="mute" style="font-size:13px">Geist Mono · figures and times</span><div class="big" style="font-family:var(--fm)">94</div><div style="font:14px var(--fm)">412 sourced · 29.7% replies · 9:42</div></div></div></section>
+    <section class="bsec"><h2>How Parley writes</h2><p>The agent reports what it did, why, and what it needs from you, in that order. It names numbers and sources and doesn't cheer.</p>
+      <div class="voice">${[["I scored 38 new people. Twelve cleared 80.", "Great news! Your pipeline is on fire with 12 amazing matches!"], ["LinkedIn showed a warning at 7:02. I stopped LinkedIn on that seat and moved follow-ups to email.", "Oops! Something went wrong with LinkedIn."], ["Compensation didn't come up, so this doesn't need to come to you.", "I handled it so you don't have to worry!"], ["Starting runs the first search right away. Nobody is contacted until you approve them.", "Let the magic begin."]].map(v => `<div><small>Write</small>${esc(v[0])}<small class="n">Not</small><span class="no">${esc(v[1])}</span></div>`).join("")}</div></section>
+    <section class="bsec"><h2>Other names in the same spirit</h2><p>Conversation and agreement names that fit this direction. None have been checked for trademarks or domains.</p>
+      <div class="alts"><div><b>Accord</b><span class="mute">Agreement between two parties. Formal; suits the bank buyer, but common in legal and finance names.</span></div><div><b>Overture</b><span class="mute">An opening approach to start a relationship. Describes the first message well; longer to say and type.</span></div><div><b>Rapport</b><span class="mute">The goal of good outreach. Familiar to recruiters; likely crowded among HR tools.</span></div></div></section>
+    <div style="height:48px"></div></div></div>`;
+}
+
+/* ---------- router + events ---------- */
+const VIEWS = { home, brief, search, review, conversation, candidate, control, marketing, brand };
+function render() {
+    document.getElementById("root").innerHTML = VIEWS[S.screen]();
+    if (S.screen === "review") markFocus();
+}
+function go(screen) {
+    if (!VIEWS[screen]) return;
+    S.screen = screen; S.editing = false; S.pop = false; S.ctx = screen === "conversation";
+    const u = new URL(location.href); u.searchParams.set("screen", screen); u.searchParams.set("theme", S.theme);
+    history.replaceState(null, "", u);
+    render(); place();
+}
+function place() {
+    const sc = document.querySelector(".main .scroll"); if (!sc) return;
+    const to = (sel, off = 24) => { const m = sc.querySelector(sel); if (m) sc.scrollTop = m.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - off; };
+    if (["search", "candidate"].includes(S.screen)) sc.scrollTop = sc.scrollHeight;
+    else if (S.screen === "conversation") to(".letter.them", 64);
+    else if (S.screen === "brief") to(".memo", 132);
+    else sc.scrollTop = 0;
+}
+const keep = fn => { const sc = document.querySelector(".main .scroll"), y = sc && sc.scrollTop; fn(); const s2 = document.querySelector(".main .scroll"); if (s2) s2.scrollTop = y; };
+
+/* review: focused card + keyboard */
+const visibleCards = () => [...document.querySelectorAll(".cardstack .card")].filter(c => !c.hidden);
+function markFocus() {
+    const cs = visibleCards(); if (!cs.length) return;
+    S.focus = Math.max(0, Math.min(S.focus, cs.length - 1));
+    cs.forEach((c, i) => c.classList.toggle("focus", i === S.focus));
+}
+function filterTab() {
+    document.querySelectorAll(".cardstack .card").forEach(c => { c.hidden = S.tab !== "all" && c.dataset.type !== S.tab; });
+    document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
+    S.focus = 0; markFocus();
+}
+function clearCard(card, label = "Done") {
+    if (!card || card.classList.contains("cleared")) return;
+    card.classList.add("cleared"); S.cleared.add(card.dataset.card);
+    const btn = card.querySelector(".btn.pri");
+    if (btn) { btn.className = "btn sm done"; btn.innerHTML = `${I("check", 14, 2.2)} ${label}`; }
+    const p = document.querySelector(".progress i"); if (p) p.style.width = (S.cleared.size / 21 * 100) + "%";
+    const d = document.querySelector("[data-done]"); if (d) d.textContent = S.cleared.size;
+}
+function advance() {
+    const cs = visibleCards(); const i = cs.findIndex((c, k) => k > S.focus && !c.classList.contains("cleared"));
+    S.focus = i < 0 ? S.focus : i; markFocus();
+    const f = cs[S.focus]; if (f) f.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+function toggleEdit(card, btn) {
+    const b = card && card.querySelector(".draft .body"); if (!b) return;
+    const on = b.getAttribute("contenteditable") === "true";
+    b.setAttribute("contenteditable", on ? "false" : "true");
+    if (btn) btn.textContent = on ? "Edit" : "Done editing";
+    if (!on) b.focus();
+}
+document.addEventListener("keydown", e => {
+    if (S.screen !== "review" || e.target.closest("textarea,input,[contenteditable=true]")) return;
+    const cs = visibleCards(), f = cs[S.focus]; const k = e.key.toLowerCase();
+    if (k === "y" && f) { clearCard(f, "Approved"); advance(); }
+    else if (k === "s" && f) { clearCard(f, "Skipped"); advance(); }
+    else if (k === "e" && f) { e.preventDefault(); toggleEdit(f, f.querySelector('[data-act="edit"]')); }
+    else if (k === "j") { S.focus++; markFocus(); }
+    else if (k === "k") { S.focus--; markFocus(); }
+});
+document.addEventListener("click", e => {
+    const t = e.target.closest("[data-go],[data-act],[data-pick],[data-chip],[data-auto],[data-tog],[data-tab]");
+    if (!t) { if (S.pop && !e.target.closest(".pop")) { S.pop = false; keep(render); } return; }
+    if (t.tagName === "A") e.preventDefault();
+    if (t.dataset.go !== undefined) { if (t.dataset.go) go(t.dataset.go); return; }
+    if (t.dataset.tab) { S.tab = t.dataset.tab; filterTab(); return; }
+    if (t.dataset.pick) { S.picked.has(t.dataset.pick) ? S.picked.delete(t.dataset.pick) : S.picked.add(t.dataset.pick); t.classList.toggle("on"); const card = t.closest(".card"); card.querySelector("[data-count]").textContent = card.querySelectorAll(".chk.on").length; return; }
+    if (t.dataset.chip !== undefined) { const c = document.getElementById("comp"); if (c) { c.value = t.textContent; c.focus(); } return; }
+    if (t.dataset.auto) { S.autonomy = t.dataset.auto; document.querySelectorAll("[data-auto]").forEach(b => b.classList.toggle("on", b === t)); return; }
+    if (t.dataset.tog !== undefined) { t.classList.toggle("on"); return; }
+    const a = t.dataset.act;
+    if (a === "side") { S.side = !S.side; document.querySelector(".app").classList.toggle("collapsed", !S.side); }
+    if (a === "ctx") { S.ctx = !S.ctx; const x = document.querySelector(".ctx"); if (x) x.classList.toggle("open", S.ctx); const ch = document.querySelector(".ctxchip"); if (ch) ch.classList.toggle("on", S.ctx); }
+    if (a === "pop") { S.pop = !S.pop; keep(render); }
+    if (a === "selall") { const card = t.closest(".card"); card.querySelectorAll("[data-pick]").forEach(b => { S.picked.add(b.dataset.pick); b.classList.add("on"); }); card.querySelector("[data-count]").textContent = card.querySelectorAll(".chk.on").length; }
+    if (a === "approve" || a === "clear") clearCard(t.closest(".card"), a === "approve" ? "Approved" : "Done");
+    if (a === "skip") clearCard(t.closest(".card"), "Skipped");
+    if (a === "bulk") clearCard(document.querySelector('[data-card="cands"]'), "Approved");
+    if (a === "edit") toggleEdit(t.closest(".card"), t);
+});
+S.ctx = S.screen === "conversation";
+render(); place();
+}
+</script>

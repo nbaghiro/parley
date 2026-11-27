@@ -1,0 +1,48 @@
+"""Alembic environment. Migrations run over the async engine built from `DATABASE_URL`."""
+
+import asyncio
+from logging.config import fileConfig
+
+from alembic import context
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from app.db import Base
+from app.settings import get_settings
+
+config = context.config
+if config.config_file_name is not None:
+    # Keep the app's loggers working when migrations run inside another process (the tests).
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
+
+# app.tables registers the models on Base.metadata once it exists (M1).
+target_metadata = Base.metadata
+
+
+def url() -> str:
+    return config.get_main_option("sqlalchemy.url") or get_settings().database_url
+
+
+def run_offline() -> None:
+    context.configure(url=url(), target_metadata=target_metadata, literal_binds=True)
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def _run(connection: Connection) -> None:
+    context.configure(connection=connection, target_metadata=target_metadata)
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+async def run_online() -> None:
+    engine = create_async_engine(url())
+    async with engine.connect() as connection:
+        await connection.run_sync(_run)
+    await engine.dispose()
+
+
+if context.is_offline_mode():
+    run_offline()
+else:
+    asyncio.run(run_online())

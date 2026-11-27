@@ -1,0 +1,30 @@
+# Local services for Parley. Host ports sit in the 830x band; containers keep their standard ports.
+name: parley
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: parley
+      POSTGRES_PASSWORD: parley
+      POSTGRES_DB: parley
+    ports:
+      - "8302:5432"
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/18/docker, so the volume mounts
+      # the parent directory rather than the old /var/lib/postgresql/data.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U parley -d parley"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "8304:8025" # web UI
+      - "8305:1025" # SMTP
+
+volumes:
+  pgdata:

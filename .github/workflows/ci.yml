@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+# No job calls a live provider or the Claude API: tests use fakes, and provider keys are blank.
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: parley
+          POSTGRES_PASSWORD: parley
+          POSTGRES_DB: parley
+        ports:
+          - 8302:5432
+        options: >-
+          --health-cmd "pg_isready -U parley -d parley"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8302/parley
+      # The test suite creates this database on first use.
+      TEST_DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8302/parley_test
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy app tests migrations
+      - run: uv run pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # web/src/lib/api/schema.d.ts is generated from the API (make gen-api). Fail if it's stale.
+  schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: uv sync --locked
+        working-directory: api
+      - run: npm ci
+        working-directory: web
+      - run: make gen-api
+      - run: git diff --exit-code -- web/src/lib/api/schema.d.ts

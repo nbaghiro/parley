@@ -1,0 +1,106 @@
+# Parley development commands. Ports: web 8300, API 8301, Postgres 8302, Mailpit 8304 (web)
+# and 8305 (SMTP).
+#
+# `make up api web` starts Postgres and Mailpit, then runs the API and the web app side by side
+# in this terminal. Ctrl-C stops both. Any of api, worker and web can be combined this way.
+
+UV ?= uv
+NPM ?= npm
+
+.PHONY: help up down install api worker web run-api run-worker run-web \
+	test test-api test-web lint lint-api lint-web fmt typecheck typecheck-api typecheck-web \
+	gen-api migrate revision e2e check
+
+help:
+	@echo "up          start Postgres 18 and Mailpit (docker compose), wait until healthy"
+	@echo "down        stop them"
+	@echo "install     install backend (uv) and frontend (npm) dependencies"
+	@echo "api         run the API on :8301 with reload"
+	@echo "worker      run the worker"
+	@echo "web         run the web app on :8300"
+	@echo "test        backend tests (needs 'make up') and frontend unit tests"
+	@echo "lint        ruff check and format check, ESLint"
+	@echo "fmt         ruff format and fix"
+	@echo "typecheck   mypy strict, tsc --noEmit"
+	@echo "gen-api     regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema"
+	@echo "migrate     alembic upgrade head"
+	@echo "revision    alembic revision --autogenerate -m \"\$$m\""
+	@echo "e2e         Playwright flows"
+	@echo "check       lint, typecheck and test"
+
+up:
+	docker compose up -d --wait
+
+down:
+	docker compose down
+
+install:
+	cd api && $(UV) sync
+	cd web && $(NPM) install
+
+# --- Servers --------------------------------------------------------------------------------
+
+SERVERS := $(filter api worker web,$(MAKECMDGOALS))
+
+# Every named server is started by the last one in the goal list, so they run in parallel even
+# on make 3.81 (macOS), and one Ctrl-C stops them all.
+api worker web:
+	@if [ "$@" = "$(lastword $(SERVERS))" ]; then \
+		trap 'kill 0' INT TERM; \
+		for s in $(SERVERS); do $(MAKE) --no-print-directory run-$$s & done; \
+		wait; \
+	fi
+
+run-api:
+	cd api && $(UV) run uvicorn app.main:app --host 127.0.0.1 --port 8301 --reload
+
+run-worker:
+	cd api && $(UV) run python -m app.worker
+
+run-web:
+	cd web && $(NPM) run dev
+
+# --- Checks ---------------------------------------------------------------------------------
+
+test: test-api test-web
+
+test-api:
+	cd api && $(UV) run pytest -q
+
+test-web:
+	cd web && $(NPM) test
+
+lint: lint-api lint-web
+
+lint-api:
+	cd api && $(UV) run ruff check . && $(UV) run ruff format --check .
+
+lint-web:
+	cd web && $(NPM) run lint
+
+fmt:
+	cd api && $(UV) run ruff check --fix . && $(UV) run ruff format .
+
+typecheck: typecheck-api typecheck-web
+
+typecheck-api:
+	cd api && $(UV) run mypy app tests migrations
+
+typecheck-web:
+	cd web && $(NPM) run typecheck
+
+check: lint typecheck test
+
+# Offline: the schema comes from the app factory, so no server has to be running.
+gen-api:
+	cd api && $(UV) run python -m app.openapi_export ../web/openapi.json
+	cd web && npx openapi-typescript openapi.json -o src/lib/api/schema.d.ts
+
+migrate:
+	cd api && $(UV) run alembic upgrade head
+
+revision:
+	cd api && $(UV) run alembic revision --autogenerate -m "$(m)"
+
+e2e:
+	cd web && $(NPM) run e2e

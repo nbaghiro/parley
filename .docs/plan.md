@@ -1,0 +1,613 @@
+# Parley: implementation plan
+
+Final version, 2026-11-27. This plan is for a new repository, `parley`, built for one recruiter
+working alone. It replaces the earlier drafts of this file. Nothing here exists in code yet.
+
+## 1. Settled decisions
+
+| Area | Decision |
+|---|---|
+| User | One recruiter per sign-up. No organizations, teams or roles in the MVP. |
+| Layout | Parley Focus (`design/agent-first/d2-parley-focus.html`): a 232px sidebar, one 720px conversation column, cards in the thread, and context in a slide-over only when asked for. |
+| Colour and type | From Iteration A (`d8-parley-topbar.html`): Newsreader for Parley's prose, Geist for the interface, Geist Mono for figures; light and dark themes (section 3). |
+| Start page | Today opens on a centered prompt ("What should we work on, Avery?") with a two-sentence morning summary and what needs you. Sending anything turns the page into the Today conversation, with the composer at the bottom. |
+| Channels | Email from the recruiter's Gmail. LinkedIn through the recruiter's own LinkedIn: Parley drafts, the recruiter sends. No automated LinkedIn sending. |
+| Market | Canada and the US, English. |
+| Data | Seven tables (section 4): `user`, `connection`, `search`, `candidate`, `message`, `log`, `block`. |
+| Agents | One assistant called Parley with three roles (Planner, Sourcer, Writer) on our own loop over the Claude Messages API, `claude-opus-5-5`. |
+| Stack | FastAPI, SQLAlchemy, Postgres 18, React, Vite, Tailwind. One API process, one worker process, one database. |
+
+## 2. The loop the MVP has to make work
+
+1. **Plan.** The recruiter pastes or attaches a job description. The Planner replies with a
+   `plan` card. The recruiter edits it in chat or on the card, then starts the search.
+2. **Candidates.** The recruiter adds people from LinkedIn (pasted profile text, the profile PDF
+   LinkedIn generates, or a Recruiter export), and the Sourcer can search People Data Labs or
+   Apollo on the recruiter's own key. Each candidate is scored against the rubric, with reasons.
+3. **Approve and draft.** The recruiter approves people from a `people` card. Parley finds and
+   verifies a work email and the Writer drafts the intro.
+4. **Send.** The recruiter approves the `draft` card. The worker sends it from Gmail after the
+   checks pass, and follow-ups go out on schedule.
+5. **Replies.** A reply stops the follow-ups. The Writer classifies it and drafts an answer in a
+   `reply` card. The recruiter sends it, edits it, or takes over.
+
+The MVP is done when a recruiter can run that loop on a real role without leaving Parley except
+to send LinkedIn notes.
+
+## 3. Design system
+
+### 3.1 Tokens
+
+Defined as CSS variables on `[data-theme]` and mapped into Tailwind's theme.
+
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `--bg` | `#ffffff` | `#131416` | Page |
+| `--side` | `#f8f8f7` | `#0f1012` | Sidebar |
+| `--card` | `#ffffff` | `#1b1c1f` | Cards, composer |
+| `--soft` | `#f5f5f4` | `#202125` | Hover, chips |
+| `--soft2` | `#ececea` | `#2a2b30` | Tracks, pressed |
+| `--ink` | `#1b1b1a` | `#ececee` | Text |
+| `--mute` | `#6b6b68` | `#a1a3a9` | Secondary text |
+| `--faint` | `#9a9a96` | `#6f7178` | Timestamps, labels |
+| `--line` | `#e9e9e6` | `#26272b` | Borders |
+| `--line2` | `#dededa` | `#34353b` | Stronger borders |
+| `--pri` / `--pri-ink` | `#1b1b1a` / `#ffffff` | `#ececee` / `#131416` | Primary buttons |
+| `--acc` / `--acc-soft` | `#4a5d78` / `#eef1f5` | `#a3b3cb` / `#222934` | Scores, links, selection |
+| `--hl` / `--hl-line` / `--hl-ink` | `#fbf3dc` / `#efdfae` / `#6b4f00` | `#3a321c` / `#5a4b22` / `#f1d88f` | Anything waiting on the recruiter |
+| `--good` / `--warn` / `--bad` | `#2d7a4f` / `#a5660a` / `#b64330` | `#6fcf97` / `#e9b45c` / `#f08a75` | Status |
+
+Amber (`--hl`) is used only for things that need the recruiter. Everything else stays neutral.
+
+### 3.2 Type and layout
+
+- **Fonts:** Newsreader (400, 500, 600, italic) for Parley's messages and headings, Geist
+  (400 to 700) for the interface, Geist Mono for numbers and times. Self-hosted through
+  `@fontsource` packages rather than loaded from Google at runtime.
+- **Sizes:** interface 14px, Parley's prose 17px with 1.6 line height, the Today question 44px.
+- **Layout:** sidebar 232px (collapsible to 60px), conversation column 720px centered, composer
+  floating at the bottom of the column, context slide-over 384px from the right, candidate sheet
+  560px from the right.
+- **Motion:** new messages fade up over 200ms; nothing else animates. Respect
+  `prefers-reduced-motion`.
+
+### 3.3 Components
+
+Built in `web/src/ui` with Radix primitives where behaviour is involved (dialog, popover,
+dropdown, tooltip).
+
+| Component | Notes |
+|---|---|
+| `Sidebar` | Logo, New search (N), Today, Needs you with count, Searches list with counts, Ground rules, recruiter footer |
+| `TopBar` | Context chip (search name, autonomy, "7 need you"), actions on the right |
+| `Thread` | Day dividers, `RecruiterBubble`, `ParleyMessage` (mark, role, time, prose, cards) |
+| `Composer` | Auto-growing textarea, attach button, autonomy line, send; suggestion chips above |
+| `ContextPanel` | Slide-over for "About this search" and a candidate's details |
+| `Sheet` | Candidate sheet over the thread |
+| `Card` + parts | Header, rows, footer, `need` variant with amber edge |
+| `Avatar`, `FitScore` (bar + number), `Pill`, `Button` (primary, default, ghost; sm), `Checkbox`, `Kbd`, `Spark` (inline trend) |
+
+A development-only route, `/dev/cards`, renders every card from fixtures in both themes. It is
+the visual test bed and the reference for review.
+
+## 4. Data model
+
+### 4.1 Schema
+
+Postgres 18 (built-in `uuidv7()`), with the `citext` extension.
+
+```sql
+create extension if not exists citext;
+
+create table "user" (     -- "user" is reserved in Postgres; SQLAlchemy quotes it automatically
+  id            uuid primary key default uuidv7(),
+  email         citext not null unique,
+  name          text not null,
+  password_hash text not null,
+  verified_at   timestamptz,
+  session_epoch int not null default 0,
+  rules         jsonb not null default '{}',
+  created_at    timestamptz not null default now()
+);
+
+create table connection (
+  id           uuid primary key default uuidv7(),
+  user_id      uuid not null references "user" on delete cascade,
+  provider     text not null check (provider in ('gmail','pdl','apollo','findymail','millionverifier')),
+  handle       text not null,
+  secret       bytea not null,
+  status       text not null default 'ok' check (status in ('ok','failed')),
+  created_at   timestamptz not null default now(),
+  unique (user_id, provider)
+);
+
+create table search (
+  id             uuid primary key default uuidv7(),
+  user_id        uuid not null references "user" on delete cascade,
+  title          text not null,
+  brief          jsonb not null default '{}',
+  status         text not null default 'draft' check (status in ('draft','live','paused','closed')),
+  next_source_at timestamptz,
+  created_at     timestamptz not null default now()
+);
+create index on search (next_source_at) where status = 'live';
+
+create table candidate (
+  id         uuid primary key default uuidv7(),
+  search_id  uuid not null references search on delete cascade,
+  name       text not null,
+  email      citext,
+  linkedin   text,
+  profile    jsonb not null default '{}',
+  origin     jsonb not null,
+  verdicts   jsonb not null default '[]',
+  stage      text not null default 'new' check (stage in
+             ('new','approved','skipped','contacted','replied','interested','declined','handed_off')),
+  created_at timestamptz not null default now(),
+  unique (search_id, linkedin),
+  unique (search_id, email)
+);
+create index on candidate (email);
+create index on candidate (linkedin);
+
+create table message (
+  id           uuid primary key default uuidv7(),
+  user_id      uuid not null references "user" on delete cascade,
+  search_id    uuid references search on delete cascade,
+  candidate_id uuid references candidate on delete cascade,
+  channel      text not null check (channel in ('chat','email','linkedin')),
+  speaker      text not null check (speaker in ('user','planner','sourcer','writer','candidate')),
+  subject      text,
+  body         text not null default '',
+  cards        jsonb not null default '[]',
+  status       text check (status in ('draft','approved','sent','failed')),
+  intent       text check (intent in ('interested','question','not_now','decline','opt_out')),
+  external_id  text,
+  thread_id    text,
+  due_at       timestamptz,
+  sent_at      timestamptz,
+  created_at   timestamptz not null default now()
+);
+create unique index on message (user_id, external_id) where external_id is not null;
+create index on message (due_at) where status = 'approved';
+create index on message (search_id, created_at);
+create index on message (candidate_id, created_at);
+create index on message (user_id, thread_id) where thread_id is not null;
+
+create table log (
+  id           uuid primary key default uuidv7(),
+  user_id      uuid not null references "user" on delete cascade,
+  run_id       uuid,
+  actor        text not null,
+  verb         text not null,
+  subject      text not null,
+  data         jsonb not null default '{}',
+  created_at   timestamptz not null default now()
+);
+create index on log (user_id, created_at);
+create index on log (subject, created_at);
+create index on log (run_id) where run_id is not null;
+
+create table block (
+  id           uuid primary key default uuidv7(),
+  user_id      uuid references "user" on delete cascade,
+  value        citext not null,
+  reason       text not null check (reason in ('opt_out','bounce','complaint','manual')),
+  created_at   timestamptz not null default now()
+);
+create unique index on block (user_id, value) where user_id is not null;
+create unique index on block (value) where user_id is null;
+```
+
+### 4.2 JSON shapes
+
+These are Pydantic models in `api/app/shapes.py`, validated on write.
+
+**`user.rules`**
+```json
+{
+  "approval": "every_message",
+  "daily_limit": 40,
+  "quiet_hours": {"from": "19:00", "to": "08:00", "tz": "America/Toronto"},
+  "handoff": ["asks about pay", "asks to speak to a person", "wants to reschedule"],
+  "footer": {"name": "Avery Chen", "address": "100 King St W, Toronto ON"},
+  "brief_at": "07:00"
+}
+```
+`approval` is `every_message` (approve every send) or `intro_only` (follow-ups to an approved
+candidate send on schedule).
+
+**`search.brief`** (each section is `{"value": ..., "by": "user" | "planner", "at": iso}`)
+```json
+{
+  "role":      {"value": {"title": "", "company": "", "location": "", "level": "", "salary": ""}},
+  "objective": {"value": "Hire one senior engineer who has built payments systems..."},
+  "criteria":  {"value": {"must": [], "nice": [], "titles": [], "companies": [], "locations": [], "exclude": []}},
+  "rubric":    {"value": [{"line": "Payments domain", "detail": "", "weight": 30}]},
+  "line":      {"value": 80},
+  "sequence":  {"value": [{"day": 0, "channel": "email", "label": "Intro"}, {"day": 3, "channel": "linkedin", "label": "Note"}]},
+  "handoff":   {"value": []},
+  "source":    {"value": {"kind": "paste", "text": "...", "file": null}}
+}
+```
+
+**`candidate.profile`**: `{title, company, location, years, summary, skills[], career: [{from, to, title, company, detail}]}`
+
+**`candidate.origin`**: `{kind: "paste" | "pdf" | "export" | "pdl" | "apollo", fetched_at, provider_id?, basis: "legitimate_interest"}`
+
+**`candidate.verdicts`**: `[{line, result: "met" | "partial" | "missed", evidence}]`
+
+**`message.cards`**: `[{type, ref}]`
+
+### 4.3 Derived, not stored
+
+| Value | Computed from |
+|---|---|
+| Fit score | `verdicts` weighted by `brief.rubric` (met 1, partial 0.5, missed 0), 0 to 100 |
+| Proposed | `stage = 'new'` and score at or above `brief.line` |
+| Sequence step, next follow-up | sent outbound messages for the candidate against `brief.sequence` |
+| Last touch | latest `sent_at` for the candidate |
+| What needs you | proposed candidates, draft messages, replies with an answer waiting, handed-off candidates, `notice` log rows not yet resolved |
+| Funnel, reply rate, trends | counts over `candidate` and `message` |
+| Sends today | outbound messages with `sent_at` today in the recruiter's time zone |
+| Recently contacted | another candidate of this recruiter with the same email or LinkedIn and an outbound message sent in the last 90 days |
+| Login lockout | `login.failed` log rows for the address in the last 15 minutes |
+
+`candidate.stage` changes only through `set_stage(candidate, new, actor, why)`, which writes the
+log row in the same transaction.
+
+## 5. Cards
+
+Each card type has a Pydantic model (`api/app/cards/<type>.py`), a loader that builds it from a
+reference, a list of actions, and one React component (`web/src/cards/<Type>Card.tsx`).
+
+| Card | Ref | Data | Actions |
+|---|---|---|---|
+| `plan` | search | title, status, every brief section with `by` and `at` | `edit_section`, `start` |
+| `people` | search + `filter` + `limit` | total, rows: candidate id, name, title, company, years, location, fit, one-line reason, reach | `approve`, `skip`, `open` |
+| `person` | candidate | profile, fit, stage, verdicts, career, reach (email and status, LinkedIn), origin | `approve`, `skip` |
+| `draft` | message | candidate (id, name, fit), channel, from address, subject, body, status, `due_at` | `approve`, `edit`, `discard`; LinkedIn: `copy_open`, `mark_sent` |
+| `reply` | message | candidate, channel, received at, body, intent, a one-line summary, the answer draft | `send_answer`, `edit_answer`, `take_over`, `not_now` |
+| `needs` | user | counts and one line each for people, drafts, replies, changes, checks | `open` |
+| `stats` | search or user | funnel, reply rate, 12-day trend | none |
+| `notice` | log row | level, text, the fix | the fix (for example `reconnect_gmail`) |
+| `file` | upload key | name, pages, first lines | `open` |
+
+**Rules:**
+
+- A `show_*` agent tool adds `{type, ref}` to the message's `cards`. The tool checks the ref
+  belongs to the recruiter.
+- `GET /api/cards?ref=...&ref=...` returns the current data for each ref.
+- `POST /api/act` takes `{verb, ref, args}`, runs the action in one transaction, writes a log row
+  and returns the refreshed card. Actions are plain functions; agents call the same functions
+  through their tools.
+- The web app renders cards with a registry keyed on `type`. An unknown type renders as a link.
+- The same components appear in the thread, on Today, on Needs you and in the sheet.
+
+## 6. API
+
+All routes are under `/api` and need a session cookie, except auth, OAuth callbacks and
+unsubscribe.
+
+```
+POST   /api/signup                 {email, name, password}
+POST   /api/login                  {email, password}
+POST   /api/logout
+POST   /api/verify                 {token}
+POST   /api/reset                  {email}  /  {token, password}
+GET    /api/me                     user, rules, connections summary
+
+GET    /api/searches               sidebar list: id, title, status, needs count
+POST   /api/searches               {title?}  creates a draft
+GET    /api/searches/{id}          search with brief
+PATCH  /api/searches/{id}          {status}
+
+GET    /api/messages?search={id}&before={cursor}     thread page (chat channel)
+GET    /api/messages?today=1                         Today thread
+GET    /api/messages?candidate={id}                  email and LinkedIn history
+POST   /api/messages               {search_id?, body, files?}  -> text/event-stream
+
+GET    /api/cards?ref=type:id[:args]                 card data
+POST   /api/act                    {verb, ref, args} -> card
+GET    /api/needs                  everything waiting, grouped
+
+POST   /api/files                  multipart; returns {key, name, pages, text}
+GET    /api/settings  PUT /api/settings              rules
+GET    /api/connections  PUT /api/connections/{provider}   {key}   DELETE /api/connections/{provider}
+GET    /api/connections/gmail/start   GET /api/connections/gmail/callback
+GET    /api/blocks  POST /api/blocks  DELETE /api/blocks/{id}
+GET    /api/log?subject=&before=   activity
+GET    /u/{token}                  unsubscribe (public)
+```
+
+**Chat stream events** (`POST /api/messages`):
+
+```
+event: message   data: {"id": "...", "speaker": "planner"}
+event: text      data: {"delta": "I read the description"}
+event: card      data: {"type": "plan", "ref": "search:..."}
+event: status    data: {"text": "Scoring 38 people"}
+event: done      data: {"id": "..."}
+event: error     data: {"text": "..."}
+```
+
+Types for the web app are generated from the OpenAPI schema with `openapi-typescript`.
+
+## 7. Agents
+
+### 7.1 Runtime
+
+`api/app/agents/runtime.py`, ported from Sourcewell's `core/runtime.py`:
+
+- One loop over `client.messages.stream(...)` with our tools. Each turn's tool calls run, their
+  results go back in one user message, and the loop continues until the model stops.
+- Limits per run: 12 steps, 50k tokens, 90 seconds. A daily token cap per search; when hit, the
+  search pauses agent work and a `notice` explains why.
+- Every step is written to `log` under one `run_id` (verb `run.step`, with tool name, input
+  summary, result summary and token usage).
+- `FakeLLM` scripts turns and tool calls for tests. CI never calls the live API.
+
+### 7.2 Claude settings
+
+- Model `claude-opus-5-5` for every role, adaptive thinking, `effort` by task: `low` for reply
+  classification and short chat answers, `medium` for scoring and drafting, `high` for writing
+  the brief and the morning summary.
+- Streaming for chat, with `eager_input_streaming` on tools and each tool input validated against
+  its schema before it runs.
+- Structured output (`output_config.format`) for brief parsing, scoring and classification.
+- `tool_choice: auto` with `strict: true` tools. Opus 5.5 rejects forced tool choice.
+- Prompt caching: tools and the role prompt first, unchanged between requests, then the brief,
+  then the thread. Tests assert `cache_read_input_tokens` is non-zero on the second turn.
+- Refusal fallbacks enabled (`fallbacks: "default"`), and `stop_reason` checked before reading
+  content.
+- Bulk scoring of a large import can use the Message Batches API at half price.
+
+### 7.3 Roles and tools
+
+| Role | Runs when | Tools |
+|---|---|---|
+| Planner | The recruiter sends a message; the morning summary | `read_brief`, `set_brief_section`, `start_search`, `read_candidates`, `read_thread`, `read_stats`, `show_plan`, `show_people`, `show_stats`, `show_needs` |
+| Sourcer | `next_source_at` on a live search; an import | `import_candidates`, `search_people`, `enrich_profile`, `score_candidate`, `show_people` |
+| Writer | A candidate is approved; a reply arrives; the recruiter asks for a rewrite | `find_email`, `verify_email`, `draft_message`, `classify_reply`, `draft_answer`, `hand_off`, `show_draft`, `show_reply` |
+
+There is no send tool. Approving a draft sets `status = 'approved'` and `due_at`, and the worker
+sends it.
+
+A recruiter's message always goes to the Planner, which can hand work to the other roles through
+the same functions they use. The recruiter sees one assistant; the role appears in small type
+next to "Parley".
+
+### 7.4 Prompts
+
+`api/app/agents/prompts/` holds one file per role plus a shared base:
+
+- **base:** who Parley is, the recruiter's rules, Canada and US only, the compliance rules (work
+  email only, no protected characteristics in scoring, fit is an outreach priority and a person
+  decides), and how to use cards (show, don't restate).
+- **planner:** writing a brief from a job description, asking at most one question at a time,
+  never editing a section the recruiter set without saying so.
+- **sourcer:** scoring each rubric line from evidence in the profile only, and saying what's
+  missing.
+- **writer:** the recruiter's voice, short first messages with one specific reason, no claims the
+  brief doesn't support, and the hand-off rules.
+
+An eval set (section 12) is run by hand before any prompt or effort change.
+
+## 8. Worker
+
+`api/app/worker.py` runs as its own process. Each tick claims due rows with
+`FOR UPDATE SKIP LOCKED`, so two workers never take the same row.
+
+| Job | Picks up | Does |
+|---|---|---|
+| Send | `message` with `status = 'approved'` and `due_at <= now()` | Runs the send checks, sends through Gmail, sets `sent_at`, `external_id`, `thread_id`, moves the candidate to `contacted`, schedules the next follow-up as a draft (or approved, under `intro_only`) |
+| Source | `search` with `status = 'live'` and `next_source_at <= now()` | Runs the Sourcer, then sets `next_source_at` to the next morning |
+| Mail | Each Gmail connection, every 2 minutes | Reads Gmail history since the last seen id (kept in the latest `mail.synced` log row), records replies on the matching `thread_id`, stops follow-ups, runs the Writer |
+| Brief | Recruiters whose `brief_at` has passed today with no brief yet | Runs the Planner's morning summary into the Today thread |
+
+**Send checks**, in order, each failure logged with its reason:
+
+1. The message is approved and the candidate's stage still allows it.
+2. The address and LinkedIn URL aren't on the block list (the recruiter's or platform-wide).
+3. The candidate wasn't contacted from another search in the last 90 days.
+4. Sends today are under `daily_limit`.
+5. Now is outside quiet hours in the recruiter's time zone; otherwise `due_at` moves to the end of
+   quiet hours.
+6. The Gmail connection is `ok`.
+
+Every outbound email gets the footer and an unsubscribe link. A bounce or an unsubscribe adds a
+`block` row and moves the candidate to `declined`.
+
+## 9. Integrations
+
+| Service | Use | Key | Notes |
+|---|---|---|---|
+| Anthropic | All agent work | Platform | `ANTHROPIC_API_KEY` |
+| Gmail API | Send and read replies | Recruiter OAuth | Scopes `gmail.send` and `gmail.readonly`. The read scope is restricted: unverified apps work for up to 100 named test users whose sign-in lasts seven days. Start Google's verification and the security assessment during M4. |
+| Findymail | Find a work email | Platform | Its plans allow resale and embedding |
+| MillionVerifier | Verify before sending | Platform | |
+| People Data Labs | Search and profile enrichment | Recruiter's key | Optional |
+| Apollo | Search | Recruiter's key | Optional |
+| Resend | Sign-up, verification, password reset mail | Platform | |
+| Object storage | Uploaded files | Platform | Local folder in development, S3-compatible bucket in production |
+
+**Environment variables:** `DATABASE_URL`, `SECRET_KEY` (sessions and sealing), `ANTHROPIC_API_KEY`,
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `FINDYMAIL_API_KEY`, `MILLIONVERIFIER_API_KEY`,
+`RESEND_API_KEY`, `STORAGE_URL`, `APP_URL`, `API_URL`.
+
+## 10. Security and compliance
+
+- Passwords hashed with scrypt. Sessions are sealed cookies carrying `session_epoch`; a password
+  reset bumps the epoch and ends every session.
+- Sign-in and reset throttled per address and per IP. Five failures lock the address for 15
+  minutes.
+- Provider keys and OAuth tokens sealed at rest; only the provider and status are ever returned.
+- Every query is scoped by `user_id`, through the search where a row has no column of its
+  own. A test walks every route with a second recruiter's ids and expects 404.
+- Provenance on every candidate (`origin`), one block list across channels, work email only,
+  unsubscribe in every email, the postal address in the footer (CAN-SPAM), and implied consent
+  limited to work addresses (CASL).
+- Scores use job-related evidence only and are presented as a priority for outreach, with the
+  recruiter approving.
+- Deleting the user deletes all rows (cascades) and uploaded files.
+
+## 11. Repository and tooling
+
+```
+parley/
+  api/
+    app/
+      main.py  settings.py  db.py  tables.py  shapes.py  auth.py  stage.py  checks.py  worker.py
+      routes/      auth, searches, messages, cards, act, needs, files, settings, connections, blocks, log, unsubscribe
+      cards/       plan, people, person, draft, reply, needs, stats, notice, file
+      agents/      runtime.py, fake.py, roles.py, tools/, prompts/
+      providers/   gmail.py, findymail.py, millionverifier.py, pdl.py, apollo.py, resend.py, storage.py
+      scoring.py   rubric weights, fit, proposed
+      imports.py   profile text, LinkedIn PDF, Recruiter CSV
+    migrations/
+    tests/         unit/, integration/, agents/, fixtures/
+    pyproject.toml
+  web/
+    src/
+      ui/          tokens.css, components
+      cards/       one component per card, registry.ts
+      thread/      Thread, ParleyMessage, Composer, stream.ts
+      screens/     Today, NewSearch, Search, Conversation, NeedsYou, GroundRules, Settings, auth
+      lib/api/     schema.d.ts (generated), client.ts
+      dev/         CardsGallery
+    e2e/           Playwright
+    package.json
+  docker-compose.yml   postgres:18, mailpit
+  Makefile             up, api, worker, web, test, lint, typecheck, gen-api, e2e
+  .github/workflows/ci.yml
+  .docs/
+```
+
+- **Backend checks:** ruff (lint and format), mypy strict, pytest with a real Postgres.
+- **Frontend checks:** `tsc --noEmit`, ESLint, Vitest for logic, Playwright for flows.
+- **CI:** both sides on every push, Postgres as a service, no live provider or LLM calls.
+- **Port from Sourcewell** (adapt to the new schema, keep the tests' intent): the agent runtime and
+  `FakeLLM`, the PDL and Apollo adapters, the Resend mailer, secret sealing, password hashing,
+  sealed sessions and throttles, inbound dedupe, the send governor.
+
+## 12. Testing
+
+- **Unit:** fit and proposed, sequence step, what needs you, every send check, `set_stage`, each
+  card loader and action, import parsers on real samples.
+- **Integration:** every route against Postgres, recruiter isolation, provider adapters with
+  `respx`, Gmail history parsing and reply matching, worker claiming.
+- **Agents:** scripted `FakeLLM` runs per trigger, asserting the rows, log entries and cards they
+  produce, and that no path sends without approval.
+- **Eval set:** ten job descriptions and 50 anonymised profiles with a recruiter's own judgements.
+  It checks brief quality, scoring agreement, draft quality and reply classification. Run by hand
+  with `make eval` before changing prompts, models or effort.
+- **End to end:** Playwright on a seeded recruiter with Gmail and providers faked: paste a job
+  description, edit the plan, start, import, approve, send, receive a reply, answer, take over.
+
+## 13. Milestones
+
+Each milestone ends with every check passing and a commit. The demo at the end of each is the
+acceptance test.
+
+### M0. Repository
+
+- [ ] Create the `parley` repository with the layout in section 11.
+- [ ] `docker-compose.yml` with Postgres 18 and Mailpit; `make up`.
+- [ ] Backend: uv project, FastAPI app, settings, health route, ruff, mypy, pytest.
+- [ ] Frontend: Vite, React, TypeScript, Tailwind with the tokens in 3.1, fonts, ESLint, Vitest.
+- [ ] CI workflow for both.
+
+*Demo:* `make up api web` serves an empty page in both themes, and CI is green.
+
+### M1. Foundations
+
+- [ ] Migration with the seven tables and indexes in 4.1; Pydantic shapes in 4.2.
+- [ ] Sign-up, email verification through Resend, sign-in, sign-out, password reset, throttles.
+- [ ] `log` writer and `set_stage`.
+- [ ] Worker process with the claiming loop and an empty job list.
+- [ ] App shell: sidebar, top bar, Today with the centered prompt (no agent yet), Settings with
+      rules, theme switch.
+- [ ] Recruiter isolation test harness.
+
+*Demo:* a recruiter signs up, verifies, signs in and lands on Today.
+
+### M2. Conversation and plan
+
+- [ ] Agent runtime, `FakeLLM`, prompts base and Planner.
+- [ ] `POST /api/messages` with streaming; Thread and Composer on the web.
+- [ ] Card registry, `GET /api/cards`, `POST /api/act`, `/dev/cards`.
+- [ ] File upload with PDF and text extraction; `file` card.
+- [ ] Brief parsing (structured output) and the `plan` card with section editing and Start.
+- [ ] New search screen; search thread screen; "About this search" context panel.
+- [ ] `notice` card for errors and limits.
+
+*Demo:* paste a job description, get a plan card, change a section in chat and on the card, and
+start the search.
+
+### M3. Candidates
+
+- [ ] Imports: pasted profile text, LinkedIn profile PDF, Recruiter and Sales Navigator CSV.
+- [ ] PDL and Apollo adapters on the recruiter's key; key entry in Settings.
+- [ ] Sourcer role; per-line scoring with structured output; `scoring.py`.
+- [ ] `people` card with select, approve and skip; `person` card in the candidate sheet.
+- [ ] Source job in the worker.
+
+*Demo:* a live search shows a scored shortlist with reasons; approving and skipping change
+stages and appear in the log.
+
+### M4. Outreach
+
+- [ ] Gmail OAuth connect and disconnect; connection status and the `reconnect_gmail` notice.
+- [ ] Findymail and MillionVerifier adapters.
+- [ ] Writer role: find and verify email, draft the intro and follow-ups.
+- [ ] `draft` card: approve, edit, discard; LinkedIn copy-and-open and mark sent.
+- [ ] Send job with all send checks, footer, unsubscribe route, block list.
+- [ ] Start Google's verification and security assessment.
+
+*Demo:* an approved candidate gets an intro from the recruiter's Gmail, a follow-up is scheduled,
+and an unsubscribe click blocks the address.
+
+### M5. Replies and Needs you
+
+- [ ] Mail job: Gmail history polling, reply matching by thread, dedupe.
+- [ ] Classification and answer drafting; `reply` card with send, edit, take over, not now.
+- [ ] Hand-off rules from `user.rules`.
+- [ ] Needs you screen: cards across searches with J/K/A keyboard review.
+- [ ] Candidate conversation view: the email and LinkedIn history with the person panel.
+
+*Demo:* a reply arrives, follow-ups stop, and the recruiter answers or takes over from one card.
+
+### M6. Today and pilot
+
+- [ ] Morning summary job; the `needs` and `stats` cards.
+- [ ] Today: centered prompt with the summary and what needs you; becomes the Today thread after
+      the first message.
+- [ ] Ground rules screen: approval mode, daily limit, quiet hours, hand-off rules, never contact,
+      Gmail, recent decisions from the log.
+- [ ] Eval set and `make eval`.
+- [ ] Error reporting, structured logs, a production deploy.
+- [ ] Onboard the pilot recruiters as Gmail test users.
+
+*Demo:* a pilot recruiter runs a real role from Today to a booked conversation.
+
+**After the MVP:** suggested brief changes from a daily review, agent activity with undo, Outlook,
+ATS import, teams and organizations, billing, an official LinkedIn integration.
+
+## 14. Risks
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| Google verification takes longer than the pilot | Pilot limited to 100 test users with weekly sign-in | Start in M4; keep the pilot small |
+| LinkedIn imports are clumsy | Recruiters don't bring candidates | Test the PDF and CSV flows with pilot recruiters early in M3; PDL enrichment from a URL as a fallback |
+| Scores disagree with the recruiter | Trust drops | The eval set; reasons on every score; the recruiter can edit the rubric and the line |
+| Drafts sound generic | Low reply rates | Writer prompt grounded in one specific reason from the profile; recruiter edits feed the eval set |
+| Email deliverability | Bounces hurt the recruiter's domain | Verification before every send, a conservative daily limit, block on bounce |
+| Token cost per search | Margin | Effort per task, caching, batch scoring, daily caps per search |
+
+## 15. Open decisions
+
+1. **The name.** Parley hasn't been checked for trademarks or domains.
+2. **Sign-in.** Email and password only (as planned), or Google sign-in as well.
+3. **Hosting.** Where the API, worker, Postgres and file storage run.
+4. **Pilot recruiters.** Who they are, since Gmail's testing mode lists them by address.
+5. **Repository.** Where `parley` lives (GitHub organization and visibility).

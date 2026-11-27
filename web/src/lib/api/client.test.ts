@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+
+import { checkHealth, interpretHealth, type api } from "./client";
+
+describe("interpretHealth", () => {
+  it("is up on 200 with status ok", () => {
+    expect(interpretHealth({ ok: true, status: 200, body: { status: "ok", database: "ok" } })).toEqual({
+      state: "up",
+    });
+  });
+
+  it("reports an unreachable database from the 503 body", () => {
+    expect(
+      interpretHealth({ ok: false, status: 503, body: { status: "degraded", database: "unreachable" } }),
+    ).toEqual({ state: "down", reason: "database" });
+  });
+
+  it("reads a bodiless proxy error as the API not running", () => {
+    expect(interpretHealth({ ok: false, status: 502 })).toEqual({ state: "down", reason: "not_running" });
+    expect(interpretHealth({ ok: false, status: 504, body: "Bad gateway" })).toEqual({
+      state: "down",
+      reason: "not_running",
+    });
+  });
+
+  it("treats anything else as an error", () => {
+    expect(interpretHealth({ ok: false, status: 500 })).toEqual({ state: "down", reason: "error" });
+    expect(interpretHealth({ ok: true, status: 200, body: {} })).toEqual({ state: "down", reason: "error" });
+  });
+});
+
+describe("checkHealth", () => {
+  it("treats a network failure as not running", async () => {
+    const failing = {
+      GET: () => Promise.reject(new TypeError("Failed to fetch")),
+    } as unknown as typeof api;
+    expect(await checkHealth(failing)).toEqual({ state: "down", reason: "not_running" });
+  });
+
+  it("passes the response through interpretHealth", async () => {
+    const healthy = {
+      GET: () =>
+        Promise.resolve({
+          data: { status: "ok", database: "ok" },
+          response: new Response(null, { status: 200 }),
+        }),
+    } as unknown as typeof api;
+    expect(await checkHealth(healthy)).toEqual({ state: "up" });
+  });
+
+  it("reads the error body on a 503", async () => {
+    const degraded = {
+      GET: () =>
+        Promise.resolve({
+          error: { status: "degraded", database: "unreachable" },
+          response: new Response(null, { status: 503 }),
+        }),
+    } as unknown as typeof api;
+    expect(await checkHealth(degraded)).toEqual({ state: "down", reason: "database" });
+  });
+});

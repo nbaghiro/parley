@@ -1,0 +1,37 @@
+/* Typed API client. Paths and shapes come from schema.d.ts, generated from the API's OpenAPI
+   schema. Requests go to the same origin: Vite proxies /api to the API on port 8301 in
+   development, and the session cookie rides along. */
+
+import createClient from "openapi-fetch";
+
+import type { paths } from "./schema";
+
+export const api = createClient<paths>({
+  baseUrl: typeof window === "undefined" ? "http://localhost:8300" : window.location.origin,
+  credentials: "include",
+});
+
+export type ApiStatus =
+  | { state: "checking" }
+  | { state: "up" }
+  | { state: "down"; reason: "not_running" | "database" | "error" };
+
+/** Turn the outcome of GET /api/health into a status the page can show. The route answers 200
+    when it can reach Postgres and 503 with `database: "unreachable"` when it can't; a 502 to 504
+    without that body comes from the dev proxy when nothing listens on 8301. */
+export function interpretHealth(outcome: { ok: boolean; status: number; body?: unknown }): ApiStatus {
+  const body = (outcome.body ?? {}) as { status?: unknown; database?: unknown };
+  if (outcome.ok && body.status === "ok") return { state: "up" };
+  if (body.database === "unreachable") return { state: "down", reason: "database" };
+  if (outcome.status >= 502 && outcome.status <= 504) return { state: "down", reason: "not_running" };
+  return { state: "down", reason: "error" };
+}
+
+export async function checkHealth(client: typeof api = api): Promise<ApiStatus> {
+  try {
+    const { data, error, response } = await client.GET("/api/health");
+    return interpretHealth({ ok: response.ok, status: response.status, body: data ?? (error as unknown) });
+  } catch {
+    return { state: "down", reason: "not_running" };
+  }
+}
