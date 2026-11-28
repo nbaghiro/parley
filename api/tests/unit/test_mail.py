@@ -49,7 +49,7 @@ async def test_smtp_mailer_sends_multipart(monkeypatch: pytest.MonkeyPatch) -> N
 
     class FakeSMTP:
         def __init__(self, host: str, port: int, timeout: int) -> None:
-            assert (host, port) == ("localhost", 8305)
+            assert (host, port) == ("localhost", 8035)
 
         def __enter__(self) -> "FakeSMTP":
             return self
@@ -62,7 +62,7 @@ async def test_smtp_mailer_sends_multipart(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
     email = mail.reset_email(name="A", url="u", ttl_minutes=60)
-    await mail.SmtpMailer("localhost", 8305, "Parley <hello@parley.local>").send(
+    await mail.SmtpMailer("localhost", 8035, "Parley <hello@parley.local>").send(
         to="a@b.co", email=email
     )
     assert sent[0]["To"] == "a@b.co"

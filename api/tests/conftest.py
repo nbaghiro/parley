@@ -34,6 +34,22 @@ os.environ.update(
 from app.settings import Settings
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or Settings().test_database_url
+
+
+def check_test_database(url: str, app_url: str) -> None:
+    """Refuse to run against anything but a throwaway database: the suite drops the schema."""
+    from sqlalchemy import make_url
+
+    test, app = make_url(url), make_url(app_url)
+    if not (test.database or "").endswith("_test"):
+        raise SystemExit(
+            f"TEST_DATABASE_URL must name a database ending in _test, not {test.database!r}."
+        )
+    if test.set(password=None) == app.set(password=None):
+        raise SystemExit("TEST_DATABASE_URL points at the same database as DATABASE_URL.")
+
+
+check_test_database(TEST_DATABASE_URL, os.environ.get("DATABASE_URL") or Settings().database_url)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 import asyncio  # noqa: E402

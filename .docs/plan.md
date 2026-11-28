@@ -8,8 +8,8 @@ working alone. It replaces the earlier drafts of this file. Nothing here exists 
 | Area | Decision |
 |---|---|
 | User | One recruiter per sign-up. No organizations, teams or roles in the MVP. |
-| Layout | Parley Focus (`design/agent-first/d2-parley-focus.html`): a 232px sidebar, one 720px conversation column, cards in the thread, and context in a slide-over only when asked for. |
-| Colour and type | From Iteration A (`d8-parley-topbar.html`): Newsreader for Parley's prose, Geist for the interface, Geist Mono for figures; light and dark themes (section 3). |
+| Layout | Parley Focus (`.docs/design/d2-parley-focus.html`): a 232px sidebar, one 720px conversation column, cards in the thread, and context in a slide-over only when asked for. |
+| Colour and type | From Iteration A (`.docs/design/d8-parley-topbar.html`): Newsreader for Parley's prose, Geist for the interface, Geist Mono for figures; light and dark themes (section 3). |
 | Start page | Today opens on a centered prompt ("What should we work on, Avery?") with a two-sentence morning summary and what needs you. Sending anything turns the page into the Today conversation, with the composer at the bottom. |
 | Channels | Email from the recruiter's Gmail. LinkedIn through the recruiter's own LinkedIn: Parley drafts, the recruiter sends. No automated LinkedIn sending. |
 | Market | Canada and the US, English. |
@@ -254,7 +254,19 @@ candidate send on schedule).
 | Login lockout | `login.failed` log rows for the address in the last 15 minutes |
 
 `candidate.stage` changes only through `set_stage(candidate, new, actor, why)`, which writes the
-log row in the same transaction.
+log row in the same transaction. The moves it allows are a table in code (`stage.MOVES`), not a
+column:
+
+| From | To |
+|---|---|
+| new | approved, skipped, declined |
+| approved | new, skipped, contacted, declined |
+| skipped | new, approved, declined |
+| contacted | replied, interested, handed_off, declined |
+| replied | contacted, interested, handed_off, declined |
+| interested | handed_off, declined |
+| handed_off | declined |
+| declined | nothing (final) |
 
 ## 5. Cards
 
@@ -469,6 +481,7 @@ parley/
     pyproject.toml
   web/
     src/
+      app/         Shell (sidebar, top bar, routes), SessionProvider (the signed-in recruiter)
       ui/          tokens.css, components
       cards/       one component per card, registry.ts
       thread/      Thread, ParleyMessage, Composer, stream.ts
@@ -604,10 +617,36 @@ ATS import, teams and organizations, billing, an official LinkedIn integration.
 | Email deliverability | Bounces hurt the recruiter's domain | Verification before every send, a conservative daily limit, block on bounce |
 | Token cost per search | Margin | Effort per task, caching, batch scoring, daily caps per search |
 
-## 15. Open decisions
+## 15. Decisions made after the plan
 
-1. **The name.** Parley hasn't been checked for trademarks or domains.
-2. **Sign-in.** Email and password only (as planned), or Google sign-in as well.
-3. **Hosting.** Where the API, worker, Postgres and file storage run.
-4. **Pilot recruiters.** Who they are, since Gmail's testing mode lists them by address.
-5. **Repository.** Where `parley` lives (GitHub organization and visibility).
+Decided by Naib on 2026-11-27. They change parts of the plan above, which hasn't been rewritten
+yet.
+
+1. **Name.** Parley stays. We'll pick an available domain before launch.
+2. **Sign-in.** Email and password plus Google sign-in, both through Neon Auth (Neon's managed
+   Better Auth). Its users, sessions and verification records live in the `neon_auth` schema of
+   the same Neon database.
+   - **What this replaces:** M1 built its own password hashing, verification, reset, lockout,
+     throttles and sessions. Most of that moves to Neon Auth. The `user` table keeps the Parley
+     fields and points at the Neon Auth user id. `password_hash` and `verified_at` go away.
+   - **Still to confirm before the change:** how FastAPI verifies a Neon Auth session (the
+     JWKS/JWT flow), how Neon Auth runs against the local Docker Postgres in development, and
+     which email sender it uses for verification and reset links (links need custom SMTP; Resend
+     can be that SMTP).
+   - **Gmail stays separate.** Google sign-in asks only for basic profile scopes. Connecting Gmail
+     for sending and reading replies is still its own OAuth grant with the restricted scopes in
+     section 9, and still needs Google's verification.
+   - Neon Auth's managed SDK can't change a user's email or password through `updateUser()`, and
+     password hashes can't be migrated out later.
+3. **Hosting.** Render for the API (web service) and the worker (background worker). The database
+   is on Neon. File storage is still open (Render disk, S3 or R2).
+4. **Pilot users.** Solo recruiters and hiring managers. Hiring managers may want different wording
+   on some screens; the data model doesn't change.
+5. **Repository.** A public repository on Naib's GitHub profile. Before the first push: check that
+   no secrets are in the history and add a licence decision.
+
+### Still open
+
+- The domain.
+- File storage.
+- Whether M1's auth is replaced at the start of M2, or as a separate step before it.

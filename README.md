@@ -22,21 +22,21 @@ and no outreach so far; those arrive in M2 to M5.
 You need Docker, [uv](https://docs.astral.sh/uv/) and Node 22 or later.
 
 ```sh
-make install      # backend and frontend dependencies
+make install      # backend and frontend dependencies, and Chromium for the browser tests
 make up api web   # Postgres and Mailpit, then the API and the web app; Ctrl-C stops both
 ```
 
-`make up` also applies the database migrations. The web app is on http://localhost:8300 and
-proxies `/api` to the API on http://localhost:8301. `GET /api/health` reports whether the API can
+`make up` also applies the database migrations. The web app is on http://localhost:8030 and
+proxies `/api` to the API on http://localhost:8031. `GET /api/health` reports whether the API can
 reach Postgres.
 
 | Service | Port |
 |---|---|
-| Web app | 8300 |
-| API | 8301 |
-| Postgres | 8302 |
-| Mailpit (web) | 8304 |
-| Mailpit (SMTP) | 8305 |
+| Web app | 8030 |
+| API | 8031 |
+| Postgres | 8032 |
+| Mailpit (web) | 8034 |
+| Mailpit (SMTP) | 8035 |
 
 Every setting has a local default, so a `.env` is optional. To override something, copy
 `.env.example` to `.env` at the repository root. Production refuses to start without a real
@@ -46,7 +46,7 @@ Every setting has a local default, so a `.env` is optional. To override somethin
 
 Sign-up sends a confirmation link, and the account can't sign in until it's confirmed. Without a
 `RESEND_API_KEY`, account mail goes over SMTP to Mailpit, so in development you open
-http://localhost:8304 and click the link there. Password reset works the same way.
+http://localhost:8034 and click the link there. Password reset works the same way.
 
 Five failed sign-ins lock an address for 15 minutes, and the anonymous auth routes are also
 throttled per IP and per address. A password reset signs the account out everywhere else.

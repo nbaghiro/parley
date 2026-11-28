@@ -1,5 +1,5 @@
-# Parley development commands. Ports: web 8300, API 8301, Postgres 8302, Mailpit 8304 (web)
-# and 8305 (SMTP).
+# Parley development commands. Ports: web 8030, API 8031, Postgres 8032, Mailpit 8034 (web)
+# and 8035 (SMTP).
 #
 # `make up api web` starts Postgres and Mailpit, then runs the API and the web app side by side
 # in this terminal. Ctrl-C stops both. Any of api, worker and web can be combined this way.
@@ -14,10 +14,10 @@ NPM ?= npm
 help:
 	@echo "up          start Postgres 18 and Mailpit (docker compose), then apply migrations"
 	@echo "down        stop them"
-	@echo "install     install backend (uv) and frontend (npm) dependencies"
-	@echo "api         run the API on :8301 with reload"
+	@echo "install     install backend (uv) and frontend (npm) dependencies, and Chromium for e2e"
+	@echo "api         run the API on :8031 with reload"
 	@echo "worker      run the worker"
-	@echo "web         run the web app on :8300"
+	@echo "web         run the web app on :8030"
 	@echo "test        backend tests (needs 'make up') and frontend unit tests"
 	@echo "lint        ruff check and format check, ESLint"
 	@echo "fmt         ruff format and fix"
@@ -37,7 +37,7 @@ down:
 
 install:
 	cd api && $(UV) sync
-	cd web && $(NPM) install
+	cd web && $(NPM) install && npx playwright install chromium
 
 # --- Servers --------------------------------------------------------------------------------
 
@@ -53,7 +53,7 @@ api worker web:
 	fi
 
 run-api:
-	cd api && $(UV) run uvicorn app.main:app --host 127.0.0.1 --port 8301 --reload
+	cd api && $(UV) run uvicorn app.main:app --host 127.0.0.1 --port 8031 --reload
 
 run-worker:
 	cd api && $(UV) run python -m app.worker

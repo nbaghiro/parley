@@ -4,7 +4,7 @@ This is mail from Parley to the recruiter. Outreach to candidates goes from the 
 Gmail and lives elsewhere (M4).
 
 Delivery goes through Resend when `RESEND_API_KEY` is set and over SMTP otherwise, which in
-development is Mailpit on port 8305 (its inbox is at http://localhost:8304). Tests install a
+development is Mailpit on port 8035 (its inbox is at http://localhost:8034). Tests install a
 `MemoryMailer` with `use_mailer`, so nothing leaves the process.
 
 Templates are table-based with inline styles, because email clients don't support CSS

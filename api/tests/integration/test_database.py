@@ -40,8 +40,45 @@ async def test_citext_is_available(conn: AsyncConnection) -> None:
     assert available == 1
 
 
-async def test_alembic_upgrades_to_head(database: str) -> None:
+TABLES = {"user", "connection", "search", "candidate", "message", "log", "block"}
+
+
+async def public_tables(url: str) -> set[str]:
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as c:
+            rows = await c.scalars(
+                text("select tablename from pg_tables where schemaname = 'public'")
+            )
+            return set(rows) - {"alembic_version"}
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def scratch_database(database: str) -> AsyncIterator[str]:
+    """A fresh, empty database next to parley_test, dropped afterwards."""
+    from sqlalchemy import make_url
+
+    from tests.conftest import ensure_database
+
+    url = make_url(database).set(database=f"parley_migrations_{uuid.uuid4().hex[:8]}_test")
+    rendered = url.render_as_string(hide_password=False)
+    await ensure_database(rendered)
+    yield rendered
+    admin = create_async_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    async with admin.connect() as c:
+        await c.execute(text(f'drop database if exists "{url.database}" with (force)'))
+    await admin.dispose()
+
+
+async def test_migrations_apply_to_an_empty_database_and_reverse(scratch_database: str) -> None:
     config = Config(str(API_DIR / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", database)
-    # env.py calls asyncio.run, so it has to run outside the test's event loop.
+    config.set_main_option("sqlalchemy.url", scratch_database)
+    # env.py calls asyncio.run, so each step has to run outside the test's event loop.
     await asyncio.to_thread(command.upgrade, config, "head")
+    assert await public_tables(scratch_database) == TABLES
+    await asyncio.to_thread(command.downgrade, config, "base")
+    assert await public_tables(scratch_database) == set()
+    await asyncio.to_thread(command.upgrade, config, "head")
+    assert await public_tables(scratch_database) == TABLES

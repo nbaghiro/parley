@@ -16,14 +16,14 @@ jobs:
           POSTGRES_PASSWORD: parley
           POSTGRES_DB: parley
         ports:
-          - 8302:5432
+          - 8032:5432
         options: >-
           --health-cmd "pg_isready -U parley -d parley"
           --health-interval 2s --health-timeout 3s --health-retries 30
     env:
-      DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8302/parley
+      DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8032/parley
       # The test suite creates this database on first use.
-      TEST_DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8302/parley_test
+      TEST_DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8032/parley_test
     defaults:
       run:
         working-directory: api
@@ -56,6 +56,29 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Playwright flows. They fake the API at the network layer, so only the dev server runs.
+  e2e:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: web/test-results
+          retention-days: 7
 
   # web/src/lib/api/schema.d.ts is generated from the API (make gen-api). Fail if it's stale.
   schema:

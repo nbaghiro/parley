@@ -5,8 +5,8 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-// Parley's fixed local ports: web 8300, API 8301.
-const apiTarget = process.env.API_URL ?? "http://localhost:8301";
+// Parley's fixed local ports: web 8030, API 8031.
+const apiTarget = process.env.API_URL ?? "http://localhost:8031";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -16,7 +16,7 @@ export default defineConfig({
     },
   },
   server: {
-    port: 8300,
+    port: 8030,
     strictPort: true,
     proxy: {
       "/api": { target: apiTarget, changeOrigin: false },
@@ -24,12 +24,13 @@ export default defineConfig({
     },
   },
   preview: {
-    port: 8300,
+    port: 8030,
     strictPort: true,
   },
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
+    unstubGlobals: true,
   },
 });

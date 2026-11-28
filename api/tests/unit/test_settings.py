@@ -37,7 +37,13 @@ def test_production_refuses_plain_http() -> None:
 
 def test_defaults_use_the_parley_ports() -> None:
     s = Settings(_env_file=None)
-    assert ":8302/" in s.database_url
-    assert s.app_url == "http://localhost:8300"
-    assert s.api_url == "http://localhost:8301"
-    assert s.smtp_port == 8305
+    assert ":8032/" in s.database_url
+    assert s.app_url == "http://localhost:8030"
+    assert s.api_url == "http://localhost:8031"
+    assert s.smtp_port == 8035
+
+
+def test_a_blank_secret_key_falls_back_to_the_development_key() -> None:
+    assert Settings(_env_file=None, secret_key="").secret_key == DEV_SECRET_KEY
+    errors = production(secret_key="").production_errors()
+    assert any("SECRET_KEY" in e for e in errors)

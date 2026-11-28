@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import type { Me, SearchSummary } from "../src/lib/api/endpoints";
+
 /* These flows fake the API at the network layer, so they run with only the dev server up. The
    full sign-up to Today flow against the real API and Mailpit belongs to the M1 demo. */
 
-/* The shapes the API returns (schema.d.ts). */
-const AVERY = {
+/* Typed against schema.d.ts, so a change to the API's shapes fails `tsc` here as well. */
+const AVERY: Me = {
   user: {
     id: "u1",
     email: "avery@northwind.example",
@@ -22,6 +24,7 @@ const AVERY = {
   },
   connections: [],
 };
+const NO_SEARCHES: SearchSummary[] = [];
 
 async function fakeApi(page: Page, signedIn: { value: boolean }) {
   await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
@@ -39,7 +42,7 @@ async function fakeApi(page: Page, signedIn: { value: boolean }) {
         signedIn.value = false;
         return route.fulfill({ status: 204 });
       case "GET /api/searches":
-        return json(200, []);
+        return json(200, NO_SEARCHES);
       case "GET /api/settings":
         return json(200, AVERY.rules);
       default:

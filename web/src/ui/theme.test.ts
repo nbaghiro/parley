@@ -83,7 +83,6 @@ describe("setThemePreference", () => {
     }));
     setThemePreference("system");
     expect(document.documentElement.dataset.theme).toBe("dark");
-    vi.unstubAllGlobals();
   });
 });
 
