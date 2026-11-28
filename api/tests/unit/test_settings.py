@@ -18,6 +18,10 @@ def production(**overrides: str) -> Settings:
         "auth_dev_issuer": "false",
         "llm": "anthropic",
         "fake_providers": "false",
+        "millionverifier_api_key": "mv-key",
+        "findymail_api_key": "fm-key",
+        "google_client_id": "client-id",
+        "google_client_secret": "client-secret",
     }
     values.update(overrides)
     return Settings.model_validate(values)
@@ -88,3 +92,29 @@ def test_env_is_accepted_as_the_environment_name(monkeypatch: pytest.MonkeyPatch
     monkeypatch.delenv("ENVIRONMENT", raising=False)
     monkeypatch.setenv("ENV", "production")
     assert Settings(_env_file=None).environment == "production"
+
+
+def test_production_refuses_to_send_unverified_or_without_gmail() -> None:
+    found = production(
+        millionverifier_api_key="", google_client_id="", google_client_secret=""
+    ).production_errors()
+    assert any("MILLIONVERIFIER_API_KEY" in e for e in found)
+    assert any("GOOGLE_CLIENT_ID" in e for e in found)
+    assert production(google_client_secret="").production_errors() != []
+
+
+def test_production_without_findymail_starts_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    s = production(findymail_api_key="")
+    assert s.production_errors() == []
+    assert any("FINDYMAIL_API_KEY" in w for w in s.production_warnings())
+    with caplog.at_level("WARNING", logger="parley.settings"):
+        s.refuse_unsafe("API")
+    assert "FINDYMAIL_API_KEY" in caplog.text
+    assert Settings(environment="local").production_warnings() == []
+
+
+def test_refuse_unsafe_raises_for_the_worker_too() -> None:
+    with pytest.raises(RuntimeError, match="worker"):
+        production(millionverifier_api_key="").refuse_unsafe("worker")

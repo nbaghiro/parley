@@ -1,7 +1,7 @@
 /* The card frame every thread card sits in (plan 5): header, body rows and a footer. The `need`
    variant gets the amber edge and header, used only for things waiting on the recruiter. */
 
-import type { HTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, ReactNode, Ref } from "react";
 
 import { cx } from "./cx";
 
@@ -10,10 +10,12 @@ export function Card({
   label,
   className,
   children,
+  ref,
   ...rest
-}: { need?: boolean; label?: string; className?: string; children: ReactNode } & Omit<HTMLAttributes<HTMLElement>, "className" | "children">) {
+}: { need?: boolean; label?: string; className?: string; children: ReactNode; ref?: Ref<HTMLElement> } & Omit<HTMLAttributes<HTMLElement>, "className" | "children">) {
   return (
     <section
+      ref={ref}
       aria-label={label}
       {...rest}
       className={cx(

@@ -21,6 +21,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Blocks */
+        get: operations["list_blocks"];
+        put?: never;
+        /** Add Block */
+        post: operations["add_block"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/blocks/{block_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Block */
+        delete: operations["remove_block"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cards": {
         parameters: {
             query?: never;
@@ -47,6 +82,40 @@ export interface paths {
         };
         /** List Connections */
         get: operations["list_connections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/gmail/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gmail Callback */
+        post: operations["gmail_callback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/gmail/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Gmail Start */
+        get: operations["gmail_start"];
         put?: never;
         post?: never;
         delete?: never;
@@ -91,6 +160,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/gmail/expired-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dev Expired Gmail State */
+        get: operations["dev_expired_gmail_state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dev/jwks.json": {
         parameters: {
             query?: never;
@@ -100,6 +186,23 @@ export interface paths {
         };
         /** Dev Jwks */
         get: operations["dev_jwks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dev/outbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dev Outbox */
+        get: operations["dev_outbox"];
         put?: never;
         post?: never;
         delete?: never;
@@ -271,6 +374,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/u/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Unsubscribe Page */
+        get: operations["unsubscribe_page"];
+        put?: never;
+        /** Unsubscribe One Click */
+        post: operations["unsubscribe_one_click"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -285,6 +406,23 @@ export interface components {
             ref: string;
             /** Verb */
             verb: string;
+        };
+        /** BlockOut */
+        BlockOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "opt_out" | "bounce" | "complaint" | "manual";
+            /** Value */
+            value: string;
         };
         /** Body_upload_file */
         Body_upload_file: {
@@ -393,7 +531,7 @@ export interface components {
              * Key
              * @enum {string}
              */
-            key: "new" | "drafting" | "started" | "active" | "wrapped";
+            key: "new" | "drafting" | "started" | "active" | "outreach" | "wrapped";
             /**
              * Lands
              * @enum {string}
@@ -403,6 +541,86 @@ export interface components {
             name: string;
             /** Stage */
             stage: string;
+        };
+        /** DraftCandidate */
+        DraftCandidate: {
+            /**
+             * Email Status
+             * @enum {string}
+             */
+            email_status: "missing" | "found" | "verified" | "risky" | "invalid";
+            /** Fit */
+            fit: number | null;
+            /** Id */
+            id: string;
+            /** Linkedin */
+            linkedin: string | null;
+            /** Name */
+            name: string;
+        };
+        /** DraftCard */
+        DraftCard: {
+            /** Body */
+            body: string;
+            /** Can Approve */
+            can_approve: boolean;
+            /** Can Copy Open */
+            can_copy_open: boolean;
+            /** Can Discard */
+            can_discard: boolean;
+            /** Can Edit */
+            can_edit: boolean;
+            /** Can Mark Sent */
+            can_mark_sent: boolean;
+            candidate: components["schemas"]["DraftCandidate"];
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "email" | "linkedin";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Due At */
+            due_at: string | null;
+            /** From */
+            from: string | null;
+            /** Held */
+            held: string | null;
+            /** Key */
+            key: string;
+            /** Message Id */
+            message_id: string;
+            /** Opened At */
+            opened_at: string | null;
+            /** Problem */
+            problem: string;
+            /** Ref */
+            ref: string;
+            /** Search Id */
+            search_id: string | null;
+            /** Sent At */
+            sent_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "approved" | "sent" | "failed" | "discarded";
+            /** Step */
+            step: string;
+            /** Step Number */
+            step_number: number;
+            /** Subject */
+            subject: string;
+            /** To */
+            to: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "draft";
         };
         /** ErrorBody */
         ErrorBody: {
@@ -464,7 +682,7 @@ export interface components {
              * Verb
              * @enum {string}
              */
-            verb: "retry" | "open_settings";
+            verb: "retry" | "open_settings" | "reconnect_gmail" | "draft_again";
         };
         /**
          * Footer
@@ -497,6 +715,46 @@ export interface components {
              * @default
              */
             name: string;
+        };
+        /** GmailCallbackIn */
+        GmailCallbackIn: {
+            /**
+             * Code
+             * @default
+             */
+            code: string;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /**
+             * State
+             * @default
+             */
+            state: string;
+        };
+        /** GmailOutcome */
+        GmailOutcome: {
+            /** Location */
+            location: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "connected" | "denied" | "failed";
+            /** Reason */
+            reason?: string | null;
+        };
+        /** GmailStart */
+        GmailStart: {
+            /** Url */
+            url: string;
+        };
+        /** GmailState */
+        GmailState: {
+            /** State */
+            state: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -628,7 +886,12 @@ export interface components {
              * Stage
              * @enum {string}
              */
-            stage: "new" | "drafting" | "started" | "active" | "wrapped";
+            stage: "new" | "drafting" | "started" | "active" | "outreach" | "wrapped";
+        };
+        /** NewBlock */
+        NewBlock: {
+            /** Value */
+            value: string;
         };
         /** NewMessage */
         NewMessage: {
@@ -703,6 +966,30 @@ export interface components {
             kind: "paste" | "pdf" | "export" | "pdl" | "apollo";
             /** Provider Id */
             provider_id: string | null;
+        };
+        /** OutboxEmail */
+        OutboxEmail: {
+            /** Candidate Id */
+            candidate_id: string;
+            /** Message Id */
+            message_id: string;
+            /** Sender */
+            sender: string;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
+            /** Subject */
+            subject: string;
+            /** Text */
+            text: string;
+            /** Thread Id */
+            thread_id: string | null;
+            /** To */
+            to: string;
+            /** Unsubscribe Url */
+            unsubscribe_url: string;
         };
         /** PeopleCard */
         PeopleCard: {
@@ -940,7 +1227,8 @@ export interface components {
          *     `email_status` is derived, not stored (plan section 4.3): `missing` without an address and
          *     `found` with one. From M4, `verify_email` writes an `email.verified` log row on the
          *     candidate with MillionVerifier's result, and the status becomes that row's `verified`,
-         *     `risky` or `invalid` while it's for the address the candidate still has.
+         *     `risky` or `invalid` while it's for the address the candidate still has
+         *     (`app.outreach.email_statuses`).
          */
         Reach: {
             /** Email */
@@ -1160,7 +1448,7 @@ export interface components {
              * Key
              * @enum {string}
              */
-            key: "new" | "drafting" | "started" | "active" | "wrapped";
+            key: "new" | "drafting" | "started" | "active" | "outreach" | "wrapped";
             /**
              * Lands
              * @enum {string}
@@ -1417,7 +1705,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["UnavailableCard"];
+                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["UnavailableCard"];
                 };
             };
             /** @description Not signed in */
@@ -1458,6 +1746,133 @@ export interface operations {
             };
         };
     };
+    list_blocks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockOut"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    add_block: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewBlock"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_block: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                block_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_cards: {
         parameters: {
             query: {
@@ -1475,7 +1890,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["UnavailableCard"])[];
+                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["UnavailableCard"])[];
                 };
             };
             /** @description Not signed in */
@@ -1518,6 +1933,97 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    gmail_callback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GmailCallbackIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GmailOutcome"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gmail_start: {
+        parameters: {
+            query?: {
+                return_to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GmailStart"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1698,6 +2204,35 @@ export interface operations {
             };
         };
     };
+    dev_expired_gmail_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GmailState"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     dev_jwks: {
         parameters: {
             query?: never;
@@ -1714,6 +2249,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Jwks"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    dev_outbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboxEmail"][];
                 };
             };
             /** @description Not Found */
@@ -2257,6 +2821,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unsubscribe_page: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unsubscribe_one_click: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
                 };
             };
             /** @description Validation Error */

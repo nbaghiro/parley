@@ -14,9 +14,10 @@ from typing import Literal
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, scoring
+from app import candidates, outreach, scoring
 from app.cards.base import Args, CardData, CardNotFound, Ref, key_of
 from app.cards.people import Reach, SearchStatus, Stage, reach_of
+from app.outreach import EmailStatus
 from app.shapes import Brief, Origin, Profile
 from app.tables import Candidate, Search, User
 
@@ -64,7 +65,7 @@ async def _owned(session: AsyncSession, user: User, ref: Ref) -> tuple[Candidate
     return await candidates.owned(session, user, ref.id)
 
 
-def card(candidate: Candidate, search: Search) -> PersonCard:
+def card(candidate: Candidate, search: Search, status: EmailStatus | None = None) -> PersonCard:
     brief = Brief.model_validate(search.brief)
     verdicts = scoring.verdicts_of(candidate.verdicts)
     scored = scoring.score(candidate.stage, candidate.verdicts, brief)
@@ -89,7 +90,7 @@ def card(candidate: Candidate, search: Search) -> PersonCard:
             VerdictLine(line=x.line, weight=x.weight, result=x.result, evidence=x.evidence)
             for x in scoring.lines(verdicts, brief.rubric.value)
         ],
-        reach=reach_of(candidate),
+        reach=reach_of(candidate, status),
         origin=Origin.model_validate(candidate.origin),
         created_at=candidate.created_at,
         can_approve=open_search and stage in candidates.FROM["approve"],
@@ -100,7 +101,7 @@ def card(candidate: Candidate, search: Search) -> PersonCard:
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> PersonCard:
     candidate, search = await _owned(session, user, ref)
-    return card(candidate, search)
+    return card(candidate, search, await outreach.email_status(session, user.id, candidate))
 
 
 async def _decide(

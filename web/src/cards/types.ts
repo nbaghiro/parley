@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, type ReactNode } from "react";
 
 import type { CardOut } from "@/lib/api/conversation";
 
@@ -20,7 +20,8 @@ export type CardEvents = {
 export const CardEventsContext = createContext<CardEvents>({});
 
 /** Where a card is drawn. In the candidate sheet the person card fills the sheet instead of
-    sitting in a card frame, and its close button belongs to the sheet. */
-export type CardPlacement = { place: "thread" | "sheet"; onClose?: () => void };
+    sitting in a card frame, and its close button belongs to the sheet. `extra` is drawn under
+    the person's details in the sheet (their drafts and messages). */
+export type CardPlacement = { place: "thread" | "sheet"; onClose?: () => void; extra?: ReactNode };
 
 export const CardPlacementContext = createContext<CardPlacement>({ place: "thread" });

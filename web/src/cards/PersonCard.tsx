@@ -72,6 +72,8 @@ export function PersonCard({ card, act }: CardProps) {
     if (!inSheet) return;
     function onKey(event: KeyboardEvent) {
       if (isTypingTarget(event.target) || busy) return;
+      // A draft card in the sheet has its own keys.
+      if (event.target instanceof Element && event.target.closest('[data-card="draft"]')) return;
       if (isPlainKey(event, "a") && canApprove) {
         event.preventDefault();
         void run("approve");
@@ -135,6 +137,7 @@ export function PersonCard({ card, act }: CardProps) {
         </header>
         <div className="min-h-0 flex-1 overflow-auto px-6 pt-1 pb-3 max-sm:px-4">
           <Details person={person} />
+          {placement.extra}
         </div>
         <footer className="flex flex-wrap items-center gap-2 border-t border-line px-6 py-3.5 max-sm:px-4">
           {actions}

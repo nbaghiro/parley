@@ -26,8 +26,9 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, scoring
+from app import candidates, outreach, scoring
 from app.cards.base import Args, BadKey, CardData, CardNotFound, Ref, key_of
+from app.outreach import EmailStatus
 from app.shapes import Brief, Profile
 from app.tables import Candidate, Search, User
 
@@ -43,26 +44,24 @@ Stage = Literal[
 SearchStatus = Literal["draft", "live", "paused", "closed"]
 
 
-EmailStatus = Literal["missing", "found", "verified", "risky", "invalid"]
-
-
 class Reach(BaseModel):
     """How the person can be reached. Email is a work address only.
 
     `email_status` is derived, not stored (plan section 4.3): `missing` without an address and
     `found` with one. From M4, `verify_email` writes an `email.verified` log row on the
     candidate with MillionVerifier's result, and the status becomes that row's `verified`,
-    `risky` or `invalid` while it's for the address the candidate still has."""
+    `risky` or `invalid` while it's for the address the candidate still has
+    (`app.outreach.email_statuses`)."""
 
     email: str | None
     email_status: EmailStatus
     linkedin: str | None
 
 
-def reach_of(c: Candidate) -> Reach:
+def reach_of(c: Candidate, status: EmailStatus | None = None) -> Reach:
     return Reach(
         email=c.email,
-        email_status="found" if c.email else "missing",
+        email_status=status or ("found" if c.email else "missing"),
         linkedin=c.linkedin,
     )
 
@@ -153,7 +152,7 @@ def matches(filter: str, stage: str, proposed: bool) -> bool:
     return stage == filter
 
 
-def row(c: Candidate, brief: Brief) -> PersonRow:
+def row(c: Candidate, brief: Brief, status: EmailStatus | None = None) -> PersonRow:
     scored = scoring.score(c.stage, c.verdicts, brief)
     profile = Profile.model_validate(c.profile)
     return PersonRow(
@@ -167,7 +166,7 @@ def row(c: Candidate, brief: Brief) -> PersonRow:
         proposed=scored.proposed,
         reason=scored.reason,
         stage=c.stage,
-        reach=reach_of(c),
+        reach=reach_of(c, status),
         created_at=c.created_at,
     )
 
@@ -182,7 +181,8 @@ async def rows_for(session: AsyncSession, search: Search) -> list[PersonRow]:
             .order_by(Candidate.created_at, Candidate.id)
         )
     ).all()
-    rows = [row(c, brief) for c in found]
+    statuses = await outreach.email_statuses(session, search.user_id, found)
+    rows = [row(c, brief, statuses[c.id]) for c in found]
     rows.sort(key=lambda r: (r.fit is None, -(r.fit or 0)))
     return rows
 

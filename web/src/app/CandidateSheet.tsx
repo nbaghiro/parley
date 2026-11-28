@@ -1,9 +1,11 @@
 /* The candidate sheet over any signed-in page (plan 3.3): `?candidate=<id>` in the URL opens it
    with that person's card, loaded and acted on through the same card store as the thread, so an
-   approval here updates the people card behind it at once. */
+   approval here updates the people card behind it at once. Under the details sit the drafts
+   waiting for this person and what has been sent (CandidateMessages, M4). */
 
+import { CandidateMessages } from "@/app/CandidateMessages";
 import { PersonCard } from "@/cards/PersonCard";
-import { personKey } from "@/cards/people";
+import { personKey, toPersonData } from "@/cards/people";
 import { afterAct } from "@/cards/afterAct";
 import { CardPlacementContext } from "@/cards/types";
 import { candidateIn, closeCandidate } from "@/lib/candidate";
@@ -35,7 +37,13 @@ function SheetBody({ id }: { id: string }) {
 
   if (state.status === "ready" && state.card.type === "person" && hasData(state.card.data)) {
     return (
-      <CardPlacementContext.Provider value={{ place: "sheet", onClose: closeCandidate }}>
+      <CardPlacementContext.Provider
+        value={{
+          place: "sheet",
+          onClose: closeCandidate,
+          extra: <CandidateMessages candidateId={id} name={toPersonData(state.card.data, state.card.ref).name} />,
+        }}
+      >
         <PersonCard
           card={state.card}
           act={async (verb, args) => {

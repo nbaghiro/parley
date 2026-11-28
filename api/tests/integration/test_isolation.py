@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto
 from app.auth import mint_dev_token
-from app.tables import Candidate, Connection, Search
+from app.tables import Block, Candidate, Connection, Message, Search
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
@@ -35,6 +35,9 @@ from tests.helpers import sign_in
 # issuer's, which answer 404 unless AUTH_DEV_ISSUER is on (tests/integration/test_dev.py).
 PUBLIC = {
     ("GET", "/api/health"),
+    # The unsubscribe link in every email; the signed token says who it's for.
+    ("GET", "/u/{token}"),
+    ("POST", "/u/{token}"),
     ("GET", "/api/dev/jwks.json"),
     ("POST", "/api/dev/token"),
     ("GET", "/api/dev/accounts"),
@@ -58,11 +61,14 @@ class Owned:
     search: Search
     candidate: Candidate
     connection: Connection
+    block: Block
+    draft: Message
 
 
 # Path parameter name -> the id of A's row to put there.
 IDS = {
     "search_id": lambda owned: owned.search.id,
+    "block_id": lambda owned: owned.block.id,
 }
 
 
@@ -122,11 +128,25 @@ async def owned(session: AsyncSession, make_user: MakeUser) -> Owned:
     connection = Connection(
         user_id=a.id, provider="pdl", handle="Key ending 1234", secret=crypto.seal("a-key-1234")
     )
-    session.add_all([candidate, connection])
+    block = Block(user_id=a.id, value="someone@example.com", reason="manual")
+    session.add_all([candidate, connection, block])
+    await session.flush()
+    draft = Message(
+        user_id=a.id,
+        search_id=search.id,
+        candidate_id=candidate.id,
+        channel="linkedin",
+        speaker="writer",
+        body="Hi there",
+        status="draft",
+    )
+    session.add(draft)
     await session.commit()
-    for row in (search, candidate, connection):
+    for row in (search, candidate, connection, block, draft):
         await session.refresh(row)
-    return Owned(search=search, candidate=candidate, connection=connection)
+    return Owned(
+        search=search, candidate=candidate, connection=connection, block=block, draft=draft
+    )
 
 
 async def test_another_recruiters_ids_answer_404(
@@ -150,6 +170,7 @@ async def test_another_recruiters_ids_answer_404(
 
     await session.refresh(owned.search)
     assert owned.search.status == "draft"
+    assert await session.get(Block, owned.block.id) is not None
 
 
 async def test_lists_show_only_your_own_rows(
@@ -186,9 +207,21 @@ async def test_ids_in_queries_and_bodies_answer_404(
     ]:
         r = await client.post("/api/act", json={"verb": verb, "ref": ref, "args": args})
         assert r.status_code == 404, (verb, ref)
-    keys = [f"people:search:{a}:all", f"person:candidate:{c}"]
+    d = str(owned.draft.id)
+    for verb, args in [
+        ("approve", {}),
+        ("edit", {"body": "Changed"}),
+        ("discard", {}),
+        ("copy_open", {}),
+        ("mark_sent", {}),
+    ]:
+        r = await client.post(
+            "/api/act", json={"verb": verb, "ref": f"draft:message:{d}", "args": args}
+        )
+        assert r.status_code == 404, verb
+    keys = [f"people:search:{a}:all", f"person:candidate:{c}", f"draft:message:{d}"]
     cards = (await client.get("/api/cards", params=[("ref", k) for k in keys])).json()
-    assert [x["reason"] for x in cards] == ["not_found", "not_found"]
+    assert [x["reason"] for x in cards] == ["not_found", "not_found", "not_found"]
     assert (await client.get("/api/messages", params={"candidate": c})).status_code == 404
     assert (await client.get("/api/log", params={"search": a})).status_code == 404
     assert (await client.get("/api/log", params={"subject": f"search:{a}"})).json() == {
@@ -197,7 +230,10 @@ async def test_ids_in_queries_and_bodies_answer_404(
     }
     await session.refresh(owned.search)
     await session.refresh(owned.candidate)
+    await session.refresh(owned.draft)
     assert owned.search.status == "draft" and owned.candidate.stage == "new"
+    assert owned.draft.status == "draft" and owned.draft.body == "Hi there"
+    assert [b["value"] for b in (await client.get("/api/blocks")).json()] == []
 
 
 async def test_connections_are_per_recruiter(

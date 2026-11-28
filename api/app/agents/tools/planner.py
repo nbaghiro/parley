@@ -4,22 +4,27 @@ Each tool is a thin wrapper over the same functions the API's card actions call
 (`app.cards.plan`), so an edit made by the Planner and one made on the card are logged and
 validated the same way. M2 built the brief and thread tools. M3 adds the hand-overs to the
 Sourcer: `import_candidates` and `show_people` (the Sourcer's own tools) and `find_people`, which
-asks the source job to run now. `read_stats`, `show_stats` and `show_needs` arrive with their
-cards in M6.
+asks the source job to run now. M4 adds `rewrite_draft`, the hand-over to the Writer when the
+recruiter asks for a different version of a message. `read_stats`, `show_stats` and
+`show_needs` arrive with their cards in M6.
 """
 
 import json
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app import candidates, outreach
 from app.agents.brief import apply_draft, parse_brief
 from app.agents.runtime import JsonObject, RunContext, Tool, ToolFailed
 from app.agents.tools import sourcer
-from app.cards import people, plan
-from app.cards.base import ActionRefused, BadArgs
+from app.cards import draft, people, plan
+from app.cards.base import ActionRefused, BadArgs, CardNotFound
+from app.cards.notice import DRAFT_RESET
+from app.checks import SENDABLE_STAGES, STAGE_WORDS
 from app.log import subject, write_log
 from app.providers.people import connections_for
 from app.shapes import Brief, Source, dump
@@ -59,6 +64,15 @@ class SetSectionInput(Input):
 
 class ReadThreadInput(Input):
     limit: int = Field(20, description="How many recent messages to read, up to 50")
+
+
+class RewriteInput(Input):
+    candidate_id: str = Field(description="The candidate's id, from read_candidates")
+    instructions: str = Field(
+        "",
+        max_length=1000,
+        description="What the recruiter wants different, in their words",
+    )
 
 
 class ReadCandidatesInput(Input):
@@ -271,6 +285,66 @@ async def find_people(ctx: RunContext, _: NoInput) -> JsonObject:
     }
 
 
+async def rewrite_draft(ctx: RunContext, args: RewriteInput) -> JsonObject:
+    """Hand the candidate's next message back to the Writer with the recruiter's instructions:
+    the message waiting to go (a draft, or an approved email that hasn't gone) is set aside,
+    and a `draft.reset` row asks the write job to draft that step again."""
+    search = _search(ctx)
+    try:
+        candidate, owner = await candidates.owned(ctx.session, ctx.user, args.candidate_id)
+    except CardNotFound:
+        raise ToolFailed(f"There's no candidate {args.candidate_id} in this search.") from None
+    if owner.id != search.id:
+        raise ToolFailed(f"There's no candidate {args.candidate_id} in this search.")
+    first = candidate.name.split()[0] if candidate.name.split() else candidate.name
+    if search.status != "live":
+        raise ToolFailed("The search isn't running, so Parley doesn't write to anyone for it.")
+    if candidate.stage not in SENDABLE_STAGES:
+        words = STAGE_WORDS.get(candidate.stage, candidate.stage)
+        raise ToolFailed(f"{candidate.name} is {words}, so Parley won't write to them.")
+    brief = Brief.model_validate(search.brief)
+    step = await outreach.sent_count(ctx.session, candidate.id)
+    if outreach.step_info(brief, step) is None:
+        raise ToolFailed(f"Every step of the sequence has gone to {first}.")
+    waiting = await outreach.pending_for(ctx.session, candidate.id)
+    replaced: str | None = None
+    if waiting is not None:
+        await ctx.session.refresh(waiting, with_for_update=True)
+        if waiting.status not in outreach.PENDING:
+            raise ToolFailed(f"The message to {first} has already gone, so it can't be rewritten.")
+        replaced = str(waiting.id)
+        await draft.discard_message(
+            ctx.session,
+            ctx.user,
+            waiting,
+            candidate,
+            search,
+            actor=ctx.role,
+            why="The recruiter asked for a rewrite",
+        )
+        ctx.show(draft.TYPE, draft.ref_of(uuid.UUID(replaced)))
+    await write_log(
+        ctx.session,
+        user_id=ctx.user.id,
+        actor=ctx.role,
+        verb=DRAFT_RESET,
+        subject=subject("candidate", candidate.id),
+        run_id=ctx.run_id,
+        data={
+            "search_id": str(search.id),
+            "instructions": args.instructions.strip(),
+            "replaced": replaced,
+        },
+    )
+    return {
+        "candidate": candidate.name,
+        "step": step,
+        "replaced_message_id": replaced,
+        "note": "The Writer drafts the new version within a minute and posts it in this "
+        "conversation.",
+    }
+
+
 async def show_plan(ctx: RunContext, _: NoInput) -> JsonObject:
     search = _search(ctx)
     ctx.show(plan.TYPE, plan.ref_of(search))
@@ -332,4 +406,12 @@ TOOLS = [
         find_people,
     ),
     sourcer.SHOW_PEOPLE,
+    Tool(
+        "rewrite_draft",
+        "Ask the Writer for a new version of the candidate's next message, with the recruiter's "
+        "instructions. Sets aside the message waiting to go, if any. The new draft appears in "
+        "this conversation shortly.",
+        RewriteInput,
+        rewrite_draft,
+    ),
 ]

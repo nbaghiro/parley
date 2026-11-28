@@ -70,9 +70,14 @@ test("Apollo connects on its own, and a failed load offers Try again", async ({ 
   // Every load fails until the route is lifted (development mounts effects twice).
   await page.route("**/api/connections", (route) => route.abort("connectionrefused"));
   await signedInAt(page, request, "new", "/settings");
-  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  // The Gmail card (above) and the provider keys each offer Try again.
+  const gmail = page.getByRole("region", { name: "Gmail" });
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(2);
+  await expect(gmail.getByRole("button", { name: "Try again" })).toBeVisible();
   await page.unroute("**/api/connections");
-  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("button", { name: "Try again" }).last().click();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(1);
+  await gmail.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
 
   const apollo = page.getByRole("region", { name: "Apollo" });

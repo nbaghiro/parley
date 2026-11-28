@@ -5,14 +5,17 @@ description, Parley turns it into a search plan, scores candidates against it, d
 from the recruiter's Gmail and handles replies, and the recruiter approves each step. The
 implementation plan is in `.docs/plan.md`.
 
-This repository is at milestone M3. The database has the seven tables from the plan, sign-in
+This repository is at milestone M4. The database has the seven tables from the plan, sign-in
 runs through Neon Auth, and a recruiter can edit their rules. M2 added the conversation: the
 recruiter pastes or attaches a job description, the Planner drafts a plan from it, and the
 recruiter changes the plan in chat or on its card and starts the search. M3 adds candidates:
 people come in from LinkedIn (a pasted profile, profile URLs, the profile PDF or a Recruiter or
 Sales Navigator CSV) or from People Data Labs and Apollo on the recruiter's own key, each person
 is scored against the rubric with reasons, and the recruiter approves or skips them on the
-people card or the candidate's sheet. Outreach and replies arrive in M4 and M5.
+people card or the candidate's sheet. M4 adds outreach: the recruiter connects their Gmail,
+approving a candidate gets an intro drafted (Parley finds and verifies a work email first), the
+recruiter approves the draft, and the worker sends it from their Gmail once the send checks pass,
+with follow-ups drafted on schedule and an unsubscribe link in every email. Replies arrive in M5.
 
 ## Layout
 
@@ -61,14 +64,15 @@ by a local key and serves `/api/dev/*` to mint them, and the web app shows a "Si
 of the demo accounts:
 
 ```sh
-make seed                                          # five demo accounts, one per stage
+make seed                                          # six demo accounts, one per stage
 AUTH_DEV_ISSUER=true make api                      # in one terminal
 VITE_AUTH_PROVIDER=dev make web                    # in another
 ```
 
 The demo accounts are `new` (first sign-in, nothing set up), `drafting` (a search drafted, not
 started), `started` (a search live, nothing sourced yet), `active` (a few weeks in, with work
-waiting) and `wrapped` (between roles, nothing waiting). Production refuses to start with the
+waiting), `outreach` (Gmail connected and drafts waiting, with no quiet hours so sends never
+wait on the clock) and `wrapped` (between roles, nothing waiting). Production refuses to start with the
 development issuer on.
 
 If `~/.cache/uv` isn't writable on your machine, prefix uv commands with
@@ -146,6 +150,51 @@ otherwise hard to produce: "simulate an error", "simulate a long run", "simulate
 limit" and "simulate a slow reply".
 `api/tests/fixtures/job-description.pdf` is a sample description for upload tests, and
 `api/tests/fixtures/imports/` holds invented people in LinkedIn's layouts for the import tests.
+
+## Outreach
+
+- **Gmail.** Settings connects the recruiter's own Gmail through Google's consent screen, with
+  the `gmail.send` and `gmail.readonly` scopes. `GET /api/connections/gmail/start` answers the
+  consent URL; Google sends the browser back to the web app's `/connect/gmail`, which posts the
+  code and state to `POST /api/connections/gmail/callback` with the recruiter's sign-in. The API
+  checks that the signed-in recruiter started the flow (so a consent link someone else started
+  can't attach their Gmail to another account), seals the refresh token, and the page goes back
+  with `?gmail=connected`, `denied` or `failed`. Register `{APP_URL}/connect/gmail` as an
+  authorised redirect URI on the OAuth client. When Google stops honouring the grant, the connection is marked `failed`
+  and a notice with Reconnect Gmail appears; connecting again resolves it and sends what was
+  waiting. The read scope is restricted, so until Google verifies the app it works for up to
+  100 named test users.
+- **The Writer and the write job.** Approving a candidate is all it takes: the worker's write
+  job picks them up on its next tick and runs the Writer, which finds a work email with
+  Findymail when there's none, verifies it with MillionVerifier, and drafts the intro for the
+  first step of the brief's sequence. With no usable address it writes a LinkedIn note instead.
+  When the intro has gone, the next step is drafted for its day (approved straight away under
+  `intro_only`). A draft that couldn't be written posts a notice with Draft again.
+- **The draft card.** `draft:message:<id>` shows the message, its step, where it goes from and
+  to, and `problem`: why it couldn't go as things stand. It takes `approve`, `edit` and
+  `discard`, and for LinkedIn `copy_open` and `mark_sent`: Parley never sends on LinkedIn.
+- **The send job.** The worker claims approved emails whose `due_at` has passed and runs the
+  send checks (`api/app/checks.py`): the candidate's stage still allows it, the address and the
+  LinkedIn URL aren't blocked, the person wasn't contacted from another search in the last 90
+  days, today's emails are under the daily limit, it isn't quiet hours, and Gmail is connected.
+  A failing check either fails the message with the reason or moves it to when it can go. The
+  address is verified again when it hasn't been checked in 30 days. Every email carries the
+  footer with the recruiter's postal address and an unsubscribe link.
+- **Unsubscribe and the block list.** `GET /u/{token}` (and `POST`, for mail clients'
+  one-click unsubscribe) blocks the address and the LinkedIn profile, declines the person in
+  every search and stops anything still waiting to go to them. `GET`, `POST` and `DELETE
+  /api/blocks` manage the list; rows from an unsubscribe or a bounce can't be removed.
+
+With `FAKE_PROVIDERS=true`, Gmail, Findymail and MillionVerifier are in-process fakes too
+(`api/app/providers/fake_outreach.py`). The Gmail start route points straight at the callback
+with the code `fake-gmail-ok`, and the mailbox is the recruiter's own address; changing the code
+to one containing `revoked` connects a grant that every send then refuses, `unreachable` one
+that fails as if Gmail were down, `bad` one the exchange refuses, and `noscope` one missing the
+send permission. Findymail finds `first.last@<company>.example` except at a company whose name
+contains `Stealth`, and MillionVerifier calls an address containing `invalid` invalid and one
+containing `catchall` risky. `GET /api/dev/outbox` (signed in, development issuer only) lists
+what was sent for the recruiter, rendered as Gmail got it, so a spec can read the unsubscribe
+link and follow it.
 
 ## Checks
 

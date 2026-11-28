@@ -11,12 +11,19 @@ after the claiming transaction commits, in its own session, so a long agent run 
 row lock. The source job uses it: it reschedules the search inside the claim, then runs the
 Sourcer as the follow-up.
 
-Jobs (plan section 8):
+Jobs (plan section 8), in the order each tick runs them:
 
+- `write` (M4): candidates whose next message needs drafting, the intro once they're approved
+  and each follow-up once the step before it has gone. Records the request, then runs the
+  Writer (`app.agents.write`).
+- `send` (M4): approved emails whose `due_at` has passed. Runs the send checks inside the claim
+  and marks the send as started, then hands the email to Gmail as the follow-up and commits
+  each answer on its own (`app.sending`), so an email Gmail took is never rolled back to
+  approved and sent again.
 - `source` (M3): live searches whose `next_source_at` has passed. Moves `next_source_at` to
   the next morning, then runs the Sourcer (`app.agents.source`).
 
-The send, mail and brief jobs join in M4 to M6.
+The mail and brief jobs join in M5 and M6.
 """
 
 import asyncio
@@ -34,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db import dispose_engine, get_sessionmaker
 from app.settings import get_settings
 from app.shapes import Rules
-from app.tables import Search, User
+from app.tables import Candidate, Message, Search, User
 
 log = logging.getLogger("parley.worker")
 
@@ -50,6 +57,8 @@ class Job:
     # the transaction commits.
     handle: Callable[[AsyncSession, Any], Awaitable[FollowUp | None]]
     batch: int = 20
+    # The entity whose rows are locked when `due` joins others (FOR UPDATE OF ...).
+    lock_of: Any = None
 
 
 # --- source ----------------------------------------------------------------------------------
@@ -79,13 +88,71 @@ async def claim_source(session: AsyncSession, search: Search) -> FollowUp:
 
 SOURCE = Job("source", due_sources, claim_source, batch=5)
 
-JOBS: tuple[Job, ...] = (SOURCE,)
+
+# --- write -----------------------------------------------------------------------------------
 
 
-async def claim(session: AsyncSession, query: Select[Any], limit: int) -> Sequence[Any]:
+def due_writes(now: datetime) -> Select[Any]:
+    from app.agents.write import due_query
+
+    return due_query()
+
+
+async def claim_write(session: AsyncSession, candidate: Candidate) -> FollowUp | None:
+    from app.agents.write import claim as claim_candidate
+    from app.agents.write import write
+    from app.outreach import sent_count
+
+    step = await sent_count(session, candidate.id)
+    if await claim_candidate(session, candidate) is None:
+        return None
+    candidate_id = candidate.id
+
+    async def run() -> None:
+        await write(candidate_id, step)
+
+    return run
+
+
+WRITE = Job("write", due_writes, claim_write, batch=5, lock_of=Candidate)
+
+
+# --- send ------------------------------------------------------------------------------------
+
+
+def due_sends(now: datetime) -> Select[Any]:
+    return (
+        select(Message)
+        .where(Message.status == "approved", Message.channel == "email", Message.due_at <= now)
+        .order_by(Message.due_at)
+    )
+
+
+async def claim_send(session: AsyncSession, message: Message) -> FollowUp | None:
+    from app.sending import deliver, prepare
+
+    attempt = await prepare(session, message)
+    if attempt is None:
+        return None
+    message_id = message.id
+
+    async def run() -> None:
+        await deliver(message_id, attempt)
+
+    return run
+
+
+SEND = Job("send", due_sends, claim_send, batch=10)
+
+JOBS: tuple[Job, ...] = (WRITE, SEND, SOURCE)
+
+
+async def claim(
+    session: AsyncSession, query: Select[Any], limit: int, *, of: Any = None
+) -> Sequence[Any]:
     """Lock up to `limit` rows of `query` that no other transaction holds, skipping the rest.
     The locks last until the caller's transaction ends."""
-    result = await session.scalars(query.limit(limit).with_for_update(skip_locked=True))
+    result = await session.scalars(query.limit(limit).with_for_update(skip_locked=True, of=of))
     return result.all()
 
 
@@ -101,7 +168,7 @@ async def run_job(
     handled = 0
     follow_ups: list[FollowUp] = []
     async with maker() as session, session.begin():
-        rows = await claim(session, job.due(now or datetime.now(UTC)), job.batch)
+        rows = await claim(session, job.due(now or datetime.now(UTC)), job.batch, of=job.lock_of)
         for row in rows:
             try:
                 async with session.begin_nested():
@@ -141,6 +208,8 @@ async def run(stop: asyncio.Event) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    # The worker is what sends, so it refuses the same unsafe settings the API does.
+    get_settings().refuse_unsafe("worker")
 
     async def _main() -> None:
         stop = asyncio.Event()

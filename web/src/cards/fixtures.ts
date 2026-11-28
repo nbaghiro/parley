@@ -175,6 +175,21 @@ const TOMAS = {
   reach: { email: "tomas.alvarez@example.com", email_status: "verified", linkedin: null },
 };
 
+const DRAFT_INTRO = {
+  message_id: "fixture-intro",
+  search_id: "fixture-live",
+  candidate: { id: "fixture-maya", name: "Maya Okafor", fit: 92, linkedin: "https://www.linkedin.com/in/maya-okafor-fixture" },
+  channel: "email",
+  step: "Intro",
+  from: "sam.patel@example.com",
+  to: "maya.okafor@lumenpay.example",
+  subject: "Ledger work at Northwind",
+  body: "Hi Maya,\n\nYour work moving Lumen Pay's ledger to real-time settlement is close to what Northwind's payments team starts next quarter.\n\nWould you be open to a 20-minute call next week?\n\nSam",
+  status: "draft",
+  due_at: null,
+  sent_at: null,
+};
+
 const LIVE_BRIEF = { ...PLAN_BRIEF, role: { ...PLAN_BRIEF.role, value: { ...PLAN_BRIEF.role.value, title: "Data Engineer", salary: "" } } };
 
 export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
@@ -277,9 +292,102 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
     card: card("person", "candidate:fixture-tomas", TOMAS),
   },
   {
+    title: "Notice, Gmail",
+    note: "Gmail stopped accepting Parley's access. The fix leaves for Google's consent screen and comes back here.",
+    card: card("notice", "log:fixture-gmail", {
+      notice_id: "fixture-gmail",
+      level: "error",
+      text: "Gmail stopped accepting Parley's access, so approved emails are waiting. Reconnect it to send them.",
+      fix: { verb: "reconnect_gmail", label: "Reconnect Gmail" },
+      resolved: false,
+    }),
+  },
+  {
+    title: "Notice, Draft again",
+    note: "The Writer couldn't draft a message. Draft again asks it to try that person's message once more.",
+    card: card("notice", "log:fixture-draft-again", {
+      notice_id: "fixture-draft-again",
+      level: "warning",
+      text: "Parley couldn't draft an intro for Ravi. Check how to reach them, then try again.",
+      fix: { verb: "draft_again", label: "Draft again" },
+      resolved: false,
+    }),
+  },
+  {
+    title: "Draft, intro email",
+    note: "An intro waiting for approval. Approve and send hands it to the worker; Edit changes the subject and message.",
+    card: card("draft", "message:fixture-intro", DRAFT_INTRO),
+  },
+  {
+    title: "Draft, approved",
+    note: "Approved during quiet hours: it sends when they end, and can still be edited or discarded until then.",
+    card: card("draft", "message:fixture-approved", {
+      ...DRAFT_INTRO,
+      message_id: "fixture-approved",
+      status: "approved",
+      due_at: new Date(Date.now() + 14 * 3600_000).toISOString(),
+    }),
+  },
+  {
+    title: "Draft, held",
+    note: "Approved, and held by a send check until it can go: here, quiet hours.",
+    card: card("draft", "message:fixture-held", {
+      ...DRAFT_INTRO,
+      message_id: "fixture-held",
+      status: "approved",
+      held: "quiet_hours",
+      due_at: new Date(Date.now() + 10 * 3600_000).toISOString(),
+    }),
+  },
+  {
+    title: "Draft, failed",
+    note: "The worker couldn't send it. The reason shows in red, and it can be approved again once nothing stands in the way.",
+    card: card("draft", "message:fixture-failed", {
+      ...DRAFT_INTRO,
+      message_id: "fixture-failed",
+      status: "failed",
+      problem: "Gmail didn't take it: Gmail answered 503.",
+      can_approve: true,
+      can_edit: true,
+      can_discard: true,
+    }),
+  },
+  {
+    title: "Draft, Gmail not connected",
+    note: "Nothing can send until Gmail is connected, so Approve waits.",
+    card: card("draft", "message:fixture-nogmail", { ...DRAFT_INTRO, message_id: "fixture-nogmail", from: null }),
+  },
+  {
+    title: "Draft, LinkedIn note",
+    note: "Parley never sends on LinkedIn. Copy and open puts the note on the clipboard and opens the profile; I sent it records it.",
+    card: card("draft", "message:fixture-linkedin", {
+      message_id: "fixture-linkedin",
+      search_id: "fixture-live",
+      candidate: { id: "fixture-daniel", name: "Daniel Reyes", fit: 87, linkedin: "https://www.linkedin.com/in/daniel-reyes-fixture" },
+      channel: "linkedin",
+      step: "Note",
+      from: null,
+      subject: null,
+      body: "Hi Daniel, I recruit for Northwind's payments team. Your reconciliation work at Brightledger is close to what they're building. Open to connecting?",
+      status: "draft",
+      due_at: null,
+      sent_at: null,
+    }),
+  },
+  {
+    title: "Draft, sent",
+    note: "After the worker sent it: the message as it went out, with no actions.",
+    card: card("draft", "message:fixture-sent", {
+      ...DRAFT_INTRO,
+      message_id: "fixture-sent",
+      status: "sent",
+      sent_at: "2026-11-24T14:05:00Z",
+    }),
+  },
+  {
     title: "Unknown type",
     note: "A card type this version can't show yet renders as a link.",
-    card: card("draft", "search:fixture-draft", {}),
+    card: card("reply", "search:fixture-draft", {}),
   },
 ];
 
@@ -319,6 +427,20 @@ export function fakeAct(current: CardOut, verb: string, args: Record<string, unk
     data.can_undo = stage !== "new";
   }
   if (current.type === "notice") data.resolved = true;
+  if (current.type === "draft") {
+    if (verb === "approve") {
+      data.status = "approved";
+      data.problem = "";
+      data.due_at = new Date(Date.now() + 5 * 60_000).toISOString();
+    }
+    if (verb === "edit") Object.assign(data, args);
+    if (verb === "discard") data.status = "discarded";
+    if (verb === "copy_open") data.opened_at = new Date().toISOString();
+    if (verb === "mark_sent") {
+      data.status = "sent";
+      data.sent_at = new Date().toISOString();
+    }
+  }
   return { ...current, data };
 }
 

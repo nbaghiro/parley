@@ -1,5 +1,6 @@
-/* Settings (M1, keys in M3): the recruiter's rules from plan 4.2, their People Data Labs and
-   Apollo keys, the theme and the account. The layout follows
+/* Settings (M1, keys in M3, Gmail and the block list in M4): the recruiter's rules from plan
+   4.2, their Gmail, who Parley never contacts, their People Data Labs and Apollo keys, the theme
+   and the account. The layout follows
    the Ground rules screen in d2-parley-focus.html: short sections of sentences with the values
    inline, so each rule reads the way Parley applies it. */
 
@@ -27,6 +28,8 @@ import { ThemeSwitch } from "@/ui/ThemeSwitch";
 import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
 
+import { BlockList } from "./BlockList";
+import { GmailConnection } from "./GmailConnection";
 import { ProviderKeys } from "./ProviderKeys";
 
 const APPROVAL: { id: Approval; label: string; desc: string }[] = [
@@ -164,6 +167,10 @@ export function Settings() {
             </div>
           ) : null}
 
+          <Section title="Email" sub="Where approved emails send from">
+            <GmailConnection />
+          </Section>
+
           <Section title="What you approve">
             <div role="radiogroup" aria-label="What you approve" className="grid grid-cols-2 gap-2.5 max-md:grid-cols-1">
               {APPROVAL.map((option) => {
@@ -261,13 +268,13 @@ export function Settings() {
                   ))}
                 </select>
                 <span>time.</span>
-                {quietSpan !== null ? (
-                  <span className="ml-auto font-mono text-xs text-faint">{quietSpan}h quiet</span>
-                ) : null}
+                {quietSpan ? <span className="ml-auto font-mono text-xs text-faint">{quietSpan}h quiet</span> : null}
               </Sentence>
             </Card>
             <p className="m-0 mt-2.5 text-[12.5px] text-mute">
-              A message that comes due during quiet hours waits until they end.
+              {quietSpan === 0
+                ? "The same start and end mean no quiet hours, so emails send at any time of day."
+                : "A message that comes due during quiet hours waits until they end."}
             </p>
           </Section>
 
@@ -367,6 +374,10 @@ export function Settings() {
                 <span>in my time zone.</span>
               </Sentence>
             </Card>
+          </Section>
+
+          <Section title="Never contact" sub="Checked before every email and LinkedIn note">
+            <BlockList />
           </Section>
 
           <Section title="People search" sub="Your own keys, saved as soon as you add them">

@@ -16,6 +16,7 @@ from app.errors import DATABASE_DOWN, database_unavailable
 from app.routes import (
     act,
     auth,
+    blocks,
     cards,
     connections,
     dev,
@@ -24,6 +25,7 @@ from app.routes import (
     log,
     messages,
     searches,
+    unsubscribe,
 )
 from app.routes import settings as settings_routes
 from app.settings import get_settings
@@ -63,10 +65,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
 
     # Refuse to boot on development secrets rather than serve something that looks healthy.
-    problems = settings.production_errors()
-    if problems:
-        listed = "\n  - ".join(problems)
-        raise RuntimeError(f"Parley can't start in production with these settings:\n  - {listed}")
+    settings.refuse_unsafe("API")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -105,7 +104,9 @@ def create_app() -> FastAPI:
         act.router,
         files.router,
         connections.router,
+        blocks.router,
         log.router,
+        unsubscribe.router,
     ):
         app.include_router(router)
     with_schemas(app, messages.STREAM_SCHEMAS)

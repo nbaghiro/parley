@@ -303,7 +303,8 @@ reference, a list of actions, and one React component (`web/src/cards/<Type>Card
 ## 6. API
 
 All routes are under `/api` and need `Authorization: Bearer <jwt>`, a Neon Auth token (section
-10), except health, the dev routes, OAuth callbacks and unsubscribe. There are no auth routes of
+10), except health, the dev routes and unsubscribe. The Gmail OAuth callback is bearer-authenticated
+too: Google returns to the web app, which posts the code with the recruiter's token. There are no auth routes of
 our own: sign-up, sign-in, one-time codes, Google and sign-out happen in the web app against Neon
 Auth, and the API creates the `user` row on the first request a verified token makes.
 
@@ -335,7 +336,7 @@ GET    /api/needs                  everything waiting, grouped
 POST   /api/files                  multipart; returns {key, name, pages, text}
 GET    /api/settings  PUT /api/settings              rules
 GET    /api/connections  PUT /api/connections/{provider}   {key}   DELETE /api/connections/{provider}
-GET    /api/connections/gmail/start   GET /api/connections/gmail/callback
+GET    /api/connections/gmail/start   POST /api/connections/gmail/callback   {state, code, error}
 GET    /api/blocks  POST /api/blocks  DELETE /api/blocks/{id}
 GET    /api/log?subject=&before=   activity
 GET    /u/{token}                  unsubscribe (public)
@@ -655,6 +656,10 @@ and an unsubscribe click blocks the address.
 ### M5. Replies and Needs you
 
 - [ ] Mail job: Gmail history polling, reply matching by thread, dedupe.
+- [ ] Bounces: the mail job recognises delivery-status bounces (and complaints) in the Gmail
+      history, adds a `bounce` (or `complaint`) block row, moves the candidate to `declined` and
+      fails what's still waiting to them. The send path can't see a bounce (Gmail accepts the
+      message first), so M4 doesn't handle them.
 - [ ] Classification and answer drafting; `reply` card with send, edit, take over, not now.
 - [ ] Hand-off rules from `user.rules`.
 - [ ] Needs you screen: cards across searches with J/K/A keyboard review.

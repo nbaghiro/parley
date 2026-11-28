@@ -5,6 +5,7 @@ fresh checkout runs with no `.env` at all. Production refuses to start on the de
 defaults (see `production_errors`).
 """
 
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -81,6 +82,9 @@ class Settings(BaseSettings):
 
     # How often the worker looks for due work. `make e2e` shortens it so specs don't wait.
     worker_tick_seconds: float = Field(5.0, gt=0, le=300)
+    # How long a send waits before trying Gmail again after a failure worth retrying (rate
+    # limit, Google down). `make e2e` shortens it so a spec sees the retries run out.
+    send_retry_seconds: float = Field(300.0, gt=0, le=3600)
 
     def production_errors(self) -> list[str]:
         """Reasons this configuration is unsafe to serve in production; empty when it's fine."""
@@ -106,7 +110,39 @@ class Settings(BaseSettings):
             errors.append("LLM must be anthropic, not the scripted fake")
         if self.fake_providers:
             errors.append("FAKE_PROVIDERS must be off")
+        if not self.millionverifier_api_key:
+            errors.append(
+                "MILLIONVERIFIER_API_KEY must be set: every email is verified before it's sent"
+            )
+        if not (self.google_client_id and self.google_client_secret):
+            errors.append(
+                "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set: approved email is sent "
+                "from the recruiter's Gmail"
+            )
         return errors
+
+    def production_warnings(self) -> list[str]:
+        """Settings production can run without, at a cost worth knowing about at startup."""
+        if self.environment != "production":
+            return []
+        warnings: list[str] = []
+        if not self.findymail_api_key:
+            warnings.append(
+                "FINDYMAIL_API_KEY isn't set: Parley can't find work emails, so the Writer "
+                "writes on LinkedIn when a candidate has no address"
+            )
+        return warnings
+
+    def refuse_unsafe(self, process: str) -> None:
+        """Raise when this configuration is unsafe for production; log the warnings."""
+        problems = self.production_errors()
+        if problems:
+            listed = "\n  - ".join(problems)
+            raise RuntimeError(
+                f"Parley's {process} can't start in production with these settings:\n  - {listed}"
+            )
+        for warning in self.production_warnings():
+            logging.getLogger("parley.settings").warning(warning)
 
 
 @lru_cache

@@ -133,7 +133,7 @@ export function thread(page: Page) {
 export async function send(page: Page, text: string, label = "Message Parley"): Promise<void> {
   const box = page.getByLabel(label);
   await box.fill(text);
-  await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
   await box.press("Enter");
 }
 
@@ -224,4 +224,173 @@ export async function stageChanges(request: APIRequestContext, account: { token:
     .filter((e) => e.verb === "stage.changed")
     .reverse()
     .map((e) => ({ from: String(e.data.from), to: String(e.data.to), actor: e.actor }));
+}
+
+/* ---------- outreach (M4) ---------- */
+
+/** The approved person on the active account's Payments search with an intro draft waiting
+    (api/app/demo.py), and its subject. */
+export const PRIYA = "Priya Natarajan";
+export const INTRO_SUBJECT = "Senior backend role on payments at Northwind";
+
+type MessageRow = { id: string; channel: string; speaker: string; subject: string | null; body: string; status: string | null; due_at: string | null; sent_at: string | null };
+
+/** A candidate's email and LinkedIn messages, through the real API. */
+export async function messagesOf(request: APIRequestContext, account: { token: string }, candidateId: string): Promise<MessageRow[]> {
+  const page = await apiGet<{ messages: MessageRow[] }>(request, account, `/api/messages?candidate=${encodeURIComponent(candidateId)}`);
+  return page.messages;
+}
+
+/** A candidate's id by name, from the search's people card with `filter` (approved, proposed, ...). */
+export async function candidateId(request: APIRequestContext, account: { token: string }, searchId: string, name: string, filter = "all"): Promise<string> {
+  const card = await cardData(request, account, `people:search:${searchId}:${filter}:50`);
+  const rows = (card.rows ?? []) as { candidate_id: string; name: string }[];
+  const row = rows.find((r) => r.name === name);
+  if (!row) throw new Error(`${name} isn't on the ${filter} people card`);
+  return row.candidate_id;
+}
+
+/** The active account on its Payments search with Priya's sheet open and her intro draft loaded. */
+export async function onPriyaDraft(page: Page, request: APIRequestContext) {
+  const account = await newAccount(request, "active");
+  const searches = await apiGet<SearchSummary[]>(request, account, "/api/searches");
+  const search = searches.find((s) => s.title === PAYMENTS_TITLE && s.status === "live");
+  if (!search) throw new Error(`${account.email} has no live Payments search`);
+  const priya = await candidateId(request, account, search.id, PRIYA);
+  const draft = (await messagesOf(request, account, priya)).find((m) => m.status === "draft" && m.channel === "email" && m.speaker === "writer" && !m.subject?.startsWith("Re:"));
+  if (!draft) throw new Error(`${PRIYA} has no intro draft`);
+  await openAs(page, account, `/searches/${search.id}?candidate=${priya}`);
+  const card = draftCard(page, PRIYA);
+  await expect(card).toBeVisible();
+  return { account, search, priya, draft, card };
+}
+
+/** A draft card by the person it's to ("Intro email to Priya Natarajan", "LinkedIn note to ..."). */
+export function draftCard(page: Page, name: string) {
+  return page.getByRole("region", { name: new RegExp(`to ${name}$`) }).and(page.locator('[data-card="draft"]'));
+}
+
+/** Polls the API until `check` passes, for work the worker does on its one-second tick. */
+export async function eventually<T>(read: () => Promise<T>, check: (value: T) => boolean, timeout = 15_000): Promise<T> {
+  const until = Date.now() + timeout;
+  let value = await read();
+  while (!check(value)) {
+    if (Date.now() > until) throw new Error(`timed out waiting; last value: ${JSON.stringify(value)}`);
+    await new Promise((r) => setTimeout(r, 300));
+    value = await read();
+  }
+  return value;
+}
+
+/* ---------- send checks and Gmail states (M4) ---------- */
+
+/** A request with the account's token, through the real API, for setting up what a spec needs. */
+export async function apiCall(request: APIRequestContext, account: { token: string }, method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, data?: unknown) {
+  return request.fetch(`${API_URL}${path}`, { method, headers: { Authorization: `Bearer ${account.token}` }, data });
+}
+
+export type Rules = { approval: string; daily_limit: number; quiet_hours: { from: string; to: string; tz: string }; footer: { name: string; address: string }; [key: string]: unknown };
+
+/** Changes the account's rules through PUT /api/settings, as Settings saves them. */
+export async function changeRules(request: APIRequestContext, account: { token: string }, change: (rules: Rules) => Rules): Promise<Rules> {
+  const rules = change(await apiGet<Rules>(request, account, "/api/settings"));
+  const response = await apiCall(request, account, "PUT", "/api/settings", rules);
+  expect(response.ok(), await response.text()).toBe(true);
+  return rules;
+}
+
+export const TORONTO = "America/Toronto";
+
+/** "HH:MM" on a 24-hour clock in `tz`. */
+export function clockIn(at: Date, tz = TORONTO): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
+}
+
+/** Quiet hours from an hour ago to an hour from now in `tz`, so they cover now whatever the time. */
+export function quietAroundNow(tz = TORONTO): Rules["quiet_hours"] {
+  const now = Date.now();
+  return { from: clockIn(new Date(now - 3600_000), tz), to: clockIn(new Date(now + 3600_000), tz), tz };
+}
+
+/** The same start and end: no quiet hours, so an approved email goes on the worker's next tick. */
+export const NO_QUIET: Rules["quiet_hours"] = { from: "00:00", to: "00:00", tz: TORONTO };
+
+/** "at 2:30 PM", "tomorrow at 8:30 AM" or "Dec 2 at 8:30 AM" for `iso`, worked out in the
+    browser's time zone the way the draft card's status line says it (src/cards/draft.ts). */
+export async function sendsAt(page: Page, iso: string): Promise<string> {
+  return page.evaluate((value) => {
+    const date = new Date(value);
+    const now = new Date();
+    const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    if (date.toDateString() === now.toDateString()) return `at ${time}`;
+    const tomorrow = new Date(now);
+    tomorrow.setDate(now.getDate() + 1);
+    if (date.toDateString() === tomorrow.toDateString()) return `tomorrow at ${time}`;
+    return `${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} at ${time}`;
+  }, iso);
+}
+
+export type OutboxRow = { message_id: string; candidate_id: string; to: string; sender: string; subject: string; text: string; unsubscribe_url: string };
+
+/** What the fake Gmail sent for the account (GET /api/dev/outbox). */
+export async function outboxOf(request: APIRequestContext, account: { token: string }): Promise<OutboxRow[]> {
+  return apiGet<OutboxRow[]>(request, account, "/api/dev/outbox");
+}
+
+/** Makes the fake consent screen come back with something other than a good grant: `change`
+    edits the consent URL the real start route answers (the fake Gmail reads the code, see
+    api/app/providers/fake_outreach.py), and the real callback answers it. */
+export async function consentWith(page: Page, change: (url: URL) => void): Promise<void> {
+  await page.route("**/api/connections/gmail/start**", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { url: string };
+    const url = new URL(body.url);
+    change(url);
+    await route.fulfill({ response, json: { ...body, url: url.toString() } });
+  });
+}
+
+/** Sets the fake Gmail's code in the consent URL ("fake-gmail-revoked", "fake-gmail-bad", ...). */
+export function withCode(code: string): (url: URL) => void {
+  return (url) => url.searchParams.set("code", code);
+}
+
+/** In Settings: disconnects Gmail, then connects it again through the consent screen with
+    `code`, and waits to be back on Settings. */
+export async function reconnectGmailWith(page: Page, code: string): Promise<void> {
+  await page.goto("/settings");
+  const gmail = page.getByRole("region", { name: "Gmail" });
+  // Wait for the connections to load before deciding whether there's one to disconnect.
+  await expect(gmail.getByTestId("gmail-status")).toBeVisible();
+  await expect(gmail).not.toHaveAttribute("aria-busy", "true", { timeout: 15_000 });
+  if (await gmail.getByRole("button", { name: "Disconnect" }).count()) {
+    await gmail.getByRole("button", { name: "Disconnect" }).click();
+    await gmail.getByRole("button", { name: "Disconnect" }).last().click();
+    await expect(gmail.getByTestId("gmail-status")).toHaveText("Not connected");
+  }
+  await consentWith(page, withCode(code));
+  await gmail.getByRole("button", { name: /Connect Gmail|Reconnect Gmail/ }).click();
+  await expect(page.getByRole("region", { name: "Gmail" }).getByRole("status")).toHaveText(/^Gmail is connected\./, { timeout: 15_000 });
+  await page.unroute("**/api/connections/gmail/start**");
+}
+
+/** The outreach demo account on its live search's thread, with the draft cards loaded. */
+export async function onOutreachSearch(page: Page, request: APIRequestContext): Promise<{ account: SeededAccount; search: SearchSummary }> {
+  const account = await newAccount(request, "outreach");
+  const searches = await apiGet<SearchSummary[]>(request, account, "/api/searches");
+  const search = searches.find((s) => s.status === "live");
+  if (!search) throw new Error(`${account.email} has no live search`);
+  await openAs(page, account, `/searches/${search.id}`);
+  await expect(thread(page).locator('[data-card="draft"]').first()).toBeVisible();
+  return { account, search };
+}
+
+/** A draft card in the conversation by the person it's to. */
+export function threadDraft(page: Page, name: string) {
+  return thread(page).getByRole("region", { name: new RegExp(`to ${name}$`) }).and(page.locator('[data-card="draft"]'));
+}
+
+/** A notice in the conversation by its text. */
+export function threadNotice(page: Page, text: string | RegExp) {
+  return thread(page).locator('[data-card="notice"]').filter({ hasText: text });
 }

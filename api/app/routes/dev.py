@@ -12,18 +12,30 @@ include them either way. With the flag on:
   "Sign in as" list.
 - `POST /api/dev/accounts {stage}` creates a fresh account at one of those stages under a new
   address and returns a token for it, so each Playwright spec gets rows of its own.
+- `GET /api/dev/outbox` (signed in) lists the emails sent for the signed-in recruiter, newest
+  first, rendered as Gmail was given them: the body with the footer and the unsubscribe link.
+  The end-to-end specs read the link from here and follow it.
+- `GET /api/dev/gmail/expired-state` (signed in) answers a Gmail consent `state` for the
+  signed-in recruiter that has already expired, so a spec can run the real callback on a stale
+  link without waiting ten minutes.
 """
 
 import secrets
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import AfterValidator, BaseModel, Field
+from sqlalchemy import select
 
 from app import auth, demo
+from app.checks import gmail_connection
 from app.db import Session
 from app.errors import errors, not_found
+from app.outreach import render
 from app.settings import get_settings
+from app.shapes import Rules
+from app.tables import Candidate, Message
 
 router = APIRouter(prefix="/api/dev", tags=["dev"], responses=errors(404))
 
@@ -125,3 +137,68 @@ async def dev_seed_account(body: NewAccount, session: Session) -> SeededAccount:
         token=auth.mint_dev_token(user.email, user.name),
         expires_in=auth.DEV_TOKEN_TTL,
     )
+
+
+class OutboxEmail(BaseModel):
+    message_id: str
+    candidate_id: str
+    to: str
+    sender: str
+    subject: str
+    # The body as sent: the message, the footer and the unsubscribe link.
+    text: str
+    unsubscribe_url: str
+    thread_id: str | None
+    sent_at: datetime
+
+
+class GmailState(BaseModel):
+    state: str
+
+
+@router.get("/gmail/expired-state", response_model=GmailState, dependencies=[DevOnly])
+async def dev_expired_gmail_state(user: auth.CurrentUser) -> GmailState:
+    from app.routes.connections import gmail_state
+
+    return GmailState(state=gmail_state(user, "/settings", ttl=-60))
+
+
+@router.get("/outbox", response_model=list[OutboxEmail], dependencies=[DevOnly])
+async def dev_outbox(user: auth.CurrentUser, session: Session) -> list[OutboxEmail]:
+    rows = (
+        await session.execute(
+            select(Message, Candidate)
+            .join(Candidate, Candidate.id == Message.candidate_id)
+            .where(
+                Message.user_id == user.id,
+                Message.channel == "email",
+                Message.speaker != "candidate",
+                Message.status == "sent",
+                Candidate.email.is_not(None),
+            )
+            .order_by(Message.sent_at.desc())
+            .limit(50)
+        )
+    ).all()
+    connection = await gmail_connection(session, user)
+    sender = connection.handle if connection else user.email
+    rules = Rules.model_validate(user.rules)
+    out: list[OutboxEmail] = []
+    for message, candidate in rows:
+        rendered = render(
+            user=user, rules=rules, sender=sender, candidate=candidate, message=message
+        )
+        out.append(
+            OutboxEmail(
+                message_id=str(message.id),
+                candidate_id=str(candidate.id),
+                to=candidate.email or "",
+                sender=sender,
+                subject=message.subject or "",
+                text=rendered.text,
+                unsubscribe_url=rendered.unsubscribe,
+                thread_id=message.thread_id,
+                sent_at=message.sent_at or message.created_at,
+            )
+        )
+    return out

@@ -73,9 +73,7 @@ export function validateRules(rules: Rules): RulesErrors {
   }
   if (!isTime(rules.quiet_hours.from)) errors.quiet_from = "Use a time like 19:00.";
   if (!isTime(rules.quiet_hours.to)) errors.quiet_to = "Use a time like 08:00.";
-  if (!errors.quiet_from && !errors.quiet_to && rules.quiet_hours.from === rules.quiet_hours.to) {
-    errors.quiet_to = "Quiet hours need different start and end times.";
-  }
+  // The same start and end mean no quiet hours, as the API reads them (api/app/checks.py).
   if (!TIME_ZONES.some((z) => z.id === rules.quiet_hours.tz)) errors.tz = "Choose a time zone in Canada or the US.";
   if (!isTime(rules.brief_at)) errors.brief_at = "Use a time like 07:00.";
   if (rules.footer.name.trim() === "") errors.footer_name = "Add the name your emails are signed with.";

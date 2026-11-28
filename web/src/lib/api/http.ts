@@ -104,6 +104,7 @@ const UNREACHABLE = "Parley's server can't be reached. Check your connection and
 const CODES: Record<string, string> = {
   auth_unavailable: "Sign-in is unavailable right now. Try again in a minute.",
   database_unavailable: "Parley can't reach its database right now. Try again in a minute.",
+  gmail_unavailable: "Gmail can't be connected on this server yet. Ask whoever runs Parley to set it up.",
   email_not_verified: "Confirm your email before signing in. Sign in with a code sent to your address to confirm it.",
   unauthenticated: "Your session has ended. Sign in again.",
 };

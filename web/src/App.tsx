@@ -4,6 +4,7 @@
 
 import { useEffect, type ReactNode } from "react";
 
+import { GmailCallback } from "@/app/GmailCallback";
 import { SessionProvider } from "@/app/SessionProvider";
 import { Shell } from "@/app/Shell";
 import { Offline, SignInUnavailable } from "@/screens/Offline";
@@ -49,6 +50,8 @@ function Router() {
       return <SignIn />;
     case "signup":
       return <SignUp />;
+    case "gmailCallback":
+      return <GmailCallback />;
     default:
       return <Shell route={route}>{screenFor(route)}</Shell>;
   }

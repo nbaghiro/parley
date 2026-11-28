@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { App } from "@/App";
-import { fixturePerson } from "@/cards/fixtures";
+import { FIXTURES, fixturePerson } from "@/cards/fixtures";
 import { cardStore } from "@/lib/cards";
 import { resetSearches } from "@/lib/searches";
 import { AVERY, fakeApi, type FakeHandler, type FakeReply } from "@/test/fakeApi";
@@ -11,11 +11,11 @@ import { fakeDevAuth } from "@/test/fakeAuth";
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
 
-function start(path: string, cards: FakeHandler | FakeReply, act?: FakeHandler) {
+function start(path: string, cards: FakeHandler | FakeReply, act?: FakeHandler, messages: FakeHandler | FakeReply = { body: { messages: [], before: null } }) {
   const api = fakeApi({
     "GET /api/me": { body: AVERY },
     "GET /api/searches": { body: [] },
-    "GET /api/messages": { body: { messages: [], before: null } },
+    "GET /api/messages": messages,
     "GET /api/cards": cards,
     ...(act ? { "POST /api/act": act } : {}),
   });
@@ -83,5 +83,50 @@ describe("the candidate sheet", () => {
     fail = false;
     fireEvent.click(retry);
     expect(await within(again).findByRole("heading", { name: "Maya Okafor", level: 2 })).toBeTruthy();
+  });
+
+  it("shows the drafts waiting for this person and what was sent, and approves a draft there", async () => {
+    const intro = FIXTURES.find((f) => f.title === "Draft, intro email")!.card;
+    const draft = { ...(intro.data as object), type: "draft", key: "draft:message:m2", ref: "message:m2" };
+    const messages = [
+      { id: "m1", search_id: "s1", candidate_id: "c1", channel: "email", speaker: "writer", subject: "First note", body: "Hi", cards: [], status: "sent", sent_at: "2026-11-18T10:00:00Z", created_at: "2026-11-18T10:00:00Z" },
+      { id: "r1", search_id: "s1", candidate_id: "c1", channel: "email", speaker: "candidate", subject: null, body: "Tell me more", cards: [], status: null, created_at: "2026-11-19T10:00:00Z" },
+      { id: "m2", search_id: "s1", candidate_id: "c1", channel: "email", speaker: "writer", subject: "Ledger work at Northwind", body: "Hi Maya", cards: [], status: "draft", created_at: "2026-11-20T10:00:00Z" },
+    ];
+    const calls = start(
+      "/settings?candidate=c1",
+      (_body, url) => ({ body: url.searchParams.getAll("ref").map((ref) => (ref.startsWith("draft:") ? draft : { ...maya(), stage: "approved", proposed: false })) }),
+      (body) => ({ body: { ...draft, status: "approved", due_at: new Date(Date.now() + 3600_000).toISOString(), ref: (body as { ref: string }).ref.slice(6) } }),
+      (_body, url) => ({ body: url.searchParams.get("candidate") === "c1" ? { messages, before: null } : { messages: [], before: null } }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Candidate" });
+    const card = await within(sheet).findByRole("region", { name: "Intro email to Maya Okafor" });
+    const outreach = within(sheet).getByRole("region", { name: "Outreach" });
+    const past = within(outreach).getByRole("list", { name: "Sent and received" });
+    expect(within(past).getByText("First note")).toBeTruthy();
+    expect(within(past).getByText("Tell me more")).toBeTruthy();
+    expect(within(past).getByText("Maya")).toBeTruthy();
+
+    // Escape while editing the draft closes the editor, not the sheet.
+    fireEvent.keyDown(card, { key: "e" });
+    const box = within(card).getByLabelText("Message");
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => expect(within(card).queryByRole("form", { name: "Edit draft" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Candidate" })).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Edit" }));
+    expect(within(card).getByRole("form", { name: "Edit draft" })).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+
+    // A in the sheet approves the draft that has focus, not the person.
+    card.focus();
+    fireEvent.keyDown(card, { key: "a" });
+    await waitFor(() => expect(calls.find((c) => c.path === "/api/act")?.body).toEqual({ verb: "approve", ref: "draft:message:m2", args: {} }));
+    await waitFor(() => expect(within(card).getByTestId("draft-status").textContent).toMatch(/^Approved\. Sends /));
+  });
+
+  it("says when there's nothing drafted for this person yet", async () => {
+    start("/settings?candidate=c1", { body: [maya()] });
+    const sheet = await screen.findByRole("dialog", { name: "Candidate" });
+    expect(await within(sheet).findByText("Nothing drafted or sent yet. Parley drafts an intro after you approve someone.")).toBeTruthy();
   });
 });

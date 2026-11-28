@@ -13,8 +13,11 @@ Actions: `dismiss`, and the fix:
   again.
 - `open_settings` (M3) resolves the notice; the web app then opens Settings, where the
   recruiter connects or fixes a people search key.
-
-Later milestones add fixes such as `reconnect_gmail`.
+- `reconnect_gmail` (M4) resolves the notice; the web app then starts the Gmail connection
+  (`GET /api/connections/gmail/start`). Connecting Gmail again also resolves every open
+  `reconnect_gmail` notice by itself.
+- `draft_again` (M4) resolves the notice and asks the Writer to try the candidate's next message
+  again (a `draft.reset` log row on the candidate, which the write job picks up).
 """
 
 import uuid
@@ -35,8 +38,14 @@ RAISED = "notice.raised"
 RESOLVED = "notice.resolved"
 
 Level = Literal["info", "warning", "error"]
-FixVerb = Literal["retry", "open_settings"]
-FIX_LABELS: dict[str, str] = {"retry": "Try again", "open_settings": "Open Settings"}
+FixVerb = Literal["retry", "open_settings", "reconnect_gmail", "draft_again"]
+FIX_LABELS: dict[str, str] = {
+    "retry": "Try again",
+    "open_settings": "Open Settings",
+    "reconnect_gmail": "Reconnect Gmail",
+    "draft_again": "Draft again",
+}
+DRAFT_RESET = "draft.reset"
 
 
 class Fix(BaseModel):
@@ -148,18 +157,33 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> NoticeCard:
     )
 
 
-async def _resolve(session: AsyncSession, user: User, ref: Ref, how: str) -> None:
-    row = await _row(session, user, ref)
+async def resolve_row(
+    session: AsyncSession, user: User, row: Log, how: str, *, actor: str = "user"
+) -> bool:
+    """Mark the notice resolved. Returns False when it already was."""
     if await _resolved(session, user, row):
-        return
+        return False
     await write_log(
         session,
         user_id=user.id,
-        actor="user",
+        actor=actor,
         verb=RESOLVED,
         subject=ref_of(row),
         data={"how": how},
     )
+    return True
+
+
+async def _resolve(session: AsyncSession, user: User, ref: Ref, how: str) -> None:
+    await resolve_row(session, user, await _row(session, user, ref), how)
+
+
+async def open_with_fix(session: AsyncSession, user: User, fix: FixVerb) -> list[Log]:
+    """The recruiter's unresolved notices whose fix is `fix`, oldest first."""
+    rows = await session.scalars(
+        unresolved_query(user).where(Log.data["fix"].astext == fix).order_by(Log.created_at, Log.id)
+    )
+    return list(rows.all())
 
 
 async def dismiss(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
@@ -180,4 +204,34 @@ async def open_settings(session: AsyncSession, user: User, ref: Ref, args: Args)
     await _resolve(session, user, ref, "open_settings")
 
 
-ACTIONS = {"dismiss": dismiss, "retry": retry, "open_settings": open_settings}
+async def reconnect_gmail(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
+    row = await _row(session, user, ref)
+    if row.data.get("fix") != "reconnect_gmail":
+        raise ActionRefused("This notice isn't about Gmail.")
+    await _resolve(session, user, ref, "reconnect_gmail")
+
+
+async def draft_again(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
+    row = await _row(session, user, ref)
+    candidate_id = row.data.get("candidate_id")
+    if row.data.get("fix") != "draft_again" or not candidate_id:
+        raise ActionRefused("This notice has no draft to try again.")
+    if not await _resolved(session, user, row):
+        await write_log(
+            session,
+            user_id=user.id,
+            actor="user",
+            verb=DRAFT_RESET,
+            subject=subject("candidate", candidate_id),
+            data={"notice_id": str(row.id), "search_id": row.data.get("search_id")},
+        )
+    await _resolve(session, user, ref, "draft_again")
+
+
+ACTIONS = {
+    "dismiss": dismiss,
+    "retry": retry,
+    "open_settings": open_settings,
+    "reconnect_gmail": reconnect_gmail,
+    "draft_again": draft_again,
+}

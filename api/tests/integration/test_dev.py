@@ -46,7 +46,14 @@ async def test_a_bad_address_is_refused(client: AsyncClient) -> None:
 
 async def test_accounts_lists_the_demo_stages(client: AsyncClient) -> None:
     rows = (await client.get("/api/dev/accounts")).json()
-    assert [r["key"] for r in rows] == ["new", "drafting", "started", "active", "wrapped"]
+    assert [r["key"] for r in rows] == [
+        "new",
+        "drafting",
+        "started",
+        "active",
+        "outreach",
+        "wrapped",
+    ]
     assert all(r["email"].endswith("@example.com") for r in rows)
     assert {r["lands"] for r in rows} == {"today", "search"}
 
@@ -96,6 +103,8 @@ async def test_every_dev_route_is_404_when_the_issuer_is_off(
         ("POST", "/api/dev/token", {"email": "sam@example.com"}),
         ("GET", "/api/dev/accounts", None),
         ("POST", "/api/dev/accounts", {"stage": "active"}),
+        ("GET", "/api/dev/outbox", None),
+        ("GET", "/api/dev/gmail/expired-state", None),
     ]
     paths = {p for p in app.openapi()["paths"] if p.startswith("/api/dev/")}
     assert paths == {path for _, path, _ in calls}
@@ -111,4 +120,11 @@ async def test_every_dev_route_is_404_when_the_issuer_is_off(
 
 
 def test_the_demo_stages_and_the_route_agree() -> None:
-    assert [a.key for a in demo.ACCOUNTS] == ["new", "drafting", "started", "active", "wrapped"]
+    assert [a.key for a in demo.ACCOUNTS] == [
+        "new",
+        "drafting",
+        "started",
+        "active",
+        "outreach",
+        "wrapped",
+    ]

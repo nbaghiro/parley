@@ -20,7 +20,7 @@ from app.imports import Imported, Kind, person_key
 from app.log import subject, write_log
 from app.shapes import Origin, Profile, dump
 from app.stage import set_stage
-from app.tables import Candidate, Log, Search, User
+from app.tables import Candidate, Log, Message, Search, User
 
 Decision = Literal["approve", "skip", "undo"]
 TARGET: dict[Decision, Literal["approved", "skipped", "new"]] = {
@@ -125,9 +125,30 @@ async def decide(
             )
     changed = 0
     for c in candidates:
+        was = c.stage
         if await set_stage(session, c, target, actor=actor, why=why, run_id=run_id):
             changed += 1
+            if was == "approved":
+                await _drop_unsent(session, search, c, actor=actor, why=why)
     return changed
+
+
+async def _drop_unsent(
+    session: AsyncSession, search: Search, c: Candidate, *, actor: str, why: str
+) -> None:
+    """A candidate moved back from approved keeps no intro waiting to go: it's discarded, with
+    what it said kept in the log (`draft.discarded`)."""
+    from app.cards import draft
+    from app.outreach import PENDING, outbound
+
+    user = await session.get(User, search.user_id)
+    if user is None:
+        return
+    pending = (
+        await session.scalars(select(Message).where(*outbound(c.id), Message.status.in_(PENDING)))
+    ).all()
+    for m in pending:
+        await draft.discard_message(session, user, m, c, search, actor=actor, why=why)
 
 
 # --- adding people ---------------------------------------------------------------------------

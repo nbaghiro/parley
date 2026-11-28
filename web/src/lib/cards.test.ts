@@ -92,4 +92,12 @@ describe("relatedTo", () => {
     expect(relatedTo("person", "plan:search:s1")).toBe(false);
     expect(relatedTo("plan", "people:search:s1:proposed")).toBe(false);
   });
+
+  it("links draft actions to the person, people and count cards, not to other drafts", () => {
+    expect(relatedTo("draft", "person:candidate:c1")).toBe(true);
+    expect(relatedTo("draft", "people:search:s1:proposed")).toBe(true);
+    expect(relatedTo("draft", "stats:user:u1")).toBe(true);
+    expect(relatedTo("draft", "draft:message:m2")).toBe(false);
+    expect(relatedTo("draft", "plan:search:s1")).toBe(false);
+  });
 });

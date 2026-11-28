@@ -1,0 +1,122 @@
+"""The time-based send checks, the block list's values, the email as rendered, and unsubscribe
+tokens (plan section 8)."""
+
+import uuid
+from datetime import UTC, datetime
+from email import message_from_bytes
+
+import pytest
+
+from app.checks import day_start, next_day, normalize_block, quiet_until
+from app.outreach import parse_unsubscribe, render, unsubscribe_token
+from app.shapes import Footer, QuietHours, Rules
+from app.tables import Candidate, Message, User
+
+TORONTO = "America/Toronto"
+
+
+def rules(start: str, end: str, tz: str = TORONTO) -> Rules:
+    return Rules(quiet_hours=QuietHours(**{"from": start, "to": end, "tz": tz}))
+
+
+def at(text: str) -> datetime:
+    """A UTC instant from an ISO string with an offset."""
+    return datetime.fromisoformat(text).astimezone(UTC)
+
+
+@pytest.mark.parametrize(
+    ("now", "ends"),
+    [
+        # 19:00 to 08:00 in Toronto (UTC-5 in winter).
+        ("2026-12-01T21:30:00-05:00", "2026-12-02T08:00:00-05:00"),
+        ("2026-12-02T06:00:00-05:00", "2026-12-02T08:00:00-05:00"),
+        ("2026-12-02T19:00:00-05:00", "2026-12-03T08:00:00-05:00"),
+        ("2026-12-02T08:00:00-05:00", None),
+        ("2026-12-02T12:00:00-05:00", None),
+    ],
+)
+def test_overnight_quiet_hours(now: str, ends: str | None) -> None:
+    found = quiet_until(rules("19:00", "08:00"), at(now))
+    assert found == (at(ends) if ends else None)
+
+
+def test_daytime_quiet_hours_and_none() -> None:
+    lunch = rules("12:00", "13:00")
+    assert quiet_until(lunch, at("2026-12-02T12:30:00-05:00")) == at("2026-12-02T13:00:00-05:00")
+    assert quiet_until(lunch, at("2026-12-02T13:00:00-05:00")) is None
+    assert quiet_until(rules("00:00", "00:00"), at("2026-12-02T03:00:00-05:00")) is None
+
+
+def test_quiet_hours_follow_daylight_saving() -> None:
+    # 2026-11-01 02:00 is when Toronto falls back to UTC-5.
+    found = quiet_until(rules("19:00", "08:00"), at("2026-10-31T23:00:00-04:00"))
+    assert found == at("2026-11-01T08:00:00-05:00")
+
+
+def test_days_in_the_recruiters_zone() -> None:
+    now = at("2026-12-02T23:30:00-05:00")  # already the 3rd in UTC
+    assert day_start(TORONTO, now) == at("2026-12-02T00:00:00-05:00")
+    assert next_day(TORONTO, now) == at("2026-12-03T00:00:00-05:00")
+
+
+@pytest.mark.parametrize(
+    ("value", "normal"),
+    [
+        (" Maya@LumenPay.example ", "maya@lumenpay.example"),
+        ("https://ca.linkedin.com/in/maya-okafor/", "https://www.linkedin.com/in/maya-okafor"),
+        ("linkedin.com/in/maya-okafor?trk=x", "https://www.linkedin.com/in/maya-okafor"),
+        ("lumenpay.example", None),
+        ("https://linkedin.com/company/lumen", None),
+        ("", None),
+    ],
+)
+def test_block_values(value: str, normal: str | None) -> None:
+    assert normalize_block(value) == normal
+
+
+def test_unsubscribe_tokens_are_signed() -> None:
+    user_id, candidate_id = uuid.uuid4(), uuid.uuid4()
+    token = unsubscribe_token(user_id, candidate_id, "Maya@Example.com")
+    parsed = parse_unsubscribe(token)
+    assert parsed is not None
+    assert (parsed.user_id, parsed.candidate_id, parsed.email) == (
+        user_id,
+        candidate_id,
+        "maya@example.com",
+    )
+    body, mac = token.rsplit(".", 1)
+    assert parse_unsubscribe(f"{body}.{'0' * len(mac)}") is None
+    assert parse_unsubscribe("junk") is None
+
+
+def test_the_email_as_rendered() -> None:
+    user = User(id=uuid.uuid4(), name="Avery Chen", email="avery@example.com")
+    candidate = Candidate(id=uuid.uuid4(), name="Tomás Álvarez", email="tomas@harbour.example")
+    parent = Message(id=uuid.uuid4())
+    message = Message(id=uuid.uuid4(), subject="Re: Payments at Northwind", body=" Hi Tomás. \n")
+    footer = Footer(name="Avery Chen, Chen Talent", address="100 King St W, Toronto ON")
+    rendered = render(
+        user=user,
+        rules=Rules(footer=footer),
+        sender="avery@chentalent.example",
+        candidate=candidate,
+        message=message,
+        replying_to=parent,
+    )
+    parsed = message_from_bytes(rendered.raw())
+    assert parsed["Message-ID"] == f"<parley-{message.id}@chentalent.example>"
+    assert parsed["In-Reply-To"] == f"<parley-{parent.id}@chentalent.example>"
+    assert parsed["References"] == parsed["In-Reply-To"]
+    assert parsed["List-Unsubscribe"] == f"<{rendered.unsubscribe}>"
+    assert rendered.text == (
+        "Hi Tomás.\n\n--\nAvery Chen, Chen Talent\n100 King St W, Toronto ON\n\n"
+        f"If you'd rather not hear from me again, unsubscribe here: {rendered.unsubscribe}\n"
+    )
+    assert "—" not in rendered.text
+
+
+def test_check_text_folds_a_subject_onto_one_line() -> None:
+    from app.cards.draft import check_text
+
+    assert check_text("email", "Hello\nthere", "body") == ("Hello there", "body")
+    assert check_text("email", " A\r\n\tB ", " body ") == ("A B", "body")

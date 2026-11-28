@@ -15,6 +15,9 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
           onEscapeKeyDown={(event) => {
             // Handled here so the panel or menu behind the sheet doesn't close on the same key.
             event.preventDefault();
+            // Something inside that uses Escape itself (a draft being edited) keeps the sheet open.
+            const target = event.target instanceof Element ? event.target : null;
+            if (target?.closest("[data-own-escape]")) return;
             onClose();
           }}
           className="fixed top-2.5 right-2.5 bottom-2.5 z-50 flex w-sheet max-w-[calc(100vw-20px)] flex-col overflow-hidden rounded-2xl border border-line bg-card text-ink shadow-pop outline-none max-sm:inset-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-none"

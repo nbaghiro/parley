@@ -30,7 +30,13 @@ from app.tables import Connection, User
 
 SearchProvider = Literal["pdl", "apollo"]
 SEARCH_PROVIDERS: tuple[SearchProvider, ...] = ("pdl", "apollo")
-NAMES: dict[str, str] = {"pdl": "People Data Labs", "apollo": "Apollo"}
+NAMES: dict[str, str] = {
+    "pdl": "People Data Labs",
+    "apollo": "Apollo",
+    "findymail": "Findymail",
+    "millionverifier": "MillionVerifier",
+    "gmail": "Gmail",
+}
 
 # Parley works in Canada and the United States (plan section 1).
 COUNTRIES = ("canada", "united states")

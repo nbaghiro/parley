@@ -1,4 +1,8 @@
-"""The recruiter's rules (`user.rules`, plan section 4.2): `GET` and `PUT /api/settings`."""
+"""The recruiter's rules (`user.rules`, plan section 4.2): `GET` and `PUT /api/settings`.
+
+Changing quiet hours or the daily limit makes the approved emails they were holding due again,
+so shortening quiet hours lets a held email go without waiting for the old end.
+"""
 
 from fastapi import APIRouter
 
@@ -22,6 +26,12 @@ async def update_settings(body: Rules, user: CurrentUser, session: Session) -> R
     before = Rules.model_validate(user.rules)
     user.rules = dump(body)
     changed = sorted(key for key, value in dump(body).items() if dump(before).get(key) != value)
+    if {"quiet_hours", "daily_limit"} & set(changed):
+        # Emails those rules were holding are looked at again on the worker's next tick, which
+        # holds them again if the new rules still say so.
+        from app.sending import release_held
+
+        await release_held(session, user.id, {"quiet_hours", "daily_limit"})
     if changed:
         await write_log(
             session,

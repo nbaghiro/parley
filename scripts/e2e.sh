@@ -6,8 +6,11 @@
 #   2. A fresh `parley_e2e_test` database: created if missing, rebuilt from the migrations and
 #      seeded with the demo accounts (python -m app.e2e).
 #   3. The API on :8033 with the development issuer, FakeLLM and fake providers (People Data
-#      Labs and Apollo answer from an invented pool; see api/app/providers/fake_people.py), and
-#      the worker on a one-second tick, both against that database.
+#      Labs and Apollo answer from an invented pool, see api/app/providers/fake_people.py; Gmail,
+#      Findymail and MillionVerifier are in api/app/providers/fake_outreach.py), and the worker
+#      on a one-second tick (writing, sending and sourcing), both against that database. The
+#      fake Gmail's consent link points at the web app's /connect/gmail on :8030, which posts the
+#      code to this API's callback.
 #   4. Playwright, which starts the web app twice with its /api proxy pointed at :8033: on :8030
 #      with VITE_AUTH_PROVIDER=dev, and on :8034 with VITE_AUTH_PROVIDER=fake-neon for the
 #      production sign-in screens (e2e/neon/), and on :8035 with the real Neon Auth SDK against a
@@ -61,6 +64,9 @@ export FAKE_PROVIDERS=true
 # The worker looks for due work every second, so a spec that starts a search or asks for more
 # people sees the Sourcer's reply without a long wait.
 export WORKER_TICK_SECONDS=1
+# A send Gmail answers with an error worth retrying is tried again after a second rather than
+# five minutes, so a spec sees the retries run out and the draft fail.
+export SEND_RETRY_SECONDS=1
 export APP_URL="http://localhost:$WEB_PORT"
 export API_URL="http://localhost:$API_PORT"
 export STORAGE_URL="$LOGS/storage"
@@ -78,7 +84,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-(cd "$ROOT/api" && exec "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$API_PORT") \
+# Playwright's request context and the web app's proxy keep connections open between calls; a
+# keep-alive longer than theirs stops uvicorn closing one just as it's reused (ECONNRESET).
+(cd "$ROOT/api" && exec "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$API_PORT" \
+  --timeout-keep-alive 75) \
   >"$LOGS/api.log" 2>&1 &
 PIDS+=($!)
 (cd "$ROOT/api" && exec "$PY" -m app.worker) >"$LOGS/worker.log" 2>&1 &

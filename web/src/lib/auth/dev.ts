@@ -23,6 +23,7 @@ export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
   { key: "drafting", email: "demo.drafting@example.com", name: "Jordan Reyes", stage: "First search drafted, plan not started", lands: "search" },
   { key: "started", email: "demo.started@example.com", name: "Riley Morgan", stage: "First search live, nothing sourced yet", lands: "search" },
   { key: "active", email: "demo.active@example.com", name: "Sam Patel", stage: "A few weeks in, searches running", lands: "today" },
+  { key: "outreach", email: "demo.outreach@example.com", name: "Casey Brooks", stage: "Writing to people, drafts waiting", lands: "today" },
   { key: "wrapped", email: "demo.wrapped@example.com", name: "Noor Haddad", stage: "Between roles, nothing waiting", lands: "today" },
 ];
 

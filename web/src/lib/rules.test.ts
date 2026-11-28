@@ -46,7 +46,8 @@ describe("validateRules", () => {
   it("checks times, equal quiet hours and the zone", () => {
     const r = base();
     expect(validateRules({ ...r, quiet_hours: { ...r.quiet_hours, from: "7pm" } }).quiet_from).toBeDefined();
-    expect(validateRules({ ...r, quiet_hours: { ...r.quiet_hours, to: "19:00" } }).quiet_to).toMatch(/different/);
+    // The same start and end mean no quiet hours.
+    expect(validateRules({ ...r, quiet_hours: { ...r.quiet_hours, to: "19:00" } }).quiet_to).toBeUndefined();
     expect(validateRules({ ...r, quiet_hours: { ...r.quiet_hours, tz: "Europe/Paris" } }).tz).toBeDefined();
     expect(validateRules({ ...r, brief_at: "25:00" }).brief_at).toBeDefined();
   });

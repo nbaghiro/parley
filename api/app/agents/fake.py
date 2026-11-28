@@ -12,9 +12,17 @@ Two ways to drive it:
   or attached job description gets a brief and a plan card, "set the bar to 85" and similar
   requests change a section, "start" starts the search, a pasted LinkedIn profile, profile URLs,
   a profile PDF or a CSV export is imported and shown on a people card, "find more people" asks
-  the source job to run, "show the shortlist" shows the people card, and anything else gets a
-  short answer. The Sourcer (chosen when the tools include `search_people`) scores anyone
-  waiting, searches, scores what it found and shows the proposed people.
+  the source job to run, "show the shortlist" shows the people card, "make Daniel's intro
+  shorter" (or "rewrite", "redraft") reads the candidates and hands the named person's message
+  back to the Writer with `rewrite_draft`, and anything else gets a short answer. The Sourcer
+  (chosen when the tools include `search_people`) scores anyone
+  waiting, searches, scores what it found and shows the proposed people. The Writer (chosen
+  when the tools include `draft_message`) finds and verifies a work email for an email step,
+  falls back to a LinkedIn note when there's no usable address, drafts from a template and
+  shows the draft card. With no address it can check and no LinkedIn profile it drafts nothing,
+  so the run ends in a notice with Draft again; asked again after the address couldn't be
+  checked, it drafts the email anyway. A rewrite whose instructions ask for something shorter
+  gets a shorter intro.
 - **Structured answers.** Brief parsing reads the description with simple patterns, scoring
   (`score`) checks each rubric line against the profile's words, years, seniority and location,
   and profile reading (`profile`) uses the parsers in `app.imports`.
@@ -164,7 +172,9 @@ class FakeLLM(AgentLLM):
             turn = self._script[self.calls]
         else:
             names = {t.name for t in tools}
-            if "search_people" in names:
+            if "draft_message" in names:
+                turn = writer_turn(history, usage)
+            elif "search_people" in names:
                 turn = sourcer_turn(history, usage)
             else:
                 turn = planner_turn(history, usage)
@@ -238,6 +248,25 @@ _SHOW_PEOPLE = re.compile(
     r"proposed people)\b",
     re.I,
 )
+
+
+_REWRITE = re.compile(
+    r"\b(rewrite|redraft|re-draft|shorter|another version|different version)\b", re.I
+)
+
+
+def _named(text: str, candidates: list[Any]) -> JsonObject | None:
+    """The candidate the recruiter named: by full name first, then by first name."""
+    lower = text.lower()
+    rows = [c for c in candidates if isinstance(c, dict) and c.get("name")]
+    for c in rows:
+        if str(c["name"]).lower() in lower:
+            return c
+    for c in rows:
+        first = str(c["name"]).split()[0].lower()
+        if re.search(rf"\b{re.escape(first)}\b", lower):
+            return c
+    return None
 
 
 def _wants_import(text: str) -> bool:
@@ -316,10 +345,30 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
             )
         if call.name == "show_people":
             return _say(_after_people(history, result), usage)
+        if call.name == "read_candidates" and _REWRITE.search(latest):
+            person = _named(latest, list(result.get("candidates", [])))
+            if person is None:
+                return _say("Whose message should I rewrite? Tell me their name.", usage)
+            return _call(
+                "rewrite_draft",
+                {"candidate_id": str(person["id"]), "instructions": latest.strip()},
+                usage,
+                step,
+            )
+        if call.name == "rewrite_draft":
+            name = str(result.get("candidate", "")).split()
+            first = name[0] if name else "them"
+            return _say(
+                f"I've asked the Writer for a new version of the message to {first}. It will "
+                "appear here in a minute.",
+                usage,
+            )
         return _say("Done.", usage)
 
     if _wants_import(latest):
         return _call("import_candidates", {"notes": ""}, usage, step)
+    if _REWRITE.search(latest) and len(latest) < 200:
+        return _call("read_candidates", {"limit": 50}, usage, step)
     if _FIND.search(latest):
         return _call("find_people", {}, usage, step)
     if "Attached file" in latest or len(latest) >= 200:
@@ -845,3 +894,161 @@ def fake_profile(user: str) -> JsonObject:
         "linkedin": p.linkedin,
         "profile": p.profile.model_dump(mode="json", by_alias=True),
     }
+
+
+# --- the scripted Writer ---------------------------------------------------------------------
+
+
+def _article(word: str) -> str:
+    return "an" if word[:1].lower() in "aeiou" else "a"
+
+
+def fake_message(
+    role: JsonObject, person: JsonObject, step: JsonObject, channel: str, *, short: bool = False
+) -> JsonObject:
+    """A message the way the Writer would draft it, from a template. `short` is the version a
+    recruiter gets after asking for a shorter one."""
+    name = str(person.get("name", "")).strip()
+    first = name.split()[0] if name else "there"
+    title = str(role.get("title") or "role").strip()
+    company = str(role.get("company") or "").strip()
+    at = f" at {company}" if company else ""
+    sender = str(role.get("recruiter") or "").strip()
+    their = str(person.get("title") or "").strip()
+    where = str(person.get("company") or "").strip()
+    work = f"your work as {their}{f' at {where}' if where else ''}" if their else "your background"
+    number = int(step.get("number", 0) or 0)
+    if channel == "linkedin":
+        body = (
+            f"Hi {first}, I'm hiring {_article(title)} {title}{at} and {work} stood out. "
+            "Open to a short chat?"
+        )
+        return {"subject": "", "body": body[:300]}
+    if number == 0 and short:
+        body = (
+            f"Hi {first},\n\nI'm hiring {_article(title)} {title}{at}. Open to a short call?"
+            f"\n\n{sender}"
+        )
+        return {"subject": f"{title}{at}", "body": body.strip()}
+    if number == 0:
+        body = (
+            f"Hi {first},\n\nI'm hiring {_article(title)} {title}{at}. {work[0].upper()}"
+            f"{work[1:]} stood out to me.\n\nWould you be open to a short call next week?"
+            f"\n\n{sender}"
+        )
+        return {"subject": f"{title}{at}", "body": body.strip()}
+    body = (
+        f"Hi {first},\n\nI wanted to follow up on my note about the {title} role{at}. If now "
+        f"isn't a good time, no problem. Would a short call next week work?\n\n{sender}"
+    )
+    return {"subject": "", "body": body.strip()}
+
+
+def writer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
+    trigger = _trigger(history)
+    role = _block(trigger, "role") or {}
+    person = _block(trigger, "candidate") or {}
+    step = _block(trigger, "step") or {}
+    n = sum(1 for m in history if isinstance(m, ToolResults))
+    cid = str(person.get("id", ""))
+    name = str(person.get("name", "")).strip()
+    first = name.split()[0] if name else "them"
+    planned = str(step.get("channel", "email"))
+    linkedin = person.get("linkedin")
+    email = person.get("email")
+    status = str(person.get("email_status", "missing"))
+    asked = _block(trigger, "asked") or {}
+    short = "short" in str(asked.get("instructions", "")).lower()
+    for found in _results(history, "find_email"):
+        email = found.get("email") or email
+        status = str(found.get("email_status") or ("found" if email else "missing"))
+    for checked in _results(history, "verify_email"):
+        status = str(checked.get("result", status))
+
+    def draft(channel: str) -> LLMTurn:
+        text = fake_message(role, person, step, channel, short=short)
+        args = {"candidate_id": cid, "channel": channel, **text}
+        return _call("draft_message", args, usage, n)
+
+    def decide() -> LLMTurn:
+        if email and status in ("verified", "risky"):
+            return draft("email")
+        if linkedin:
+            return draft("linkedin")
+        return _say(
+            f"I couldn't find a usable work email for {first}, and there's no LinkedIn profile "
+            "to write to.",
+            usage,
+        )
+
+    last = _last_call(history)
+    if last is None:
+        if planned == "linkedin":
+            if linkedin:
+                return draft("linkedin")
+            if email and status in ("verified", "risky"):
+                return draft("email")
+            return _say(f"There's no LinkedIn profile for {first} to write to.", usage)
+        if not email:
+            return _call("find_email", {"candidate_id": cid}, usage, n)
+        if status == "found":
+            return _call("verify_email", {"candidate_id": cid}, usage, n)
+        return decide()
+
+    call, result, failed = last
+    if failed:
+        if call.name in ("find_email", "verify_email") and linkedin:
+            return draft("linkedin")
+        # Asked again after the address couldn't be checked: the send job checks it again
+        # before the email goes, so the draft can use it.
+        if call.name == "verify_email" and email and asked.get("after_failure"):
+            return draft("email")
+        return _say(f"I couldn't write to {first}. {result.get('error', '')}".strip(), usage)
+    if call.name == "find_email":
+        if result.get("found") and status == "found":
+            return _call("verify_email", {"candidate_id": cid}, usage, n)
+        return decide()
+    if call.name == "verify_email":
+        return decide()
+    if call.name == "draft_message":
+        return _call("show_draft", {"message_id": result.get("message_id", "")}, usage, n)
+    if call.name == "show_draft":
+        drafted = _drafted(history)
+        channel = str(drafted.get("channel", planned))
+        approved = drafted.get("status") == "approved"
+        if int(step.get("number", 0) or 0) > 0:
+            text = f"Here's the follow-up to {first}."
+            if approved:
+                text += " It's approved and goes on schedule."
+        elif channel == "linkedin" and planned == "email":
+            text = (
+                f"I couldn't find a usable work email for {first}, so I wrote a LinkedIn note "
+                "instead."
+            )
+        elif channel == "linkedin":
+            text = f"Here's a LinkedIn note for {first}."
+        elif asked.get("instructions"):
+            text = f"Here's a new version of the intro for {first}."
+        elif status == "risky":
+            text = (
+                f"Here's an intro for {first}. Their address is risky: the domain accepts any "
+                "mail, so it may not reach them."
+            )
+        else:
+            text = f"Here's an intro for {first}. Their work email is verified."
+        return _say(text, usage)
+    return _say("Done.", usage)
+
+
+def _drafted(history: list[Msg]) -> JsonObject:
+    """The last draft_message call's input and result, merged."""
+    out: JsonObject = {}
+    for i, m in enumerate(history):
+        if isinstance(m, AssistantTurn):
+            nxt = history[i + 1] if i + 1 < len(history) else None
+            if not isinstance(nxt, ToolResults):
+                continue
+            for call, result in zip(m.tool_calls, nxt.results, strict=False):
+                if call.name == "draft_message" and not result.is_error:
+                    out = {**call.input, **result.content}
+    return out

@@ -78,15 +78,15 @@ async def test_seeding_again_replaces_the_accounts(
 ) -> None:
     await demo.seed()
     await demo.seed()
-    assert await session.scalar(select(func.count()).select_from(User)) == 5
-    assert await session.scalar(select(func.count()).select_from(Search)) == 7
-    assert await session.scalar(select(func.count()).select_from(Candidate)) == 16
-    assert await session.scalar(select(func.count()).select_from(Connection)) == 3
+    assert await session.scalar(select(func.count()).select_from(User)) == 6
+    assert await session.scalar(select(func.count()).select_from(Search)) == 9
+    assert await session.scalar(select(func.count()).select_from(Candidate)) == 26
+    assert await session.scalar(select(func.count()).select_from(Connection)) == 4
     assert (
         await session.scalar(
             select(func.count()).select_from(Message).where(Message.status == "draft")
         )
-        == 2
+        == 5
     )
 
 
@@ -103,4 +103,30 @@ async def test_seed_stage_makes_a_separate_copy(session: AsyncSession) -> None:
     again = await demo.seed_stage(session, "new", email="copy@example.com", name="Copy")
     await session.commit()
     assert again.id != copy.id
-    assert await session.scalar(select(func.count()).select_from(User)) == 6
+    assert await session.scalar(select(func.count()).select_from(User)) == 7
+
+
+async def test_the_outreach_account_has_drafts_to_approve(client: AsyncClient) -> None:
+    await demo.seed()
+    rows = await searches(client, "outreach")
+    assert sorted(str(s["status"]) for s in rows) == ["closed", "live"]
+    search = next(s for s in rows if s["status"] == "live")
+    # Five proposed people and three drafts (the approved follow-up doesn't wait on anyone).
+    assert search["needs"] == 8
+    thread = (await client.get("/api/messages", params={"search": str(search["id"])})).json()
+    keys = [f"{c['type']}:{c['ref']}" for m in thread["messages"] for c in m["cards"]]
+    drafts = [k for k in keys if k.startswith("draft:")]
+    cards = (await client.get("/api/cards", params=[("ref", k) for k in drafts])).json()
+    assert [(c["channel"], c["status"], c["step"]) for c in cards] == [
+        ("email", "approved", "Follow-up"),
+        ("email", "draft", "Intro"),
+        ("linkedin", "draft", "Intro"),
+        ("email", "draft", "Intro"),
+    ]
+    assert all(c["problem"] == "" for c in cards[:3])
+    # Ines was written to from the closed ledger search three weeks ago.
+    assert cards[3]["problem"] == "Ines was contacted from another search in the last 90 days."
+    assert cards[3]["can_approve"] is False
+    assert cards[1]["from"] == "demo.outreach@example.com" and cards[1]["can_approve"]
+    assert cards[2]["can_copy_open"] and cards[2]["can_mark_sent"]
+    assert cards[1]["candidate"]["email_status"] == "verified"

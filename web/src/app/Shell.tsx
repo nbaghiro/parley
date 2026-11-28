@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { CandidateSheet } from "@/app/CandidateSheet";
+import { GmailReturn } from "@/app/GmailReturn";
 import { totalNeeds } from "@/lib/api/endpoints";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { readFlag, writeFlag } from "@/lib/prefs";
@@ -71,7 +72,10 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
         )}
       >
         <div className="max-md:hidden">{sidebar(false)}</div>
-        <main className="relative flex min-w-0 flex-col overflow-hidden bg-bg">{children}</main>
+        <main className="relative flex min-w-0 flex-col overflow-hidden bg-bg">
+          <GmailReturn skip={route.name === "settings"} />
+          {children}
+        </main>
       </div>
       <CandidateSheet />
       {drawer ? (

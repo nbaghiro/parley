@@ -6,9 +6,9 @@ None, in which case the card is loaded again after it runs. Routes and agent too
 through here (or call the modules' functions directly), so a card behaves the same wherever it
 appears.
 
-M2 built `plan`, `file` and `notice`; M3 adds `people` and `person`. A key naming another card
-type (`draft`, `reply`, `needs`, `stats`, which arrive in M4 to M6) loads as an `UnavailableCard`
-with reason `unsupported`, and the web app shows it as a link.
+M2 built `plan`, `file` and `notice`; M3 added `people` and `person`, and M4 adds `draft`. A key
+naming another card type (`reply`, `needs`, `stats`, which arrive in M5 and M6) loads as an
+`UnavailableCard` with reason `unsupported`, and the web app shows it as a link.
 """
 
 from collections.abc import Awaitable, Callable
@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cards import file, notice, people, person, plan
+from app.cards import draft, file, notice, people, person, plan
 from app.cards.base import (
     CARD_TYPES,
     ActionRefused,
@@ -51,6 +51,7 @@ MODULES: dict[str, ModuleType] = {
     notice.TYPE: notice,
     people.TYPE: people,
     person.TYPE: person,
+    draft.TYPE: draft,
 }
 
 
@@ -70,6 +71,7 @@ Card = Annotated[
     | notice.NoticeCard
     | people.PeopleCard
     | person.PersonCard
+    | draft.DraftCard
     | UnavailableCard,
     Field(discriminator="type"),
 ]

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
 import { resetSearches } from "@/lib/searches";
@@ -15,6 +15,7 @@ function start(
   settings: unknown = AVERY.rules,
   put: { status?: number; body?: unknown } = {},
   extra: Record<string, FakeHandler | FakeReply> = {},
+  resetUrl = true,
 ) {
   const api = fakeApi({
     "GET /api/me": { body: AVERY },
@@ -22,12 +23,13 @@ function start(
     "GET /api/settings": { body: settings },
     "PUT /api/settings": (body) => ({ status: put.status ?? 200, body: put.body ?? body }),
     "GET /api/connections": { body: [] },
+    "GET /api/blocks": { body: [] },
     ...extra,
   });
   restore = api.restore;
   undo = fakeDevAuth({ signedIn: true }).restore;
   calls = api.calls;
-  window.history.replaceState(null, "", "/settings");
+  if (resetUrl) window.history.replaceState(null, "", "/settings");
   render(<App />);
 }
 
@@ -183,6 +185,113 @@ describe("Settings", () => {
     undo?.();
 
     start(AVERY.rules, {}, { "GET /api/connections": { status: 500, body: { detail: "boom" } } });
-    expect(await screen.findByText(/Try again/)).toBeTruthy();
+    // The provider keys and the Gmail card each offer Try again.
+    expect((await screen.findAllByText(/Try again/)).length).toBe(2);
+  });
+
+  it("connects Gmail through Google and says how it went when the page comes back", async () => {
+    start(AVERY.rules, {}, {
+      "GET /api/connections/gmail/start": (_body, url) => ({ body: { url: `https://accounts.google.com/auth?return=${url.searchParams.get("return_to")}` } }),
+    });
+    const gmail = await screen.findByRole("region", { name: "Gmail" });
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    expect(within(gmail).getByTestId("gmail-status").textContent).toBe("Not connected");
+    fireEvent.click(within(gmail).getByRole("button", { name: "Connect Gmail" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/auth?return=/settings"));
+  });
+
+  it("reads ?gmail= once, shows the connected address, and disconnects after asking", async () => {
+    let connected = true;
+    window.history.replaceState(null, "", "/settings?gmail=connected");
+    start(AVERY.rules, {}, {
+      "GET /api/connections": () => ({ body: connected ? [{ provider: "gmail", status: "ok", handle: "avery@northwind.example" }] : [] }),
+      "DELETE /api/connections/gmail": () => {
+        connected = false;
+        return { status: 204 };
+      },
+    }, false);
+    const gmail = await screen.findByRole("region", { name: "Gmail" });
+    expect(within(gmail).getByRole("status").textContent).toMatch(/^Gmail is connected\./);
+    await waitFor(() => expect(within(gmail).getByTestId("gmail-status").textContent).toBe("Connected as avery@northwind.example"));
+    await waitFor(() => expect(window.location.search).toBe(""));
+
+    fireEvent.click(within(gmail).getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(within(gmail).getByRole("button", { name: "Keep it" }));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    fireEvent.click(within(gmail).getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(within(gmail).getByRole("button", { name: "Disconnect" }));
+    await within(gmail).findByText("Gmail is disconnected. Approved emails wait until you connect it again.");
+    expect(within(gmail).getByTestId("gmail-status").textContent).toBe("Not connected");
+  });
+
+  it("says when Gmail's status couldn't be loaded, and Try again loads it", async () => {
+    let fail = true;
+    start(AVERY.rules, {}, {
+      "GET /api/connections": () => (fail ? { status: 500, body: {} } : { body: [{ provider: "gmail", status: "ok", handle: "avery@northwind.example" }] }),
+    });
+    const gmail = await screen.findByRole("region", { name: "Gmail" });
+    await waitFor(() => expect(within(gmail).getByRole("alert").textContent).toBe("Gmail's status couldn't be loaded."));
+    fail = false;
+    fireEvent.click(within(gmail).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(within(gmail).getByTestId("gmail-status").textContent).toBe("Connected as avery@northwind.example"));
+    expect(within(gmail).queryByRole("alert")).toBeNull();
+  });
+
+  it("asks to reconnect a Gmail that stopped working, and says when access was refused", async () => {
+    window.history.replaceState(null, "", "/settings?gmail=denied");
+    start(AVERY.rules, {}, { "GET /api/connections": { body: [{ provider: "gmail", status: "failed", handle: "avery@northwind.example" }] } }, false);
+    const gmail = await screen.findByRole("region", { name: "Gmail" });
+    expect(within(gmail).getByRole("alert").textContent).toMatch(/access wasn't granted/);
+    await waitFor(() => expect(within(gmail).getByRole("button", { name: "Reconnect Gmail" })).toBeTruthy());
+    expect(gmail.getAttribute("data-need")).toBe("true");
+  });
+
+  it("lists who Parley never contacts, adds an address and removes only the ones added by hand", async () => {
+    let rows = [
+      { id: "b1", value: "ethan.brooks@example.com", reason: "opt_out", created_at: "2026-11-02T10:00:00Z" },
+      { id: "b2", value: "old.friend@example.com", reason: "manual", created_at: "2026-11-01T10:00:00Z" },
+    ];
+    start(AVERY.rules, {}, {
+      "GET /api/blocks": () => ({ body: rows }),
+      "POST /api/blocks": (body) => {
+        const row = { id: "b3", value: (body as { value: string }).value, reason: "manual", created_at: "2026-11-28T10:00:00Z" };
+        rows = [row, ...rows];
+        return { status: 201, body: row };
+      },
+      "DELETE /api/blocks/b2": () => ({ status: 204 }),
+    });
+    const list = await screen.findByRole("region", { name: "Never contact" });
+    await within(list).findByText("ethan.brooks@example.com");
+    expect(within(list).getByText(/^Unsubscribed/)).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: "Remove ethan.brooks@example.com" })).toBeNull();
+    expect(within(list).getByText("Stays on the list")).toBeTruthy();
+
+    const box = within(list).getByLabelText("Email address or LinkedIn profile URL");
+    fireEvent.change(box, { target: { value: "not an address" } });
+    fireEvent.click(within(list).getByRole("button", { name: "Add to the list" }));
+    expect(within(list).getByRole("alert").textContent).toMatch(/^That isn't an email address/);
+
+    fireEvent.change(box, { target: { value: "  Pat@Rival.example " } });
+    fireEvent.click(within(list).getByRole("button", { name: "Add to the list" }));
+    await within(list).findByText("pat@rival.example is on the list. Parley won't contact it.");
+    expect(calls.find((c) => c.method === "POST" && c.path === "/api/blocks")?.body).toEqual({ value: "pat@rival.example" });
+
+    fireEvent.click(within(list).getByRole("button", { name: "Remove old.friend@example.com" }));
+    await within(list).findByText("old.friend@example.com is off the list.");
+    expect(within(list).queryByRole("button", { name: "Remove old.friend@example.com" })).toBeNull();
+  });
+
+  it("says when no one is on the list, and when it can't be loaded", async () => {
+    start();
+    const list = await screen.findByRole("region", { name: "Never contact" });
+    await within(list).findByText(/^No one yet\./);
+    cleanup();
+    restore?.();
+    undo?.();
+
+    start(AVERY.rules, {}, { "GET /api/blocks": { status: 500, body: { detail: "boom" } } });
+    const failed = await screen.findByRole("region", { name: "Never contact" });
+    expect((await within(failed).findByRole("alert")).textContent).toBe("The list couldn't be loaded.");
   });
 });

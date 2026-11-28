@@ -13,6 +13,7 @@ export type Route =
   | { name: "new" }
   | { name: "search"; id: string }
   | { name: "devCards" }
+  | { name: "gmailCallback" }
   | { name: "notFound" };
 
 export type RouteName = Route["name"];
@@ -29,6 +30,8 @@ const STATIC: Record<string, Route> = {
   "/needs": { name: "needs" },
   "/new": { name: "new" },
   "/dev/cards": { name: "devCards" },
+  // Google's consent screen comes back here (see lib/api/gmail.ts).
+  "/connect/gmail": { name: "gmailCallback" },
 };
 
 export function matchRoute(pathname: string): Route {

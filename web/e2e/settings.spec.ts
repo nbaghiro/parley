@@ -19,7 +19,7 @@ test("rules save and are still there after a reload", async ({ page, request }) 
   await page.getByLabel("and", { exact: true }).fill("07:30");
   await page.getByLabel("Time zone").selectOption("America/Vancouver");
   await page.getByLabel("New hand-off rule").fill("asks about visa sponsorship");
-  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByRole("button", { name: "Remove" }).first().click();
   await page.getByLabel("Name", { exact: true }).fill("Avery C. Chen");
   await page.getByLabel("Postal address").fill("100 King St W, Toronto ON");
@@ -69,16 +69,20 @@ test("invalid rules are refused in the browser with the reason under each field"
   await expect(page.getByText("Use a time like 07:00.")).toBeVisible();
   expect(puts).toHaveLength(0);
 
-  // Quiet hours that start and end at the same time are refused too.
-  await page.getByLabel("Don't send between").fill("08:00");
-  await page.getByLabel("and", { exact: true }).fill("08:00");
-  await page.getByRole("button", { name: "Save changes" }).first().click();
-  await expect(page.getByText("Quiet hours need different start and end times.")).toBeVisible();
-  expect(puts).toHaveLength(0);
-
   await page.reload();
   await expect(page.getByLabel("Send at most")).toHaveValue("40");
   await expect(page.getByLabel("Don't send between")).toHaveValue("19:00");
+});
+
+test("quiet hours that start and end at the same time mean none, and save", async ({ page, request }) => {
+  const account = await signedInAt(page, request, "new", "/settings");
+  await page.getByLabel("Don't send between").fill("08:00");
+  await page.getByLabel("and", { exact: true }).fill("08:00");
+  await expect(page.getByText("The same start and end mean no quiet hours, so emails send at any time of day.")).toBeVisible();
+  await page.getByRole("button", { name: "Save changes" }).first().click();
+  await expect(page.getByRole("status").filter({ hasText: "Your rules are saved." })).toBeVisible();
+  const saved = await (await request.get(`${API_URL}/api/settings`, { headers: { Authorization: `Bearer ${account.token}` } })).json();
+  expect(saved.quiet_hours).toMatchObject({ from: "08:00", to: "08:00" });
 });
 
 test("a duplicate hand-off rule is saved once, and an emptied one is dropped", async ({ page, request }) => {
@@ -90,7 +94,7 @@ test("a duplicate hand-off rule is saved once, and an emptied one is dropped", a
   const first = await rules.first().inputValue();
   const second = await rules.nth(1).inputValue();
   await page.getByLabel("New hand-off rule").fill(`  ${first.toUpperCase()} `);
-  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
   await expect(rules).toHaveCount(before + 1);
   await rules.nth(1).fill("  ");
   await page.getByRole("button", { name: "Save changes" }).first().click();

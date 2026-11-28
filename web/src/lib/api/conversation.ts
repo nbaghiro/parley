@@ -29,6 +29,9 @@ export type Message = {
   body: string;
   cards: CardRef[];
   status?: string | null;
+  intent?: string | null;
+  due_at?: string | null;
+  sent_at?: string | null;
   created_at: string;
 };
 
@@ -163,6 +166,12 @@ export async function listMessages(searchId: string, before?: string | null, sig
   const query = new URLSearchParams({ search: searchId });
   if (before) query.set("before", before);
   return toThreadPage(await request<unknown>("GET", `/api/messages?${query}`, { signal }));
+}
+
+/** A candidate's email and LinkedIn history, oldest first (`GET /api/messages?candidate={id}`). */
+export async function listCandidateMessages(candidateId: string, signal?: AbortSignal): Promise<Message[]> {
+  const query = new URLSearchParams({ candidate: candidateId });
+  return toThreadPage(await request<unknown>("GET", `/api/messages?${query}`, { signal })).messages;
 }
 
 /** The current data for each card key (`GET /api/cards?ref=plan:search:...&ref=...`). */
