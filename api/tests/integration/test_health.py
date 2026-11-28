@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app import db
+from app.auth import mint_dev_token
 from app.db import get_session
 from app.main import create_app
 from app.settings import get_settings
@@ -60,3 +61,18 @@ async def test_health_reports_503_through_the_real_session(unreachable_database:
     await db.dispose_engine()
     assert r.status_code == 503
     assert r.json() == {"status": "degraded", "database": "unreachable"}
+
+
+async def test_me_answers_503_not_500_when_the_database_is_unreachable(
+    unreachable_database: None,
+) -> None:
+    # The web app reads a 5xx from /api/me as "the server is down" and a 401 as "signed out".
+    # A database that's down used to surface as an unhandled 500 from provisioning.
+    transport = ASGITransport(app=create_app(), raise_app_exceptions=False)
+    token = mint_dev_token("avery@example.com", "Avery Chen")
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/me", headers={"Authorization": f"Bearer {token}"})
+    await db.dispose_engine()
+    assert r.status_code == 503
+    assert r.json()["detail"]["code"] == "database_unavailable"
+    assert r.headers["retry-after"] == "30"

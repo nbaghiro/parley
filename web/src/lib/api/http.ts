@@ -9,7 +9,7 @@ export class ApiError extends Error {
   /** FastAPI's `detail`: `{code, message}` for errors the API raises on purpose, a list of
       validation errors on 422, or the raw body when something else answered (a proxy). */
   readonly detail: unknown;
-  /** Seconds from a Retry-After header, when the API sent one (lockouts and throttles). */
+  /** Seconds from a Retry-After header, when the API sent one (throttles). */
   readonly retryAfter: number | undefined;
 
   constructor(status: number, detail: unknown, retryAfter?: number) {
@@ -28,6 +28,36 @@ let fetcher: Fetcher = (request) => fetch(request);
 /** The fetch the typed client calls. */
 export function send(request: Request): Promise<Response> {
   return fetcher(request);
+}
+
+/** Where the bearer token comes from: the auth client, set by SessionProvider. */
+let tokenSource: () => Promise<string | null> = () => Promise.resolve(null);
+/** Called when the API answers 401 to a request that carried a token: the session has ended. */
+let onUnauthorized: () => void = () => undefined;
+
+export function setTokenSource(source: () => Promise<string | null>): () => void {
+  const previous = tokenSource;
+  tokenSource = source;
+  return () => {
+    tokenSource = previous;
+  };
+}
+
+export function setUnauthorizedHandler(handler: () => void): () => void {
+  const previous = onUnauthorized;
+  onUnauthorized = handler;
+  return () => {
+    onUnauthorized = previous;
+  };
+}
+
+/** `send` with `Authorization: Bearer <jwt>` when there is a session. */
+export async function authorizedSend(request: Request): Promise<Response> {
+  const token = await tokenSource().catch(() => null);
+  if (token) request.headers.set("Authorization", `Bearer ${token}`);
+  const response = await send(request);
+  if (response.status === 401 && token) onUnauthorized();
+  return response;
 }
 
 /** Test hook: swap the transport. Returns a function that restores the previous one. */
@@ -72,12 +102,9 @@ const UNREACHABLE = "Parley's server can't be reached. Check your connection and
 /** The codes the API answers with, mapped to copy that says what happened and what to do. Codes
     not listed here show the API's own message. */
 const CODES: Record<string, string> = {
-  invalid_credentials: "That email and password don't match an account.",
-  wrong_password: "That password doesn't match this account.",
-  email_not_verified: "Confirm your email before signing in. The link is in the email we sent when you signed up.",
-  email_taken: "An account already uses this email. Sign in, or reset the password if you've forgotten it.",
-  link_invalid: "This link has expired or was already used.",
-  already_verified: "Your email is already confirmed. Sign in with your password.",
+  auth_unavailable: "Sign-in is unavailable right now. Try again in a minute.",
+  database_unavailable: "Parley can't reach its database right now. Try again in a minute.",
+  email_not_verified: "Confirm your email before signing in. Sign in with a code sent to your address to confirm it.",
   unauthenticated: "Your session has ended. Sign in again.",
 };
 
@@ -123,14 +150,16 @@ function errorMessage(error: ApiError): string | undefined {
 /** The line to show for a failed request. `fallback` covers anything we can't say more about. */
 export function describeError(error: unknown, fallback = "Something went wrong. Try again."): string {
   if (!(error instanceof ApiError)) return fallback;
+  // A code the API chose says more than the status: a 503 can be the database or Neon's keys,
+  // not only a server that isn't there.
+  const code = errorCode(error);
+  const known = code ? CODES[code] : undefined;
+  if (known) return known;
   if (error.status === 0 || (error.status >= 502 && error.status <= 504)) return UNREACHABLE;
 
   if (error.status === 429) return `Too many attempts. ${waitPhrase(error.retryAfter)}`;
   if (error.status === 422) return firstValidationMessage(error.detail) ?? "Check the highlighted fields and try again.";
-  const code = errorCode(error);
   if (code && TOO_MANY.has(code)) return `Too many attempts. ${waitPhrase(error.retryAfter)}`;
-  const known = code ? CODES[code] : undefined;
-  if (known) return known;
   const message = errorMessage(error);
   if (message) return /[.!?]$/.test(message) ? message : `${message}.`;
   return fallback;
@@ -140,6 +169,14 @@ export function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
 }
 
+/** The API (or its database) is down: no answer, or any 5xx except Neon's key set being
+    unreachable, which has its own state (isAuthUnavailable). */
 export function isUnreachable(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 0 || (error.status >= 502 && error.status <= 504));
+  if (!(error instanceof ApiError) || isAuthUnavailable(error)) return false;
+  return error.status === 0 || error.status >= 500;
+}
+
+/** The API is up but can't check sign-in tokens because Neon Auth's key set can't be fetched. */
+export function isAuthUnavailable(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && errorCode(error) === "auth_unavailable";
 }

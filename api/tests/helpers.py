@@ -2,12 +2,14 @@
 
 from httpx import AsyncClient
 
-from app.auth import SESSION_COOKIE, mint_session
+from app.auth import mint_dev_token
 from app.tables import User
 
-PASSWORD = "correct horse battery"
+
+def token_for(user: User) -> str:
+    return mint_dev_token(user.email, user.name)
 
 
 def sign_in(client: AsyncClient, user: User) -> None:
-    """Give `client` a session cookie for `user`, as a successful sign-in would."""
-    client.cookies.set(SESSION_COOKIE, mint_session(user))
+    """Send a development bearer token for `user` on every request `client` makes."""
+    client.headers["Authorization"] = f"Bearer {token_for(user)}"

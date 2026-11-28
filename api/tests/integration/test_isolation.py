@@ -2,7 +2,7 @@
 
 Two harness tests walk every route the app serves, so a new route is covered the day it's added:
 
-- Without a session, every route outside `PUBLIC` answers 401.
+- Without a bearer token, or with a bad one, every route outside `PUBLIC` answers 401.
 - Signed in as recruiter B, every route that takes an id answers 404 for recruiter A's ids, and
   A's rows are unchanged afterwards.
 
@@ -21,17 +21,19 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import mint_dev_token
 from app.tables import Search
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
+# Sign-in is Neon Auth's, so the only open routes are the health check and the development
+# issuer's, which answer 404 unless AUTH_DEV_ISSUER is on (tests/integration/test_dev.py).
 PUBLIC = {
     ("GET", "/api/health"),
-    ("POST", "/api/signup"),
-    ("POST", "/api/login"),
-    ("POST", "/api/logout"),
-    ("POST", "/api/verify"),
-    ("POST", "/api/reset"),
+    ("GET", "/api/dev/jwks.json"),
+    ("POST", "/api/dev/token"),
+    ("GET", "/api/dev/accounts"),
+    ("POST", "/api/dev/accounts"),
 }
 
 # A valid body per route, so a 404 can't be a 422 in disguise.
@@ -71,13 +73,28 @@ def fill(path: str, values: dict[str, Any]) -> str:
     return re.sub(r"{(\w+)}", lambda m: str(values[m.group(1)]), path)
 
 
-async def test_every_private_route_needs_a_session(client: AsyncClient, app: FastAPI) -> None:
+BAD_TOKENS = {
+    "none": None,
+    "not a jwt": "Bearer not-a-jwt",
+    "wrong scheme": f"Basic {mint_dev_token('b@example.com')}",
+    "expired": f"Bearer {mint_dev_token('b@example.com', ttl=-120)}",
+    "unverified": f"Bearer {mint_dev_token('b@example.com', verified=False)}",
+}
+
+
+@pytest.mark.parametrize("bad", BAD_TOKENS)
+async def test_every_private_route_needs_a_valid_token(
+    client: AsyncClient, app: FastAPI, bad: str
+) -> None:
     private = [r for r in routes(app) if r not in PUBLIC]
     assert private, "no private routes found"
+    header = BAD_TOKENS[bad]
+    headers = {"Authorization": header} if header else {}
     for method, path in private:
         url = fill(path, {p: uuid.uuid4() for p in params(path)})
-        r = await client.request(method, url, json=BODIES.get((method, path), {}))
-        assert r.status_code == 401, f"{method} {path} answered {r.status_code} without a session"
+        r = await client.request(method, url, json=BODIES.get((method, path), {}), headers=headers)
+        assert r.status_code == 401, f"{method} {path} answered {r.status_code} ({bad})"
+        assert r.headers["www-authenticate"] == "Bearer"
 
 
 @pytest.fixture

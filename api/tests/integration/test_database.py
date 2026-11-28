@@ -60,7 +60,7 @@ async def scratch_database(database: str) -> AsyncIterator[str]:
     """A fresh, empty database next to parley_test, dropped afterwards."""
     from sqlalchemy import make_url
 
-    from tests.conftest import ensure_database
+    from app.e2e import ensure_database
 
     url = make_url(database).set(database=f"parley_migrations_{uuid.uuid4().hex[:8]}_test")
     rendered = url.render_as_string(hide_password=False)
@@ -82,3 +82,28 @@ async def test_migrations_apply_to_an_empty_database_and_reverse(scratch_databas
     assert await public_tables(scratch_database) == set()
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await public_tables(scratch_database) == TABLES
+
+
+async def test_the_neon_auth_migration_keeps_existing_users(scratch_database: str) -> None:
+    config = Config(str(API_DIR / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", scratch_database)
+    await asyncio.to_thread(command.upgrade, config, "0001")
+    engine = create_async_engine(scratch_database)
+    async with engine.begin() as c:
+        await c.execute(
+            text(
+                """insert into "user" (email, name, password_hash)
+                   values ('avery@example.com', 'Avery', 'scrypt$00$00')"""
+            )
+        )
+    await asyncio.to_thread(command.upgrade, config, "head")
+    async with engine.connect() as c:
+        row = (await c.execute(text('select id, auth_id from "user"'))).one()
+        columns = set(
+            await c.scalars(
+                text("select column_name from information_schema.columns where table_name='user'")
+            )
+        )
+    await engine.dispose()
+    assert row.auth_id == f"legacy:{row.id}"
+    assert {"password_hash", "verified_at", "session_epoch"}.isdisjoint(columns)

@@ -1,0 +1,845 @@
+"""Demo accounts for trying Parley locally, one per stage a recruiter passes through.
+
+Run with `make seed` (or `uv run python -m app.demo`). Running it again deletes the demo
+accounts and everything they own, then creates them fresh, so it is safe to repeat. It refuses
+to run in production.
+
+Sign-in belongs to Neon Auth, so these accounts have no password. Each row's `auth_id` is the
+`sub` a development token carries for its address (`app.auth.dev_sub`), so with
+`AUTH_DEV_ISSUER=true` the web app's dev adapter signs in as them through `POST /api/dev/token`.
+The addresses are on example.com, so nothing can reach a real person.
+
+The stages, in the order a recruiter meets them:
+
+- `new`      first sign-in: default rules, no searches, nothing connected
+- `drafting` first search drafted from a pasted job description, plan not started yet
+- `started`  first search just started: live, nothing sourced yet, nothing waiting
+- `active`   a few weeks in: Gmail and People Data Labs connected, searches live, paused and
+             closed, candidates at every stage, drafts waiting for approval, a reply, a hand-off
+             and a block list
+- `wrapped`  between roles: one search closed with a hire in progress, one paused, nothing
+             waiting
+
+`seed_stage` builds one stage for any address, which `POST /api/dev/accounts` uses to give each
+Playwright spec its own account, so specs running in parallel never share rows.
+
+Candidates are created at their stage directly rather than walked through `set_stage`: this is
+seed data describing a history, and the log rows below record the parts of it the app shows.
+"""
+
+import asyncio
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import crypto
+from app.auth import dev_sub
+from app.db import dispose_engine, get_sessionmaker
+from app.log import subject
+from app.settings import get_settings
+from app.shapes import (
+    Brief,
+    CareerItem,
+    Criteria,
+    Footer,
+    Origin,
+    Profile,
+    QuietHours,
+    Role,
+    RubricLine,
+    Rules,
+    Section,
+    Source,
+    Step,
+    Verdict,
+    dump,
+)
+from app.tables import Block, Candidate, Connection, Log, Message, Search, User
+
+DOMAIN = "example.com"
+
+Landing = Literal["today", "search"]
+Stage = Literal["new", "drafting", "started", "active", "wrapped"]
+
+
+@dataclass(frozen=True)
+class Account:
+    key: Stage
+    email: str
+    name: str
+    stage: str
+    # Where the app should open after signing in: Today, or the account's newest search.
+    lands: Landing
+
+
+ACCOUNTS = [
+    Account("new", f"demo.new@{DOMAIN}", "Avery Chen", "First sign-in, nothing set up", "today"),
+    Account(
+        "drafting",
+        f"demo.drafting@{DOMAIN}",
+        "Jordan Reyes",
+        "First search drafted, plan not started",
+        "search",
+    ),
+    Account(
+        "started",
+        f"demo.started@{DOMAIN}",
+        "Riley Morgan",
+        "First search live, nothing sourced yet",
+        "search",
+    ),
+    Account(
+        "active", f"demo.active@{DOMAIN}", "Sam Patel", "A few weeks in, searches running", "today"
+    ),
+    Account(
+        "wrapped",
+        f"demo.wrapped@{DOMAIN}",
+        "Noor Haddad",
+        "Between roles, nothing waiting",
+        "today",
+    ),
+]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _origin(kind: str, days_ago: float) -> Any:
+    return dump(Origin(kind=kind, fetched_at=_now() - timedelta(days=days_ago)))
+
+
+PAYMENTS_JD = (
+    "Senior Backend Engineer, Payments. Northwind is hiring a senior backend engineer to own "
+    "our ledger and payouts services. You'll design idempotent payment flows, run Postgres at "
+    "scale and mentor two engineers. Toronto or remote in Canada. Go or Java, six or more years."
+)
+
+
+def _payments_brief(by: str = "planner") -> Any:
+    at = _now() - timedelta(days=20)
+    return dump(
+        Brief(
+            role=Section[Role](
+                value=Role(
+                    title="Senior Backend Engineer, Payments",
+                    company="Northwind",
+                    location="Toronto or remote in Canada",
+                    level="Senior",
+                    salary="$170k to $195k CAD",
+                ),
+                by=by,
+                at=at,
+            ),
+            objective=Section[str](
+                value="Hire one engineer to own the ledger and payouts services this quarter.",
+                by="planner",
+                at=at,
+            ),
+            criteria=Section[Criteria](
+                value=Criteria(
+                    must=["Payments or ledger systems", "Go or Java", "6+ years backend"],
+                    nice=["Postgres at scale", "Mentoring"],
+                    titles=["Senior Backend Engineer", "Staff Engineer", "Backend Lead"],
+                    locations=["Toronto", "Remote, Canada"],
+                ),
+                by="planner",
+                at=at,
+            ),
+            rubric=Section[list[RubricLine]](
+                value=[
+                    RubricLine(line="Payments or ledger experience", weight=35),
+                    RubricLine(line="Go or Java in production", weight=25),
+                    RubricLine(line="Seniority and scope", weight=25),
+                    RubricLine(line="Location fit", weight=15),
+                ],
+                by="planner",
+                at=at,
+            ),
+            line=Section[int](value=80, by="user", at=at),
+            sequence=Section[list[Step]](
+                value=[
+                    Step(day=0, channel="email", label="Intro"),
+                    Step(day=4, channel="email", label="Follow-up"),
+                ],
+                by="planner",
+                at=at,
+            ),
+            handoff=Section[list[str]](value=["asks about pay"], by="user", at=at),
+            source=Section[Source](value=Source(kind="paste", text=PAYMENTS_JD)),
+        )
+    )
+
+
+def _brief(title: str, company: str, location: str, must: list[str]) -> Any:
+    return dump(
+        Brief(
+            role=Section[Role](value=Role(title=title, company=company, location=location)),
+            criteria=Section[Criteria](value=Criteria(must=must, titles=[title])),
+            rubric=Section[list[RubricLine]](
+                value=[RubricLine(line=m, weight=100 // len(must)) for m in must]
+            ),
+        )
+    )
+
+
+@dataclass(frozen=True)
+class Person:
+    name: str
+    title: str
+    company: str
+    location: str
+    years: float
+    stage: str
+    score: int
+    email: str | None = None
+
+
+PAYMENTS_PEOPLE = [
+    Person("Maya Okafor", "Staff Engineer, Payments", "Lumen Pay", "Toronto", 9, "new", 92),
+    Person("Daniel Reyes", "Senior Backend Engineer", "Brightledger", "Remote", 7, "new", 87),
+    Person(
+        "Priya Natarajan",
+        "Backend Lead, Fintech",
+        "Coastline",
+        "Vancouver",
+        8,
+        "approved",
+        81,
+        "priya.natarajan@example.com",
+    ),
+    Person(
+        "Tomás Alvarez",
+        "Senior Software Engineer",
+        "Harbour Bank",
+        "Toronto",
+        6,
+        "contacted",
+        84,
+        "tomas.alvarez@example.com",
+    ),
+    Person(
+        "Hannah Lee",
+        "Senior Backend Engineer",
+        "Fernpay",
+        "Ottawa",
+        7,
+        "replied",
+        88,
+        "hannah.lee@example.com",
+    ),
+    Person(
+        "Kwame Mensah",
+        "Staff Engineer",
+        "Trellis Payments",
+        "Toronto",
+        10,
+        "interested",
+        90,
+        "kwame.mensah@example.com",
+    ),
+    Person(
+        "Sofia Rossi",
+        "Senior Engineer, Billing",
+        "Quill",
+        "Montreal",
+        6,
+        "handed_off",
+        83,
+        "sofia.rossi@example.com",
+    ),
+    Person("Ethan Brooks", "Backend Engineer", "Pinecrest", "Calgary", 4, "skipped", 58),
+    Person(
+        "Grace Kim",
+        "Senior Backend Engineer",
+        "Northbeam",
+        "Toronto",
+        8,
+        "declined",
+        79,
+        "grace.kim@example.com",
+    ),
+]
+
+
+def _profile(p: Person) -> Any:
+    return dump(
+        Profile(
+            title=p.title,
+            company=p.company,
+            location=p.location,
+            years=p.years,
+            summary=f"{p.title} at {p.company}, {int(p.years)} years building backend systems.",
+            skills=["Go", "Postgres", "Kafka"] if p.score >= 80 else ["Python", "Django"],
+            career=[
+                CareerItem(**{"from": "2021", "to": None, "title": p.title, "company": p.company}),
+            ],
+        )
+    )
+
+
+def _verdicts(p: Person) -> Any:
+    strong = p.score >= 80
+    return dump(
+        [
+            Verdict(
+                line="Payments or ledger experience",
+                result="met" if strong else "missed",
+                evidence=f"{p.title} at {p.company}" if strong else "No payments work listed",
+            ),
+            Verdict(line="Go or Java in production", result="met" if strong else "partial"),
+            Verdict(line="Seniority and scope", result="met" if p.years >= 6 else "partial"),
+            Verdict(line="Location fit", result="met"),
+        ]
+    )
+
+
+def _linkedin(name: str) -> str:
+    return "https://www.linkedin.com/in/" + name.lower().replace(" ", "-").replace("á", "a")
+
+
+async def _clear(session: AsyncSession, emails: list[str]) -> None:
+    # Deleting the user cascades to everything they own.
+    await session.execute(delete(User).where(User.auth_id.in_([dev_sub(e) for e in emails])))
+
+
+async def _user(session: AsyncSession, account: Account, *, rules: Rules) -> User:
+    user = User(
+        auth_id=dev_sub(account.email),
+        email=account.email,
+        name=account.name,
+        rules=dump(rules),
+        created_at=_now() - timedelta(days=30),
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+def _log(
+    user: User,
+    verb: str,
+    subj: str,
+    data: dict[str, Any] | None = None,
+    *,
+    actor: str = "user",
+    ago: timedelta = timedelta(),
+) -> Log:
+    return Log(
+        user_id=user.id,
+        actor=actor,
+        verb=verb,
+        subject=subj,
+        data=data or {},
+        created_at=_now() - ago,
+    )
+
+
+async def _seed_new(session: AsyncSession, account: Account) -> None:
+    await _user(session, account, rules=Rules(footer=Footer(name=account.name)))
+
+
+async def _seed_drafting(session: AsyncSession, account: Account) -> None:
+    rules = Rules(
+        footer=Footer(
+            name=f"{account.name}, Talent at Northwind", address="200 King St W, Toronto ON"
+        )
+    )
+    user = await _user(session, account, rules=rules)
+    search = Search(
+        user_id=user.id,
+        title="Senior Backend Engineer, Payments",
+        brief=_payments_brief(by="planner"),
+        status="draft",
+    )
+    session.add(search)
+    await session.flush()
+    session.add_all(
+        [
+            Message(
+                user_id=user.id,
+                search_id=search.id,
+                channel="chat",
+                speaker="user",
+                body=PAYMENTS_JD,
+                created_at=_now() - timedelta(minutes=12),
+            ),
+            Message(
+                user_id=user.id,
+                search_id=search.id,
+                channel="chat",
+                speaker="planner",
+                body="Here's the plan. Change anything before I start.",
+                cards=[{"type": "plan", "ref": f"search:{search.id}"}],
+                created_at=_now() - timedelta(minutes=11),
+            ),
+            _log(user, "search.created", subject("search", search.id), ago=timedelta(minutes=12)),
+        ]
+    )
+
+
+async def _seed_active(session: AsyncSession, account: Account) -> None:
+    rules = Rules(
+        approval="intro_only",
+        daily_limit=30,
+        quiet_hours=QuietHours(**{"from": "18:30", "to": "08:30", "tz": "America/Toronto"}),
+        footer=Footer(name=f"{account.name}, Patel Talent", address="100 Queen St W, Toronto ON"),
+        brief_at="07:30",
+    )
+    user = await _user(session, account, rules=rules)
+
+    # Fake credentials, sealed like real ones. Nothing calls a provider with them.
+    session.add_all(
+        [
+            Connection(
+                user_id=user.id,
+                provider="gmail",
+                handle=account.email,
+                secret=crypto.seal('{"refresh_token": "demo-not-a-real-token"}'),
+            ),
+            Connection(
+                user_id=user.id,
+                provider="pdl",
+                handle="People Data Labs key ending 7f2a",
+                secret=crypto.seal("demo-not-a-real-key"),
+            ),
+        ]
+    )
+
+    payments = Search(
+        user_id=user.id,
+        title="Senior Backend Engineer, Payments",
+        brief=_payments_brief(),
+        status="live",
+        next_source_at=_now() + timedelta(hours=6),
+        created_at=_now() - timedelta(days=21),
+    )
+    designer = Search(
+        user_id=user.id,
+        title="Staff Product Designer",
+        brief=_brief(
+            "Staff Product Designer", "Northwind", "Toronto", ["Design systems", "B2B SaaS"]
+        ),
+        status="paused",
+        created_at=_now() - timedelta(days=14),
+    )
+    data = Search(
+        user_id=user.id,
+        title="Data Engineer",
+        brief=_brief(
+            "Data Engineer", "Coastline", "Remote, Canada", ["dbt", "Airflow", "Snowflake"]
+        ),
+        status="closed",
+        created_at=_now() - timedelta(days=40),
+    )
+    session.add_all([payments, designer, data])
+    await session.flush()
+
+    people: dict[str, Candidate] = {}
+    for i, p in enumerate(PAYMENTS_PEOPLE):
+        c = Candidate(
+            search_id=payments.id,
+            name=p.name,
+            email=p.email,
+            linkedin=_linkedin(p.name),
+            profile=_profile(p),
+            origin=_origin("pdl" if i % 3 else "export", 20 - i),
+            verdicts=_verdicts(p),
+            stage=p.stage,
+            created_at=_now() - timedelta(days=20 - i),
+        )
+        session.add(c)
+        people[p.name] = c
+    for name, title in [
+        ("Lena Fischer", "Senior Product Designer"),
+        ("Omar Haddad", "Design Lead"),
+    ]:
+        session.add(
+            Candidate(
+                search_id=designer.id,
+                name=name,
+                linkedin=_linkedin(name),
+                profile=dump(Profile(title=title, location="Toronto")),
+                origin=_origin("paste", 12),
+                stage="new",
+            )
+        )
+    await session.flush()
+
+    def email(
+        c: Candidate,
+        speaker: str,
+        body: str,
+        *,
+        days_ago: float,
+        status: str | None = None,
+        sent: bool = False,
+        intent: str | None = None,
+        subject_line: str | None = None,
+    ) -> Message:
+        at = _now() - timedelta(days=days_ago)
+        return Message(
+            user_id=user.id,
+            search_id=payments.id,
+            candidate_id=c.id,
+            channel="email",
+            speaker=speaker,
+            subject=subject_line,
+            body=body,
+            status=status,
+            intent=intent,
+            thread_id=f"demo-thread-{c.id}",
+            external_id=f"demo-{uuid.uuid4()}" if (sent or speaker == "candidate") else None,
+            sent_at=at if sent else None,
+            created_at=at,
+        )
+
+    intro = "Senior backend role on payments at Northwind"
+    priya, tomas, hannah = people["Priya Natarajan"], people["Tomás Alvarez"], people["Hannah Lee"]
+    kwame, sofia, grace = people["Kwame Mensah"], people["Sofia Rossi"], people["Grace Kim"]
+    session.add_all(
+        [
+            # Waiting on Sam: two drafts to approve (they count in Needs you).
+            email(
+                priya,
+                "writer",
+                "Hi Priya, your work leading the backend team at Coastline is close to what "
+                "Northwind needs for its ledger and payouts services. Open to a short call?",
+                days_ago=0.1,
+                status="draft",
+                subject_line=intro,
+            ),
+            email(
+                hannah,
+                "writer",
+                "Thanks Hannah. The range is set by the hiring manager; I'll ask Sam to share it "
+                "with you directly. Would Thursday work for a first conversation?",
+                days_ago=0.05,
+                status="draft",
+                subject_line=f"Re: {intro}",
+            ),
+            # History.
+            email(
+                tomas,
+                "writer",
+                "Hi Tomás, I'm recruiting for a senior backend engineer on payments at Northwind.",
+                days_ago=6,
+                status="sent",
+                sent=True,
+                subject_line=intro,
+            ),
+            email(
+                hannah,
+                "writer",
+                "Hi Hannah, I'm recruiting for a senior backend engineer on payments at Northwind.",
+                days_ago=8,
+                status="sent",
+                sent=True,
+                subject_line=intro,
+            ),
+            email(
+                hannah,
+                "candidate",
+                "Thanks for reaching out. What's the salary range for this one?",
+                days_ago=0.2,
+                intent="question",
+                subject_line=f"Re: {intro}",
+            ),
+            email(
+                kwame,
+                "writer",
+                "Hi Kwame, I'm recruiting for a staff-level payments engineer at Northwind.",
+                days_ago=10,
+                status="sent",
+                sent=True,
+                subject_line=intro,
+            ),
+            email(
+                kwame,
+                "candidate",
+                "This sounds interesting. Happy to talk next week.",
+                days_ago=7,
+                intent="interested",
+                subject_line=f"Re: {intro}",
+            ),
+            email(
+                sofia,
+                "writer",
+                "Hi Sofia, I'm recruiting for a senior engineer on payments at Northwind.",
+                days_ago=9,
+                status="sent",
+                sent=True,
+                subject_line=intro,
+            ),
+            email(
+                sofia,
+                "candidate",
+                "Could I speak with someone on the team directly about the role?",
+                days_ago=2,
+                intent="question",
+                subject_line=f"Re: {intro}",
+            ),
+            email(
+                grace,
+                "writer",
+                "Hi Grace, I'm recruiting for a senior backend engineer on payments at Northwind.",
+                days_ago=12,
+                status="sent",
+                sent=True,
+                subject_line=intro,
+            ),
+            email(
+                grace,
+                "candidate",
+                "Thanks, but I'm not looking right now.",
+                days_ago=11,
+                intent="not_now",
+                subject_line=f"Re: {intro}",
+            ),
+            # The search conversation.
+            Message(
+                user_id=user.id,
+                search_id=payments.id,
+                channel="chat",
+                speaker="user",
+                body=PAYMENTS_JD,
+                created_at=_now() - timedelta(days=21),
+            ),
+            Message(
+                user_id=user.id,
+                search_id=payments.id,
+                channel="chat",
+                speaker="planner",
+                body="Here's the plan. Change anything before I start.",
+                cards=[{"type": "plan", "ref": f"search:{payments.id}"}],
+                created_at=_now() - timedelta(days=21) + timedelta(minutes=1),
+            ),
+            Message(
+                user_id=user.id,
+                search_id=payments.id,
+                channel="chat",
+                speaker="sourcer",
+                body="I scored 38 people overnight. These two clear your bar.",
+                cards=[{"type": "people", "ref": f"search:{payments.id}:proposed"}],
+                created_at=_now() - timedelta(hours=3),
+            ),
+        ]
+    )
+
+    session.add_all(
+        [
+            Block(user_id=user.id, value="ethan.brooks@example.com", reason="opt_out"),
+            Block(user_id=user.id, value="bounced.address@example.com", reason="bounce"),
+            _log(user, "search.created", subject("search", payments.id), ago=timedelta(days=21)),
+            _log(user, "search.started", subject("search", payments.id), ago=timedelta(days=21)),
+            _log(user, "search.paused", subject("search", designer.id), ago=timedelta(days=3)),
+            _log(
+                user,
+                "search.closed",
+                subject("search", data.id),
+                {"why": "Role filled"},
+                ago=timedelta(days=5),
+            ),
+            _log(
+                user,
+                "candidate.stage",
+                subject("candidate", sofia.id),
+                {"from": "replied", "to": "handed_off", "why": "Asked to speak to a person"},
+                actor="writer",
+                ago=timedelta(days=2),
+            ),
+            _log(
+                user,
+                "candidate.stage",
+                subject("candidate", grace.id),
+                {"from": "replied", "to": "declined", "why": "Not looking right now"},
+                actor="writer",
+                ago=timedelta(days=11),
+            ),
+        ]
+    )
+
+
+async def _seed_started(session: AsyncSession, account: Account) -> None:
+    rules = Rules(
+        footer=Footer(name=f"{account.name}, Morgan Search", address="1 Yonge St, Toronto ON")
+    )
+    user = await _user(session, account, rules=rules)
+    search = Search(
+        user_id=user.id,
+        title="Senior Backend Engineer, Payments",
+        brief=_payments_brief(by="planner"),
+        status="live",
+        next_source_at=_now() + timedelta(hours=10),
+        created_at=_now() - timedelta(minutes=40),
+    )
+    session.add(search)
+    await session.flush()
+    session.add_all(
+        [
+            Message(
+                user_id=user.id,
+                search_id=search.id,
+                channel="chat",
+                speaker="user",
+                body=PAYMENTS_JD,
+                created_at=_now() - timedelta(minutes=40),
+            ),
+            Message(
+                user_id=user.id,
+                search_id=search.id,
+                channel="chat",
+                speaker="planner",
+                body="Here's the plan. Change anything before I start.",
+                cards=[{"type": "plan", "ref": f"search:{search.id}"}],
+                created_at=_now() - timedelta(minutes=39),
+            ),
+            Message(
+                user_id=user.id,
+                search_id=search.id,
+                channel="chat",
+                speaker="user",
+                body="Looks good, start it.",
+                created_at=_now() - timedelta(minutes=30),
+            ),
+            Message(
+                user_id=user.id,
+                search_id=search.id,
+                channel="chat",
+                speaker="planner",
+                body="Started. I'll look for people overnight and show you who clears your bar "
+                "in the morning.",
+                created_at=_now() - timedelta(minutes=29),
+            ),
+            _log(user, "search.created", subject("search", search.id), ago=timedelta(minutes=40)),
+            _log(user, "search.started", subject("search", search.id), ago=timedelta(minutes=30)),
+        ]
+    )
+
+
+async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
+    rules = Rules(
+        approval="intro_only",
+        footer=Footer(name=f"{account.name}, Haddad Recruiting", address="5 Bay St, Toronto ON"),
+    )
+    user = await _user(session, account, rules=rules)
+    gmail = Connection(
+        user_id=user.id,
+        provider="gmail",
+        handle=account.email,
+        secret=crypto.seal('{"refresh_token": "demo-not-a-real-token"}'),
+    )
+    data = Search(
+        user_id=user.id,
+        title="Data Engineer",
+        brief=_brief(
+            "Data Engineer", "Coastline", "Remote, Canada", ["dbt", "Airflow", "Snowflake"]
+        ),
+        status="closed",
+        created_at=_now() - timedelta(days=45),
+    )
+    designer = Search(
+        user_id=user.id,
+        title="Staff Product Designer",
+        brief=_brief(
+            "Staff Product Designer", "Northwind", "Toronto", ["Design systems", "B2B SaaS"]
+        ),
+        status="paused",
+        created_at=_now() - timedelta(days=20),
+    )
+    session.add_all([gmail, data, designer])
+    await session.flush()
+    for i, (name, title, stage) in enumerate(
+        [
+            ("Ines Duarte", "Senior Data Engineer", "interested"),
+            ("Marcus Webb", "Data Engineer", "declined"),
+            ("Yuki Tanaka", "Analytics Engineer", "contacted"),
+        ]
+    ):
+        session.add(
+            Candidate(
+                search_id=data.id,
+                name=name,
+                linkedin=_linkedin(name),
+                profile=dump(Profile(title=title, location="Remote, Canada")),
+                origin=_origin("export", 40 - i),
+                stage=stage,
+                created_at=_now() - timedelta(days=40 - i),
+            )
+        )
+    session.add_all(
+        [
+            _log(user, "search.created", subject("search", data.id), ago=timedelta(days=45)),
+            _log(
+                user,
+                "search.closed",
+                subject("search", data.id),
+                {"why": "Role filled"},
+                ago=timedelta(days=4),
+            ),
+            _log(user, "search.paused", subject("search", designer.id), ago=timedelta(days=6)),
+        ]
+    )
+
+
+SEEDERS = {
+    "new": _seed_new,
+    "drafting": _seed_drafting,
+    "started": _seed_started,
+    "active": _seed_active,
+    "wrapped": _seed_wrapped,
+}
+
+
+def account_for(key: Stage) -> Account:
+    return next(a for a in ACCOUNTS if a.key == key)
+
+
+async def seed_stage(session: AsyncSession, key: Stage, *, email: str, name: str) -> User:
+    """Create one account at stage `key` for `email`, replacing any earlier one. Flushed, not
+    committed."""
+    template = account_for(key)
+    account = Account(key, email, name or template.name, template.stage, template.lands)
+    await _clear(session, [email])
+    await SEEDERS[key](session, account)
+    await session.flush()
+    user = await session.scalar(select(User).where(User.auth_id == dev_sub(email)))
+    assert user is not None
+    return user
+
+
+async def seed() -> list[Account]:
+    """Recreate every demo account. Returns them in stage order."""
+    if get_settings().environment == "production":
+        raise SystemExit("Refusing to create demo accounts in production.")
+    async with get_sessionmaker()() as session:
+        await _clear(session, [a.email for a in ACCOUNTS])
+        for account in ACCOUNTS:
+            await SEEDERS[account.key](session, account)
+        await session.commit()
+        # Read back, so the summary reflects what's actually stored.
+        found = set(
+            await session.scalars(
+                select(User.email).where(User.auth_id.in_([dev_sub(a.email) for a in ACCOUNTS]))
+            )
+        )
+    return [a for a in ACCOUNTS if a.email in found]
+
+
+async def _main() -> None:
+    try:
+        accounts = await seed()
+    finally:
+        await dispose_engine()
+    print("Demo accounts (sign in as them with AUTH_DEV_ISSUER=true and VITE_AUTH_PROVIDER=dev)\n")
+    width = max(len(a.email) for a in accounts)
+    for a in accounts:
+        print(f"  {a.email.ljust(width)}  {a.stage}")
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

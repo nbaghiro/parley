@@ -27,6 +27,7 @@ def test_rules_round_trip_with_the_from_alias() -> None:
     [
         {"approval": "never"},
         {"daily_limit": 0},
+        {"daily_limit": 201},
         {"quiet_hours": {"from": "25:00"}},
         {"quiet_hours": {"tz": "Mars/Olympus"}},
         {"brief_at": "7am"},

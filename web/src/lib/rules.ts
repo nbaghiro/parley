@@ -7,6 +7,7 @@ import type { Schema } from "@/lib/api/client";
 export type Rules = Schema<"Rules-Output">;
 export type Approval = Rules["approval"];
 
+/** The API refuses more too (`Rules.daily_limit` in api/app/shapes.py). */
 export const DAILY_LIMIT_MAX = 200;
 
 /** Canada and the US (plan section 1), in the order a recruiter would scan them. */

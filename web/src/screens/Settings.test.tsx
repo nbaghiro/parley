@@ -5,8 +5,10 @@ import { App } from "@/App";
 import { resetSearches } from "@/lib/searches";
 import { resetThemeStore } from "@/ui/theme";
 import { AVERY, fakeApi, type FakeCall } from "@/test/fakeApi";
+import { fakeDevAuth } from "@/test/fakeAuth";
 
 let restore: (() => void) | undefined;
+let undo: (() => void) | undefined;
 let calls: FakeCall[] = [];
 
 function start(settings: unknown = AVERY.rules, put: { status?: number; body?: unknown } = {}) {
@@ -17,6 +19,7 @@ function start(settings: unknown = AVERY.rules, put: { status?: number; body?: u
     "PUT /api/settings": (body) => ({ status: put.status ?? 200, body: put.body ?? body }),
   });
   restore = api.restore;
+  undo = fakeDevAuth({ signedIn: true }).restore;
   calls = api.calls;
   window.history.replaceState(null, "", "/settings");
   render(<App />);
@@ -31,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   restore?.();
+  undo?.();
   window.history.replaceState(null, "", "/");
 });
 
@@ -84,6 +88,28 @@ describe("Settings", () => {
     ]);
   });
 
+  it("keeps an edit made before the settings refresh arrives, even one that cleans to the same rules", async () => {
+    let answer: (reply: { body: unknown }) => void = () => {};
+    const api = fakeApi({
+      "GET /api/me": { body: AVERY },
+      "GET /api/searches": { body: [] },
+      "GET /api/settings": () => new Promise((resolve) => (answer = resolve)),
+    });
+    restore = api.restore;
+    undo = fakeDevAuth({ signedIn: true }).restore;
+    window.history.replaceState(null, "", "/settings");
+    render(<App />);
+    await screen.findByRole("heading", { name: "Settings" });
+    const first = AVERY.rules.handoff[0]!;
+    fireEvent.change(screen.getByLabelText("New hand-off rule"), { target: { value: ` ${first.toUpperCase()} ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const added = `Hand-off rule ${AVERY.rules.handoff.length + 1}`;
+    expect(screen.getByLabelText(added)).toBeTruthy();
+    answer({ body: AVERY.rules });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((screen.getByLabelText(added) as HTMLInputElement).value).toBe(first.toUpperCase());
+  });
+
   it("shows the API's error when saving fails", async () => {
     start(AVERY.rules, { status: 500, body: { detail: "boom" } });
     await screen.findByRole("heading", { name: "Settings" });
@@ -97,5 +123,13 @@ describe("Settings", () => {
     await screen.findByRole("heading", { name: "Settings" });
     fireEvent.click(screen.getByRole("button", { name: "Dark" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("shows the address from sign-in, with no password to change", async () => {
+    start();
+    await screen.findByRole("heading", { name: "Settings" });
+    expect(screen.getByTestId("account-email").textContent).toBe(AVERY.user.email);
+    expect(screen.getByText(/there's no password to change here/)).toBeTruthy();
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
   });
 });

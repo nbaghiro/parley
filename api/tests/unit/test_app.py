@@ -12,16 +12,38 @@ def test_create_app_refuses_unsafe_production_settings(monkeypatch: pytest.Monke
         main.create_app()
 
 
-async def test_cors_allows_the_web_app_with_credentials() -> None:
+async def test_cors_allows_the_web_app_with_a_bearer_header() -> None:
     app = main.create_app()
     origin = get_settings().app_url
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         r = await c.options(
-            "/api/health",
-            headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
+            "/api/me",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
         )
+    assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] == origin
-    assert r.headers["access-control-allow-credentials"] == "true"
+    assert "authorization" in r.headers["access-control-allow-headers"].lower()
+    # No cookies anywhere, so nothing is sent with credentials.
+    assert "access-control-allow-credentials" not in r.headers
+
+
+async def test_cors_preflight_from_another_origin_is_refused() -> None:
+    app = main.create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.options(
+            "/api/me",
+            headers={
+                "Origin": "https://elsewhere.example",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+    assert r.status_code == 400
+    assert "access-control-allow-origin" not in r.headers
 
 
 async def test_cors_ignores_other_origins() -> None:

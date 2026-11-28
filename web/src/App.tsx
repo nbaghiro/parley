@@ -1,18 +1,19 @@
-/* Routes and the session gate. Signed-out visitors see the auth pages; everyone else gets the
-   Focus shell (d2-parley-focus.html) around the screen for the current path. */
+/* Routes and the session gate. Signed-out visitors see the marketing page at "/" and the auth
+   pages; everyone else gets the Focus shell (d2-parley-focus.html) around the screen for the
+   current path. */
 
 import { useEffect, type ReactNode } from "react";
 
 import { SessionProvider } from "@/app/SessionProvider";
 import { Shell } from "@/app/Shell";
-import { Offline } from "@/screens/Offline";
+import { Offline, SignInUnavailable } from "@/screens/Offline";
+import { SearchPlaceholder } from "@/screens/SearchPlaceholder";
 import { NotYet } from "@/screens/NotYet";
 import { Settings } from "@/screens/Settings";
 import { Today } from "@/screens/Today";
-import { Reset } from "@/screens/auth/Reset";
 import { SignIn } from "@/screens/auth/SignIn";
 import { SignUp } from "@/screens/auth/SignUp";
-import { Verify } from "@/screens/auth/Verify";
+import { Landing } from "@/screens/marketing/Landing";
 import { PUBLIC_ROUTES, matchRoute, navigate, redirectFor, useLocation, type Route } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { Link } from "@/ui/Link";
@@ -37,17 +38,15 @@ function Router() {
   }, [redirect]);
 
   if (status === "loading" || redirect) return <Splash />;
+  if (status === "anon" && route.name === "today") return <Landing />;
   if (status === "offline" && !PUBLIC_ROUTES.has(route.name)) return <Offline />;
+  if (status === "unavailable" && !PUBLIC_ROUTES.has(route.name)) return <SignInUnavailable />;
 
   switch (route.name) {
     case "signin":
       return <SignIn />;
     case "signup":
       return <SignUp />;
-    case "verify":
-      return <Verify />;
-    case "reset":
-      return <Reset />;
     default:
       return <Shell route={route}>{screenFor(route)}</Shell>;
   }
@@ -90,11 +89,7 @@ function screenFor(route: Route): ReactNode {
         </NotYet>
       );
     case "search":
-      return (
-        <NotYet title="Search">
-          <p>Search conversations aren't available yet.</p>
-        </NotYet>
-      );
+      return <SearchPlaceholder id={route.id} />;
     case "devCards":
       return (
         <NotYet title="Cards">

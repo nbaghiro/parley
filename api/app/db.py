@@ -45,7 +45,14 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency: one session per request, committed on success, rolled back on error."""
+    """FastAPI dependency: one session per request, committed on success, rolled back on error.
+
+    It is declared with `scope="function"` (see `Session` below), so the commit runs as soon as
+    the route returns and its response is serialised, before the first byte goes out. With the
+    default request scope FastAPI runs the exit code only after the response has been sent: a
+    client could act on a 200 before the write was visible, and a commit that failed would be
+    reported as a success. A failed commit now surfaces as a 500 instead.
+    """
     async with get_sessionmaker()() as session:
         try:
             yield session
@@ -55,8 +62,9 @@ async def get_session() -> AsyncIterator[AsyncSession]:
             raise
 
 
-# Route parameter type: `session: Session` gets one request-scoped session.
-Session = Annotated[AsyncSession, Depends(get_session)]
+# Route parameter type: `session: Session` gets one session per request, shared by the route and
+# its dependencies, committed before the response starts (see `get_session`).
+Session = Annotated[AsyncSession, Depends(get_session, scope="function")]
 
 
 async def dispose_engine() -> None:

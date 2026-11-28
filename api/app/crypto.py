@@ -1,51 +1,27 @@
-"""Passwords, sealing and signed tokens. Ported from Sourcewell's `core/crypto.py`.
+"""Sealing and signed tokens. Ported from Sourcewell's `core/crypto.py`.
 
-- **Passwords:** scrypt from the standard library, stored as `scrypt$<salt hex>$<hash hex>`.
-- **Sealing:** Fernet (AES-128-CBC with an HMAC), for session cookies and for provider keys and
-  OAuth tokens at rest. Fernet stamps the time, so a cookie can be refused once it's too old.
-- **Signing:** HMAC-SHA256 over a payload, for the links in account mail and, later, unsubscribe
-  links. The payload is readable; only its integrity is protected.
+Passwords and sessions are Neon Auth's since M1a, so the scrypt hashing and sealed session
+cookies that lived here are gone.
+
+- **Sealing:** Fernet (AES-128-CBC with an HMAC), for provider keys and OAuth tokens at rest.
+  Fernet stamps the time, so a sealed value can be refused once it's too old.
+- **Signing:** HMAC-SHA256 over a payload, for unsubscribe links (M4). The payload is readable;
+  only its integrity is protected.
 
 Every key is derived from `SECRET_KEY` with a purpose label, so a value sealed for one use can't
-be opened as another (a session cookie is not a valid provider secret, and so on).
+be opened as another.
 """
 
 import base64
 import hashlib
 import hmac
-import os
 from typing import Literal
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.settings import get_settings
 
-Purpose = Literal["session", "secret"]
-
-# --- passwords -------------------------------------------------------------------------------
-
-_SCRYPT = {"n": 2**14, "r": 8, "p": 1, "maxmem": 2**26, "dklen": 32}
-
-
-def hash_password(password: str) -> str:
-    salt = os.urandom(16)
-    dk = hashlib.scrypt(password.encode(), salt=salt, **_SCRYPT)
-    return f"scrypt${salt.hex()}${dk.hex()}"
-
-
-def verify_password(password: str, stored: str) -> bool:
-    """Check a password against a stored hash. A malformed hash is a failed check, not an error,
-    so one corrupted row reads as a wrong password rather than a 500."""
-    parts = stored.split("$")
-    if len(parts) != 3 or parts[0] != "scrypt":
-        return False
-    try:
-        salt = bytes.fromhex(parts[1])
-    except ValueError:
-        return False
-    dk = hashlib.scrypt(password.encode(), salt=salt, **_SCRYPT)
-    return hmac.compare_digest(dk.hex(), parts[2])
-
+Purpose = Literal["secret", "oauth"]
 
 # --- keys ------------------------------------------------------------------------------------
 

@@ -1,82 +1,280 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import type { Me, SearchSummary } from "../src/lib/api/endpoints";
+import { API_URL, MARKETING_HEADING, newAccount, openAs, searchesOf, signedInAt, todayHeading } from "./helpers";
 
-/* These flows fake the API at the network layer, so they run with only the dev server up. The
-   full sign-up to Today flow against the real API and Mailpit belongs to the M1 demo. */
+/* The signed-in shell on the real stack: Today, the sidebar and its counts, keyboard shortcuts,
+   the screens that arrive in later milestones, not found, the search list failing or still
+   loading, the phone drawer, and both themes. */
 
-/* Typed against schema.d.ts, so a change to the API's shapes fails `tsc` here as well. */
-const AVERY: Me = {
-  user: {
-    id: "u1",
-    email: "avery@northwind.example",
-    name: "Avery Chen",
-    verified: true,
-    created_at: "2026-11-27T10:00:00Z",
-  },
-  rules: {
-    approval: "every_message",
-    daily_limit: 40,
-    quiet_hours: { from: "19:00", to: "08:00", tz: "America/Toronto" },
-    handoff: ["asks about pay", "asks to speak to a person", "wants to reschedule"],
-    footer: { name: "Avery Chen", address: "" },
-    brief_at: "07:00",
-  },
-  connections: [],
-};
-const NO_SEARCHES: SearchSummary[] = [];
-
-async function fakeApi(page: Page, signedIn: { value: boolean }) {
-  await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
-    const url = new URL(route.request().url());
-    const key = `${route.request().method()} ${url.pathname}`;
-    const json = (status: number, body: unknown) =>
-      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    switch (key) {
-      case "GET /api/me":
-        return signedIn.value ? json(200, AVERY) : json(401, { detail: { code: "unauthenticated", message: "Please sign in to continue." } });
-      case "POST /api/login":
-        signedIn.value = true;
-        return json(200, AVERY);
-      case "POST /api/logout":
-        signedIn.value = false;
-        return route.fulfill({ status: 204 });
-      case "GET /api/searches":
-        return json(200, NO_SEARCHES);
-      case "GET /api/settings":
-        return json(200, AVERY.rules);
-      default:
-        return json(404, { detail: "Not Found" });
-    }
-  });
+/** Moves focus off any field, so a key press reaches the page's own shortcuts. */
+async function blurFocus(page: Page): Promise<void> {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
+
+test("Today greets a new recruiter with nothing waiting", async ({ page, request }) => {
+  const account = await signedInAt(page, request, "new");
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  await expect(page.getByText("Nothing needs you right now")).toBeVisible();
+  await expect(page.getByText("People to approve, drafts and replies will appear here once a search is running.")).toBeVisible();
+  await expect(page.getByText("You approve every message before it sends")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Searches" })).toHaveText("No searches yet. Start one with New search.");
+});
+
+test("Today and the sidebar show an active recruiter's searches and what needs them", async ({ page, request }) => {
+  const account = await signedInAt(page, request, "active");
+  await expect(todayHeading(page, account.name)).toBeVisible();
+
+  // The account's searches as the API sees them: the counts on screen must be these, summed.
+  const all = await searchesOf(request, account);
+  const total = all.reduce((sum, s) => sum + s.needs, 0);
+  const waitingSearches = all.filter((s) => s.needs > 0);
+  const quiet = all.filter((s) => s.needs === 0);
+  expect(total, "the active demo stage has things waiting").toBeGreaterThan(1);
+  expect(quiet.length, "the active demo stage has a search with nothing waiting").toBeGreaterThan(0);
+
+  const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+  const searches = sidebar.getByRole("navigation", { name: "Searches" });
+  await expect(searches.getByRole("link")).toHaveCount(all.length);
+  for (const s of all) {
+    await expect(searches.getByRole("link", { name: s.title })).toBeVisible();
+  }
+
+  // The top bar chip, the Needs you header and the sidebar badge all carry the summed count.
+  await expect(page.locator("main header").getByText(`${total} need you`, { exact: true })).toBeVisible();
+  await expect(sidebar.getByRole("link", { name: /Needs you/ })).toHaveText(new RegExp(`Needs you\\s*${total}$`));
+
+  const waiting = page.getByRole("region", { name: "Needs you" });
+  await expect(waiting.getByText(`${total} items`, { exact: true })).toBeVisible();
+  await expect(waiting.getByRole("link", { name: "Open" })).toHaveCount(waitingSearches.length);
+  for (const s of waitingSearches) {
+    await expect(waiting.getByText(s.title, { exact: true })).toBeVisible();
+    await expect(waiting.getByText(`${s.needs} item${s.needs === 1 ? "" : "s"} waiting for you`, { exact: true })).toBeVisible();
+  }
+  // A search with nothing waiting is left out of Today's list.
+  for (const s of quiet) {
+    await expect(waiting.getByText(s.title, { exact: true })).toHaveCount(0);
+  }
+
+  const [first] = waitingSearches;
+  if (!first) throw new Error("no waiting search");
+  await waiting.getByRole("link", { name: "Open" }).first().click();
+  await expect(page).toHaveURL(new RegExp(`/searches/${encodeURIComponent(first.id)}$`));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(first.title);
+});
+
+test("sending from Today explains that Parley can't answer yet", async ({ page, request }) => {
+  await signedInAt(page, request, "new");
+  const box = page.getByLabel("Message Parley");
+  await box.fill("Find me a payments engineer in Toronto");
+  await box.press("Enter");
+  await expect(page.getByRole("status")).toHaveText(/can't answer messages yet/);
+  // Enter sent the message rather than adding a line.
+  await expect(box).toHaveValue("Find me a payments engineer in Toronto");
+});
+
+test("the Today composer: Send, Shift+Enter, the empty box and Attach", async ({ page, request }) => {
+  await signedInAt(page, request, "new");
+  const box = page.getByLabel("Message Parley");
+  const send = page.getByRole("button", { name: "Send" });
+  const status = page.getByRole("status");
+
+  // Nothing to send while the box is empty or holds only spaces, and Enter does nothing either.
+  await expect(send).toBeDisabled();
+  await box.fill("   ");
+  await expect(send).toBeDisabled();
+  await box.press("Enter");
+  await expect(status).toHaveCount(0);
+
+  // Attaching files isn't built yet, and the button says so.
+  const attach = page.getByRole("button", { name: "Attach a file" });
+  await expect(attach).toBeDisabled();
+  await expect(attach).toHaveAttribute("title", "Attaching files isn't available yet");
+
+  // Shift+Enter adds a line and sends nothing.
+  await box.fill("");
+  await box.pressSequentially("Payments engineer");
+  await box.press("Shift+Enter");
+  await box.pressSequentially("Toronto or remote");
+  await expect(box).toHaveValue("Payments engineer\nToronto or remote");
+  await expect(status).toHaveCount(0);
+
+  // The Send button sends.
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(status).toHaveText("Parley can't answer messages yet. That part of the app is still being built.");
+
+  // Typing again clears the note.
+  await box.pressSequentially(".");
+  await expect(status).toHaveCount(0);
+});
+
+test("N opens New search from anywhere except a text field", async ({ page, request }) => {
+  const account = await signedInAt(page, request, "new");
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  await page.getByLabel("Message Parley").press("n");
+  await expect(page).toHaveURL(/\/$/);
+  await page.getByLabel("Message Parley").blur();
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/new$/);
+  await expect(page.getByRole("heading", { name: "New search", level: 1 })).toBeVisible();
+});
+
+test("N with a modifier leaves the page alone", async ({ page, request }) => {
+  const account = await signedInAt(page, request, "new");
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  await blurFocus(page);
+  for (const chord of ["Meta+n", "Control+n", "Alt+n", "Shift+N"]) {
+    await page.keyboard.press(chord);
+    await expect(page, `${chord} stays on Today`).toHaveURL(/\/$/);
+  }
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  // A bare N still works afterwards, so the presses above reached the page.
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/new$/);
+});
+
+test("N does nothing in Settings' fields", async ({ page, request }) => {
+  await signedInAt(page, request, "new", "/settings");
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  const limit = page.getByLabel("Send at most");
+  await limit.focus();
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.getByLabel("Time zone").focus();
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+});
+
+test("N does nothing on the public pages", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
+  await blurFocus(page);
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
+
+  await page.goto("/signin");
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  await blurFocus(page);
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/signin$/);
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+});
+
+test("the sidebar links open each screen", async ({ page, request }) => {
+  await signedInAt(page, request, "drafting");
+  const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+
+  await sidebar.getByRole("link", { name: /Needs you/ }).click();
+  await expect(page.getByRole("heading", { name: "Needs you", level: 1 })).toBeVisible();
+
+  await sidebar.getByRole("link", { name: /Ground rules/ }).click();
+  await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Open Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+
+  await sidebar.getByRole("link", { name: /New search/ }).click();
+  await expect(page.getByRole("heading", { name: "New search", level: 1 })).toBeVisible();
+
+  await sidebar.getByRole("navigation", { name: "Searches" }).getByRole("link").first().click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Senior Backend Engineer, Payments");
+  await expect(page.getByText("Draft. The plan hasn't been started.")).toBeVisible();
+
+  await sidebar.getByRole("link", { name: "Today", exact: true }).first().click();
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test("a search that isn't the recruiter's, and an unknown address, say so", async ({ page, request }) => {
+  await signedInAt(page, request, "new", "/searches/0193e0c4-0000-7000-8000-000000000000");
+  await expect(page.getByRole("heading", { name: "Search not found" })).toBeVisible();
+  await page.getByRole("link", { name: "Go to Today" }).click();
+  await expect(page).toHaveURL(/\/$/);
+
+  await page.goto("/no/such/page");
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+});
+
+test("when the search list fails, the sidebar, Today and a search page each say so", async ({ page, request }) => {
+  const account = await newAccount(request, "active");
+  // Only the list fails; /api/me and everything else reach the real API. A server error on
+  // this one route is a failure the real stack can't produce on demand.
+  await page.route(
+    (url) => url.pathname === "/api/searches",
+    (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" }),
+  );
+  await openAs(page, account);
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Searches" })).toHaveText(
+    "Searches couldn't be loaded. Reload the page to try again.",
+  );
+  await expect(page.getByText("Your searches couldn't be loaded, so this list may be incomplete.")).toBeVisible();
+
+  await page.goto("/searches/0193e0c4-0000-7000-8000-000000000000");
+  await expect(page.getByRole("heading", { name: "Search not found" })).toBeVisible();
+  await expect(page.getByText("Your searches couldn't be loaded. Check your connection and reload the page.")).toBeVisible();
+});
+
+test("a search page says it's loading until the search list arrives", async ({ page, request }) => {
+  const account = await newAccount(request, "drafting");
+  const list = await request.get(`${API_URL}/api/searches`, { headers: { Authorization: `Bearer ${account.token}` } });
+  const [search] = (await list.json()) as { id: string; title: string }[];
+  expect(search).toBeDefined();
+
+  // Hold the real list request until the loading state has been seen, then let it through.
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(
+    (url) => url.pathname === "/api/searches",
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+  );
+  await openAs(page, account, `/searches/${search!.id}`);
+  await expect(page.getByText("Loading the search.")).toBeVisible();
+  release();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(search!.title);
+  await expect(page.getByText("Loading the search.")).toHaveCount(0);
+});
+
+test("the card gallery route is reachable", async ({ page, request }) => {
+  await signedInAt(page, request, "new", "/dev/cards");
+  await expect(page.getByRole("heading", { name: "Cards", level: 1 })).toBeVisible();
+});
+
+test("the sidebar collapses and stays collapsed after a reload", async ({ page, request }) => {
+  await signedInAt(page, request, "new");
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
+});
+
+test("on a phone the sidebar opens as a drawer and closes with Escape", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const account = await signedInAt(page, request, "new");
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeHidden();
+  await page.getByRole("button", { name: "Open menu" }).click();
+  await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeHidden();
+  await page.getByRole("button", { name: "Open menu" }).click();
+  await page.getByRole("complementary", { name: "Sidebar" }).getByRole("link", { name: /Settings/ }).click();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Sidebar" })).toBeHidden();
+});
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`sign-in follows a ${scheme} system theme`, async ({ page }) => {
-    await fakeApi(page, { value: false });
+  test(`the shell follows a ${scheme} system theme`, async ({ page, request }) => {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.goto("/");
-    await expect(page).toHaveURL(/\/signin$/);
-    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    const account = await signedInAt(page, request, "active");
+    await expect(todayHeading(page, account.name)).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
+    const background = await page.locator("main").evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(background).toBe(scheme === "dark" ? "rgb(19, 20, 22)" : "rgb(255, 255, 255)");
   });
 }
-
-test("a recruiter signs in and lands on Today", async ({ page }) => {
-  await fakeApi(page, { value: false });
-  await page.goto("/");
-  await page.getByLabel("Email").fill("avery@northwind.example");
-  await page.getByLabel("Password").fill("correct horse");
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "What should we work on, Avery?" })).toBeVisible();
-});
-
-test("the theme switch in Settings overrides the system and is remembered", async ({ page }) => {
-  await fakeApi(page, { value: true });
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.goto("/settings");
-  await page.getByRole("button", { name: "Dark" }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await page.reload();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-});

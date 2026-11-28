@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ApiError, describeError, errorCode, isUnauthorized, isUnreachable, send, setFetcher, unwrap } from "./http";
+import {
+  ApiError,
+  describeError,
+  errorCode,
+  isAuthUnavailable,
+  isUnauthorized,
+  isUnreachable,
+  send,
+  setFetcher,
+  unwrap,
+} from "./http";
 
 let restore: (() => void) | undefined;
 afterEach(() => restore?.());
@@ -38,13 +48,9 @@ describe("describeError", () => {
   it("reads the API's {code, message} detail", () => {
     const err = (status: number, code: string, message: string, retry?: number) =>
       new ApiError(status, { code, message }, retry);
-    expect(describeError(err(401, "invalid_credentials", "x"))).toBe("That email and password don't match an account.");
     expect(describeError(err(403, "email_not_verified", "x"))).toMatch(/^Confirm your email/);
-    expect(describeError(err(409, "email_taken", "x"))).toMatch(/^An account already uses this email/);
-    expect(describeError(err(409, "already_verified", "x"))).toMatch(/already confirmed/);
     expect(describeError(err(401, "unauthenticated", "x"))).toBe("Your session has ended. Sign in again.");
     expect(describeError(err(429, "too_many_requests", "x", 30))).toBe("Too many attempts. Wait a minute, then try again.");
-    expect(describeError(err(400, "link_invalid", "x"))).toBe("This link has expired or was already used.");
     expect(describeError(err(429, "locked", "x", 600))).toBe("Too many attempts. Wait 10 minutes, then try again.");
     expect(describeError(err(404, "not_found", "That search couldn't be found"))).toBe(
       "That search couldn't be found.",
@@ -81,6 +87,13 @@ describe("describeError", () => {
     }
   });
 
+  it("reads the API's code on a 503 before calling the server unreachable", () => {
+    const auth = new ApiError(503, { code: "auth_unavailable", message: "Sign-in is unavailable right now. Please try again shortly." });
+    expect(describeError(auth)).toBe("Sign-in is unavailable right now. Try again in a minute.");
+    const database = new ApiError(503, { code: "database_unavailable", message: "x" });
+    expect(describeError(database)).toBe("Parley can't reach its database right now. Try again in a minute.");
+  });
+
   it("uses the fallback for anything that isn't an ApiError", () => {
     expect(describeError(new Error("boom"), "Try again.")).toBe("Try again.");
   });
@@ -89,6 +102,13 @@ describe("describeError", () => {
     expect(isUnauthorized(new ApiError(401, undefined))).toBe(true);
     expect(isUnauthorized(new ApiError(403, undefined))).toBe(false);
     expect(isUnreachable(new ApiError(0, "network"))).toBe(true);
-    expect(isUnreachable(new ApiError(500, undefined))).toBe(false);
+    // A 500 from /api/me is the API failing, not the recruiter being signed out.
+    expect(isUnreachable(new ApiError(500, undefined))).toBe(true);
+    expect(isUnreachable(new ApiError(503, { code: "database_unavailable", message: "x" }))).toBe(true);
+    expect(isUnreachable(new ApiError(404, undefined))).toBe(false);
+    const auth = new ApiError(503, { code: "auth_unavailable", message: "x" });
+    expect(isUnreachable(auth)).toBe(false);
+    expect(isAuthUnavailable(auth)).toBe(true);
+    expect(isAuthUnavailable(new ApiError(503, undefined))).toBe(false);
   });
 });

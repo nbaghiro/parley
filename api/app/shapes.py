@@ -73,7 +73,8 @@ class Footer(Shape):
 
 class Rules(Shape):
     approval: Literal["every_message", "intro_only"] = "every_message"
-    daily_limit: int = Field(40, ge=1, le=500)
+    # The same ceiling the Settings form enforces (DAILY_LIMIT_MAX in web/src/lib/rules.ts).
+    daily_limit: int = Field(40, ge=1, le=200)
     quiet_hours: QuietHours = Field(default_factory=QuietHours)
     handoff: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
         default_factory=lambda: [

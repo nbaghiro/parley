@@ -1,19 +1,19 @@
-# Parley development commands. Ports: web 8030, API 8031, Postgres 8032, Mailpit 8034 (web)
-# and 8035 (SMTP).
+# Parley development commands. Ports: web 8030, API 8031, Postgres 8032, and for e2e the API on
+# 8033, the fake-Neon web app on 8034 and the Neon SDK web app on 8035.
 #
-# `make up api web` starts Postgres and Mailpit, then runs the API and the web app side by side
-# in this terminal. Ctrl-C stops both. Any of api, worker and web can be combined this way.
+# `make up api web` starts Postgres, then runs the API and the web app side by side in this
+# terminal. Ctrl-C stops both. Any of api, worker and web can be combined this way.
 
 UV ?= uv
 NPM ?= npm
 
 .PHONY: help up down install api worker web run-api run-worker run-web \
 	test test-api test-web lint lint-api lint-web fmt typecheck typecheck-api typecheck-web \
-	gen-api migrate revision e2e check
+	gen-api migrate revision e2e e2e-stack check seed
 
 help:
-	@echo "up          start Postgres 18 and Mailpit (docker compose), then apply migrations"
-	@echo "down        stop them"
+	@echo "up          start Postgres 18 (docker compose), then apply migrations"
+	@echo "down        stop it"
 	@echo "install     install backend (uv) and frontend (npm) dependencies, and Chromium for e2e"
 	@echo "api         run the API on :8031 with reload"
 	@echo "worker      run the worker"
@@ -25,11 +25,14 @@ help:
 	@echo "gen-api     regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema"
 	@echo "migrate     alembic upgrade head"
 	@echo "revision    alembic revision --autogenerate -m \"\$$m\""
-	@echo "e2e         Playwright flows"
+	@echo "e2e         Playwright against the real API, worker and a fresh parley_e2e_test database"
+	@echo "            (dev issuer, FakeLLM, fake providers); pass specs with ARGS=\"e2e/shell.spec.ts\""
+	@echo "e2e-stack   start that API (:8033) and worker and wait, for playwright --ui"
+	@echo "seed        recreate the demo accounts, one per recruiter stage (app/demo.py)"
 	@echo "check       lint, typecheck and test"
 
 up:
-	docker compose up -d --wait
+	docker compose up -d --wait --remove-orphans
 	cd api && $(UV) run alembic upgrade head
 
 down:
@@ -104,4 +107,10 @@ revision:
 	cd api && $(UV) run alembic revision --autogenerate -m "$(m)"
 
 e2e:
-	cd web && $(NPM) run e2e
+	./scripts/e2e.sh $(ARGS)
+
+e2e-stack:
+	./scripts/e2e.sh --stack
+
+seed:
+	cd api && $(UV) run python -m app.demo

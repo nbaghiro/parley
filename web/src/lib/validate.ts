@@ -1,8 +1,13 @@
-/* Checks the auth forms run before posting. The API repeats them; these just answer sooner. */
-
-export const MIN_PASSWORD_LENGTH = 8;
+/* Checks the auth forms run before calling the auth service. The service repeats them; these
+   just answer sooner. */
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Neon Auth's one-time codes are six digits. */
+export const CODE_LENGTH = 6;
+
+/** Seconds before another code can be requested for the same address. */
+export const RESEND_COOLDOWN_S = 30;
 
 export function checkEmail(email: string): string | undefined {
   const value = email.trim();
@@ -11,18 +16,26 @@ export function checkEmail(email: string): string | undefined {
   return undefined;
 }
 
-export function checkPassword(password: string): string | undefined {
-  if (!password) return "Enter a password.";
-  if (password.length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
-  return undefined;
-}
-
 export function checkName(name: string): string | undefined {
   return name.trim() ? undefined : "Enter your name. It signs the emails Parley drafts for you.";
 }
 
-export function checkConfirm(password: string, confirm: string): string | undefined {
-  return password === confirm ? undefined : "The two passwords don't match.";
+/** Digits only: pasted codes often arrive with spaces or a dash in the middle. */
+export function cleanCode(code: string): string {
+  return code.replace(/\D/g, "").slice(0, CODE_LENGTH);
+}
+
+export function checkCode(code: string): string | undefined {
+  const digits = cleanCode(code);
+  if (!digits) return "Enter the code from the email.";
+  if (digits.length !== CODE_LENGTH) return `The code has ${CODE_LENGTH} digits.`;
+  return undefined;
+}
+
+/** Whole seconds until another code can be sent, 0 when it can be sent now. */
+export function cooldownLeft(sentAt: number | null, now: number, cooldown = RESEND_COOLDOWN_S): number {
+  if (sentAt === null) return 0;
+  return Math.max(0, Math.ceil((sentAt + cooldown * 1000 - now) / 1000));
 }
 
 export type FieldErrors<K extends string> = Partial<Record<K, string>>;

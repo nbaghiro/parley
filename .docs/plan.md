@@ -1,7 +1,7 @@
 # Parley: implementation plan
 
 Final version, 2026-11-27. This plan is for a new repository, `parley`, built for one recruiter
-working alone. It replaces the earlier drafts of this file. Nothing here exists in code yet.
+working alone. It replaces the earlier drafts of this file. Section 13 marks what has been built.
 
 ## 1. Settled decisions
 
@@ -94,18 +94,18 @@ the visual test bed and the reference for review.
 
 ### 4.1 Schema
 
-Postgres 18 (built-in `uuidv7()`), with the `citext` extension.
+Postgres 18 (built-in `uuidv7()`), with the `citext` extension. This is the schema after
+migration 0002 (M1a): sign-in belongs to Neon Auth, so `user` has no password, verification or
+session columns, and a row is found by `auth_id`.
 
 ```sql
 create extension if not exists citext;
 
 create table "user" (     -- "user" is reserved in Postgres; SQLAlchemy quotes it automatically
   id            uuid primary key default uuidv7(),
-  email         citext not null unique,
+  auth_id       text not null unique,   -- the Neon Auth user id (the token's `sub`); no foreign key
+  email         citext not null,        -- copied from the token on each request; not unique
   name          text not null,
-  password_hash text not null,
-  verified_at   timestamptz,
-  session_epoch int not null default 0,
   rules         jsonb not null default '{}',
   created_at    timestamptz not null default now()
 );
@@ -251,7 +251,6 @@ candidate send on schedule).
 | Funnel, reply rate, trends | counts over `candidate` and `message` |
 | Sends today | outbound messages with `sent_at` today in the recruiter's time zone |
 | Recently contacted | another candidate of this recruiter with the same email or LinkedIn and an outbound message sent in the last 90 days |
-| Login lockout | `login.failed` log rows for the address in the last 15 minutes |
 
 `candidate.stage` changes only through `set_stage(candidate, new, actor, why)`, which writes the
 log row in the same transaction. The moves it allows are a table in code (`stage.MOVES`), not a
@@ -298,16 +297,19 @@ reference, a list of actions, and one React component (`web/src/cards/<Type>Card
 
 ## 6. API
 
-All routes are under `/api` and need a session cookie, except auth, OAuth callbacks and
-unsubscribe.
+All routes are under `/api` and need `Authorization: Bearer <jwt>`, a Neon Auth token (section
+10), except health, the dev routes, OAuth callbacks and unsubscribe. There are no auth routes of
+our own: sign-up, sign-in, one-time codes, Google and sign-out happen in the web app against Neon
+Auth, and the API creates the `user` row on the first request a verified token makes.
 
 ```
-POST   /api/signup                 {email, name, password}
-POST   /api/login                  {email, password}
-POST   /api/logout
-POST   /api/verify                 {token, password}  /  {email}  (the link needs the sign-up password too)
-POST   /api/reset                  {email}  /  {token, password}
+GET    /api/health                 API and database status (public)
 GET    /api/me                     user, rules, connections summary
+
+GET    /api/dev/jwks.json          the dev issuer's public key        (only with AUTH_DEV_ISSUER=true)
+POST   /api/dev/token              {email, name, verified?} -> {token} (only with AUTH_DEV_ISSUER=true)
+GET    /api/dev/accounts           the demo accounts                  (only with AUTH_DEV_ISSUER=true)
+POST   /api/dev/accounts           {stage} -> a new account at that demo stage, with a token
 
 GET    /api/searches               sidebar list: id, title, status, needs count
 POST   /api/searches               {title?}  creates a draft
@@ -440,19 +442,26 @@ Every outbound email gets the footer and an unsubscribe link. A bounce or an uns
 | MillionVerifier | Verify before sending | Platform | |
 | People Data Labs | Search and profile enrichment | Recruiter's key | Optional |
 | Apollo | Search | Recruiter's key | Optional |
-| Resend | Sign-up, verification, password reset mail | Platform | |
+| Neon Auth | Sign-up, sign-in, one-time codes, Google sign-in, and their mail | Platform | The `parley` Neon project: the `dev` branch for local work and tests, `main` for production |
 | Object storage | Uploaded files | Platform | Local folder in development, S3-compatible bucket in production |
 
-**Environment variables:** `DATABASE_URL`, `SECRET_KEY` (sessions and sealing), `ANTHROPIC_API_KEY`,
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `FINDYMAIL_API_KEY`, `MILLIONVERIFIER_API_KEY`,
-`RESEND_API_KEY`, `STORAGE_URL`, `APP_URL`, `API_URL`.
+**Environment variables:** `DATABASE_URL`, `SECRET_KEY` (sealing and unsubscribe links),
+`NEON_AUTH_URL` (API) and `VITE_NEON_AUTH_URL` (web), both public URLs, `AUTH_DEV_ISSUER` (tests,
+e2e and local demos; refused in production), `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_ID`,
+`GOOGLE_CLIENT_SECRET`, `FINDYMAIL_API_KEY`, `MILLIONVERIFIER_API_KEY`, `STORAGE_URL`, `APP_URL`,
+`API_URL`. The web app also reads `VITE_AUTH_PROVIDER` (`dev` or `fake-neon` in development and
+e2e; unset means Neon Auth).
 
 ## 10. Security and compliance
 
-- Passwords hashed with scrypt. Sessions are sealed cookies carrying `session_epoch`; a password
-  reset bumps the epoch and ends every session.
-- Sign-in and reset throttled per address and per IP. Five failures lock the address for 15
-  minutes.
+- Sign-in is Neon Auth. The API takes `Authorization: Bearer <jwt>` and verifies it against
+  `{NEON_AUTH_URL}/.well-known/jwks.json` (EdDSA; `iss` and `aud` are the auth URL's origin; the
+  key set is cached and refetched on an unknown `kid`). It requires `emailVerified`, then finds or
+  creates the `user` row by `sub`. Anything else is a 401. No cookies, so no CSRF surface; CORS
+  allows the web origin only.
+- Passwords, verification, throttling and lockout belong to Neon Auth. With `AUTH_DEV_ISSUER=true`
+  the API also trusts tokens signed by a local Ed25519 key, for tests and e2e; production refuses
+  to start with it on.
 - Provider keys and OAuth tokens sealed at rest; only the provider and status are ever returned.
 - Every query is scoped by `user_id`, through the search where a row has no column of its
   own. A test walks every route with a second recruiter's ids and expects 404.
@@ -470,10 +479,12 @@ parley/
   api/
     app/
       main.py  settings.py  db.py  tables.py  shapes.py  auth.py  stage.py  checks.py  worker.py
-      routes/      auth, searches, messages, cards, act, needs, files, settings, connections, blocks, log, unsubscribe
+      demo.py      the demo accounts at each stage (make seed, POST /api/dev/accounts)
+      e2e.py       rebuilds and seeds the parley_e2e_test database for make e2e
+      routes/      auth (GET /api/me), dev, searches, messages, cards, act, needs, files, settings, connections, blocks, log, unsubscribe
       cards/       plan, people, person, draft, reply, needs, stats, notice, file
       agents/      runtime.py, fake.py, roles.py, tools/, prompts/
-      providers/   gmail.py, findymail.py, millionverifier.py, pdl.py, apollo.py, resend.py, storage.py
+      providers/   gmail.py, findymail.py, millionverifier.py, pdl.py, apollo.py, storage.py
       scoring.py   rubric weights, fit, proposed
       imports.py   profile text, LinkedIn PDF, Recruiter CSV
     migrations/
@@ -488,9 +499,10 @@ parley/
       screens/     Today, NewSearch, Search, Conversation, NeedsYou, GroundRules, Settings, auth
       lib/api/     schema.d.ts (generated), client.ts
       dev/         CardsGallery
-    e2e/           Playwright
+    e2e/           Playwright against the real stack; neon/ for the production sign-in screens
     package.json
-  docker-compose.yml   postgres:18, mailpit
+  scripts/e2e.sh       the e2e stack (make e2e, make e2e-stack)
+  docker-compose.yml   postgres:18
   Makefile             up, api, worker, web, test, lint, typecheck, gen-api, e2e
   .github/workflows/ci.yml
   .docs/
@@ -500,8 +512,9 @@ parley/
 - **Frontend checks:** `tsc --noEmit`, ESLint, Vitest for logic, Playwright for flows.
 - **CI:** both sides on every push, Postgres as a service, no live provider or LLM calls.
 - **Port from Sourcewell** (adapt to the new schema, keep the tests' intent): the agent runtime and
-  `FakeLLM`, the PDL and Apollo adapters, the Resend mailer, secret sealing, password hashing,
-  sealed sessions and throttles, inbound dedupe, the send governor.
+  `FakeLLM`, the PDL and Apollo adapters, secret sealing, inbound dedupe, the send governor. M1
+  also ported the Resend mailer, password hashing, sealed sessions and throttles; M1a removed them
+  in favour of Neon Auth, so they aren't ported again.
 
 ## 12. Testing
 
@@ -516,6 +529,19 @@ parley/
   with `make eval` before changing prompts, models or effort.
 - **End to end:** Playwright on a seeded recruiter with Gmail and providers faked: paste a job
   description, edit the plan, start, import, approve, send, receive a reply, answer, take over.
+- **End-to-end coverage rule (from M1a on):** every product surface has Playwright coverage
+  against the real API and a real Postgres, not route mocks: the marketing page, every auth path
+  the dev adapter offers, every screen in the router, every card type and each of its actions, the
+  candidate sheet, Settings and Ground rules, keyboard shortcuts, empty, loading and error states,
+  and both themes where the screen follows the theme. `make e2e` starts a `parley_e2e_test`
+  database, the API with `AUTH_DEV_ISSUER=true`, `FakeLLM` and fake Gmail, PDL, Apollo,
+  Findymail and MillionVerifier, the worker, and the web with `VITE_AUTH_PROVIDER=dev`, plus a
+  second copy on :8034 with `VITE_AUTH_PROVIDER=fake-neon` (a stand-in for Neon Auth behind the
+  production sign-in screens, minting from the dev issuer; specs in `web/e2e/neon/`) and a
+  third on :8035 with the real Neon Auth SDK pointed at an address the specs answer with Better
+  Auth shaped responses (`page.route` on that origin, JWTs from the dev issuer; specs in
+  `web/e2e/neon-sdk/`), then runs the specs; CI runs the same. A milestone isn't done until the surfaces it adds or changes
+  are covered. Specs live in `web/e2e/<surface>.spec.ts`.
 
 ## 13. Milestones
 
@@ -543,6 +569,45 @@ acceptance test.
 - [ ] Recruiter isolation test harness.
 
 *Demo:* a recruiter signs up, verifies, signs in and lands on Today.
+
+### M1a. Neon Auth
+
+Replaces M1's own auth with Neon Auth (decision 2 in section 15), before any feature builds on it.
+The Neon project is `parley` (`patient-mode-21167986`) in the Galleo org. Local development and
+tests use the `dev` branch's auth; production uses `main`. App data stays in the Docker Postgres in
+development, so users are linked by `auth_id` with no foreign key to `neon_auth`.
+
+- Dev auth URL: `https://ep-lingering-pine-bewzbzg8.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth`
+- Main auth URL: `https://ep-broad-sound-be9vgz2a.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth`
+
+- [ ] Migration: `user` gains `auth_id text unique not null`; drop `password_hash`, `verified_at`,
+      `session_epoch` and the unique constraint on `email` (email stays, copied from the token).
+- [ ] Settings `NEON_AUTH_URL` (API) and `VITE_NEON_AUTH_URL` (web); both default to the dev URL
+      in `.env.example`. These are public URLs, not secrets.
+- [ ] API: `current_user` reads `Authorization: Bearer <jwt>`, verifies it against
+      `{NEON_AUTH_URL}/.well-known/jwks.json` (EdDSA; `iss` and `aud` are the auth URL's origin;
+      JWKS cached with refresh on an unknown `kid`), requires `emailVerified`, and finds or creates
+      the `user` row by `sub` (auto-provisioning on first request, default rules). 401 otherwise.
+- [ ] Remove our auth: the sign-up, verify, sign-in, sign-out, reset and resend routes, password
+      hashing, sealed session cookies, throttles, lockout, the auth mailer templates, Mailpit from
+      compose, and their tests. Keep CSRF-free bearer auth; CORS allows the web origin only.
+- [ ] Dev issuer for tests and e2e: when `AUTH_DEV_ISSUER=true` (refused at startup when
+      `ENV=production`) the API also trusts JWTs signed by a local Ed25519 key, serves its JWKS at
+      `/api/dev/jwks.json` and mints tokens at `POST /api/dev/token {email, name}`. Backend tests
+      use a fixture that signs tokens with a test key; no test calls Neon.
+- [ ] Web: `@neondatabase/neon-js` auth client (verify the package's real exports before use);
+      sign in and sign up with email and a one-time code, plus Google; the token from the session
+      goes on every API call as a bearer header and refreshes before its 15-minute expiry. Keep the
+      current light auth layout and copy style. Sign out clears the Neon session.
+      With `VITE_AUTH_PROVIDER=dev` the web swaps in a dev adapter that calls `/api/dev/token`, with
+      a "Sign in as" list of the demo accounts. This is what Playwright drives.
+- [ ] Demo seed (`make seed`): the five accounts become stages a Neon Auth user can be in (new
+      without a search, drafting, active, and so on; drop the locked and unverified stages, which
+      Neon Auth now owns). Rows get a deterministic dev `auth_id`; the dev adapter signs in as them.
+- [ ] Settings screen: drop password change; show the email from the token.
+
+*Demo:* with the dev issuer, sign in as each demo account and land on the right screen; with the
+real dev branch, a new address signs up with a one-time code and lands on Today.
 
 ### M2. Conversation and plan
 
@@ -575,7 +640,7 @@ stages and appear in the log.
 - [ ] Writer role: find and verify email, draft the intro and follow-ups.
 - [ ] `draft` card: approve, edit, discard; LinkedIn copy-and-open and mark sent.
 - [ ] Send job with all send checks, footer, unsubscribe route, block list.
-- [ ] Start Google's verification and security assessment.
+- [ ] Start Google's verification and security assessment. *(Manual, by Naib; not built.)*
 
 *Demo:* an approved candidate gets an intro from the recruiter's Gmail, a follow-up is scheduled,
 and an unsubscribe click blocks the address.
@@ -598,10 +663,11 @@ and an unsubscribe click blocks the address.
 - [ ] Ground rules screen: approval mode, daily limit, quiet hours, hand-off rules, never contact,
       Gmail, recent decisions from the log.
 - [ ] Eval set and `make eval`.
-- [ ] Error reporting, structured logs, a production deploy.
-- [ ] Onboard the pilot recruiters as Gmail test users.
+- [ ] Error reporting and structured logs. *(The production deploy on Render is manual and later.)*
+- [ ] Onboard the pilot recruiters as Gmail test users. *(Manual, by Naib.)*
 
-*Demo:* a pilot recruiter runs a real role from Today to a booked conversation.
+*Demo:* a pilot recruiter runs a real role from Today to a booked conversation. Locally: the full
+loop in section 12's end-to-end flow passes with every provider faked.
 
 **After the MVP:** suggested brief changes from a daily review, agent activity with undo, Outlook,
 ATS import, teams and organizations, billing, an official LinkedIn integration.
@@ -619,8 +685,8 @@ ATS import, teams and organizations, billing, an official LinkedIn integration.
 
 ## 15. Decisions made after the plan
 
-Decided by Naib on 2026-11-27. They change parts of the plan above, which hasn't been rewritten
-yet.
+Decided by Naib on 2026-11-27. Decision 2 (sign-in) is built in M1a and sections 4, 6, 9, 10
+and 11 above now describe it. The others change parts of the plan that haven't been rewritten yet.
 
 1. **Name.** Parley stays. We'll pick an available domain before launch.
 2. **Sign-in.** Email and password plus Google sign-in, both through Neon Auth (Neon's managed
@@ -649,4 +715,3 @@ yet.
 
 - The domain.
 - File storage.
-- Whether M1's auth is replaced at the start of M2, or as a separate step before it.

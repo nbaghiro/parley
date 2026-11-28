@@ -9,12 +9,16 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEV_SECRET_KEY = "dev-only-secret-key-do-not-use-in-production"
+
+NEON_DEV_AUTH_URL = (
+    "https://ep-lingering-pine-bewzbzg8.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
+)
 
 
 class Settings(BaseSettings):
@@ -22,12 +26,16 @@ class Settings(BaseSettings):
         env_file=REPO_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    environment: Literal["local", "test", "production"] = "local"
+    # `ENVIRONMENT`, or `ENV` as the plan writes it.
+    environment: Literal["local", "test", "production"] = Field(
+        "local", validation_alias=AliasChoices("environment", "env")
+    )
 
     database_url: str = "postgresql+asyncpg://parley:parley@localhost:8032/parley"
     test_database_url: str = "postgresql+asyncpg://parley:parley@localhost:8032/parley_test"
 
-    # Signs session cookies and seals provider keys and OAuth tokens at rest.
+    # Seals provider keys and OAuth tokens at rest, signs unsubscribe links, and derives the
+    # development issuer's signing key.
     secret_key: str = DEV_SECRET_KEY
 
     @field_validator("secret_key")
@@ -49,25 +57,20 @@ class Settings(BaseSettings):
     findymail_api_key: str = ""
     millionverifier_api_key: str = ""
 
-    # Account mail goes through Resend when a key is set, otherwise over SMTP to Mailpit.
-    resend_api_key: str = ""
-    smtp_host: str = "localhost"
-    smtp_port: int = 8035
-    mail_from: str = "Parley <hello@parley.local>"
+    # Neon Auth (plan section 13, M1a). The API verifies the bearer JWTs it issues against
+    # `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the default is the
+    # `dev` branch of the `parley` Neon project, and production points at `main`.
+    neon_auth_url: str = NEON_DEV_AUTH_URL
 
-    # Account links and sessions.
-    verify_ttl_minutes: int = 60 * 48
-    reset_ttl_minutes: int = 60
-    session_ttl_days: int = 14
+    # Trust JWTs signed by a local Ed25519 key as well, and serve `/api/dev/*` to mint them. For
+    # backend tests, Playwright and local demos only; production refuses to start with it on.
+    auth_dev_issuer: bool = False
 
-    # Per-IP and per-address throttles on the anonymous auth routes (app.throttle). Tests that
-    # aren't about throttling switch them off.
-    auth_throttles: bool = True
-
-    @property
-    def cookie_secure(self) -> bool:
-        """Send the session cookie over HTTPS only, whenever the web app is served over HTTPS."""
-        return self.app_url.startswith("https://")
+    # `fake` swaps the Claude Messages API for the scripted FakeLLM, and `fake_providers` swaps
+    # Gmail, People Data Labs, Apollo, Findymail and MillionVerifier for in-process fakes. The
+    # end-to-end stack (`make e2e`) runs with both; production refuses either.
+    llm: Literal["anthropic", "fake"] = "anthropic"
+    fake_providers: bool = False
 
     def production_errors(self) -> list[str]:
         """Reasons this configuration is unsafe to serve in production; empty when it's fine."""
@@ -80,6 +83,19 @@ class Settings(BaseSettings):
             errors.append("APP_URL must use https")
         if not self.api_url.startswith("https://"):
             errors.append("API_URL must use https")
+        if not self.neon_auth_url.startswith("https://"):
+            errors.append("NEON_AUTH_URL must use https")
+        if self.neon_auth_url.rstrip("/") == NEON_DEV_AUTH_URL:
+            errors.append(
+                "NEON_AUTH_URL must point at the main branch's auth: the dev branch would let "
+                "anyone who signed up there sign in to production"
+            )
+        if self.auth_dev_issuer:
+            errors.append("AUTH_DEV_ISSUER must be off: it lets anyone mint a sign-in token")
+        if self.llm != "anthropic":
+            errors.append("LLM must be anthropic, not the scripted fake")
+        if self.fake_providers:
+            errors.append("FAKE_PROVIDERS must be off")
         return errors
 
 

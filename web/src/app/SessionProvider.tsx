@@ -1,64 +1,95 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+/* The signed-in recruiter. The auth client (Neon Auth, or the dev adapter in tests) owns the
+   session and hands out a JWT; every API call carries it as a bearer header, and GET /api/me
+   turns it into the recruiter, creating the row on the first visit. */
 
-import { getMe, logout, type Me } from "@/lib/api/endpoints";
-import { isUnauthorized, isUnreachable } from "@/lib/api/http";
-import { navigate } from "@/lib/router";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { getMe, type Me } from "@/lib/api/endpoints";
+import { isAuthUnavailable, isUnreachable, setTokenSource, setUnauthorizedHandler } from "@/lib/api/http";
+import { getAuth } from "@/lib/auth";
+import { navigate, signInPath } from "@/lib/router";
 import type { Rules } from "@/lib/rules";
 import { resetSearches } from "@/lib/searches";
 import { SessionContext, type Session, type SessionStatus } from "@/lib/session";
 
-/** A 401 is a signed-out visitor. No answer or a proxy error means the API isn't running.
-    Anything else also counts as signed out, so the page never hangs on a loader. */
-function statusForError(error: unknown): SessionStatus {
-  return isUnreachable(error) && !isUnauthorized(error) ? "offline" : "anon";
+type Outcome = { me: Me } | { status: Exclude<SessionStatus, "loading" | "authed">; error: unknown };
+
+async function load(): Promise<Outcome> {
+  let token: string | null;
+  try {
+    token = await getAuth().getToken();
+  } catch (error) {
+    return { status: "anon", error };
+  }
+  if (!token) return { status: "anon", error: null };
+  try {
+    return { me: await getMe() };
+  } catch (error) {
+    // Only a refusal means signed out: the Neon session may still be good when the API can't
+    // check it (auth_unavailable) or is down (no answer, any other 5xx), and sending the
+    // recruiter to sign in again then would only fail. A 401, or anything unexpected, counts as
+    // signed out, so the page never hangs on a loader.
+    if (isAuthUnavailable(error)) return { status: "unavailable", error };
+    return { status: isUnreachable(error) ? "offline" : "anon", error };
+  }
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<SessionStatus>("loading");
   const [me, setMe] = useState<Me | null>(null);
+  const statusRef = useRef(status);
 
-  const apply = useCallback((outcome: { me: Me } | { error: unknown }) => {
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+
+  const apply = useCallback((outcome: Outcome) => {
     if ("me" in outcome) {
       setMe(outcome.me);
       setStatus("authed");
-      return outcome.me;
+      return { me: outcome.me, error: null };
     }
     setMe(null);
-    setStatus(statusForError(outcome.error));
-    return null;
+    setStatus(outcome.status);
+    return { me: null, error: outcome.error };
   }, []);
 
-  const refresh = useCallback(
-    () => getMe().then((me) => apply({ me }), (error: unknown) => apply({ error })),
-    [apply],
-  );
+  const refresh = useCallback(() => load().then(apply), [apply]);
+
+  const end = useCallback(async (to: string) => {
+    try {
+      await getAuth().signOut();
+    } catch {
+      // The local session is cleared either way.
+    }
+    resetSearches();
+    setMe(null);
+    setStatus("anon");
+    navigate(to, { replace: true });
+  }, []);
 
   useEffect(() => {
+    const unsetToken = setTokenSource(() => getAuth().getToken());
+    // A 401 on a request that carried a token: the session ended under us. Back to sign in,
+    // remembering the page.
+    const unsetHandler = setUnauthorizedHandler(() => {
+      if (statusRef.current !== "authed") return;
+      void end(signInPath(window.location.pathname + window.location.search));
+    });
     let live = true;
-    getMe().then(
-      (me) => live && apply({ me }),
-      (error: unknown) => live && apply({ error }),
-    );
+    void load().then((outcome) => live && apply(outcome));
     return () => {
       live = false;
+      unsetHandler();
+      unsetToken();
     };
-  }, [apply]);
+  }, [apply, end]);
 
   const setRules = useCallback((rules: Rules) => {
     setMe((current) => (current ? { ...current, rules } : current));
   }, []);
 
-  const signOut = useCallback(async () => {
-    try {
-      await logout();
-    } catch {
-      // The cookie is cleared server-side when the call lands; either way we leave the app.
-    }
-    resetSearches();
-    setMe(null);
-    setStatus("anon");
-    navigate("/signin", { replace: true });
-  }, []);
+  const signOut = useCallback(() => end("/signin"), [end]);
 
   const value = useMemo<Session>(
     () => ({ status, me, refresh, setRules, signOut }),

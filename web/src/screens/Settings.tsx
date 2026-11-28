@@ -2,7 +2,7 @@
    the Ground rules screen in d2-parley-focus.html: short sections of sentences with the values
    inline, so each rule reads the way Parley applies it. */
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { getSettings, saveSettings } from "@/lib/api/endpoints";
 import { describeError } from "@/lib/api/http";
@@ -73,6 +73,9 @@ export function Settings() {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [newRule, setNewRule] = useState("");
+  // Set by the first edit, so the refresh below never replaces what the recruiter has typed, even
+  // an edit that reads the same once cleaned (a duplicate hand-off rule, say).
+  const edited = useRef(false);
   const ids = { limit: useId(), from: useId(), to: useId(), tz: useId(), brief: useId(), add: useId() };
 
   // /api/me already carried the rules; read /api/settings once in case they changed elsewhere.
@@ -82,7 +85,7 @@ export function Settings() {
       .then((fresh) => {
         if (!live) return;
         setBaseline(fresh);
-        setForm((current) => (rulesEqual(current, me.rules) ? fresh : current));
+        if (!edited.current) setForm(fresh);
         setLimitText((current) => (current === String(me.rules.daily_limit) ? String(fresh.daily_limit) : current));
       })
       .catch(() => {
@@ -98,6 +101,7 @@ export function Settings() {
   const dirty = !rulesEqual(form, baseline);
 
   function update(change: (rules: Rules) => Rules) {
+    edited.current = true;
     setForm((current) => change(current));
     setResult(null);
   }
@@ -375,8 +379,14 @@ export function Settings() {
                 <dt className="text-mute">Name</dt>
                 <dd className="m-0 truncate text-right">{me.user.name}</dd>
                 <dt className="text-mute">Email</dt>
-                <dd className="m-0 truncate text-right">{me.user.email}</dd>
+                <dd className="m-0 truncate text-right" data-testid="account-email">
+                  {me.user.email}
+                </dd>
               </dl>
+              <p className="m-0 border-t border-line px-4 py-2.5 text-[12.5px] text-mute">
+                This is the address you sign in with. You sign in with a one-time code or Google, so there's no
+                password to change here.
+              </p>
               <div className="flex justify-end border-t border-line px-4 py-2.5">
                 <Button size="sm" onClick={() => void signOut()}>
                   <Icon name="logout" size={14} /> Sign out

@@ -1,6 +1,6 @@
 """The `log` writer: one row per thing that happened, in the caller's transaction.
 
-Every change a recruiter or an agent makes, every auth event and every agent step is written
+Every change a recruiter or an agent makes, every account event and every agent step is written
 here. Rows are added to the caller's session and flushed, not committed, so a log row lands or
 disappears together with the change it describes.
 
@@ -8,7 +8,7 @@ Conventions:
 
 - `actor` is who did it: `user`, `system`, `worker`, or an agent role (`planner`, `sourcer`,
   `writer`).
-- `verb` is `noun.past_tense`, for example `login.failed`, `stage.changed`, `run.step`.
+- `verb` is `noun.past_tense`, for example `user.created`, `stage.changed`, `run.step`.
 - `subject` is `type:id`, for example `user:0193...`, `candidate:0193...`. Build it with
   `subject(...)` so the format stays the same everywhere.
 """

@@ -17,7 +17,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
-    Integer,
     LargeBinary,
     Text,
     UniqueConstraint,
@@ -70,11 +69,12 @@ class User(Base):
     __tablename__ = "user"
 
     id: Mapped[uuid.UUID] = _id()
-    email: Mapped[str] = mapped_column(CITEXT, unique=True)
+    # The Neon Auth user id (the JWT's `sub`). No foreign key: in development the auth users
+    # live in Neon while app data stays in the Docker Postgres (plan section 13, M1a).
+    auth_id: Mapped[str] = mapped_column(Text, unique=True)
+    # Copied from the token on every request, so it follows a change made in Neon Auth.
+    email: Mapped[str] = mapped_column(CITEXT)
     name: Mapped[str] = mapped_column(Text)
-    password_hash: Mapped[str] = mapped_column(Text)
-    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    session_epoch: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     rules: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'"))
     created_at: Mapped[datetime] = _created_at()
 

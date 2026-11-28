@@ -48,8 +48,17 @@ async def test_ids_are_uuidv7_and_emails_ignore_case(
     assert user.id.version == 7
     found = await session.scalar(select(User).where(User.email == "avery@example.COM"))
     assert found is not None and found.id == user.id
-    session.add(User(email="AVERY@example.com", name="Copy", password_hash="x"))
-    with pytest.raises(IntegrityError):
+
+
+async def test_users_are_unique_by_auth_id_not_email(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    # Neon Auth owns the address; two auth users may share one here (plan section 13, M1a).
+    user = await make_user(email="avery@example.com")
+    session.add(User(auth_id="neon-other", email="AVERY@example.com", name="Copy"))
+    await session.flush()
+    session.add(User(auth_id=user.auth_id, email="else@example.com", name="Twin"))
+    with pytest.raises(IntegrityError, match="uq_user_auth_id"):
         await session.flush()
 
 

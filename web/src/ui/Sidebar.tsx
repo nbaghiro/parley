@@ -89,8 +89,10 @@ export function Sidebar({
       className="flex h-full flex-col overflow-hidden border-r border-line bg-side px-2.5 py-3"
     >
       <div className={cx("flex items-center gap-[9px] px-1.5 pt-1 pb-3.5", collapsed && "flex-col gap-3")}>
-        <MarkTile />
-        {collapsed ? null : <b className="text-base font-semibold tracking-[-0.01em]">Parley</b>}
+        <Link to="/" aria-label="Today" className={cx("flex items-center gap-[9px] rounded-lg", collapsed && "flex-col")}>
+          <MarkTile />
+          {collapsed ? null : <b className="text-base font-semibold tracking-[-0.01em]">Parley</b>}
+        </Link>
         <IconButton
           label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           onClick={onToggle}

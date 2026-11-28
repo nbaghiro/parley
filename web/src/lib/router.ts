@@ -7,8 +7,6 @@ export type Route =
   | { name: "today" }
   | { name: "signin" }
   | { name: "signup" }
-  | { name: "verify" }
-  | { name: "reset" }
   | { name: "settings" }
   | { name: "rules" }
   | { name: "needs" }
@@ -20,14 +18,12 @@ export type Route =
 export type RouteName = Route["name"];
 
 /** Routes a signed-out visitor can open. Everything else sends them to sign in. */
-export const PUBLIC_ROUTES: ReadonlySet<RouteName> = new Set(["signin", "signup", "verify", "reset"]);
+export const PUBLIC_ROUTES: ReadonlySet<RouteName> = new Set(["signin", "signup"]);
 
 const STATIC: Record<string, Route> = {
   "/": { name: "today" },
   "/signin": { name: "signin" },
   "/signup": { name: "signup" },
-  "/verify": { name: "verify" },
-  "/reset": { name: "reset" },
   "/settings": { name: "settings" },
   "/rules": { name: "rules" },
   "/needs": { name: "needs" },
@@ -44,11 +40,24 @@ export function matchRoute(pathname: string): Route {
   return { name: "notFound" };
 }
 
-/** Only same-site paths are followed after sign-in, so a crafted ?next= can't send anyone away. */
+/** Only same-site paths are followed after sign-in, so a crafted ?next= can't send anyone away.
+    The value is resolved the way the browser will resolve it (the URL parser drops tabs and
+    newlines, so "/\t/evil.com" is really "//evil.com") and only the normalised path, query and
+    hash of a same-origin result come back, never the raw input. */
 export function safeNext(next: string | null | undefined): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/";
-  const route = matchRoute(next.split(/[?#]/)[0] ?? "/");
-  return PUBLIC_ROUTES.has(route.name) ? "/" : next;
+  if (!next || !next.startsWith("/")) return "/";
+  const origin = window.location.origin;
+  let url: URL;
+  try {
+    url = new URL(next, origin);
+  } catch {
+    return "/";
+  }
+  if (url.origin !== origin) return "/";
+  const path = url.pathname + url.search + url.hash;
+  // A path that still reads as protocol-relative would leave the site if used as a base again.
+  if (path.startsWith("//") || path.startsWith("/\\")) return "/";
+  return PUBLIC_ROUTES.has(matchRoute(url.pathname).name) ? "/" : path;
 }
 
 /** Where a signed-out visitor goes: sign in, remembering the page they asked for. */
@@ -57,9 +66,13 @@ export function signInPath(current: string): string {
 }
 
 /** Where the gate sends this visitor, or null to render the route as asked. */
-export function redirectFor(route: Route, status: "loading" | "authed" | "anon" | "offline", href: string): string | null {
+export function redirectFor(route: Route, status: "loading" | "authed" | "anon" | "offline" | "unavailable", href: string): string | null {
+  // "/" is Today when signed in and the marketing page when signed out.
+  if (status === "anon" && route.name === "today") return null;
   if (status === "anon" && !PUBLIC_ROUTES.has(route.name)) return signInPath(href);
-  if (status === "authed" && (route.name === "signin" || route.name === "signup")) return "/";
+  if (status === "authed" && (route.name === "signin" || route.name === "signup")) {
+    return safeNext(new URL(href, "http://parley.local").searchParams.get("next"));
+  }
   return null;
 }
 

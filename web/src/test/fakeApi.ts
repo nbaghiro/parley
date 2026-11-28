@@ -8,7 +8,7 @@ import { defaultRules } from "@/lib/rules";
 
 export type FakeReply = { status?: number; body?: unknown; headers?: Record<string, string> };
 export type FakeHandler = (body: unknown, url: URL) => FakeReply | Promise<FakeReply>;
-export type FakeCall = { method: string; path: string; body: unknown };
+export type FakeCall = { method: string; path: string; body: unknown; headers: Record<string, string> };
 
 export function fakeApi(routes: Record<string, FakeHandler | FakeReply>) {
   const calls: FakeCall[] = [];
@@ -17,7 +17,7 @@ export function fakeApi(routes: Record<string, FakeHandler | FakeReply>) {
     const method = request.method.toUpperCase();
     const text = await request.text();
     const body = text ? (JSON.parse(text) as unknown) : undefined;
-    calls.push({ method, path: url.pathname, body });
+    calls.push({ method, path: url.pathname, body, headers: Object.fromEntries(request.headers.entries()) });
     const route = routes[`${method} ${url.pathname}`];
     if (!route) return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
     const reply = typeof route === "function" ? await route(body, url) : route;
@@ -36,7 +36,6 @@ export const AVERY: Me = {
     id: "u1",
     email: "avery@northwind.example",
     name: "Avery Chen",
-    verified: true,
     created_at: "2026-11-27T10:00:00Z",
   },
   rules: defaultRules("Avery Chen", "America/Toronto"),

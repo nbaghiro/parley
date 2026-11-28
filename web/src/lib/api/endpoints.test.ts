@@ -3,18 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { defaultRules } from "@/lib/rules";
 import { AVERY, fakeApi } from "@/test/fakeApi";
 
-import { ApiError } from "./http";
-import {
-  getMe,
-  getSettings,
-  listSearches,
-  logout,
-  resendVerification,
-  saveSettings,
-  signup,
-  totalNeeds,
-  verifyEmail,
-} from "./endpoints";
+import { ApiError, setTokenSource, setUnauthorizedHandler } from "./http";
+import { getMe, getSettings, listSearches, saveSettings, totalNeeds } from "./endpoints";
 
 let restore: (() => void) | undefined;
 afterEach(() => restore?.());
@@ -37,29 +27,6 @@ describe("endpoints", () => {
     expect(totalNeeds([])).toBe(0);
   });
 
-  it("returns the sign-up result, including whether the email went out", async () => {
-    const api = fakeApi({ "POST /api/signup": { status: 201, body: { email: "a@x.co", email_sent: false } } });
-    restore = api.restore;
-    await expect(signup({ email: "a@x.co", name: "A", password: "long enough" })).resolves.toEqual({
-      email: "a@x.co",
-      email_sent: false,
-    });
-    expect(api.calls).toEqual([
-      { method: "POST", path: "/api/signup", body: { email: "a@x.co", name: "A", password: "long enough" } },
-    ]);
-  });
-
-  it("posts a token and password to verify and an email to resend", async () => {
-    const api = fakeApi({
-      "POST /api/verify": (body) =>
-        body && typeof body === "object" && "token" in body ? { body: AVERY } : { status: 202, body: { status: "sent" } },
-    });
-    restore = api.restore;
-    await expect(verifyEmail("t1", "correct horse")).resolves.toEqual(AVERY);
-    await expect(resendVerification("a@x.co")).resolves.toBeUndefined();
-    expect(api.calls.map((c) => c.body)).toEqual([{ token: "t1", password: "correct horse" }, { email: "a@x.co" }]);
-  });
-
   it("reads and saves the rules", async () => {
     const rules = { ...defaultRules("Avery", "America/Toronto"), daily_limit: 30 };
     const api = fakeApi({
@@ -69,23 +36,53 @@ describe("endpoints", () => {
     restore = api.restore;
     await expect(getSettings()).resolves.toEqual(rules);
     await expect(saveSettings(rules)).resolves.toEqual(rules);
-    expect(api.calls[1]).toEqual({ method: "PUT", path: "/api/settings", body: rules });
+    expect(api.calls[1]).toMatchObject({ method: "PUT", path: "/api/settings", body: rules });
   });
 
-  it("accepts a 204 with no body", async () => {
-    restore = fakeApi({ "POST /api/logout": { status: 204 } }).restore;
-    await expect(logout()).resolves.toBeUndefined();
+  it("sends the session's token as a bearer header", async () => {
+    const api = fakeApi({ "GET /api/me": { body: AVERY } });
+    restore = api.restore;
+    const unsetToken = setTokenSource(() => Promise.resolve("jwt-1"));
+    try {
+      await getMe();
+    } finally {
+      unsetToken();
+    }
+    expect(api.calls[0]?.headers.authorization).toBe("Bearer jwt-1");
+  });
+
+  it("sends no Authorization header when signed out", async () => {
+    const api = fakeApi({ "GET /api/me": { status: 401, body: { detail: { code: "unauthenticated", message: "Sign in." } } } });
+    restore = api.restore;
+    let ended = 0;
+    const unset = setUnauthorizedHandler(() => (ended += 1));
+    await expect(getMe()).rejects.toBeInstanceOf(ApiError);
+    unset();
+    expect(api.calls[0]?.headers.authorization).toBeUndefined();
+    // A 401 without a token is a visitor who never signed in, not a session that ended.
+    expect(ended).toBe(0);
+  });
+
+  it("reports a 401 to a request that carried a token as a session that ended", async () => {
+    restore = fakeApi({ "GET /api/searches": { status: 401, body: { detail: { code: "unauthenticated", message: "x" } } } }).restore;
+    let ended = 0;
+    const unsetToken = setTokenSource(() => Promise.resolve("stale"));
+    const unset = setUnauthorizedHandler(() => (ended += 1));
+    await expect(listSearches()).rejects.toMatchObject({ status: 401 });
+    unset();
+    unsetToken();
+    expect(ended).toBe(1);
   });
 
   it("throws ApiError with the API's {code, message} and Retry-After", async () => {
     restore = fakeApi({
-      "POST /api/verify": {
+      "GET /api/settings": {
         status: 429,
         body: { detail: { code: "too_many_requests", message: "Slow down." } },
         headers: { "Retry-After": "600" },
       },
     }).restore;
-    const error = await resendVerification("a@x.co").catch((e: unknown) => e);
+    const error = await getSettings().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({
       status: 429,

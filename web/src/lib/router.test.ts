@@ -18,6 +18,9 @@ describe("matchRoute", () => {
 
   it("falls back to not found", () => {
     expect(matchRoute("/nope")).toEqual({ name: "notFound" });
+    // Neon Auth owns verification and passwords, so the old link pages are gone.
+    expect(matchRoute("/verify")).toEqual({ name: "notFound" });
+    expect(matchRoute("/reset")).toEqual({ name: "notFound" });
     expect(matchRoute("/searches/a/b")).toEqual({ name: "notFound" });
   });
 });
@@ -35,6 +38,30 @@ describe("safeNext", () => {
     expect(safeNext("/signin")).toBe("/");
     expect(safeNext(null)).toBe("/");
   });
+
+  it("resolves before checking, so stripped tabs and newlines can't make a protocol-relative path", () => {
+    for (const crafted of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/\t\\evil.com", "/%09/evil.com"]) {
+      const next = safeNext(crafted);
+      expect(new URL(next, window.location.origin).origin).toBe(window.location.origin);
+    }
+    expect(safeNext("/\t/evil.com")).toBe("/");
+    expect(safeNext("/\n/evil.com")).toBe("/");
+    // Percent-encoded, the tab stays in the path, so this is an in-app path that matches nothing.
+    expect(safeNext("/%09/evil.com")).toBe("/%09/evil.com");
+  });
+
+  it("returns the normalised path, not the raw input", () => {
+    expect(safeNext("/sett\tings")).toBe("/settings");
+    expect(safeNext("/searches/abc?x=1#top")).toBe("/searches/abc?x=1#top");
+    expect(safeNext("/sign\nin")).toBe("/");
+  });
+
+  it("always stays on the app's own origin", () => {
+    const tries = ["/", "/settings", "/\\\\evil.com", "/\t\t//evil.com", "/.//evil.com", "/..//evil.com", "/a/../../evil.com"];
+    for (const crafted of tries) {
+      expect(new URL(safeNext(crafted), window.location.origin).origin).toBe(window.location.origin);
+    }
+  });
 });
 
 describe("signInPath and redirectFor", () => {
@@ -46,7 +73,9 @@ describe("signInPath and redirectFor", () => {
   it("sends signed-out visitors to sign in and signed-in ones away from it", () => {
     expect(redirectFor({ name: "settings" }, "anon", "/settings")).toBe("/signin?next=%2Fsettings");
     expect(redirectFor({ name: "signin" }, "anon", "/signin")).toBeNull();
-    expect(redirectFor({ name: "verify" }, "authed", "/verify?token=x")).toBeNull();
+    expect(redirectFor({ name: "today" }, "anon", "/")).toBeNull();
+    expect(redirectFor({ name: "signin" }, "authed", "/signin?next=%2Fsettings")).toBe("/settings");
+    expect(redirectFor({ name: "signup" }, "authed", "/signup?next=https%3A%2F%2Fevil.example")).toBe("/");
     expect(redirectFor({ name: "signin" }, "authed", "/signin")).toBe("/");
     expect(redirectFor({ name: "today" }, "loading", "/")).toBeNull();
     expect(redirectFor({ name: "today" }, "offline", "/")).toBeNull();

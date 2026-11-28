@@ -1,4 +1,10 @@
-from app.settings import DEV_SECRET_KEY, Settings
+import pytest
+
+from app.settings import DEV_SECRET_KEY, NEON_DEV_AUTH_URL, Settings
+
+NEON_MAIN_AUTH_URL = (
+    "https://ep-broad-sound-be9vgz2a.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
+)
 
 
 def production(**overrides: str) -> Settings:
@@ -7,6 +13,11 @@ def production(**overrides: str) -> Settings:
         "secret_key": "x" * 48,
         "app_url": "https://parley.example",
         "api_url": "https://api.parley.example",
+        "neon_auth_url": NEON_MAIN_AUTH_URL,
+        # The test run switches these on through the environment (conftest.py).
+        "auth_dev_issuer": "false",
+        "llm": "anthropic",
+        "fake_providers": "false",
     }
     values.update(overrides)
     return Settings.model_validate(values)
@@ -35,15 +46,45 @@ def test_production_refuses_plain_http() -> None:
     assert len(errors) == 2
 
 
-def test_defaults_use_the_parley_ports() -> None:
+def test_production_refuses_the_dev_branch_auth() -> None:
+    # Left unset, NEON_AUTH_URL falls back to the dev branch, whose sign-ups must never sign in
+    # to production.
+    unset = Settings.model_validate(
+        {k: v for k, v in production().model_dump().items() if k != "neon_auth_url"}
+    )
+    assert unset.neon_auth_url == NEON_DEV_AUTH_URL
+    assert any("NEON_AUTH_URL" in e for e in unset.production_errors())
+    errors = production(neon_auth_url=NEON_DEV_AUTH_URL + "/").production_errors()
+    assert any("NEON_AUTH_URL" in e for e in errors)
+
+
+def test_defaults_use_the_parley_ports(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("AUTH_DEV_ISSUER", "LLM", "FAKE_PROVIDERS"):
+        monkeypatch.delenv(name, raising=False)
     s = Settings(_env_file=None)
     assert ":8032/" in s.database_url
     assert s.app_url == "http://localhost:8030"
     assert s.api_url == "http://localhost:8031"
-    assert s.smtp_port == 8035
+    assert s.neon_auth_url.startswith("https://ep-lingering-pine-")
+    assert s.auth_dev_issuer is False
+    assert s.llm == "anthropic"
 
 
 def test_a_blank_secret_key_falls_back_to_the_development_key() -> None:
     assert Settings(_env_file=None, secret_key="").secret_key == DEV_SECRET_KEY
     errors = production(secret_key="").production_errors()
     assert any("SECRET_KEY" in e for e in errors)
+
+
+def test_production_refuses_the_dev_issuer_and_fakes() -> None:
+    errors = production(auth_dev_issuer="true", llm="fake", fake_providers="true")
+    found = errors.production_errors()
+    assert any("AUTH_DEV_ISSUER" in e for e in found)
+    assert any("LLM" in e for e in found)
+    assert any("FAKE_PROVIDERS" in e for e in found)
+
+
+def test_env_is_accepted_as_the_environment_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.setenv("ENV", "production")
+    assert Settings(_env_file=None).environment == "production"

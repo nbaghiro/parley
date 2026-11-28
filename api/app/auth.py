@@ -1,404 +1,378 @@
-"""Accounts and sessions: sign-up, verification, sign-in, lockout, password reset.
+"""Who is calling: verify the bearer token and find or create the recruiter.
 
-Ported from Sourcewell's `services/workspace/auth.py`, without organizations or OAuth sign-in.
+Sign-up, sign-in, email verification and password reset belong to Neon Auth (plan section 13,
+M1a). The web app gets a short-lived JWT from Neon Auth's session and sends it on every call as
+`Authorization: Bearer <jwt>`. This module checks it and turns it into a `user` row:
 
-- **Sessions** are sealed cookies holding the user id and their `session_epoch`. A password
-  reset bumps the epoch, which retires every cookie issued before it.
-- **Account links** (verify, reset) are signed tokens with an expiry, so no table is needed. Both
-  carry a fingerprint of the current password hash, so they stop working the moment the
-  password changes: each reset link resets once. A verify link also carries the session epoch,
-  and it signs in only on the click that confirms the address. After that it does nothing, so a
-  leaked link can't be replayed as a password-free sign-in.
-- **Verification needs the password as well as the link.** Anyone can sign up any address with
-  a password they pick, so the link alone only proves the clicker reads the inbox. If it
-  confirmed and signed in on its own, an attacker could sign up someone else's address, wait for
-  the owner to click, and keep signing in with the password they chose. Asking for the password
-  on the verify page means nobody can confirm an account without both. Someone who gets the
-  email without having signed up can't confirm it, and can take the address over with a
-  password reset instead, which replaces the password and ends every session.
-- **Lockout** is derived from the log: five `login.failed` rows for an address in 15 minutes,
-  counted from its last successful sign-in or reset, lock it until the oldest of those five is
-  15 minutes old. Locked attempts aren't counted, so the lock can't be extended by hammering.
+- **Neon tokens** are EdDSA (Ed25519) JWTs. They're verified against
+  `{NEON_AUTH_URL}/.well-known/jwks.json`, and `iss` and `aud` must both be the auth URL's
+  origin. The key set is cached and fetched again hourly, or when a token names a `kid` the cache
+  doesn't have (Neon rotated its key), at most once every `REFRESH_FLOOR` seconds. A failed
+  refresh keeps serving the cached keys.
+- **Development tokens** come from a local Ed25519 key derived from `SECRET_KEY`, trusted only
+  when `AUTH_DEV_ISSUER=true` (production refuses to start with it). Their `iss` and `aud` are
+  `DEV_ISSUER`, their `sub` always starts with `dev:`, and a Neon token's `sub` never may, so
+  neither issuer can speak for the other's users. Backend tests and Playwright sign in this way;
+  nothing in a test calls Neon.
+- Every token must say the email is verified (`emailVerified`, Better Auth's claim). The first
+  request with a new `sub` creates the `user` row with default rules; later requests copy the
+  token's email onto it, so a change made in Neon Auth shows up here.
+
+There are no cookies, so there is no CSRF surface: a cross-site page can't attach the header.
 """
 
+import asyncio
+import base64
+import hashlib
 import hmac
-import re
-import uuid
+import logging
+import secrets
+import time
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from hashlib import sha256
-from typing import Annotated
+from typing import Annotated, Any
+from urllib.parse import urlsplit
 
-from fastapi import Depends, Request, Response
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+import httpx
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import Depends, Request
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto
 from app.db import Session
 from app.errors import problem
 from app.log import subject, write_log
-from app.mail import reset_email, send_account_mail, verification_email
 from app.settings import get_settings
 from app.shapes import Footer, Rules, dump
-from app.tables import Log, User
+from app.tables import User
 
-SESSION_COOKIE = "parley_session"
+ALGORITHM = "EdDSA"
+LEEWAY_SECONDS = 30
+DEV_ISSUER = "parley-dev"
+DEV_PREFIX = "dev:"
+DEV_TOKEN_TTL = 15 * 60  # the same lifetime as a Neon Auth token
 
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-MIN_PASSWORD = 8
-MAX_PASSWORD = 200  # scrypt cost grows with input length; nobody needs more
+log = logging.getLogger("parley.auth")
 
-LOCKOUT_FAILURES = 5
-LOCKOUT_WINDOW = timedelta(minutes=15)
+JWKS_TTL = 60 * 60
+REFRESH_FLOOR = 30.0
+JWKS_TIMEOUT = 10.0
 
-# Checked when no account matches, so a miss takes as long as a hit and response time doesn't
-# reveal which addresses are registered.
-_DUMMY_HASH = crypto.hash_password("parley-no-such-user")
+
+class InvalidToken(Exception):
+    """The token is missing, malformed, forged, expired, or from an issuer we don't trust."""
+
+
+class UnverifiedEmail(Exception):
+    """The token is genuine but its email address hasn't been confirmed."""
+
+
+class AuthUnavailable(Exception):
+    """Neon Auth's key set couldn't be fetched, so no Neon token can be checked right now."""
+
+
+@dataclass(frozen=True)
+class Claims:
+    sub: str
+    email: str
+    name: str
+
+
+def origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def neon_issuer() -> str:
+    return origin(get_settings().neon_auth_url)
+
+
+# --- Neon Auth's key set ---------------------------------------------------------------------
+
+
+class Jwks:
+    """A cached JSON Web Key Set, fetched again on an unknown `kid` or after `JWKS_TTL`.
+
+    - At most one fetch runs at a time: concurrent callers wait on the lock and share its result.
+    - Fetches, failed or not, are at least `REFRESH_FLOOR` seconds apart, so an unreachable Neon
+      costs one slow request per floor rather than one per request.
+    - A failed refresh keeps the keys already cached (stale-while-error): a token whose `kid`
+      is cached still verifies, and only a `kid` we have never seen answers `AuthUnavailable`.
+    """
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self._keys: dict[str, jwt.PyJWK] = {}
+        self._fetched = 0.0  # the last successful fetch (monotonic), 0 when none
+        self._attempted = 0.0  # the last fetch, successful or not
+        self._error: AuthUnavailable | None = None  # why the last fetch failed, if it did
+        self._lock = asyncio.Lock()
+
+    async def _fetch(self) -> None:
+        self._attempted = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=JWKS_TIMEOUT) as client:
+                resp = await client.get(self.url)
+            resp.raise_for_status()
+            found = jwt.PyJWKSet.from_dict(resp.json())
+        except (httpx.HTTPError, ValueError, jwt.PyJWKSetError) as e:
+            self._error = AuthUnavailable(f"couldn't read {self.url}: {e}")
+            raise self._error from e
+        self._keys = {k.key_id: k for k in found.keys if k.key_id}
+        self._fetched = time.monotonic()
+        self._error = None
+
+    def _due(self, kid: str) -> bool:
+        now = time.monotonic()
+        if self._attempted and now - self._attempted < REFRESH_FLOOR:
+            return False
+        if not self._fetched or now - self._fetched > JWKS_TTL:
+            return True
+        return kid not in self._keys
+
+    async def key(self, kid: str) -> jwt.PyJWK:
+        # While a fetch is running, wait for it rather than answer from a cache it may fill.
+        if self._lock.locked() or self._due(kid):
+            async with self._lock:
+                # Another caller may have fetched while this one waited.
+                if self._due(kid):
+                    try:
+                        await self._fetch()
+                    except AuthUnavailable as e:
+                        if kid not in self._keys:
+                            raise
+                        log.warning("using the cached Neon key set: %s", e)
+        found = self._keys.get(kid)
+        if found is not None:
+            return found
+        if self._error is not None:
+            raise AuthUnavailable(str(self._error))
+        raise InvalidToken(f"no key {kid!r} in {self.url}")
+
+
+_jwks: Jwks | None = None
+
+
+def neon_jwks() -> Jwks:
+    global _jwks
+    url = get_settings().neon_auth_url.rstrip("/") + "/.well-known/jwks.json"
+    if _jwks is None or _jwks.url != url:
+        _jwks = Jwks(url)
+    return _jwks
+
+
+def reset_jwks() -> None:
+    """Forget the cached key set (tests)."""
+    global _jwks
+    _jwks = None
+
+
+# --- the development issuer ------------------------------------------------------------------
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def dev_private_key() -> Ed25519PrivateKey:
+    """Derived from `SECRET_KEY`, so tokens survive an API restart and the tests, the API and
+    the worker agree on it without sharing a file."""
+    seed = hmac.new(
+        get_settings().secret_key.encode(), b"parley:dev-issuer", hashlib.sha256
+    ).digest()
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def _dev_public_bytes() -> bytes:
+    return (
+        dev_private_key()
+        .public_key()
+        .public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    )
+
+
+def dev_kid() -> str:
+    return "parley-dev-" + hashlib.sha256(_dev_public_bytes()).hexdigest()[:12]
+
+
+def dev_jwk() -> dict[str, str]:
+    return {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": _b64url(_dev_public_bytes()),
+        "kid": dev_kid(),
+        "alg": ALGORITHM,
+        "use": "sig",
+    }
 
 
 def normalize_email(value: str) -> str:
     return value.strip().lower()
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
+def dev_sub(email: str) -> str:
+    """The `sub` a development token carries for an address, and so the demo rows' `auth_id`."""
+    return DEV_PREFIX + normalize_email(email)
 
 
-async def user_by_email(session: AsyncSession, email: str) -> User | None:
-    found = await session.scalars(select(User).where(User.email == normalize_email(email)))
-    return found.first()
+def mint_dev_token(
+    email: str, name: str = "", *, verified: bool = True, ttl: int = DEV_TOKEN_TTL
+) -> str:
+    """A development token shaped like Neon Auth's: `sub`, `email`, `name`, `emailVerified`.
+
+    Each token carries a fresh `jti`. EdDSA signatures are deterministic, so without it two
+    tokens minted for the same address in the same second would be byte-for-byte identical and
+    a refresh couldn't be told apart from the token it replaces."""
+    now = int(time.time())
+    payload = {
+        "iss": DEV_ISSUER,
+        "aud": DEV_ISSUER,
+        "sub": dev_sub(email),
+        "email": normalize_email(email),
+        "name": name.strip(),
+        "emailVerified": verified,
+        "iat": now,
+        "exp": now + ttl,
+        "jti": secrets.token_urlsafe(16),
+    }
+    return jwt.encode(payload, dev_private_key(), algorithm=ALGORITHM, headers={"kid": dev_kid()})
 
 
-# --- sessions --------------------------------------------------------------------------------
+# --- verification ----------------------------------------------------------------------------
 
 
-def mint_session(user: User) -> str:
-    return crypto.seal(f"{user.id}|{user.session_epoch}", purpose="session").decode()
-
-
-def set_session_cookie(response: Response, user: User) -> None:
-    s = get_settings()
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=mint_session(user),
-        max_age=s.session_ttl_days * 86400,
-        httponly=True,
-        secure=s.cookie_secure,
-        samesite="lax",
-        path="/",
-    )
-
-
-def clear_session_cookie(response: Response) -> None:
-    s = get_settings()
-    response.delete_cookie(
-        key=SESSION_COOKIE, httponly=True, secure=s.cookie_secure, samesite="lax", path="/"
-    )
-
-
-async def user_from_cookie(session: AsyncSession, sealed: str | None) -> User | None:
-    if not sealed:
-        return None
-    ttl = get_settings().session_ttl_days * 86400
+def _decode(token: str, key: Any, issuer: str) -> dict[str, Any]:
     try:
-        payload = crypto.unseal(sealed.encode(), purpose="session", ttl_seconds=ttl)
-    except crypto.Unsealable:
-        return None
-    raw_id, _, raw_epoch = payload.partition("|")
+        claims: dict[str, Any] = jwt.decode(
+            token,
+            key=key,
+            algorithms=[ALGORITHM],
+            issuer=issuer,
+            audience=issuer,
+            leeway=LEEWAY_SECONDS,
+            options={"require": ["exp", "iss", "aud", "sub"]},
+        )
+    except jwt.PyJWTError as e:
+        raise InvalidToken(str(e)) from e
+    return claims
+
+
+async def verify_token(token: str) -> Claims:
+    """Check a bearer token and return who it speaks for.
+
+    Raises `InvalidToken`, `UnverifiedEmail`, or `AuthUnavailable` when Neon's key set can't
+    be fetched.
+    """
     try:
-        user_id, epoch = uuid.UUID(raw_id), int(raw_epoch)
-    except ValueError:
-        return None
-    user = await session.get(User, user_id)
-    if user is None or user.session_epoch != epoch or user.verified_at is None:
-        return None
+        header = jwt.get_unverified_header(token)
+        unverified = jwt.decode(token, options={"verify_signature": False})
+    except jwt.PyJWTError as e:
+        raise InvalidToken(str(e)) from e
+    if header.get("alg") != ALGORITHM:
+        raise InvalidToken(f"algorithm {header.get('alg')!r} isn't accepted")
+    issuer = unverified.get("iss")
+
+    if issuer == DEV_ISSUER and get_settings().auth_dev_issuer:
+        claims = _decode(token, dev_private_key().public_key(), DEV_ISSUER)
+        if not str(claims["sub"]).startswith(DEV_PREFIX):
+            raise InvalidToken("a development token must carry a dev: subject")
+    elif issuer == neon_issuer():
+        kid = header.get("kid")
+        if not isinstance(kid, str):
+            raise InvalidToken("the token names no key")
+        key = await neon_jwks().key(kid)
+        claims = _decode(token, key, issuer)
+        if str(claims["sub"]).startswith(DEV_PREFIX):
+            raise InvalidToken("a Neon token can't carry a dev: subject")
+    else:
+        raise InvalidToken(f"issuer {issuer!r} isn't trusted")
+
+    if claims.get("emailVerified", claims.get("email_verified")) is not True:
+        raise UnverifiedEmail
+    email = claims.get("email")
+    if not isinstance(email, str) or "@" not in email:
+        raise InvalidToken("the token carries no email")
+    email = normalize_email(email)
+    name = claims.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    return Claims(sub=str(claims["sub"]), email=email, name=name or email.split("@")[0])
+
+
+# --- the recruiter ---------------------------------------------------------------------------
+
+
+async def provision(session: AsyncSession, claims: Claims) -> User:
+    """The `user` row for these claims, created on the first request. Two first requests in
+    parallel both land on the same row."""
+    user = await session.scalar(select(User).where(User.auth_id == claims.sub))
+    if user is None:
+        created = await session.scalar(
+            insert(User)
+            .values(
+                auth_id=claims.sub,
+                email=claims.email,
+                name=claims.name,
+                rules=dump(Rules(footer=Footer(name=claims.name))),
+            )
+            .on_conflict_do_nothing(index_elements=[User.auth_id])
+            .returning(User.id)
+        )
+        user = await session.scalar(select(User).where(User.auth_id == claims.sub))
+        if user is None:  # pragma: no cover - the row was just inserted or already there
+            raise InvalidToken("the user row vanished")
+        if created is not None:
+            await write_log(
+                session,
+                user_id=user.id,
+                actor="system",
+                verb="user.created",
+                subject=subject("user", user.id),
+            )
+    if user.email != claims.email:
+        await write_log(
+            session,
+            user_id=user.id,
+            actor="system",
+            verb="user.email_changed",
+            subject=subject("user", user.id),
+            data={"from": user.email, "to": claims.email},
+        )
+        user.email = claims.email
     return user
+
+
+def bearer(request: Request) -> str:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise InvalidToken("no bearer token")
+    return token.strip()
+
+
+_CHALLENGE = {"WWW-Authenticate": "Bearer"}
 
 
 async def current_user(request: Request, session: Session) -> User:
     """FastAPI dependency: the signed-in recruiter, or a 401."""
-    user = await user_from_cookie(session, request.cookies.get(SESSION_COOKIE))
-    if user is None:
-        raise problem(401, "unauthenticated", "Please sign in to continue.")
-    return user
+    try:
+        claims = await verify_token(bearer(request))
+    except InvalidToken:
+        raise problem(
+            401, "unauthenticated", "Please sign in to continue.", headers=_CHALLENGE
+        ) from None
+    except UnverifiedEmail:
+        raise problem(
+            401,
+            "email_not_verified",
+            "Please confirm your email address, then sign in again.",
+            headers=_CHALLENGE,
+        ) from None
+    except AuthUnavailable:
+        raise problem(
+            503, "auth_unavailable", "Sign-in is unavailable right now. Please try again shortly."
+        ) from None
+    return await provision(session, claims)
 
 
 CurrentUser = Annotated[User, Depends(current_user)]
-
-
-# --- account links ---------------------------------------------------------------------------
-
-
-def _mint_link(kind: str, fields: list[str], ttl_minutes: int) -> str:
-    """`kind|field|...|expiry`, signed. The kind stops one link type being used as another."""
-    expires = int((_now() + timedelta(minutes=ttl_minutes)).timestamp())
-    return crypto.sign("|".join([kind, *fields, str(expires)]))
-
-
-def _read_link(token: str, kind: str, field_count: int) -> list[str] | None:
-    payload = crypto.verify(token)
-    if payload is None:
-        return None
-    parts = payload.split("|")
-    if len(parts) != field_count + 2 or parts[0] != kind:
-        return None
-    try:
-        if _now().timestamp() > int(parts[-1]):
-            return None
-    except ValueError:
-        return None
-    return parts[1:-1]
-
-
-def _fingerprint(password_hash: str) -> str:
-    return sha256(password_hash.encode()).hexdigest()[:16]
-
-
-def verify_token(user: User) -> str:
-    fields = [str(user.id), _fingerprint(user.password_hash), str(user.session_epoch)]
-    return _mint_link("verify", fields, get_settings().verify_ttl_minutes)
-
-
-def reset_token(user: User) -> str:
-    fields = [str(user.id), _fingerprint(user.password_hash)]
-    return _mint_link("reset", fields, get_settings().reset_ttl_minutes)
-
-
-def verify_url(user: User) -> str:
-    return f"{get_settings().app_url.rstrip('/')}/verify?token={verify_token(user)}"
-
-
-def reset_url(user: User) -> str:
-    return f"{get_settings().app_url.rstrip('/')}/reset?token={reset_token(user)}"
-
-
-async def _user_from_link(session: AsyncSession, raw_id: str) -> User | None:
-    try:
-        return await session.get(User, uuid.UUID(raw_id))
-    except ValueError:
-        return None
-
-
-# --- sign-up and verification ----------------------------------------------------------------
-
-
-class EmailTaken(Exception):
-    pass
-
-
-async def signup(session: AsyncSession, *, email: str, name: str, password: str) -> User:
-    """Create an unverified account. It can't sign in until the email is confirmed."""
-    email = normalize_email(email)
-    if await user_by_email(session, email) is not None:
-        raise EmailTaken
-    name = name.strip()
-    rules = Rules(footer=Footer(name=name))
-    user = User(
-        email=email,
-        name=name,
-        password_hash=crypto.hash_password(password),
-        rules=dump(rules),
-    )
-    try:
-        # A savepoint, so a sign-up racing another for the same address gets EmailTaken rather
-        # than a failed transaction.
-        async with session.begin_nested():
-            session.add(user)
-    except IntegrityError:
-        raise EmailTaken from None
-    await write_log(
-        session,
-        user_id=user.id,
-        actor="user",
-        verb="user.signed_up",
-        subject=subject("user", user.id),
-    )
-    return user
-
-
-async def send_verification(user: User) -> bool:
-    email = verification_email(
-        name=user.name, url=verify_url(user), ttl_minutes=get_settings().verify_ttl_minutes
-    )
-    return await send_account_mail(to=user.email, email=email)
-
-
-async def resend_verification(session: AsyncSession, email: str) -> None:
-    """Send the link again if the address has an unverified account. Silent either way."""
-    user = await user_by_email(session, email)
-    if user is not None and user.verified_at is None:
-        await send_verification(user)
-
-
-class AlreadyVerified(Exception):
-    """The link is genuine but the address was confirmed earlier, so it no longer signs in."""
-
-
-class WrongPassword(Exception):
-    """The link is genuine but the password isn't the one the account was created with."""
-
-
-class Locked(Exception):
-    def __init__(self, retry_after: int) -> None:
-        super().__init__(retry_after)
-        self.retry_after = retry_after
-
-
-async def confirm_email(session: AsyncSession, token: str, password: str) -> User | None:
-    """Confirm the address a verification token names and return the user, who may now be
-    signed in. The password has to match too, so holding the link isn't enough on its own.
-
-    Returns None for a forged or expired token, or one minted before the password changed or a
-    reset ended the account's sessions. Raises `AlreadyVerified` for a valid token whose address
-    is already confirmed (only the click that confirms it may sign in), `Locked` while the
-    address is locked out, and `WrongPassword` for a password that doesn't match. A wrong
-    password counts toward the lockout like a failed sign-in, and is committed here for the same
-    reason as in `login`.
-    """
-    fields = _read_link(token, "verify", 3)
-    if fields is None:
-        return None
-    user = await _user_from_link(session, fields[0])
-    if user is None or not hmac.compare_digest(fields[1], _fingerprint(user.password_hash)):
-        return None
-    if fields[2] != str(user.session_epoch):
-        return None
-    if user.verified_at is not None:
-        raise AlreadyVerified
-
-    wait = await locked_for(session, user)
-    if wait:
-        raise Locked(wait)
-    if not crypto.verify_password(password, user.password_hash):
-        await write_log(
-            session,
-            user_id=user.id,
-            actor="user",
-            verb="login.failed",
-            subject=subject("user", user.id),
-        )
-        await session.commit()
-        raise WrongPassword
-
-    user.verified_at = _now()
-    await write_log(
-        session,
-        user_id=user.id,
-        actor="user",
-        verb="email.verified",
-        subject=subject("user", user.id),
-    )
-    return user
-
-
-# --- sign-in and lockout ---------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class LoginOutcome:
-    user: User | None = None
-    error: str | None = None  # invalid | locked | email_not_verified
-    retry_after: int = 0
-
-
-async def locked_for(session: AsyncSession, user: User) -> int:
-    """Seconds until this address may try again; 0 when it isn't locked."""
-    now = _now()
-    who = subject("user", user.id)
-    last_ok = await session.scalar(
-        select(func.max(Log.created_at)).where(
-            Log.subject == who, Log.verb.in_(("login.succeeded", "password.reset"))
-        )
-    )
-    since = max(now - LOCKOUT_WINDOW, last_ok) if last_ok else now - LOCKOUT_WINDOW
-    failures = list(
-        await session.scalars(
-            select(Log.created_at)
-            .where(Log.subject == who, Log.verb == "login.failed", Log.created_at > since)
-            .order_by(Log.created_at.desc())
-            .limit(LOCKOUT_FAILURES)
-        )
-    )
-    if len(failures) < LOCKOUT_FAILURES:
-        return 0
-    until = failures[-1] + LOCKOUT_WINDOW
-    return max(1, int((until - now).total_seconds()) + 1)
-
-
-async def login(session: AsyncSession, *, email: str, password: str) -> LoginOutcome:
-    """Check an email and password.
-
-    A failed attempt is committed here before the route raises its 401, because the request's
-    session rolls back on any error and the failure has to count toward the lockout.
-    """
-    user = await user_by_email(session, email)
-    if user is None:
-        crypto.verify_password(password, _DUMMY_HASH)
-        return LoginOutcome(error="invalid")
-
-    wait = await locked_for(session, user)
-    if wait:
-        return LoginOutcome(error="locked", retry_after=wait)
-
-    if not crypto.verify_password(password, user.password_hash):
-        await write_log(
-            session,
-            user_id=user.id,
-            actor="user",
-            verb="login.failed",
-            subject=subject("user", user.id),
-        )
-        await session.commit()
-        return LoginOutcome(error="invalid")
-
-    # The password is right, so it's now safe to say something about the account.
-    if user.verified_at is None:
-        return LoginOutcome(error="email_not_verified")
-
-    await write_log(
-        session,
-        user_id=user.id,
-        actor="user",
-        verb="login.succeeded",
-        subject=subject("user", user.id),
-    )
-    return LoginOutcome(user=user)
-
-
-# --- password reset --------------------------------------------------------------------------
-
-
-async def request_reset(session: AsyncSession, email: str) -> None:
-    """Mail a reset link if the address has an account. Silent either way."""
-    user = await user_by_email(session, email)
-    if user is None:
-        return
-    mail = reset_email(
-        name=user.name, url=reset_url(user), ttl_minutes=get_settings().reset_ttl_minutes
-    )
-    await send_account_mail(to=user.email, email=mail)
-
-
-async def reset_password(session: AsyncSession, *, token: str, password: str) -> User | None:
-    """Set a new password from a reset link and end every other session. None if the link is
-    forged, expired or already used."""
-    fields = _read_link(token, "reset", 2)
-    if fields is None:
-        return None
-    user = await _user_from_link(session, fields[0])
-    if user is None or not hmac.compare_digest(fields[1], _fingerprint(user.password_hash)):
-        return None
-
-    user.password_hash = crypto.hash_password(password)
-    user.session_epoch += 1
-    # Getting the link proves the recruiter controls the address.
-    user.verified_at = user.verified_at or _now()
-    await write_log(
-        session,
-        user_id=user.id,
-        actor="user",
-        verb="password.reset",
-        subject=subject("user", user.id),
-    )
-    return user

@@ -16,6 +16,9 @@ htmlcov/
 # Uploaded files in development
 api/.storage/
 
+# make e2e: server logs and uploaded files
+.e2e/
+
 # Node
 node_modules/
 web/dist/

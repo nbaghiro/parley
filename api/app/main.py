@@ -8,7 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
 from app.db import dispose_engine
-from app.routes import auth, health, searches
+from app.errors import DATABASE_DOWN, database_unavailable
+from app.routes import auth, dev, health, searches
 from app.routes import settings as settings_routes
 from app.settings import get_settings
 
@@ -40,16 +41,26 @@ def create_app() -> FastAPI:
     )
 
     # In development the web app proxies /api through Vite, so requests are same-origin. This
-    # covers a web app served from its own origin, which sends the session cookie cross-origin.
+    # covers a web app served from its own origin. Auth is a bearer header, not a cookie, so
+    # credentials stay off and only the web origin may read responses.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[settings.app_url],
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
-    for router in (health.router, auth.router, settings_routes.router, searches.router):
+    for error in DATABASE_DOWN:
+        app.add_exception_handler(error, database_unavailable)
+
+    for router in (
+        health.router,
+        auth.router,
+        dev.router,
+        settings_routes.router,
+        searches.router,
+    ):
         app.include_router(router)
     return app
 

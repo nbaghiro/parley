@@ -1,0 +1,89 @@
+"""The demo accounts (`make seed`) land in the stages they claim, and seeding twice is safe."""
+
+from httpx import AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import auth, demo
+from app.tables import Candidate, Connection, Message, Search, User
+
+
+def as_account(client: AsyncClient, key: demo.Stage) -> None:
+    account = demo.account_for(key)
+    client.headers["Authorization"] = f"Bearer {auth.mint_dev_token(account.email, account.name)}"
+
+
+async def searches(client: AsyncClient, key: demo.Stage) -> list[dict[str, object]]:
+    as_account(client, key)
+    r = await client.get("/api/searches")
+    assert r.status_code == 200, r.text
+    rows: list[dict[str, object]] = r.json()
+    return rows
+
+
+async def test_each_account_signs_in_with_a_dev_token(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    await demo.seed()
+    for account in demo.ACCOUNTS:
+        as_account(client, account.key)
+        me = (await client.get("/api/me")).json()
+        assert me["user"]["email"] == account.email, account.key
+        assert me["user"]["name"] == account.name
+    # Signing in found the seeded rows rather than creating new ones.
+    assert await session.scalar(select(func.count()).select_from(User)) == len(demo.ACCOUNTS)
+
+
+async def test_each_stage_has_the_searches_it_describes(client: AsyncClient) -> None:
+    await demo.seed()
+    assert await searches(client, "new") == []
+    [drafting] = await searches(client, "drafting")
+    assert drafting["status"] == "draft"
+    [started] = await searches(client, "started")
+    assert (started["status"], started["needs"]) == ("live", 0)
+    wrapped = await searches(client, "wrapped")
+    assert {s["status"] for s in wrapped} == {"closed", "paused"}
+    assert all(s["needs"] == 0 for s in wrapped)
+
+
+async def test_the_active_account_has_work_waiting(client: AsyncClient) -> None:
+    await demo.seed()
+    rows = await searches(client, "active")
+    assert {s["status"] for s in rows} == {"live", "paused", "closed"}
+    payments = next(s for s in rows if s["status"] == "live")
+    assert payments["needs"] == 3  # two drafts and one handed-off candidate
+    me = (await client.get("/api/me")).json()
+    assert {c["provider"] for c in me["connections"]} == {"gmail", "pdl"}
+
+
+async def test_seeding_again_replaces_the_accounts(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    await demo.seed()
+    await demo.seed()
+    assert await session.scalar(select(func.count()).select_from(User)) == 5
+    assert await session.scalar(select(func.count()).select_from(Search)) == 7
+    assert await session.scalar(select(func.count()).select_from(Candidate)) == 14
+    assert await session.scalar(select(func.count()).select_from(Connection)) == 3
+    assert (
+        await session.scalar(
+            select(func.count()).select_from(Message).where(Message.status == "draft")
+        )
+        == 2
+    )
+
+
+async def test_seed_stage_makes_a_separate_copy(session: AsyncSession) -> None:
+    await demo.seed()
+    copy = await demo.seed_stage(session, "active", email="copy@example.com", name="Copy")
+    await session.commit()
+    assert copy.auth_id == auth.dev_sub("copy@example.com")
+    owned = await session.scalar(
+        select(func.count()).select_from(Search).where(Search.user_id == copy.id)
+    )
+    assert owned == 3
+    # Seeding the same address again replaces it rather than failing on the unique auth id.
+    again = await demo.seed_stage(session, "new", email="copy@example.com", name="Copy")
+    await session.commit()
+    assert again.id != copy.id
+    assert await session.scalar(select(func.count()).select_from(User)) == 6

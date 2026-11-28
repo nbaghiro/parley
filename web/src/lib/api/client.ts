@@ -1,16 +1,15 @@
 /* Typed API client. Paths and shapes come from schema.d.ts, generated from the API's OpenAPI
-   schema with `make gen-api`. Requests go to the same origin: Vite proxies /api to the API on
-   port 8031 in development, and the session cookie rides along. */
+   schema with `make gen-api`. Requests go to the same origin (Vite proxies /api to the API on
+   port 8031 in development) and carry the auth session's JWT as a bearer header. */
 
 import createClient from "openapi-fetch";
 
-import { send } from "./http";
+import { authorizedSend } from "./http";
 import type { components, paths } from "./schema";
 
 export const api = createClient<paths>({
   baseUrl: typeof window === "undefined" ? "http://localhost:8030" : window.location.origin,
-  credentials: "include",
-  fetch: (request) => send(request),
+  fetch: (request) => authorizedSend(request),
 });
 
 /** A response shape from the API's OpenAPI schema. */
