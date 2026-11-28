@@ -7,11 +7,17 @@ Two ways to drive it:
 - **A script.** `FakeLLM([tool_turn(...), text_turn(...)], structured={"brief": {...}})` returns
   the turns in order and records what it was shown (`seen_history`, `seen_tools`,
   `seen_system`), for agent tests that assert exactly what a run does.
-- **The scripted Planner** (no script given). It reads the conversation and answers the way the
-  Planner would for the cases the end-to-end specs drive: a pasted or attached job description
-  gets a brief and a plan card, "set the bar to 85" and similar requests change a section,
-  "start" starts the search, and anything else gets a short answer. Brief parsing reads the
-  description with simple patterns.
+- **The scripted Planner and Sourcer** (no script given). It reads the conversation and
+  answers the way the role would for the cases the end-to-end specs drive. The Planner: a pasted
+  or attached job description gets a brief and a plan card, "set the bar to 85" and similar
+  requests change a section, "start" starts the search, a pasted LinkedIn profile, profile URLs,
+  a profile PDF or a CSV export is imported and shown on a people card, "find more people" asks
+  the source job to run, "show the shortlist" shows the people card, and anything else gets a
+  short answer. The Sourcer (chosen when the tools include `search_people`) scores anyone
+  waiting, searches, scores what it found and shows the proposed people.
+- **Structured answers.** Brief parsing reads the description with simple patterns, scoring
+  (`score`) checks each rubric line against the profile's words, years, seniority and location,
+  and profile reading (`profile`) uses the parsers in `app.imports`.
 
 It also behaves like the API's prompt cache: a request whose tools and cached system blocks
 match an earlier one reports `cache_read_input_tokens`, so a change that breaks the cached
@@ -157,7 +163,11 @@ class FakeLLM(AgentLLM):
                 raise LLMError("The script has no more turns.")
             turn = self._script[self.calls]
         else:
-            turn = planner_turn(history, usage)
+            names = {t.name for t in tools}
+            if "search_people" in names:
+                turn = sourcer_turn(history, usage)
+            else:
+                turn = planner_turn(history, usage)
         self.calls += 1
 
         latest = _latest_user(history).lower()
@@ -185,6 +195,10 @@ class FakeLLM(AgentLLM):
             return Structured(self._structured[name], usage)
         if name == "brief":
             return Structured(fake_brief(user), usage)
+        if name == "score":
+            return Structured(fake_score(user), usage)
+        if name == "profile":
+            return Structured(fake_profile(user), usage)
         raise LLMError(f"FakeLLM has no structured answer for {name!r}.")
 
 
@@ -216,6 +230,24 @@ _ROLE_CHANGE = re.compile(
 _MUST = re.compile(r"\badd\s+(.+?)\s+(?:as|to)\s+(?:a\s+)?must[- ]haves?\b", re.I)
 _LINE = re.compile(r"\b(?:bar|line|threshold)\b\D{0,24}?(\d{1,3})\b", re.I)
 _START = re.compile(r"\b(start|launch|go ahead|kick (?:it|this) off)\b", re.I)
+_FIND = re.compile(
+    r"\b(?:find|source|look for|search for)\b.{0,20}\b(?:people|candidates|more)\b", re.I
+)
+_SHOW_PEOPLE = re.compile(
+    r"\b(shortlist|who(?:'s| is) proposed|show (?:me )?(?:the )?(?:proposed )?people|"
+    r"proposed people)\b",
+    re.I,
+)
+
+
+def _wants_import(text: str) -> bool:
+    lines = {line.strip().lower() for line in text.splitlines()}
+    return (
+        bool(re.search(r'Attached file "[^"]+\.csv"', text, re.I))
+        or "linkedin.com/in/" in text.lower()
+        or "top skills" in lines
+        or ("experience" in lines and "about" in lines)
+    )
 
 
 def _say(text: str, usage: Usage) -> LLMTurn:
@@ -267,8 +299,29 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
             )
         if call.name == "show_plan":
             return _say(_after_plan(history), usage)
+        if call.name == "import_candidates":
+            return _call("show_people", {"filter": "new"}, usage, step)
+        if call.name == "find_people":
+            if result.get("people_search_connected"):
+                return _say(
+                    "I've asked the Sourcer to look now. New people will appear here in a minute "
+                    "or two.",
+                    usage,
+                )
+            return _say(
+                "I've asked the Sourcer to run, but no people search is connected, so it can "
+                "only score people already added. You can add a People Data Labs or Apollo key "
+                "in Settings.",
+                usage,
+            )
+        if call.name == "show_people":
+            return _say(_after_people(history, result), usage)
         return _say("Done.", usage)
 
+    if _wants_import(latest):
+        return _call("import_candidates", {"notes": ""}, usage, step)
+    if _FIND.search(latest):
+        return _call("find_people", {}, usage, step)
     if "Attached file" in latest or len(latest) >= 200:
         return _call("write_brief", {"notes": ""}, usage, step)
     if _START.search(latest):
@@ -285,11 +338,55 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
         return _call("read_brief", {}, usage, step)
     if re.search(r"\b(plan|brief)\b", lower):
         return _call("show_plan", {}, usage, step)
+    if _SHOW_PEOPLE.search(latest):
+        return _call("show_people", {"filter": "proposed"}, usage, step)
     return _say(
         "I can help you plan this search. Paste the job description or attach it, and I'll "
         "draft a plan you can change before we start.",
         usage,
     )
+
+
+def _after_people(history: list[Msg], shown: JsonObject) -> str:
+    imported = None
+    for i, m in enumerate(history):
+        if isinstance(m, AssistantTurn) and any(
+            c.name == "import_candidates" for c in m.tool_calls
+        ):
+            nxt = history[i + 1] if i + 1 < len(history) else None
+            if isinstance(nxt, ToolResults):
+                imported = nxt.results[-1].content
+    if imported is None:
+        total = shown.get("total", 0)
+        if not total:
+            return "Nobody is waiting on you in this search right now."
+        return (
+            f"Here {'is the 1 person' if total == 1 else f'are the {total} people'} waiting on you."
+        )
+    added = int(imported.get("added", 0))
+    already = int(imported.get("already_in_search", 0))
+    scored = len(imported.get("scored", []))
+    proposed = int(imported.get("proposed", 0))
+    line = imported.get("line", 80)
+    if not added:
+        parts = ["Everyone there is already in this search, so I didn't add anyone."]
+    else:
+        parts = [f"I added {'1 person' if added == 1 else f'{added} people'}."]
+        if scored:
+            parts.append(
+                f"{proposed} of {scored} scored clear your bar of {line}."
+                if scored > 1
+                else (
+                    "They clear your bar." if proposed else f"They score below your bar of {line}."
+                )
+            )
+        if already:
+            parts.append(f"{already} {'was' if already == 1 else 'were'} already here.")
+    if imported.get("not_scored_yet"):
+        parts.append(f"{imported['not_scored_yet']} aren't scored yet; I'll score them next.")
+    for problem in imported.get("problems", [])[:2]:
+        parts.append(str(problem))
+    return " ".join(parts)
 
 
 def _change_from(text: str, view: JsonObject) -> tuple[str, Any] | None:
@@ -491,4 +588,260 @@ def fake_brief(user: str) -> JsonObject:
             {"day": 4, "channel": "email", "label": "Follow-up"},
         ],
         "handoff": [],
+    }
+
+
+# --- the scripted Sourcer --------------------------------------------------------------------
+
+_BACKLOG = re.compile(r"^Not scored yet: (.+)$", re.M)
+
+
+def _trigger(history: list[Msg]) -> str:
+    for m in history:
+        if isinstance(m, UserText):
+            return m.text
+    return ""
+
+
+def _results(history: list[Msg], name: str) -> list[JsonObject]:
+    out: list[JsonObject] = []
+    for i, m in enumerate(history):
+        if isinstance(m, AssistantTurn):
+            nxt = history[i + 1] if i + 1 < len(history) else None
+            if not isinstance(nxt, ToolResults):
+                continue
+            for call, result in zip(m.tool_calls, nxt.results, strict=False):
+                if call.name == name and not result.is_error:
+                    out.append(result.content)
+    return out
+
+
+def sourcer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
+    trigger = _trigger(history)
+    step = sum(1 for m in history if isinstance(m, ToolResults))
+    connected = "People search: connected" in trigger
+    backlog = _BACKLOG.search(trigger)
+    searched = bool(_results(history, "search_people")) or any(
+        isinstance(m, AssistantTurn) and any(c.name == "search_people" for c in m.tool_calls)
+        for m in history
+    )
+
+    last = _last_call(history)
+    if last is None:
+        if backlog:
+            ids = [i.strip() for i in backlog.group(1).split(",") if i.strip()]
+            return _call("score_candidate", {"candidate_ids": ids[:25]}, usage, step)
+        if connected:
+            return _call("search_people", {"limit": 10}, usage, step)
+        return _say("There's nobody new to score and no people search to run.", usage)
+
+    call, result, failed = last
+    scored = [s for r in _results(history, "score_candidate") for s in r.get("scored", [])]
+    if failed:
+        if scored:
+            return _call("show_people", {"filter": "proposed"}, usage, step)
+        return _say(f"I couldn't look for people today. {result.get('error', '')}".strip(), usage)
+    if call.name == "score_candidate":
+        if connected and not searched:
+            return _call("search_people", {"limit": 10}, usage, step)
+        return _call("show_people", {"filter": "proposed"}, usage, step)
+    if call.name == "search_people":
+        added = [a["id"] for a in result.get("added", [])]
+        if added:
+            return _call("score_candidate", {"candidate_ids": added[:25]}, usage, step)
+        if scored:
+            return _call("show_people", {"filter": "proposed"}, usage, step)
+        if result.get("errors"):
+            return _say(f"I couldn't search today. {'; '.join(result['errors'])}.", usage)
+        return _say("Nobody new matched the brief today.", usage)
+    if call.name == "show_people":
+        proposed = sum(1 for s in scored if s.get("proposed"))
+        n = len(scored)
+        who = "1 person" if n == 1 else f"{n} people"
+        if not proposed:
+            return _say(f"I scored {who}. Nobody new clears your bar yet.", usage)
+        clear = "1 clears" if proposed == 1 else f"{proposed} clear"
+        return _say(f"I scored {who}, and {clear} your bar.", usage)
+    return _say("Done.", usage)
+
+
+# --- scoring and profile reading, by pattern -------------------------------------------------
+
+_STOP = {
+    "and",
+    "or",
+    "the",
+    "a",
+    "an",
+    "in",
+    "of",
+    "to",
+    "at",
+    "for",
+    "with",
+    "on",
+    "as",
+    "experience",
+    "production",
+    "years",
+    "year",
+    "plus",
+    "strong",
+    "solid",
+    "good",
+    "relevant",
+    "background",
+    "knowledge",
+    "skills",
+    "work",
+    "working",
+    "systems",
+}
+_SENIOR = re.compile(r"\b(senior|staff|principal|lead|head|manager|director|sr\.?)\b", re.I)
+
+
+def _block(user: str, tag: str) -> Any:
+    match = re.search(rf"<{tag}>\s*(.*?)\s*</{tag}>", user, re.S)
+    if not match:
+        return None
+    try:
+        return json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+
+
+def _verdict(line: JsonObject, role: JsonObject, person: JsonObject) -> JsonObject:
+    text = f"{line.get('line', '')} {line.get('detail', '')}".lower()
+    title = str(person.get("title", ""))
+    company = str(person.get("company", ""))
+    where = f"{title} at {company}" if company else title
+    location = str(person.get("location", ""))
+    years = person.get("years")
+    skills = [str(s) for s in person.get("skills", [])]
+    career = [c for c in person.get("career", []) if isinstance(c, dict)]
+    summary = str(person.get("summary", ""))
+
+    def verdict(result: str, evidence: str) -> JsonObject:
+        return {"line": line.get("line", ""), "result": result, "evidence": evidence}
+
+    if re.search(r"\byears?\b", text):
+        need_match = re.search(r"(\d+)", text)
+        need = int(need_match.group(1)) if need_match else 5
+        if not isinstance(years, int | float):
+            return verdict("missed", "The profile doesn't say how long they've worked.")
+        result = "met" if years >= need else "partial" if years >= need - 2 else "missed"
+        return verdict(result, f"About {years:g} years of experience.")
+    if re.search(r"\b(senior|seniority|scope|level|leadership)\b", text):
+        if _SENIOR.search(title):
+            return verdict("met", f"{where}.")
+        if title:
+            return verdict("partial", f"{where}, below senior level.")
+        return verdict("missed", "No current title in the profile.")
+    if "location" in text:
+        wanted = [str(x) for x in role.get("locations", [])] + [str(role.get("location", ""))]
+        places = {w.strip().lower() for x in wanted for w in re.split(r",| or |/", x) if w.strip()}
+        places.discard("")
+        lowered = location.lower()
+        if any(p in lowered for p in places if p not in ("canada", "remote", "remote in canada")):
+            return verdict("met", f"Based in {location}.")
+        if lowered and (
+            ("canada" in lowered and any("canada" in p for p in places))
+            or ("remote" in lowered and any("remote" in p for p in places))
+        ):
+            return verdict("partial", f"Based in {location}.")
+        if not lowered:
+            return verdict("missed", "No location in the profile.")
+        return verdict("missed", f"Based in {location}.")
+
+    words = [w for w in re.findall(r"[a-z][a-z0-9+#.]*", text) if w not in _STOP and len(w) > 1]
+    if not words:
+        return verdict("missed", "Nothing in the profile to check this against.")
+
+    def find(word: str) -> str | None:
+        pattern = re.compile(rf"\b{re.escape(word)}\b", re.I)
+        if pattern.search(title):
+            return f"{where}."
+        for skill in skills:
+            if pattern.search(skill):
+                return f"Lists {skill} as a skill."
+        for c in career:
+            blob = f"{c.get('title', '')} {c.get('detail', '')}"
+            if pattern.search(blob):
+                detail = str(c.get("detail", ""))[:80]
+                where_then = f"{c.get('title', '')} at {c.get('company', '')}"
+                return f"{where_then}: {detail}" if detail else f"{where_then}."
+        if pattern.search(summary):
+            return summary.split(". ")[0][:120].rstrip(".") + "."
+        return None
+
+    hits = [(w, e) for w in words if (e := find(w))]
+    either = " or " in text
+    if hits and (either or len(hits) * 2 >= len(words)):
+        return verdict("met", hits[0][1])
+    if hits:
+        return verdict("partial", hits[0][1])
+    return verdict("missed", f"No sign of {line.get('line', '').lower()} in the profile.")
+
+
+def fake_score(user: str) -> JsonObject:
+    rubric = _block(user, "rubric") or []
+    role = _block(user, "role") or {}
+    person = _block(user, "profile") or {}
+    return {"verdicts": [_verdict(line, role, person) for line in rubric if isinstance(line, dict)]}
+
+
+_LABELLED = re.compile(
+    r"^\s*(name|title|role|company|location|skills|linkedin|email)\s*:\s*(.+)$", re.I | re.M
+)
+NOT_A_PROFILE: JsonObject = {"name": "", "email": None, "linkedin": None, "profile": {}}
+
+
+def _labelled_profile(text: str) -> JsonObject | None:
+    """A profile written as "Name: ...", "Title: ...", one field per line (a note from an ATS
+    or a recruiter's own format), which the LinkedIn parsers don't read but a model would."""
+    fields = {k.lower(): v.strip() for k, v in _LABELLED.findall(text)}
+    if not fields.get("name"):
+        return None
+    from app.imports import normalize_linkedin, work_email
+
+    return {
+        "name": fields["name"],
+        "email": work_email(fields.get("email")),
+        "linkedin": normalize_linkedin(fields.get("linkedin")),
+        "profile": {
+            "title": fields.get("title") or fields.get("role", ""),
+            "company": fields.get("company", ""),
+            "location": fields.get("location", ""),
+            "skills": [x.strip() for x in fields.get("skills", "").split(",") if x.strip()],
+        },
+    }
+
+
+def fake_profile(user: str) -> JsonObject:
+    """Reads a profile the way the model would for the cases the specs drive: the LinkedIn
+    parsers' answer when it has something to score, a labelled "Name: ..." profile, and an empty
+    name (not a profile) for anything else, such as an instruction or a note."""
+    from app.imports import parse_linkedin_pdf, parse_profile_text
+
+    kind = re.search(r"<kind>(\w+)</kind>", user)
+    text_match = re.search(r"<text>\s*(.*?)\s*</text>", user, re.S)
+    text = text_match.group(1) if text_match else user
+    labelled = _labelled_profile(text)
+    if labelled is not None:
+        return labelled
+    if kind and kind.group(1) == "pdf":
+        found = parse_linkedin_pdf(text)
+        people = [found] if found else []
+    else:
+        people = parse_profile_text(text).people
+    if not people:
+        return NOT_A_PROFILE
+    p = people[0]
+    if not p.profile.title and not p.profile.career and not p.linkedin:
+        return NOT_A_PROFILE
+    return {
+        "name": p.name,
+        "email": p.email,
+        "linkedin": p.linkedin,
+        "profile": p.profile.model_dump(mode="json", by_alias=True),
     }

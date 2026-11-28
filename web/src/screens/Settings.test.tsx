@@ -1,22 +1,28 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { App } from "@/App";
 import { resetSearches } from "@/lib/searches";
 import { resetThemeStore } from "@/ui/theme";
-import { AVERY, fakeApi, type FakeCall } from "@/test/fakeApi";
+import { AVERY, fakeApi, type FakeCall, type FakeHandler, type FakeReply } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
 
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
 let calls: FakeCall[] = [];
 
-function start(settings: unknown = AVERY.rules, put: { status?: number; body?: unknown } = {}) {
+function start(
+  settings: unknown = AVERY.rules,
+  put: { status?: number; body?: unknown } = {},
+  extra: Record<string, FakeHandler | FakeReply> = {},
+) {
   const api = fakeApi({
     "GET /api/me": { body: AVERY },
     "GET /api/searches": { body: [] },
     "GET /api/settings": { body: settings },
     "PUT /api/settings": (body) => ({ status: put.status ?? 200, body: put.body ?? body }),
+    "GET /api/connections": { body: [] },
+    ...extra,
   });
   restore = api.restore;
   undo = fakeDevAuth({ signedIn: true }).restore;
@@ -131,5 +137,52 @@ describe("Settings", () => {
     expect(screen.getByTestId("account-email").textContent).toBe(AVERY.user.email);
     expect(screen.getByText(/there's no password to change here/)).toBeTruthy();
     expect(screen.queryByLabelText(/password/i)).toBeNull();
+  });
+
+  it("connects a People Data Labs key, shows it connected and removes it", async () => {
+    start(AVERY.rules, {}, {
+      "PUT /api/connections/pdl": (body) =>
+        (body as { key: string }).key === "pdl_live_0123456789abcdef"
+          ? { body: { provider: "pdl", status: "ok", handle: "key ending cdef" } }
+          : { status: 422, body: { detail: { code: "bad_key", message: "People Data Labs didn't accept that key." } } },
+      "DELETE /api/connections/pdl": { status: 204 },
+    });
+    const pdl = await screen.findByRole("region", { name: "People Data Labs" });
+    expect(within(pdl).getByTestId("pdl-status").textContent).toBe("Not connected");
+    const box = within(pdl).getByLabelText("People Data Labs API key");
+    expect((within(pdl).getByRole("button", { name: "Save key" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(box, { target: { value: "short" } });
+    fireEvent.click(within(pdl).getByRole("button", { name: "Save key" }));
+    expect(within(pdl).getByRole("alert").textContent).toBe("That looks too short for an API key. Check that the whole key was copied.");
+    expect(calls.some((c) => c.path === "/api/connections/pdl")).toBe(false);
+
+    fireEvent.change(box, { target: { value: "pdl_live_0123456789abcdee" } });
+    fireEvent.click(within(pdl).getByRole("button", { name: "Save key" }));
+    expect((await within(pdl).findByRole("alert")).textContent).toBe("People Data Labs didn't accept that key.");
+
+    fireEvent.change(box, { target: { value: "  pdl_live_0123456789abcdef " } });
+    fireEvent.click(within(pdl).getByRole("button", { name: "Save key" }));
+    await within(pdl).findByText("People Data Labs is connected.");
+    expect(within(pdl).getByTestId("pdl-status").textContent).toBe("Connected, key ending cdef");
+    expect(calls.filter((c) => c.method === "PUT" && c.path === "/api/connections/pdl").at(-1)?.body).toEqual({ key: "pdl_live_0123456789abcdef" });
+    expect(within(pdl).queryByLabelText("People Data Labs API key")).toBeNull();
+
+    fireEvent.click(within(pdl).getByRole("button", { name: "Remove" }));
+    await within(pdl).findByText("People Data Labs is disconnected. Searches no longer use it.");
+    expect(within(pdl).getByTestId("pdl-status").textContent).toBe("Not connected");
+  });
+
+  it("shows a key that stopped working and says when connections can't be loaded", async () => {
+    start(AVERY.rules, {}, { "GET /api/connections": { body: [{ provider: "apollo", status: "failed", handle: "key ending 9a1b" }] } });
+    const apollo = await screen.findByRole("region", { name: "Apollo" });
+    await waitFor(() => expect(within(apollo).getByTestId("apollo-status").textContent).toBe("The key stopped working. Paste a new one."));
+    expect(within(apollo).getByLabelText("Apollo API key")).toBeTruthy();
+    cleanup();
+    restore?.();
+    undo?.();
+
+    start(AVERY.rules, {}, { "GET /api/connections": { status: 500, body: { detail: "boom" } } });
+    expect(await screen.findByText(/Try again/)).toBeTruthy();
   });
 });

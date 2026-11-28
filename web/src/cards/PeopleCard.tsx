@@ -1,0 +1,219 @@
+/* The people card (plan 5, d2's candidate card): scored people with a one-line reason each,
+   select some or all, then approve or skip them together. A name opens the candidate sheet.
+   After a decision, the status line offers Undo, which moves the same people back to waiting.
+
+   Keyboard, once a row has focus: J or the down arrow and K or the up arrow move between rows,
+   X or Space selects the row, and Enter or O opens the person. */
+
+import { useContext, useRef, useState, type KeyboardEvent } from "react";
+
+import { openCandidate } from "@/lib/candidate";
+import { describeError } from "@/lib/api/http";
+import { Avatar } from "@/ui/Avatar";
+import { Button } from "@/ui/Button";
+import { Card, CardFooter, CardHeader } from "@/ui/Card";
+import { Checkbox } from "@/ui/Checkbox";
+import { FitScore } from "@/ui/FitScore";
+import { Icon } from "@/ui/Icon";
+import { cx } from "@/ui/cx";
+
+import {
+  actedNote,
+  canDecide,
+  fitLabel,
+  peopleEmpty,
+  peopleTitle,
+  roleLine,
+  selectionNote,
+  shownLabel,
+  toPeopleData,
+  type PersonRow,
+} from "./people";
+import { CardEventsContext, type CardProps } from "./types";
+
+const FAILED = {
+  approve: "Those people couldn't be approved. Try again.",
+  skip: "Those people couldn't be skipped. Try again.",
+  undo: "Those people couldn't be moved back. Try again.",
+} as const;
+
+export function PeopleCard({ card, act }: CardProps) {
+  const people = toPeopleData(card.data, card.ref);
+  const events = useContext(CardEventsContext);
+  const open = events.onOpenCandidate ?? openCandidate;
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState<"approve" | "skip" | "undo" | null>(null);
+  const [note, setNote] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
+  // The last approve or skip, so its status line can offer Undo for the same people.
+  const [last, setLast] = useState<string[] | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+
+  // Selection only counts people still on the card: an approved row leaves when the card refreshes.
+  const ids = new Set(people.rows.map((r) => r.id));
+  const selected = [...picked].filter((id) => ids.has(id));
+  const stageOf = (id: string) => people.rows.find((r) => r.id === id)!.stage;
+  const approvable = selected.filter((id) => canDecide(stageOf(id), "approve"));
+  const skippable = selected.filter((id) => canDecide(stageOf(id), "skip"));
+  const allPicked = people.rows.length > 0 && selected.length === people.rows.length;
+  const need = people.filter === "proposed" && people.rows.length > 0;
+  const title = peopleTitle(people.filter, people.total);
+
+  function toggle(id: string, on: boolean) {
+    setNote(null);
+    setLast(null);
+    setPicked((current) => {
+      const next = new Set(current);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function toggleAll() {
+    setNote(null);
+    setLast(null);
+    setPicked(allPicked ? new Set() : new Set(people.rows.map((r) => r.id)));
+  }
+
+  async function run(verb: "approve" | "skip" | "undo", targets: string[]) {
+    if (targets.length === 0) return;
+    setBusy(verb);
+    setNote(null);
+    try {
+      await act(verb, { candidate_ids: targets });
+      setPicked(new Set());
+      setLast(verb === "undo" ? null : targets);
+      setNote({ tone: "good", text: actedNote(verb, targets.length) });
+    } catch (e) {
+      setLast(null);
+      setNote({ tone: "bad", text: describeError(e, FAILED[verb]) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLUListElement>) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const row = (event.target as HTMLElement).closest<HTMLElement>("[data-row]");
+    if (!row || !list.current) return;
+    const onRow = event.target === row;
+    const rows = [...list.current.querySelectorAll<HTMLElement>("[data-row]")];
+    const index = rows.indexOf(row);
+    const id = row.dataset.row!;
+    const key = event.key.toLowerCase();
+    if (key === "j" || event.key === "ArrowDown") {
+      event.preventDefault();
+      rows[Math.min(rows.length - 1, index + 1)]?.focus();
+    } else if (key === "k" || event.key === "ArrowUp") {
+      event.preventDefault();
+      rows[Math.max(0, index - 1)]?.focus();
+    } else if ((key === "x" || (event.key === " " && onRow)) && !event.shiftKey) {
+      event.preventDefault();
+      toggle(id, !picked.has(id));
+    } else if ((event.key === "Enter" && onRow) || key === "o") {
+      event.preventDefault();
+      open(id);
+    }
+  }
+
+  return (
+    <Card need={need} label={title} data-card="people">
+      <CardHeader
+        need={need}
+        icon={<Icon name="users" size={15} />}
+        title={title}
+        sub={shownLabel(people.rows.length, people.total) || people.title || undefined}
+        right={
+          people.rows.length > 1 ? (
+            <Button variant="ghost" size="sm" onClick={toggleAll} disabled={busy !== null}>
+              {allPicked ? "Clear selection" : "Select all"}
+            </Button>
+          ) : null
+        }
+      />
+      {people.rows.length === 0 ? (
+        <p className="m-0 border-t border-line px-4 py-3.5 text-[13.5px] text-mute">{peopleEmpty(people.filter)}</p>
+      ) : (
+        <ul ref={list} aria-label={`${title}, list`} className="m-0 list-none p-0" onKeyDown={onKeyDown}>
+          {people.rows.map((row) => (
+            <Row key={row.id} row={row} picked={picked.has(row.id)} onPick={(on) => toggle(row.id, on)} onOpen={() => open(row.id)} />
+          ))}
+        </ul>
+      )}
+      {note ? (
+        <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-1.5">
+          <p role={note.tone === "bad" ? "alert" : "status"} className={cx("m-0 py-1 text-[13px]", note.tone === "bad" ? "text-bad" : "text-good")}>
+            {note.text}
+          </p>
+          {note.tone === "good" && last ? (
+            <Button variant="ghost" size="sm" busy={busy === "undo"} disabled={busy !== null} onClick={() => void run("undo", last)}>
+              Undo
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {people.rows.length > 0 ? (
+        <CardFooter note={selectionNote(selected.length, people.rows.length, people.total)}>
+          <Button variant="ghost" size="sm" busy={busy === "skip"} disabled={busy !== null || skippable.length === 0} onClick={() => void run("skip", skippable)}>
+            Skip selected
+          </Button>
+          <Button variant="primary" size="sm" busy={busy === "approve"} disabled={busy !== null || approvable.length === 0} onClick={() => void run("approve", approvable)}>
+            <Icon name="check" size={14} stroke={2.2} />
+            {busy === "approve" ? "Approving" : "Approve selected"}
+          </Button>
+        </CardFooter>
+      ) : null}
+    </Card>
+  );
+}
+
+function Row({ row, picked, onPick, onOpen }: { row: PersonRow; picked: boolean; onPick: (on: boolean) => void; onOpen: () => void }) {
+  return (
+    <li
+      data-row={row.id}
+      tabIndex={0}
+      aria-label={`${row.name}, ${fitLabel(row.fit)}`}
+      className={cx(
+        "grid grid-cols-[22px_30px_minmax(0,1fr)_108px] items-center gap-x-3 border-t border-line px-4 py-2.5 outline-none first:border-t-0",
+        "focus-visible:bg-soft",
+        picked && "bg-acc-soft",
+      )}
+    >
+      <Checkbox checked={picked} onChange={onPick} label={`Select ${row.name}`} />
+      <Avatar name={row.name} seed={row.id} />
+      <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-1.5 text-[14px] font-semibold">
+          <button
+            type="button"
+            onClick={onOpen}
+            className="cursor-pointer truncate border-0 bg-transparent p-0 text-left font-semibold text-ink hover:underline hover:underline-offset-[3px]"
+          >
+            {row.name}
+          </button>
+          <ReachIcons row={row} />
+        </div>
+        <div className="truncate text-[12.5px] text-mute">{roleLine(row)}</div>
+      </div>
+      <FitScore score={row.fit} />
+      {row.reason ? <div className="col-start-3 col-end-5 -mt-0.5 text-[13px] text-mute max-sm:col-start-1">{row.reason}</div> : null}
+    </li>
+  );
+}
+
+function ReachIcons({ row }: { row: PersonRow }) {
+  const parts: string[] = [];
+  if (row.reach.email) parts.push(row.reach.emailStatus === "verified" ? "verified email" : "email found");
+  if (row.reach.linkedin) parts.push("LinkedIn");
+  if (parts.length === 0) return null;
+  return (
+    <span className="inline-flex flex-none items-center gap-1 text-faint" title={`Reach: ${parts.join(", ")}`}>
+      <span className="sr-only">Reach: {parts.join(", ")}</span>
+      {row.reach.email ? (
+        <span className={row.reach.emailStatus === "verified" ? "text-good" : undefined}>
+          <Icon name="mail" size={12} />
+        </span>
+      ) : null}
+      {row.reach.linkedin ? <Icon name="linkedin" size={12} /> : null}
+    </span>
+  );
+}

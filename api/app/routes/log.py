@@ -1,0 +1,100 @@
+"""Activity (plan section 6): `GET /api/log?subject=&search=&before=`.
+
+The recruiter's own `log` rows, newest first, a page at a time:
+
+- `subject` narrows it to one thing, as `type:id` (`candidate:0193...`, `search:0193...`);
+- `search` gives everything about one search: rows whose subject is the search, and rows about
+  its candidates (approvals, skips, scores, imports), which carry the `search_id`;
+- `before` (a log row id) is the cursor for the next older page; the answer's `before` is the
+  cursor to pass next, or null at the end.
+
+The agent's own trace (`run.step`, `run.structured`, `run.finished`) is left out unless
+`runs=true`, so the activity reads as what happened rather than how.
+"""
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel
+from sqlalchemy import or_, select, tuple_
+
+from app.auth import CurrentUser
+from app.db import Session
+from app.errors import UNAUTHENTICATED, errors, problem
+from app.routes.searches import owned_search
+from app.tables import Log
+
+router = APIRouter(prefix="/api", tags=["log"], responses=UNAUTHENTICATED)
+
+PAGE = 50
+RUN_VERBS = ("run.step", "run.structured", "run.finished")
+
+
+class LogEntry(BaseModel):
+    id: str
+    run_id: str | None
+    actor: str
+    verb: str
+    subject: str
+    data: dict[str, Any]
+    created_at: datetime
+
+
+class LogPage(BaseModel):
+    entries: list[LogEntry]
+    before: str | None
+
+
+@router.get("/log", response_model=LogPage, responses=errors(404, 422))
+async def read_log(
+    user: CurrentUser,
+    session: Session,
+    subject: Annotated[str | None, Query(max_length=200)] = None,
+    search: uuid.UUID | None = None,
+    before: uuid.UUID | None = None,
+    runs: bool = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = PAGE,
+) -> LogPage:
+    query = select(Log).where(Log.user_id == user.id)
+    if subject:
+        query = query.where(Log.subject == subject)
+    if search is not None:
+        await owned_search(session, user, search)
+        query = query.where(
+            or_(Log.subject == f"search:{search}", Log.data["search_id"].astext == str(search))
+        )
+    if not runs:
+        query = query.where(Log.verb.not_in(RUN_VERBS))
+    if before is not None:
+        cursor = await session.scalar(
+            select(Log.created_at).where(Log.id == before, Log.user_id == user.id)
+        )
+        if cursor is None:
+            raise problem(422, "bad_cursor", "That page of the activity couldn't be found.")
+        query = query.where(tuple_(Log.created_at, Log.id) < tuple_(cursor, before))
+    rows = list(
+        (
+            await session.scalars(
+                query.order_by(Log.created_at.desc(), Log.id.desc()).limit(limit + 1)
+            )
+        ).all()
+    )
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return LogPage(
+        entries=[
+            LogEntry(
+                id=str(r.id),
+                run_id=str(r.run_id) if r.run_id else None,
+                actor=r.actor,
+                verb=r.verb,
+                subject=r.subject,
+                data=r.data,
+                created_at=r.created_at,
+            )
+            for r in rows
+        ],
+        before=str(rows[-1].id) if more and rows else None,
+    )

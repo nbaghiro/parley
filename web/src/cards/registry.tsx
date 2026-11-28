@@ -1,6 +1,6 @@
 /* The card registry (plan 5): one component per card type, keyed on `type`. Types that arrive in
-   later milestones (people, person, draft, reply, needs, stats) render as a link until their
-   component is added here. */
+   later milestones (draft, reply, needs, stats) render as a link until their component is added
+   here. */
 
 import { useContext, type ComponentType } from "react";
 
@@ -12,8 +12,11 @@ import { Card } from "@/ui/Card";
 import { Icon } from "@/ui/Icon";
 import { Link } from "@/ui/Link";
 
+import { afterAct } from "./afterAct";
 import { FileCard } from "./FileCard";
 import { NoticeCard } from "./NoticeCard";
+import { PeopleCard } from "./PeopleCard";
+import { PersonCard } from "./PersonCard";
 import { PlanCard } from "./PlanCard";
 import { CardEventsContext, type CardProps } from "./types";
 import { unknownCardHref } from "./shapes";
@@ -22,11 +25,11 @@ const REGISTRY: Record<string, ComponentType<CardProps>> = {
   plan: PlanCard,
   notice: NoticeCard,
   file: FileCard,
+  people: PeopleCard,
+  person: PersonCard,
 };
 
 const TYPE_NAMES: Record<string, string> = {
-  people: "People",
-  person: "Candidate",
   draft: "Draft message",
   reply: "Reply",
   needs: "Needs you",
@@ -103,6 +106,7 @@ export function ThreadCard({ type, cardRef, store }: { type: string; cardRef: st
       card={state.card}
       act={async (verb, args) => {
         const card = await act(verb, args);
+        afterAct(card, store);
         events.onActed?.(card, verb);
         return card;
       }}

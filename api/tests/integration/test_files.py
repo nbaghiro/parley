@@ -121,3 +121,17 @@ async def test_extraction_runs_off_the_event_loop(
 
     await asyncio.gather(upload_slowly(), meanwhile())
     assert finished == ["searches", "upload"]
+
+
+async def test_csv_exports_are_kept_whole(client: AsyncClient, make_user: MakeUser) -> None:
+    sign_in(client, await make_user())
+    rows = "First Name,Last Name,Notes\n" + "".join(
+        f'Person,{i},"line one\n\nline three"\n' for i in range(400)
+    )
+    r = await upload(client, "export.csv", ("﻿" + rows).encode(), "text/csv")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["content_type"] == "text/csv" and body["pages"] is None
+    # Not cleaned like prose: the blank line inside a quoted cell survives, and so does every row.
+    assert body["text"].startswith("First Name,Last Name") and "\n\nline three" in body["text"]
+    assert body["text"].count("Person,") == 400

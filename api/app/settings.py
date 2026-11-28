@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     # says so (plan section 7.1).
     search_daily_tokens: int = Field(2_000_000, ge=1)
 
+    # How often the worker looks for due work. `make e2e` shortens it so specs don't wait.
+    worker_tick_seconds: float = Field(5.0, gt=0, le=300)
+
     def production_errors(self) -> list[str]:
         """Reasons this configuration is unsafe to serve in production; empty when it's fine."""
         if self.environment != "production":

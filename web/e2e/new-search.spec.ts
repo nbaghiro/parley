@@ -106,7 +106,7 @@ test("a file that isn't a PDF or text is refused, and an attachment can be remov
   const uploads: string[] = [];
   page.on("request", (r) => r.url().endsWith("/api/files") && uploads.push(r.url()));
   await page.getByTestId("attach-input").setInputFiles(fileWith("description.docx", "not really a docx"));
-  await expect(page.getByRole("alert")).toHaveText("description.docx isn't a PDF or a text file. Attach a PDF, a .txt or a .md file.");
+  await expect(page.getByRole("alert")).toHaveText("description.docx isn't a PDF, CSV or text file. Attach a PDF, a .csv, a .txt or a .md file.");
   expect(uploads).toHaveLength(0);
   await page.getByRole("button", { name: "Remove description.docx" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);

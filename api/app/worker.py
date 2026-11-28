@@ -6,10 +6,17 @@ transaction, so two workers never take the same row, and handles each row in a s
 failing row is rolled back and logged without losing the others.
 
 The handler must move its row out of the due set (send it, reschedule it, mark it failed),
-otherwise the next tick claims it again.
+otherwise the next tick claims it again. A handler can also return a *follow-up*: work that runs
+after the claiming transaction commits, in its own session, so a long agent run never holds the
+row lock. The source job uses it: it reschedules the search inside the claim, then runs the
+Sourcer as the follow-up.
 
-`JOBS` is empty in M1. The send, source, mail and brief jobs from plan section 8 join it in M3
-to M6.
+Jobs (plan section 8):
+
+- `source` (M3): live searches whose `next_source_at` has passed. Moves `next_source_at` to
+  the next morning, then runs the Sourcer (`app.agents.source`).
+
+The send, mail and brief jobs join in M4 to M6.
 """
 
 import asyncio
@@ -21,14 +28,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db import dispose_engine, get_sessionmaker
+from app.settings import get_settings
+from app.shapes import Rules
+from app.tables import Search, User
 
 log = logging.getLogger("parley.worker")
 
-TICK_SECONDS = 5.0
+FollowUp = Callable[[], Awaitable[Any]]
 
 
 @dataclass(frozen=True)
@@ -36,11 +46,40 @@ class Job:
     name: str
     # The due rows at `now`, as a select of one mapped entity (no limit, no locking).
     due: Callable[[datetime], Select[Any]]
-    handle: Callable[[AsyncSession, Any], Awaitable[None]]
+    # Handles one claimed row in the claim's transaction; may return a follow-up to run after
+    # the transaction commits.
+    handle: Callable[[AsyncSession, Any], Awaitable[FollowUp | None]]
     batch: int = 20
 
 
-JOBS: tuple[Job, ...] = ()
+# --- source ----------------------------------------------------------------------------------
+
+
+def due_sources(now: datetime) -> Select[Any]:
+    return (
+        select(Search)
+        .where(Search.status == "live", Search.next_source_at <= now)
+        .order_by(Search.next_source_at)
+    )
+
+
+async def claim_source(session: AsyncSession, search: Search) -> FollowUp:
+    from app.agents.source import next_morning, source
+
+    user = await session.get(User, search.user_id)
+    tz = Rules.model_validate(user.rules if user else {}).quiet_hours.tz
+    search.next_source_at = next_morning(tz)
+    search_id = search.id
+
+    async def run() -> None:
+        await source(search_id)
+
+    return run
+
+
+SOURCE = Job("source", due_sources, claim_source, batch=5)
+
+JOBS: tuple[Job, ...] = (SOURCE,)
 
 
 async def claim(session: AsyncSession, query: Select[Any], limit: int) -> Sequence[Any]:
@@ -56,19 +95,28 @@ async def run_job(
     sessionmaker: async_sessionmaker[AsyncSession] | None = None,
     now: datetime | None = None,
 ) -> int:
-    """Claim and handle one batch. Returns how many rows were handled successfully."""
+    """Claim and handle one batch, then run the follow-ups the handlers returned, one at a
+    time. Returns how many rows were handled successfully."""
     maker = sessionmaker or get_sessionmaker()
     handled = 0
+    follow_ups: list[FollowUp] = []
     async with maker() as session, session.begin():
         rows = await claim(session, job.due(now or datetime.now(UTC)), job.batch)
         for row in rows:
             try:
                 async with session.begin_nested():
-                    await job.handle(session, row)
+                    follow_up = await job.handle(session, row)
             except Exception:
                 log.exception("worker job %s failed on one row", job.name)
             else:
                 handled += 1
+                if follow_up is not None:
+                    follow_ups.append(follow_up)
+    for follow_up in follow_ups:
+        try:
+            await follow_up()
+        except Exception:
+            log.exception("worker job %s failed in a follow-up", job.name)
     return handled
 
 
@@ -86,7 +134,7 @@ async def run(stop: asyncio.Event) -> None:
     while not stop.is_set():
         await tick()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=TICK_SECONDS)
+            await asyncio.wait_for(stop.wait(), timeout=get_settings().worker_tick_seconds)
     await dispose_engine()
     log.info("worker stopped")
 

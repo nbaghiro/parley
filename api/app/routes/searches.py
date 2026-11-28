@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import scoring
 from app.auth import CurrentUser
 from app.cards import notice, plan
 from app.cards.base import ActionRefused
@@ -84,11 +85,12 @@ async def owned_search(session: AsyncSession, user: User, search_id: uuid.UUID) 
 
 
 async def needs_by_search(session: AsyncSession, user: User) -> dict[uuid.UUID, int]:
-    """What waits on the recruiter, per search: drafts to approve, handed-off candidates and
+    """What waits on the recruiter, per search: proposed candidates (still new and at or above
+    the bar, on a search that isn't closed), drafts to approve, handed-off candidates and
     unresolved notices.
 
-    Proposed candidates and unanswered replies join this count when scoring (M3) and replies
-    (M5) exist; the full definition is in plan section 4.3.
+    Unanswered replies join this count with replies (M5); the full definition is in plan
+    section 4.3.
     """
     counts: dict[uuid.UUID, int] = {}
     drafts = await session.execute(
@@ -106,6 +108,18 @@ async def needs_by_search(session: AsyncSession, user: User) -> dict[uuid.UUID, 
         .where(Search.user_id == user.id, Candidate.stage == "handed_off")
         .group_by(Candidate.search_id)
     )
+    waiting = await session.execute(
+        select(Candidate.search_id, Candidate.stage, Candidate.verdicts, Search.brief)
+        .join(Search, Search.id == Candidate.search_id)
+        .where(Search.user_id == user.id, Search.status != "closed", Candidate.stage == "new")
+    )
+    briefs: dict[uuid.UUID, Brief] = {}
+    for search_id, stage, verdicts, raw_brief in waiting.all():
+        brief = briefs.get(search_id) or briefs.setdefault(
+            search_id, Brief.model_validate(raw_brief)
+        )
+        if scoring.score(stage, verdicts, brief).proposed:
+            counts[search_id] = counts.get(search_id, 0) + 1
     for search_id, count in [*drafts.all(), *handed.all()]:
         if search_id is not None:
             counts[search_id] = counts.get(search_id, 0) + count

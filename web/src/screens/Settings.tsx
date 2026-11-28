@@ -1,4 +1,5 @@
-/* Settings (M1): the recruiter's rules from plan 4.2, the theme and the account. The layout follows
+/* Settings (M1, keys in M3): the recruiter's rules from plan 4.2, their People Data Labs and
+   Apollo keys, the theme and the account. The layout follows
    the Ground rules screen in d2-parley-focus.html: short sections of sentences with the values
    inline, so each rule reads the way Parley applies it. */
 
@@ -25,6 +26,8 @@ import { Icon } from "@/ui/Icon";
 import { ThemeSwitch } from "@/ui/ThemeSwitch";
 import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
+
+import { ProviderKeys } from "./ProviderKeys";
 
 const APPROVAL: { id: Approval; label: string; desc: string }[] = [
   {
@@ -364,6 +367,10 @@ export function Settings() {
                 <span>in my time zone.</span>
               </Sentence>
             </Card>
+          </Section>
+
+          <Section title="People search" sub="Your own keys, saved as soon as you add them">
+            <ProviderKeys />
           </Section>
 
           <Section title="Appearance">

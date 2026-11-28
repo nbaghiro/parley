@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api/http";
 import type { CardOut } from "@/lib/api/conversation";
 
-import { CardStore } from "./cards";
+import { CardStore, relatedTo } from "./cards";
 
 const plan = (status = "draft"): CardOut => ({ type: "plan", ref: "search:s1", key: "plan:search:s1", data: { status } });
 
@@ -81,5 +81,15 @@ describe("CardStore", () => {
     release([plan("live")]);
     await flushing;
     expect(store.get("plan:search:s1")).toEqual({ status: "loading" });
+  });
+});
+
+describe("relatedTo", () => {
+  it("links people and person actions to the cards they change", () => {
+    expect(relatedTo("people", "person:candidate:c1")).toBe(true);
+    expect(relatedTo("person", "people:search:s1:proposed")).toBe(true);
+    expect(relatedTo("person", "needs:user:u1")).toBe(true);
+    expect(relatedTo("person", "plan:search:s1")).toBe(false);
+    expect(relatedTo("plan", "people:search:s1:proposed")).toBe(false);
   });
 });

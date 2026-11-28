@@ -2,11 +2,14 @@
 
 Each tool is a thin wrapper over the same functions the API's card actions call
 (`app.cards.plan`), so an edit made by the Planner and one made on the card are logged and
-validated the same way. M2 builds the brief and thread tools; `read_stats`, `show_people`,
-`show_stats` and `show_needs` arrive with their cards in M3 to M6.
+validated the same way. M2 built the brief and thread tools. M3 adds the hand-overs to the
+Sourcer: `import_candidates` and `show_people` (the Sourcer's own tools) and `find_people`, which
+asks the source job to run now. `read_stats`, `show_stats` and `show_needs` arrive with their
+cards in M6.
 """
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,11 +17,13 @@ from sqlalchemy import select
 
 from app.agents.brief import apply_draft, parse_brief
 from app.agents.runtime import JsonObject, RunContext, Tool, ToolFailed
-from app.cards import plan
+from app.agents.tools import sourcer
+from app.cards import people, plan
 from app.cards.base import ActionRefused, BadArgs
 from app.log import subject, write_log
+from app.providers.people import connections_for
 from app.shapes import Brief, Source, dump
-from app.tables import Candidate, Message, Search
+from app.tables import Message, Search
 
 MIN_DESCRIPTION = 40
 
@@ -57,7 +62,7 @@ class ReadThreadInput(Input):
 
 
 class ReadCandidatesInput(Input):
-    limit: int = Field(20, description="How many candidates to read, up to 50")
+    limit: int = Field(20, description="How many candidates to read, best fit first, up to 50")
 
 
 def _search(ctx: RunContext) -> Search:
@@ -218,25 +223,51 @@ async def read_thread(ctx: RunContext, args: ReadThreadInput) -> JsonObject:
 async def read_candidates(ctx: RunContext, args: ReadCandidatesInput) -> JsonObject:
     search = _search(ctx)
     limit = max(1, min(50, args.limit))
-    rows = (
-        await ctx.session.scalars(
-            select(Candidate)
-            .where(Candidate.search_id == search.id)
-            .order_by(Candidate.created_at.desc())
-            .limit(limit)
-        )
-    ).all()
+    rows = await people.rows_for(ctx.session, search)
     return {
+        "line": Brief.model_validate(search.brief).line.value,
+        "counts": people.counts(rows).model_dump(),
         "candidates": [
             {
-                "id": str(c.id),
-                "name": c.name,
-                "title": c.profile.get("title", ""),
-                "company": c.profile.get("company", ""),
-                "stage": c.stage,
+                "id": r.candidate_id,
+                "name": r.name,
+                "title": r.title,
+                "company": r.company,
+                "stage": r.stage,
+                "fit": r.fit,
+                "proposed": r.proposed,
+                "reason": r.reason,
             }
-            for c in rows
-        ]
+            for r in rows[:limit]
+        ],
+    }
+
+
+async def find_people(ctx: RunContext, _: NoInput) -> JsonObject:
+    search = _search(ctx)
+    if search.status != "live":
+        raise ToolFailed(
+            "The search isn't running, so Parley can't look for people yet. Start it first."
+        )
+    connected = await connections_for(ctx.session, ctx.user)
+    await plan.lock(ctx.session, search)
+    search.next_source_at = datetime.now(UTC)
+    await write_log(
+        ctx.session,
+        user_id=ctx.user.id,
+        actor=ctx.role,
+        verb="search.source_requested",
+        subject=subject("search", search.id),
+        run_id=ctx.run_id,
+        data={},
+    )
+    return {
+        "scheduled": True,
+        "people_search_connected": bool(connected),
+        "note": "The Sourcer runs within a minute and posts what it finds in this conversation."
+        if connected
+        else "No people search is connected, so the Sourcer can only score people already "
+        "added. The recruiter can add a People Data Labs or Apollo key in Settings.",
     }
 
 
@@ -282,7 +313,7 @@ TOOLS = [
     ),
     Tool(
         "read_candidates",
-        "Read the most recent candidates in this search, with their stage.",
+        "Read this search's candidates, best fit first, with their stage, fit and the reason.",
         ReadCandidatesInput,
         read_candidates,
     ),
@@ -292,4 +323,13 @@ TOOLS = [
         NoInput,
         show_plan,
     ),
+    sourcer.IMPORT,
+    Tool(
+        "find_people",
+        "Ask the Sourcer to look for new people for this live search now, on the recruiter's "
+        "People Data Labs or Apollo key. Its results appear in this conversation shortly.",
+        NoInput,
+        find_people,
+    ),
+    sourcer.SHOW_PEOPLE,
 ]

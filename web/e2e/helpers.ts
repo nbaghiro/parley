@@ -136,3 +136,92 @@ export async function send(page: Page, text: string, label = "Message Parley"): 
   await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
   await box.press("Enter");
 }
+
+/* ---------- candidates (M3) ---------- */
+
+/** The active demo account's live search, whose thread carries the proposed people card. */
+export const PAYMENTS_TITLE = "Senior Backend Engineer, Payments";
+
+/** The two people the active account's Payments search proposes (api/app/demo.py). */
+export const PROPOSED = ["Maya Okafor", "Daniel Reyes"] as const;
+
+/** GET a route as the account, through the real API. */
+export async function apiGet<T>(request: APIRequestContext, account: { token: string }, path: string): Promise<T> {
+  const response = await request.get(`${API_URL}${path}`, { headers: { Authorization: `Bearer ${account.token}` } });
+  expect(response.ok(), `${path}: ${await response.text()}`).toBe(true);
+  return (await response.json()) as T;
+}
+
+/** A card's own fields, read through GET /api/cards as the account. */
+export async function cardData(request: APIRequestContext, account: { token: string }, key: string): Promise<Record<string, unknown>> {
+  const [card] = await apiGet<Record<string, unknown>[]>(request, account, `/api/cards?ref=${encodeURIComponent(key)}`);
+  if (!card) throw new Error(`no card for ${key}`);
+  return card;
+}
+
+/** An active-stage account signed in on its live Payments search, with the people card loaded. */
+export async function onActiveSearch(page: Page, request: APIRequestContext): Promise<{ account: SeededAccount; search: SearchSummary }> {
+  const account = await newAccount(request, "active");
+  const searches = await apiGet<SearchSummary[]>(request, account, "/api/searches");
+  const search = searches.find((s) => s.title === PAYMENTS_TITLE && s.status === "live");
+  if (!search) throw new Error(`${account.email} has no live Payments search`);
+  await openAs(page, account, `/searches/${search.id}`);
+  await expect(peopleCard(page).first()).toBeVisible();
+  return { account, search };
+}
+
+/** The people card in the thread, by its title ("2 proposed people"), or any people card. */
+export function peopleCard(page: Page, title?: string) {
+  return title ? page.getByRole("region", { name: title, exact: true }) : page.locator('[data-card="people"]');
+}
+
+/** The candidate sheet. */
+export function candidateSheet(page: Page) {
+  return page.getByRole("dialog", { name: "Candidate" });
+}
+
+/** The candidate ids a people card lists, read through the real API. */
+export async function peopleIds(request: APIRequestContext, account: { token: string }, searchId: string): Promise<Record<string, string>> {
+  const card = await cardData(request, account, `people:search:${searchId}:proposed`);
+  const rows = (card.rows ?? []) as { candidate_id: string; name: string }[];
+  return Object.fromEntries(rows.map((r) => [r.name, r.candidate_id]));
+}
+
+/** A candidate's stage, read from their person card through the real API. */
+export async function stageOf(request: APIRequestContext, account: { token: string }, candidateId: string): Promise<string> {
+  const card = await cardData(request, account, `person:candidate:${candidateId}`);
+  return String(card.stage);
+}
+
+/** The signed-in sidebar. */
+export function sidebar(page: Page) {
+  return page.getByRole("complementary", { name: "Sidebar" });
+}
+
+/** The needs counts the API reports: one search's and the total across searches. */
+export async function needsOf(request: APIRequestContext, account: { token: string }, searchId: string): Promise<{ search: number; total: number }> {
+  const all = await apiGet<SearchSummary[]>(request, account, "/api/searches");
+  const one = all.find((s) => s.id === searchId);
+  if (!one) throw new Error(`no search ${searchId}`);
+  return { search: one.needs, total: all.reduce((sum, s) => sum + s.needs, 0) };
+}
+
+/** Checks the counts on screen, without a reload: the search's link in the sidebar and the
+    Needs you badge. A count of zero shows no number. */
+export async function expectSidebarCounts(page: Page, searchId: string, counts: { search: number; total: number }): Promise<void> {
+  const side = sidebar(page);
+  const link = side.getByRole("navigation", { name: "Searches" }).locator(`a[href="/searches/${searchId}"]`);
+  await expect(link).toHaveText(counts.search > 0 ? new RegExp(`\\D${counts.search}$`) : /\D$/);
+  await expect(side.getByRole("link", { name: /Needs you/ })).toHaveText(counts.total > 0 ? new RegExp(`^Needs you\\s*${counts.total}$`) : /^Needs you$/);
+}
+
+type LogPage = components["schemas"]["LogPage"];
+
+/** A candidate's stage changes from the activity log (GET /api/log), oldest first. */
+export async function stageChanges(request: APIRequestContext, account: { token: string }, candidateId: string): Promise<{ from: string; to: string; actor: string }[]> {
+  const page = await apiGet<LogPage>(request, account, `/api/log?subject=${encodeURIComponent(`candidate:${candidateId}`)}`);
+  return page.entries
+    .filter((e) => e.verb === "stage.changed")
+    .reverse()
+    .map((e) => ({ from: String(e.data.from), to: String(e.data.to), actor: e.actor }));
+}

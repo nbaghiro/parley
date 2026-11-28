@@ -178,15 +178,16 @@ export async function act(verb: string, key: string, args: Record<string, unknow
   return toCard(await request<unknown>("POST", "/api/act", { json: { verb, ref: key, args } }));
 }
 
-/** What the composer accepts: PDFs and plain text, up to 10 MB each. */
-export const UPLOAD_TYPES = ".pdf,.txt,.text,.md,.markdown,application/pdf,text/plain,text/markdown";
+/** What the composer accepts, up to 10 MB each: PDFs (a job description or the profile PDF
+    LinkedIn generates), plain text, and CSV (a LinkedIn Recruiter or Sales Navigator export). */
+export const UPLOAD_TYPES = ".pdf,.txt,.text,.md,.markdown,.csv,application/pdf,text/plain,text/markdown,text/csv";
 export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 
 /** Why a file can't be attached, or null when it can. */
 export function uploadProblem(file: { name: string; size: number; type: string }): string | null {
   const name = file.name.toLowerCase();
-  const okType = /\.(pdf|txt|text|md|markdown)$/.test(name) || ["application/pdf", "text/plain", "text/markdown"].includes(file.type);
-  if (!okType) return `${file.name} isn't a PDF or a text file. Attach a PDF, a .txt or a .md file.`;
+  const okType = /\.(pdf|txt|text|md|markdown|csv)$/.test(name) || ["application/pdf", "text/plain", "text/markdown", "text/csv"].includes(file.type);
+  if (!okType) return `${file.name} isn't a PDF, CSV or text file. Attach a PDF, a .csv, a .txt or a .md file.`;
   if (file.size === 0) return `${file.name} is empty.`;
   if (file.size > UPLOAD_MAX_BYTES) return `${file.name} is larger than 10 MB. Attach a smaller file or paste the text.`;
   return null;

@@ -1,0 +1,37 @@
+Contact
+maya.okafor@lumenpay.com
+www.linkedin.com/in/maya-okafor-
+4a7b2c (LinkedIn)
+Top Skills
+Payments
+Go
+Distributed Systems
+Languages
+English (Native or Bilingual)
+French (Professional Working)
+Maya Okafor
+Staff Engineer, Payments at Lumen Pay
+Toronto, Ontario, Canada
+Summary
+I build ledgers and payout systems that don't lose money. Ten years
+of backend work in Go and Java, most of it in payments.
+Experience
+Lumen Pay
+4 years 9 months
+Staff Engineer, Payments
+March 2022 - Present (2 years 9 months)
+Toronto, Ontario, Canada
+Led the rewrite of the double-entry ledger in Go, now moving $2B a month.
+Senior Software Engineer
+March 2020 - March 2022 (2 years 1 month)
+Toronto, Ontario, Canada
+Built idempotent payout flows on Postgres and Kafka.
+Brightledger
+Backend Engineer
+June 2016 - February 2020 (3 years 9 months)
+Waterloo, Ontario, Canada
+Java services for card reconciliation.
+Education
+University of Waterloo
+Bachelor of Applied Science, Computer Engineering · (2011 - 2016)
+Page 1 of 2

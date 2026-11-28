@@ -95,7 +95,7 @@ async def test_bad_edits_are_refused_with_a_reason(
     assert (status, body["detail"]["code"]) == (422, "unknown_action")
     status, body = await act(client, "start", "plan")
     assert (status, body["detail"]["code"]) == (422, "bad_ref")
-    status, body = await act(client, "approve", f"people:search:{search.id}")
+    status, body = await act(client, "approve", f"draft:message:{search.id}")
     assert status == 404
 
 
@@ -167,7 +167,7 @@ async def test_unavailable_cards_come_back_in_order(
     sign_in(client, user)
     search = await payments_search(session, user)
     keys = [
-        f"people:search:{search.id}:proposed",
+        f"draft:message:{search.id}",
         f"plan:search:{uuid.uuid4()}",
         f"plan:search:{search.id}",
         "plan:search:not-a-uuid",
@@ -188,7 +188,7 @@ async def test_unavailable_cards_come_back_in_order(
         ("unavailable", "not_found"),
         ("unavailable", "unsupported"),
     ]
-    assert cards[0]["card_type"] == "people"
+    assert cards[0]["card_type"] == "draft"
     assert cards[0]["message"] == "This card isn't available yet."
 
     r = await client.get("/api/cards", params={"ref": "plan"})

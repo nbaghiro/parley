@@ -1,0 +1,33 @@
+Daniel Reyes
+Daniel Reyes
+He/Him
+· 2nd
+Senior Backend Engineer at Brightledger | Payments, Go, Postgres
+Vancouver, British Columbia, Canada Contact info
+500+ connections
+Message
+More
+About
+About
+Backend engineer focused on payment rails and settlement. I like boring, correct systems.
+Experience
+Experience
+Senior Backend Engineer
+Brightledger · Full-time
+Jan 2021 - Present · 3 yrs 11 mos
+Vancouver, British Columbia, Canada
+Owns the settlement service in Go.
+Software Engineer
+Coastline Bank · Full-time
+Aug 2017 - Dec 2020 · 3 yrs 5 mos
+Toronto, Ontario, Canada
+Education
+University of British Columbia
+BSc, Computer Science
+Skills
+Go
+Postgres
+Payments
+Show all 24 skills
+linkedin.com/in/daniel-reyes-dev
+daniel@gmail.com

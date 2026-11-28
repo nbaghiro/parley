@@ -12,6 +12,7 @@ import { cardShowsSearch, cardStore } from "@/lib/cards";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { takePendingMessage } from "@/lib/pending";
 import { readFlag, writeFlag } from "@/lib/prefs";
+import { navigate } from "@/lib/router";
 import { approvalLine } from "@/lib/rules";
 import { reloadSearches, useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";
@@ -29,11 +30,14 @@ import { AboutSearch } from "./AboutSearch";
 
 const PANEL_KEY = "parley.about.open";
 
+/** How often a live search's thread is read for the Sourcer's messages (the worker posts them). */
+export const THREAD_POLL_MS = 3000;
+
 type SearchState = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; search: SearchRow };
 
 const CHIPS: Record<SearchRow["status"], string[]> = {
   draft: ["Make it remote anywhere in Canada", "Raise the fit line to 85", "Add a LinkedIn note on day 3"],
-  live: ["Lower the fit line to 75", "What are the must-haves?"],
+  live: ["Show me the proposed people", "Lower the fit line to 75", "What are the must-haves?"],
   paused: ["What are the must-haves?"],
   closed: [],
 };
@@ -125,6 +129,13 @@ function SearchConversation({
       cardStore.refresh((key) => cardShowsSearch(key, id));
       refreshAround();
     },
+    // The Sourcer found people or raised a notice: the cards about this search and the sidebar's
+    // counts read again.
+    onArrived: () => {
+      cardStore.refresh((key) => cardShowsSearch(key, id));
+      refreshAround();
+    },
+    pollMs: status === "live" ? THREAD_POLL_MS : 0,
   });
 
   const togglePanel = useCallback(() => {
@@ -166,6 +177,8 @@ function SearchConversation({
         if (card.type === "plan" || card.ref.startsWith("search:")) refreshAround();
         // A notice's retry resolves it; sending the recruiter's message again is the web app's
         // half (api/app/cards/notice.py).
+        // `open_settings` resolves the notice on the API; going to Settings is the web's half.
+        if (card.type === "notice" && verb === "open_settings") navigate("/settings");
         if (card.type === "notice" && verb === "retry") {
           const messageId = (card.data as { message_id?: unknown }).message_id;
           const original = latest.current.messages.find((m) => m.id === messageId);
@@ -332,7 +345,13 @@ function SearchConversation({
                   if (sendError) setSendError(null);
                 }}
                 onSubmit={(v) => void submit(v)}
-                placeholder={status === "draft" || empty ? "Reply to adjust the plan" : "Ask Parley or give an instruction"}
+                placeholder={
+                  status === "draft" || empty
+                    ? "Reply to adjust the plan"
+                    : status === "live"
+                      ? "Ask Parley, or paste a LinkedIn profile to add someone"
+                      : "Ask Parley or give an instruction"
+                }
                 autonomy={approvalLine(me.rules.approval)}
                 chips={status && convo.messages.length > 0 && !convo.sending ? CHIPS[status] : []}
                 onAttach={attachments.add}

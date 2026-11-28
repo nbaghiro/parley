@@ -43,7 +43,13 @@ async def test_set_stage_moves_and_logs_in_one_transaction(
     [entry] = await logs(session, subject("candidate", row.id))
     assert entry.verb == "stage.changed"
     assert entry.actor == "user"
-    assert entry.data == {"from": "new", "to": "approved", "why": "Strong payments work"}
+    assert entry.data == {
+        "from": "new",
+        "to": "approved",
+        "why": "Strong payments work",
+        "search_id": str(row.search_id),
+        "name": row.name,
+    }
 
 
 async def test_a_rolled_back_change_leaves_no_log_row(

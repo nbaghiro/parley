@@ -1,0 +1,201 @@
+"""People Data Labs on the recruiter's key. Ported from Sourcewell's `ext/pdl.py`.
+
+- Person Search, `POST /v5/person/search`, with an Elasticsearch bool query built from the
+  brief, limited to Canada and the United States. The next page is PDL's `scroll_token`.
+- Person Enrichment, `GET /v5/person/enrich`, by LinkedIn URL, email, or name and company.
+- The key check is a one-result autocomplete request, `GET /v5/autocomplete`.
+
+Only the work email is mapped (`work_email`); personal addresses PDL may hold are ignored, and
+no photo is mapped. A response at 400 or above raises `ProviderError` with its status.
+"""
+
+from typing import Any, Final
+
+import httpx
+
+from app.imports import normalize_linkedin, work_email
+from app.providers.people import COUNTRIES, PersonHit, ProviderError, Query, SearchPage
+from app.shapes import CareerItem
+
+BASE = "https://api.peopledatalabs.com/v5"
+TIMEOUT = 20.0
+JsonObject = dict[str, Any]
+
+
+def _str(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _name_of(value: Any) -> str:
+    """PDL nests names: `{"title": {"name": "staff engineer"}}`."""
+    if isinstance(value, dict):
+        return _str(value.get("name"))
+    return _str(value)
+
+
+def _titled(text: str) -> str:
+    # PDL lower-cases most text fields.
+    return text.title() if text and text == text.lower() else text
+
+
+def _career(rec: JsonObject) -> list[CareerItem]:
+    out: list[CareerItem] = []
+    experience = rec.get("experience")
+    if not isinstance(experience, list):
+        return out
+    for item in experience[:20]:
+        if not isinstance(item, dict):
+            continue
+        out.append(
+            CareerItem(
+                **{
+                    "from": _str(item.get("start_date")) or None,
+                    "to": _str(item.get("end_date")) or None,
+                    "title": _titled(_name_of(item.get("title"))),
+                    "company": _titled(_name_of(item.get("company"))),
+                    "detail": _str(item.get("summary"))[:1000],
+                }
+            )
+        )
+    return out
+
+
+def normalize(rec: JsonObject) -> PersonHit:
+    years = rec.get("inferred_years_experience")
+    skills = rec.get("skills")
+    return PersonHit(
+        provider="pdl",
+        provider_id=_str(rec.get("id")) or None,
+        name=_titled(_str(rec.get("full_name"))),
+        title=_titled(_str(rec.get("job_title"))),
+        company=_titled(_str(rec.get("job_company_name"))),
+        location=_titled(_str(rec.get("location_name"))),
+        email=work_email(_str(rec.get("work_email"))),
+        linkedin=normalize_linkedin(_str(rec.get("linkedin_url"))),
+        skills=[_str(s) for s in skills[:30] if _str(s)] if isinstance(skills, list) else [],
+        years=float(years) if isinstance(years, int | float) else None,
+        summary=_str(rec.get("summary"))[:2000],
+        career=_career(rec),
+    )
+
+
+def es_query(query: Query) -> JsonObject:
+    def any_of(field: str, values: list[str]) -> JsonObject:
+        return {
+            "bool": {
+                "should": [{"match": {field: v}} for v in values],
+                "minimum_should_match": 1,
+            }
+        }
+
+    must: list[JsonObject] = [{"terms": {"location_country": list(COUNTRIES)}}]
+    if query.titles:
+        must.append(any_of("job_title", query.titles))
+    if query.locations:
+        must.append(any_of("location_name", query.locations))
+    if query.companies:
+        must.append(any_of("job_company_name", query.companies))
+    if query.keywords:
+        must.append(
+            {
+                "bool": {
+                    "should": [{"match": {"skills": k}} for k in query.keywords]
+                    + [{"match": {"summary": k}} for k in query.keywords],
+                    "minimum_should_match": 1,
+                }
+            }
+        )
+    body: JsonObject = {"must": must}
+    if query.exclude:
+        body["must_not"] = [any_of("job_company_name", query.exclude)]
+    return {"bool": body}
+
+
+def _json(resp: httpx.Response) -> JsonObject:
+    try:
+        data = resp.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+class PDLProvider:
+    key: Final = "pdl"
+    name: Final = "People Data Labs"
+
+    def __init__(self, api_key: str, *, client: httpx.AsyncClient | None = None) -> None:
+        self._key = api_key
+        self._client = client
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        headers = {"X-Api-Key": self._key, "Accept": "application/json"}
+        try:
+            if self._client is not None:
+                return await self._client.request(method, BASE + path, headers=headers, **kwargs)
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                return await client.request(method, BASE + path, headers=headers, **kwargs)
+        except httpx.HTTPError as e:
+            raise ProviderError("pdl", f"couldn't be reached ({type(e).__name__})") from e
+
+    async def search(self, query: Query, *, limit: int, cursor: str | None = None) -> SearchPage:
+        body: JsonObject = {"query": es_query(query), "size": max(1, min(limit, 100))}
+        if cursor:
+            body["scroll_token"] = cursor
+        resp = await self._request("POST", "/person/search", json=body)
+        if resp.status_code == 404:
+            # PDL answers 404 when nothing matches.
+            return SearchPage(hits=[], total=0)
+        if resp.status_code >= 400:
+            raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
+        data = _json(resp)
+        records = data.get("data")
+        hits = (
+            [normalize(r) for r in records if isinstance(r, dict)]
+            if isinstance(records, list)
+            else []
+        )
+        total = data.get("total")
+        token = data.get("scroll_token")
+        return SearchPage(
+            hits=hits,
+            total=total if isinstance(total, int) else None,
+            cursor=token if isinstance(token, str) and token and hits else None,
+        )
+
+    async def enrich(
+        self,
+        *,
+        linkedin: str | None = None,
+        email: str | None = None,
+        name: str | None = None,
+        company: str | None = None,
+        provider_id: str | None = None,
+    ) -> PersonHit | None:
+        params: dict[str, str] = {}
+        if provider_id:
+            params["pdl_id"] = provider_id
+        if linkedin:
+            params["profile"] = linkedin
+        if email:
+            params["email"] = email
+        if name and company:
+            params["name"], params["company"] = name, company
+        if not params:
+            return None
+        resp = await self._request("GET", "/person/enrich", params=params)
+        if resp.status_code == 404:
+            return None
+        if resp.status_code >= 400:
+            raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
+        record = _json(resp).get("data")
+        return normalize(record) if isinstance(record, dict) and record else None
+
+    async def verify_key(self) -> bool:
+        resp = await self._request(
+            "GET", "/autocomplete", params={"field": "skill", "text": "go", "size": 1}
+        )
+        if resp.status_code in (401, 403):
+            return False
+        if resp.status_code >= 400:
+            raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
+        return True

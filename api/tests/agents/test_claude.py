@@ -60,6 +60,9 @@ def test_streamed_requests_follow_plan_7_2() -> None:
         "read_thread",
         "read_candidates",
         "show_plan",
+        "import_candidates",
+        "find_people",
+        "show_people",
     ]
 
 

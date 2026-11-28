@@ -38,6 +38,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Connections */
+        get: operations["list_connections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Key */
+        put: operations["save_key"];
+        post?: never;
+        /** Remove Connection */
+        delete: operations["remove_connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dev/accounts": {
         parameters: {
             query?: never;
@@ -116,6 +151,23 @@ export interface paths {
         };
         /** Health */
         get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Log */
+        get: operations["read_log"];
         put?: never;
         post?: never;
         delete?: never;
@@ -260,6 +312,48 @@ export interface components {
              */
             type: "plan" | "people" | "person" | "draft" | "reply" | "needs" | "stats" | "notice" | "file";
         };
+        /** CareerItem */
+        CareerItem: {
+            /**
+             * Company
+             * @default
+             */
+            company: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+            /** From */
+            from: string | null;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /** To */
+            to: string | null;
+        };
+        /** ConnectionOut */
+        ConnectionOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Handle */
+            handle: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "gmail" | "pdl" | "apollo" | "findymail" | "millionverifier";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "failed";
+        };
         /**
          * ConnectionSummary
          * @description Only the provider and status are ever returned (plan section 10).
@@ -368,9 +462,9 @@ export interface components {
             label: string;
             /**
              * Verb
-             * @constant
+             * @enum {string}
              */
-            verb: "retry";
+            verb: "retry" | "open_settings";
         };
         /**
          * Footer
@@ -441,6 +535,40 @@ export interface components {
         Jwks: {
             /** Keys */
             keys: components["schemas"]["Jwk"][];
+        };
+        /** KeyIn */
+        KeyIn: {
+            /** Key */
+            key: string;
+        };
+        /** LogEntry */
+        LogEntry: {
+            /** Actor */
+            actor: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Data */
+            data: {
+                [key: string]: unknown;
+            };
+            /** Id */
+            id: string;
+            /** Run Id */
+            run_id: string | null;
+            /** Subject */
+            subject: string;
+            /** Verb */
+            verb: string;
+        };
+        /** LogPage */
+        LogPage: {
+            /** Before */
+            before: string | null;
+            /** Entries */
+            entries: components["schemas"]["LogEntry"][];
         };
         /** Me */
         Me: {
@@ -552,6 +680,168 @@ export interface components {
              */
             type: "notice";
         };
+        /**
+         * Origin
+         * @description Where a candidate came from. Required on every candidate (provenance, section 10).
+         */
+        Origin: {
+            /**
+             * Basis
+             * @default legitimate_interest
+             * @constant
+             */
+            basis: "legitimate_interest";
+            /**
+             * Fetched At
+             * Format: date-time
+             */
+            fetched_at: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "paste" | "pdf" | "export" | "pdl" | "apollo";
+            /** Provider Id */
+            provider_id: string | null;
+        };
+        /** PeopleCard */
+        PeopleCard: {
+            counts: components["schemas"]["PeopleCounts"];
+            /**
+             * Filter
+             * @enum {string}
+             */
+            filter: "proposed" | "new" | "approved" | "skipped" | "contacted" | "declined" | "all";
+            /** Key */
+            key: string;
+            /** Limit */
+            limit: number;
+            /** Line */
+            line: number;
+            /** Ref */
+            ref: string;
+            /** Rows */
+            rows: components["schemas"]["PersonRow"][];
+            /** Search Id */
+            search_id: string;
+            /**
+             * Search Status
+             * @enum {string}
+             */
+            search_status: "draft" | "live" | "paused" | "closed";
+            /** Search Title */
+            search_title: string;
+            /** Total */
+            total: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "people";
+        };
+        /** PeopleCounts */
+        PeopleCounts: {
+            /** All */
+            all: number;
+            /** Approved */
+            approved: number;
+            /** Contacted */
+            contacted: number;
+            /** Declined */
+            declined: number;
+            /** New */
+            new: number;
+            /** Proposed */
+            proposed: number;
+            /** Skipped */
+            skipped: number;
+        };
+        /** PersonCard */
+        PersonCard: {
+            /** Can Approve */
+            can_approve: boolean;
+            /** Can Skip */
+            can_skip: boolean;
+            /** Can Undo */
+            can_undo: boolean;
+            /** Candidate Id */
+            candidate_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Fit */
+            fit: number | null;
+            /** Key */
+            key: string;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            origin: components["schemas"]["Origin"];
+            profile: components["schemas"]["Profile"];
+            /** Proposed */
+            proposed: boolean;
+            reach: components["schemas"]["Reach"];
+            /** Reason */
+            reason: string;
+            /** Ref */
+            ref: string;
+            /** Search Id */
+            search_id: string;
+            /**
+             * Search Status
+             * @enum {string}
+             */
+            search_status: "draft" | "live" | "paused" | "closed";
+            /** Search Title */
+            search_title: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "person";
+            /** Verdicts */
+            verdicts: components["schemas"]["VerdictLine"][];
+        };
+        /** PersonRow */
+        PersonRow: {
+            /** Candidate Id */
+            candidate_id: string;
+            /** Company */
+            company: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Fit */
+            fit: number | null;
+            /** Location */
+            location: string;
+            /** Name */
+            name: string;
+            /** Proposed */
+            proposed: boolean;
+            reach: components["schemas"]["Reach"];
+            /** Reason */
+            reason: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            /** Title */
+            title: string;
+            /** Years */
+            years: number | null;
+        };
         /** PlanCard */
         PlanCard: {
             brief: components["schemas"]["Brief"];
@@ -577,6 +867,35 @@ export interface components {
              * @enum {string}
              */
             type: "plan";
+        };
+        /** Profile */
+        Profile: {
+            /** Career */
+            career: components["schemas"]["CareerItem"][];
+            /**
+             * Company
+             * @default
+             */
+            company: string;
+            /**
+             * Location
+             * @default
+             */
+            location: string;
+            /** Skills */
+            skills: string[];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /** Years */
+            years: number | null;
         };
         /** QuietHours */
         "QuietHours-Input": {
@@ -613,6 +932,26 @@ export interface components {
              * @default America/Toronto
              */
             tz: string;
+        };
+        /**
+         * Reach
+         * @description How the person can be reached. Email is a work address only.
+         *
+         *     `email_status` is derived, not stored (plan section 4.3): `missing` without an address and
+         *     `found` with one. From M4, `verify_email` writes an `email.verified` log row on the
+         *     candidate with MillionVerifier's result, and the status becomes that row's `verified`,
+         *     `risky` or `invalid` while it's for the address the candidate still has.
+         */
+        Reach: {
+            /** Email */
+            email: string | null;
+            /**
+             * Email Status
+             * @enum {string}
+             */
+            email_status: "missing" | "found" | "verified" | "risky" | "invalid";
+            /** Linkedin */
+            linkedin: string | null;
         };
         /** Role */
         Role: {
@@ -1039,6 +1378,17 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** VerdictLine */
+        VerdictLine: {
+            /** Evidence */
+            evidence: string;
+            /** Line */
+            line: string;
+            /** Result */
+            result: ("met" | "partial" | "missed") | null;
+            /** Weight */
+            weight: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -1067,7 +1417,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["UnavailableCard"];
+                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["UnavailableCard"];
                 };
             };
             /** @description Not signed in */
@@ -1125,7 +1475,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["UnavailableCard"])[];
+                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["UnavailableCard"])[];
                 };
             };
             /** @description Not signed in */
@@ -1144,6 +1494,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionOut"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    save_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: "pdl" | "apollo";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: "gmail" | "pdl" | "apollo" | "findymail" | "millionverifier";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1348,6 +1827,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    read_log: {
+        parameters: {
+            query?: {
+                subject?: string | null;
+                search?: string | null;
+                before?: string | null;
+                runs?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogPage"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

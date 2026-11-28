@@ -79,7 +79,13 @@ async def set_stage(
         actor=actor,
         verb="stage.changed",
         subject=subject("candidate", candidate.id),
-        data={"from": old, "to": new, "why": why},
+        data={
+            "from": old,
+            "to": new,
+            "why": why,
+            "search_id": str(candidate.search_id),
+            "name": candidate.name,
+        },
         run_id=run_id,
     )
     return True

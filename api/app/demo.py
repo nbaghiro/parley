@@ -15,8 +15,10 @@ The stages, in the order a recruiter meets them:
 - `drafting` first search drafted from a pasted job description, plan not started yet
 - `started`  first search just started: live, nothing sourced yet, nothing waiting
 - `active`   a few weeks in: Gmail and People Data Labs connected, searches live, paused and
-             closed, candidates at every stage, drafts waiting for approval, a reply, a hand-off,
-             a block list, and a reply on the paused search that failed (a notice with Try again)
+             closed, candidates at every stage with scores and reasons (two proposed, one below
+             the bar, one added this morning and not scored yet), drafts waiting for approval, a
+             reply, a hand-off, a block list, and a reply on the paused search that failed (a
+             notice with Try again)
 - `wrapped`  between roles: one search closed with a hire in progress, one paused, nothing
              waiting
 
@@ -31,6 +33,7 @@ import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import product
 from typing import Any, Literal
 
 from sqlalchemy import delete, select
@@ -254,6 +257,7 @@ PAYMENTS_PEOPLE = [
         "sofia.rossi@example.com",
     ),
     Person("Ethan Brooks", "Backend Engineer", "Pinecrest", "Calgary", 4, "skipped", 58),
+    Person("Leah Park", "Software Engineer", "Northbeam", "Waterloo", 5, "new", 64),
     Person(
         "Grace Kim",
         "Senior Backend Engineer",
@@ -283,18 +287,56 @@ def _profile(p: Person) -> Any:
     )
 
 
+PAYMENTS_RUBRIC = [
+    ("Payments or ledger experience", 35),
+    ("Go or Java in production", 25),
+    ("Seniority and scope", 25),
+    ("Location fit", 15),
+]
+
+
+def _results_for(score: int) -> tuple[str, ...]:
+    """The verdicts on the payments rubric whose fit comes closest to `score`, preferring
+    met on the heavier lines, so the seeded fits read like real ones."""
+    points = {"met": 1.0, "partial": 0.5, "missed": 0.0}
+    best: tuple[str, ...] = ("missed",) * 4
+    best_gap = 1000.0
+    for combo in product(("met", "partial", "missed"), repeat=4):
+        fit = sum(w * points[r] for (_, w), r in zip(PAYMENTS_RUBRIC, combo, strict=True))
+        gap = abs(fit - score)
+        if gap < best_gap:
+            best, best_gap = combo, gap
+    return best
+
+
 def _verdicts(p: Person) -> Any:
-    strong = p.score >= 80
+    results = _results_for(p.score)
+    evidence = {
+        "Payments or ledger experience": {
+            "met": f"{p.title} at {p.company}, working on payments.",
+            "partial": f"{p.title} at {p.company}; billing work, not payments.",
+            "missed": "No payments or ledger work in the profile.",
+        },
+        "Go or Java in production": {
+            "met": "Lists Go and Postgres; Go services in production.",
+            "partial": "Lists Go as a skill, no production work described.",
+            "missed": "Python and Django; no Go or Java.",
+        },
+        "Seniority and scope": {
+            "met": f"{int(p.years)} years, currently {p.title}.",
+            "partial": f"{int(p.years)} years, below senior scope.",
+            "missed": "Early career.",
+        },
+        "Location fit": {
+            "met": f"Based in {p.location}.",
+            "partial": f"Based in {p.location}, open to remote.",
+            "missed": f"Based in {p.location}.",
+        },
+    }
     return dump(
         [
-            Verdict(
-                line="Payments or ledger experience",
-                result="met" if strong else "missed",
-                evidence=f"{p.title} at {p.company}" if strong else "No payments work listed",
-            ),
-            Verdict(line="Go or Java in production", result="met" if strong else "partial"),
-            Verdict(line="Seniority and scope", result="met" if p.years >= 6 else "partial"),
-            Verdict(line="Location fit", result="met"),
+            Verdict(line=line, result=result, evidence=evidence[line][result])
+            for (line, _), result in zip(PAYMENTS_RUBRIC, results, strict=True)
         ]
     )
 
@@ -458,6 +500,18 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
         )
         session.add(c)
         people[p.name] = c
+    # Added from LinkedIn this morning and not scored yet.
+    session.add(
+        Candidate(
+            search_id=payments.id,
+            name="Victor Lim",
+            linkedin=_linkedin("Victor Lim"),
+            profile=dump(Profile(title="Senior Backend Engineer", company="Quill")),
+            origin=_origin("paste", 0.05),
+            stage="new",
+            created_at=_now() - timedelta(hours=1),
+        )
+    )
     for name, title in [
         ("Lena Fischer", "Senior Product Designer"),
         ("Omar Haddad", "Design Lead"),

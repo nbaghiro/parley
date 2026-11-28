@@ -23,7 +23,7 @@ def test_text_is_cleaned() -> None:
     ("name", "data", "message"),
     [
         ("a.pdf", b"", "This file is empty."),
-        ("a.docx", b"PK\x03\x04", "Parley can read PDFs and text files."),
+        ("a.docx", b"PK\x03\x04", "Parley can read PDFs, text files and CSV exports."),
         ("a.pdf", pdf_bytes([[]]), "It may be a scan"),
         # A small file whose content stream inflates past pypdf's decompression limit.
         ("bomb.pdf", pdf_bytes([["x"]], inflate_to=200_000_000), "This PDF couldn't be read."),

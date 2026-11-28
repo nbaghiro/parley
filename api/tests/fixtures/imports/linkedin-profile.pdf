@@ -1,0 +1,81 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 764 >>
+stream
+BT /F1 11 Tf 72 740 Td 14 TL
+(Contact) Tj T*
+(kwabena.asante@harbourline.example) Tj T*
+(www.linkedin.com/in/kwabena-asante-) Tj T*
+(e2e \(LinkedIn\)) Tj T*
+(Top Skills) Tj T*
+(Payments) Tj T*
+(Go) Tj T*
+(Ledger systems) Tj T*
+(Languages) Tj T*
+(English \(Native or Bilingual\)) Tj T*
+(Kwabena Asante) Tj T*
+(Staff Engineer, Payments at Harbourline) Tj T*
+(Toronto, Ontario, Canada) Tj T*
+(Summary) Tj T*
+(I build payment and ledger services in Go and Java. Nine years of backend) Tj T*
+(work, the last six in payments.) Tj T*
+(Experience) Tj T*
+(Harbourline) Tj T*
+(5 years 2 months) Tj T*
+(Staff Engineer, Payments) Tj T*
+(January 2023 - Present \(1 year 11 months\)) Tj T*
+(Toronto, Ontario, Canada) Tj T*
+(Leads the payouts and ledger services in Go.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 515 >>
+stream
+BT /F1 11 Tf 72 740 Td 14 TL
+(Senior Backend Engineer) Tj T*
+(October 2019 - January 2023 \(3 years 4 months\)) Tj T*
+(Toronto, Ontario, Canada) Tj T*
+(Built idempotent payment flows on Postgres.) Tj T*
+(Coastal Credit Union) Tj T*
+(Backend Engineer) Tj T*
+(June 2015 - September 2019 \(4 years 4 months\)) Tj T*
+(Halifax, Nova Scotia, Canada) Tj T*
+(Java services for card settlement.) Tj T*
+(Education) Tj T*
+(Dalhousie University) Tj T*
+(Bachelor of Computer Science \(2011 - 2015\)) Tj T*
+(Page 2 of 2) Tj T*
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000001006 00000 n 
+0000001132 00000 n 
+0000001698 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1824
+%%EOF

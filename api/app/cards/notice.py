@@ -7,9 +7,14 @@ belongs (`search_id`, and the recruiter `message_id` it answers, if any). Resolv
 `notice.resolved` row whose subject is `log:<notice id>`; an unresolved notice counts in What
 needs you.
 
-Actions: `dismiss`, and the fix. M2's only fix is `retry`, which resolves the notice; the web
-app then sends the recruiter's message (`message_id`) again. Later milestones add fixes such as
-`reconnect_gmail`.
+Actions: `dismiss`, and the fix:
+
+- `retry` resolves the notice; the web app then sends the recruiter's message (`message_id`)
+  again.
+- `open_settings` (M3) resolves the notice; the web app then opens Settings, where the
+  recruiter connects or fixes a people search key.
+
+Later milestones add fixes such as `reconnect_gmail`.
 """
 
 import uuid
@@ -30,8 +35,8 @@ RAISED = "notice.raised"
 RESOLVED = "notice.resolved"
 
 Level = Literal["info", "warning", "error"]
-FixVerb = Literal["retry"]
-FIX_LABELS: dict[str, str] = {"retry": "Try again"}
+FixVerb = Literal["retry", "open_settings"]
+FIX_LABELS: dict[str, str] = {"retry": "Try again", "open_settings": "Open Settings"}
 
 
 class Fix(BaseModel):
@@ -168,4 +173,11 @@ async def retry(session: AsyncSession, user: User, ref: Ref, args: Args) -> None
     await _resolve(session, user, ref, "retry")
 
 
-ACTIONS = {"dismiss": dismiss, "retry": retry}
+async def open_settings(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
+    row = await _row(session, user, ref)
+    if row.data.get("fix") != "open_settings":
+        raise ActionRefused("This notice has no settings to open.")
+    await _resolve(session, user, ref, "open_settings")
+
+
+ACTIONS = {"dismiss": dismiss, "retry": retry, "open_settings": open_settings}

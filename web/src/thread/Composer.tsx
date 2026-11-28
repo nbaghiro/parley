@@ -160,7 +160,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           <button
             type="button"
             aria-label="Attach a file"
-            title={canAttach ? "Attach a PDF or text file" : attachOffNote}
+            title={canAttach ? "Attach a PDF, CSV or text file" : attachOffNote}
             disabled={!canAttach || busy}
             onClick={() => picker.current?.click()}
             className="grid size-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-mute hover:bg-soft2 hover:text-ink disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"

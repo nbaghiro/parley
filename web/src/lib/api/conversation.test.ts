@@ -137,7 +137,7 @@ describe("uploads", () => {
     expect(uploadProblem(file("JD.TXT"))).toBeNull();
     expect(uploadProblem(file("notes.md"))).toBeNull();
     expect(uploadProblem(file("blob", 10, "application/pdf"))).toBeNull();
-    expect(uploadProblem(file("jd.docx"))).toBe("jd.docx isn't a PDF or a text file. Attach a PDF, a .txt or a .md file.");
+    expect(uploadProblem(file("jd.docx"))).toBe("jd.docx isn't a PDF, CSV or text file. Attach a PDF, a .csv, a .txt or a .md file.");
     expect(uploadProblem(file("empty.txt", 0))).toBe("empty.txt is empty.");
     expect(uploadProblem(file("big.pdf", UPLOAD_MAX_BYTES + 1))).toBe("big.pdf is larger than 10 MB. Attach a smaller file or paste the text.");
   });

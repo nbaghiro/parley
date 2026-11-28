@@ -1,8 +1,8 @@
 """Text from an uploaded file: PDFs (with pypdf) and plain text or Markdown.
 
-Used for job descriptions attached in the composer (M2) and, later, LinkedIn profile PDFs
-(M3). The result is the text Parley reads plus the page count, or an `Unreadable` error whose
-message can be shown to the recruiter as it is.
+Used for job descriptions attached in the composer (M2), and for LinkedIn profile PDFs and
+Recruiter or Sales Navigator CSV exports (M3). The result is the text Parley reads plus the
+page count, or an `Unreadable` error whose message can be shown to the recruiter as it is.
 
 Extraction is synchronous and can take seconds on a long PDF, so async callers run it in a
 worker thread (`starlette.concurrency.run_in_threadpool`), never on the event loop.
@@ -21,6 +21,8 @@ MAX_CHARS = 200_000
 # up a worker thread on a book-length PDF.
 MAX_PAGES = 100
 TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".text"}
+# A Recruiter or Sales Navigator export of a few thousand people.
+MAX_CSV_CHARS = 3_000_000
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,16 @@ def _text(data: bytes, suffix: str) -> Extracted:
     return Extracted("text/markdown" if suffix in {".md", ".markdown"} else "text/plain", 1, text)
 
 
+def _csv(data: bytes) -> Extracted:
+    if b"\x00" in data[:4096]:
+        raise Unreadable("This file isn't a CSV. Export it from LinkedIn again as CSV.")
+    # Kept as it is (no line clean-up): quoted cells can hold blank lines.
+    text = data.decode("utf-8-sig", errors="replace").strip()[:MAX_CSV_CHARS]
+    if not text:
+        raise Unreadable("This file is empty.")
+    return Extracted("text/csv", None, text)
+
+
 def extract(name: str, data: bytes) -> Extracted:
     if not data:
         raise Unreadable("This file is empty.")
@@ -95,6 +107,10 @@ def extract(name: str, data: bytes) -> Extracted:
     suffix = PurePath(name).suffix.lower()
     if data.startswith(b"%PDF") or suffix == ".pdf":
         return _pdf(data)
+    if suffix == ".csv":
+        return _csv(data)
     if suffix in TEXT_SUFFIXES or not suffix:
         return _text(data, suffix)
-    raise Unreadable("Parley can read PDFs and text files. Upload one of those or paste the text.")
+    raise Unreadable(
+        "Parley can read PDFs, text files and CSV exports. Upload one of those or paste the text."
+    )

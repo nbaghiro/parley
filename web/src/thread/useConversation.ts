@@ -1,6 +1,8 @@
 /* A search's conversation: the thread from GET /api/messages, older pages on request, and the
    reply streaming in after the recruiter sends (POST /api/messages). Once the stream is done the
-   latest page is read again, so what's on screen is what the API stored. */
+   latest page is read again, so what's on screen is what the API stored. While a search is live
+   the worker posts the Sourcer's messages outside any stream, so the latest page is also read
+   every `pollMs` while the tab is visible and nothing is being sent. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -78,9 +80,32 @@ export function withoutOutgoing(messages: Message[], outgoing: Outgoing | null):
   return messages;
 }
 
+/** Fold a fresh latest page into the messages on screen: older pages already loaded stay in
+    front, and anything in the page replaces what was there. */
+export function mergeLatest(current: readonly Message[], page: readonly Message[]): Message[] {
+  if (page.length === 0) return [...current];
+  const inPage = new Set(page.map((m) => m.id));
+  const first = page[0]!.created_at;
+  return [...current.filter((m) => !inPage.has(m.id) && m.created_at < first), ...page];
+}
+
+/** The messages in `next` that `current` doesn't have. */
+export function arrivals(current: readonly Message[], next: readonly Message[]): Message[] {
+  const seen = new Set(current.map((m) => m.id));
+  return next.filter((m) => !seen.has(m.id));
+}
+
 export type SendResult = { ok: true } | { ok: false; error: string };
 
-export function useConversation(searchId: string, options: { onReplyDone?: (cards: CardRef[]) => void } = {}) {
+export type ConversationOptions = {
+  onReplyDone?: (cards: CardRef[]) => void;
+  /** Messages that arrived on a poll, not from the recruiter's own send. */
+  onArrived?: (messages: Message[]) => void;
+  /** Read the latest page this often (ms) while the tab is visible; 0 or unset to not poll. */
+  pollMs?: number;
+};
+
+export function useConversation(searchId: string, options: ConversationOptions = {}) {
   const [state, setState] = useState<ConversationState>({
     status: "loading",
     error: null,
@@ -95,8 +120,12 @@ export function useConversation(searchId: string, options: { onReplyDone?: (card
   const before = useRef<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const onReplyDone = useRef(options.onReplyDone);
+  const onArrived = useRef(options.onArrived);
+  const current = useRef(state);
   useEffect(() => {
     onReplyDone.current = options.onReplyDone;
+    onArrived.current = options.onArrived;
+    current.current = state;
   });
 
   const loadLatest = useCallback(
@@ -135,6 +164,40 @@ export function useConversation(searchId: string, options: { onReplyDone?: (card
       abort.current?.abort();
     };
   }, [reload]);
+
+  const pollMs = options.pollMs ?? 0;
+  useEffect(() => {
+    if (!pollMs) return;
+    let inFlight: AbortController | null = null;
+    const timer = setInterval(() => {
+      const s = current.current;
+      if (inFlight || s.status !== "ready" || s.sending || s.outgoing) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const controller = new AbortController();
+      inFlight = controller;
+      listMessages(searchId, null, controller.signal)
+        .then((page) => {
+          if (controller.signal.aborted) return;
+          const now = current.current;
+          // A send that started meanwhile reads the thread itself when it's done.
+          if (now.sending || now.outgoing) return;
+          const fresh = arrivals(now.messages, page.messages);
+          if (fresh.length === 0) return;
+          setState((st) => ({ ...st, messages: mergeLatest(st.messages, page.messages) }));
+          onArrived.current?.(fresh);
+        })
+        .catch(() => {
+          // A missed poll is retried on the next tick; the thread on screen stays as it is.
+        })
+        .finally(() => {
+          if (inFlight === controller) inFlight = null;
+        });
+    }, pollMs);
+    return () => {
+      clearInterval(timer);
+      inFlight?.abort();
+    };
+  }, [searchId, pollMs]);
 
   const loadEarlier = useCallback(async () => {
     if (!before.current) return;

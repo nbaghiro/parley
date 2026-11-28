@@ -140,3 +140,12 @@ export function cardShowsSearch(key: string, searchId: string): boolean {
   const ref = key.slice(key.indexOf(":") + 1);
   return ref === `search:${searchId}` || ref.startsWith(`search:${searchId}:`);
 }
+
+/** Whether an action on a card of `type` can change the card at `key`. Approving or skipping
+    someone changes the people cards that list them, their person card, and the counts on the
+    needs and stats cards. */
+export function relatedTo(type: string, key: string): boolean {
+  if (type !== "people" && type !== "person") return false;
+  const other = key.slice(0, key.indexOf(":"));
+  return other === "people" || other === "person" || other === "needs" || other === "stats";
+}

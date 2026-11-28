@@ -10,7 +10,17 @@ export type CardProps = {
 };
 
 /** Lets the screen around a card hear about actions, so it can refresh what the card changed
-    elsewhere (the sidebar, the top bar, "About this search"). */
-export type CardEvents = { onActed?: (card: CardOut, verb: string) => void };
+    elsewhere (the sidebar, the top bar, "About this search"), and lets a card ask for a
+    candidate's sheet. Without `onOpenCandidate` the sheet opens through the URL. */
+export type CardEvents = {
+  onActed?: (card: CardOut, verb: string) => void;
+  onOpenCandidate?: (candidateId: string) => void;
+};
 
 export const CardEventsContext = createContext<CardEvents>({});
+
+/** Where a card is drawn. In the candidate sheet the person card fills the sheet instead of
+    sitting in a card frame, and its close button belongs to the sheet. */
+export type CardPlacement = { place: "thread" | "sheet"; onClose?: () => void };
+
+export const CardPlacementContext = createContext<CardPlacement>({ place: "thread" });

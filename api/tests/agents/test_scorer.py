@@ -1,0 +1,127 @@
+"""Scoring with structured output (plan 7.2): what the model returns is checked against the
+rubric, failures leave people unscored, and the daily allowance is respected."""
+
+from datetime import UTC, datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents import scorer
+from app.agents.claude import build_structured_request
+from app.agents.fake import FakeLLM, fake_score
+from app.agents.profiles import ProfileDraft
+from app.agents.runtime import Usage
+from app.demo import _payments_brief
+from app.settings import get_settings
+from app.shapes import Brief, Origin, Profile, dump
+from app.tables import Candidate, Log, Search, User
+from tests.conftest import MakeUser
+
+
+def test_answers_are_lined_up_with_the_rubric() -> None:
+    brief = Brief.model_validate(_payments_brief())
+    answer = scorer.ScoreAnswer(
+        verdicts=[
+            scorer.VerdictOut(line="payments OR ledger experience", result="met", evidence="Yes."),
+            scorer.VerdictOut(line="Something invented", result="met", evidence="No."),
+        ]
+    )
+    checked = scorer.checked(answer, brief)
+    assert [(v.line, v.result) for v in checked] == [
+        ("Payments or ledger experience", "met"),
+        ("Go or Java in production", "missed"),
+        ("Seniority and scope", "missed"),
+        ("Location fit", "missed"),
+    ]
+
+
+def test_the_fake_scores_from_the_profile() -> None:
+    brief = Brief.model_validate(_payments_brief())
+    strong = Profile(
+        title="Staff Engineer, Payments",
+        company="Lumen Pay",
+        location="Toronto, Ontario, Canada",
+        years=10,
+        skills=["Go"],
+    )
+    weak = Profile(title="Designer", location="Denver, Colorado, United States", years=2)
+    good = fake_score(scorer.request_text(brief, "A", strong))["verdicts"]
+    bad = fake_score(scorer.request_text(brief, "B", weak))["verdicts"]
+    assert [v["result"] for v in good] == ["met", "met", "met", "met"]
+    assert [v["result"] for v in bad] == ["missed", "missed", "partial", "missed"]
+    assert good[0]["evidence"] == "Staff Engineer, Payments at Lumen Pay."
+
+
+def test_the_requests_are_valid_structured_output() -> None:
+    for schema in (scorer.ScoreAnswer, ProfileDraft):
+        request = build_structured_request(system="s", user="u", schema=schema, effort="medium")
+        assert request["output_config"]["format"]["type"] == "json_schema"
+        assert request["output_config"]["format"]["schema"]["additionalProperties"] is False
+
+
+async def _people(session: AsyncSession, make_user: MakeUser) -> tuple[Search, list[Candidate]]:
+    user = await make_user()
+    search = Search(user_id=user.id, title="S", brief=_payments_brief(), status="live")
+    session.add(search)
+    await session.flush()
+    rows = [
+        Candidate(
+            search_id=search.id,
+            name=f"P{i}",
+            profile=dump(Profile(title="Senior Engineer", years=7)),
+            origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
+        )
+        for i in range(3)
+    ]
+    session.add_all(rows)
+    await session.commit()
+    return search, rows
+
+
+async def test_a_failed_request_leaves_people_unscored(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    search, rows = await _people(session, make_user)
+    owner = await session.get(User, search.user_id)
+    assert owner is not None
+    spent: list[Usage] = []
+
+    async def spend(task: str, usage: Usage) -> None:
+        spent.append(usage)
+
+    batch = await scorer.score_all(
+        session, owner, search, rows, FakeLLM(fail_structured=True), spend=spend, actor="sourcer"
+    )
+    assert [r.error for r in batch.results] == ["The fake model failed on purpose."] * 3
+    assert all(c.verdicts == [] for c in rows) and spent == []
+
+    batch = await scorer.score_all(
+        session, owner, search, rows, FakeLLM(), spend=spend, actor="sourcer"
+    )
+    assert len(batch.results) == 3 and all(r.error is None for r in batch.results)
+    assert len(spent) == 3 and all(c.verdicts for c in rows)
+
+
+async def test_scoring_stops_at_the_daily_allowance(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    search, rows = await _people(session, make_user)
+    owner = await session.get(User, search.user_id)
+    assert owner is not None
+    session.add(
+        Log(
+            user_id=owner.id,
+            actor="sourcer",
+            verb="run.structured",
+            subject=f"search:{search.id}",
+            data={"tokens": get_settings().search_daily_tokens},
+        )
+    )
+    await session.flush()
+
+    async def spend(task: str, usage: Usage) -> None:
+        raise AssertionError("nothing should be spent")
+
+    batch = await scorer.score_all(
+        session, owner, search, rows, FakeLLM(), spend=spend, actor="sourcer"
+    )
+    assert batch.capped and batch.results == []

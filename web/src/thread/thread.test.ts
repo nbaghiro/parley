@@ -4,7 +4,7 @@ import type { Message } from "@/lib/api/conversation";
 
 import { dayLabel, groupByDay, roleLabel, timeLabel } from "./days";
 import { parseInline, parseProse } from "./markup";
-import { applyEvent, prependPage, STREAM_FAILED, withoutOutgoing, type StreamingReply } from "./useConversation";
+import { applyEvent, arrivals, mergeLatest, prependPage, STREAM_FAILED, withoutOutgoing, type StreamingReply } from "./useConversation";
 
 describe("parseProse", () => {
   it("splits paragraphs on blank lines and joins single breaks", () => {
@@ -91,5 +91,15 @@ describe("the streaming reply", () => {
     // Not stored yet, or nothing on its way: the page is shown as it is.
     expect(withoutOutgoing(stored.slice(0, 2), outgoing).map((x) => x.id)).toEqual(["1", "2"]);
     expect(withoutOutgoing(stored, null)).toBe(stored);
+  });
+
+  it("folds a polled latest page in behind older pages and finds what arrived", () => {
+    const m = (id: string, at: string) => ({ id, created_at: `2026-11-28T10:0${at}:00Z` }) as Message;
+    const shown = [m("a", "0"), m("b", "1"), m("c", "2")];
+    const page = [m("b", "1"), m("c", "2"), m("d", "3")];
+    expect(mergeLatest(shown, page).map((x) => x.id)).toEqual(["a", "b", "c", "d"]);
+    expect(arrivals(shown, page).map((x) => x.id)).toEqual(["d"]);
+    expect(arrivals(shown, shown)).toEqual([]);
+    expect(mergeLatest(shown, []).map((x) => x.id)).toEqual(["a", "b", "c"]);
   });
 });

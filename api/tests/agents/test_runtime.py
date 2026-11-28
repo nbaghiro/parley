@@ -114,6 +114,82 @@ async def test_a_tool_runs_and_its_result_goes_back(
     assert rows[2].data == {"status": "done", "steps": 2, "tokens": 60, "error": None}
 
 
+async def test_a_tools_status_lines_stream_while_it_is_still_working(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """A status line reaches the reply while the tool is still running, so "Filling in Maya's
+    profile" shows during the lookup, not after it."""
+    user = await make_user()
+    heard = asyncio.Event()
+
+    async def slow_lookup(ctx: RunContext, args: Note) -> dict[str, Any]:
+        ctx.status("Looking it up")
+        # Only finishes once the status line has been streamed out of the loop.
+        await asyncio.wait_for(heard.wait(), timeout=2)
+        ctx.status("Writing it down")
+        return {"ok": True}
+
+    ctx = RunContext(
+        session=session,
+        user=user,
+        search=None,
+        run_id=uuid.uuid4(),
+        role="planner",
+        llm=FakeLLM([tool_turn("slow_lookup", {"title": "x"}), text_turn("Done.")]),
+    )
+    seen: list[str] = []
+    async for event in run_agent(
+        ctx,
+        system=[SystemBlock("You are a test.", cache=True)],
+        history=[UserText("Go")],
+        tools=[Tool("slow_lookup", "Looks something up.", Note, slow_lookup)],
+        effort="low",
+    ):
+        if isinstance(event, StatusLine):
+            seen.append(event.text)
+            heard.set()
+        if isinstance(event, RunFinished):
+            assert event.status == "done"
+    assert seen == ["Looking it up", "Writing it down"]
+
+
+async def test_a_reply_that_stops_listening_cancels_the_running_tool(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    user = await make_user()
+    cancelled = asyncio.Event()
+
+    async def forever(ctx: RunContext, args: Note) -> dict[str, Any]:
+        ctx.status("Working")
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return {}
+
+    ctx = RunContext(
+        session=session,
+        user=user,
+        search=None,
+        run_id=uuid.uuid4(),
+        role="planner",
+        llm=FakeLLM([tool_turn("forever", {"title": "x"}), text_turn("Done.")]),
+    )
+    events = run_agent(
+        ctx,
+        system=[SystemBlock("You are a test.", cache=True)],
+        history=[UserText("Go")],
+        tools=[Tool("forever", "Never ends.", Note, forever)],
+        effort="low",
+    )
+    async for event in events:
+        if isinstance(event, StatusLine):
+            break
+    await events.aclose()  # type: ignore[attr-defined]
+    assert cancelled.is_set()
+
+
 async def test_bad_inputs_and_unknown_tools_are_reported_not_run(
     session: AsyncSession, make_user: MakeUser
 ) -> None:

@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app import worker
+from app.settings import get_settings
 from app.tables import Search
 
 
@@ -32,14 +33,21 @@ async def test_tick_runs_every_job_and_survives_a_failure(
     assert "broken" in caplog.text
 
 
-def test_the_job_list_is_empty_in_m1() -> None:
-    assert worker.JOBS == ()
+def test_the_jobs_are_the_ones_built_so_far() -> None:
+    assert [j.name for j in worker.JOBS] == ["source"]
 
 
 async def test_run_stops_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(worker, "TICK_SECONDS", 0.01)
+    async def no_jobs(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    monkeypatch.setattr(worker, "tick", no_jobs)
+    monkeypatch.setenv("WORKER_TICK_SECONDS", "0.01")
+    get_settings.cache_clear()
     stop = asyncio.Event()
     task = asyncio.create_task(worker.run(stop))
     await asyncio.sleep(0.03)
     stop.set()
     await asyncio.wait_for(task, timeout=1)
+    monkeypatch.delenv("WORKER_TICK_SECONDS")
+    get_settings.cache_clear()

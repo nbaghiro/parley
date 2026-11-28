@@ -51,7 +51,8 @@ async def test_the_active_account_has_work_waiting(client: AsyncClient) -> None:
     rows = await searches(client, "active")
     assert {s["status"] for s in rows} == {"live", "paused", "closed"}
     payments = next(s for s in rows if s["status"] == "live")
-    assert payments["needs"] == 3  # two drafts and one handed-off candidate
+    # Two proposed candidates, two drafts and one handed-off candidate.
+    assert payments["needs"] == 5
     paused = next(s for s in rows if s["status"] == "paused")
     assert paused["needs"] == 1  # the failed reply's notice
     thread = (await client.get("/api/messages", params={"search": str(paused["id"])})).json()
@@ -79,7 +80,7 @@ async def test_seeding_again_replaces_the_accounts(
     await demo.seed()
     assert await session.scalar(select(func.count()).select_from(User)) == 5
     assert await session.scalar(select(func.count()).select_from(Search)) == 7
-    assert await session.scalar(select(func.count()).select_from(Candidate)) == 14
+    assert await session.scalar(select(func.count()).select_from(Candidate)) == 16
     assert await session.scalar(select(func.count()).select_from(Connection)) == 3
     assert (
         await session.scalar(

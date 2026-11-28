@@ -1,0 +1,221 @@
+import { expect, test } from "@playwright/test";
+
+import { API_URL, PROPOSED, expectSidebarCounts, needsOf, onActiveSearch, peopleCard, peopleIds, stageChanges, stageOf, thread } from "./helpers";
+
+/* The people card on the real stack (plan 5, M3): the active demo account's live Payments search
+   has a Sourcer message with the proposed people. Approving and skipping go through
+   POST /api/act, change the candidates' stages, and take them off the card; the search's count in
+   the sidebar and the Needs you badge follow on screen without a reload. Undo on the status line
+   moves the same people back. Each decision writes one stage.changed row to the activity log,
+   read back through GET /api/log. Keyboard: J and K move, X selects, Enter opens the sheet. */
+
+const CARD = "2 proposed people";
+
+test("the card lists each proposed person with a fit score and a reason", async ({ page, request }) => {
+  await onActiveSearch(page, request);
+  const card = peopleCard(page, CARD);
+  await expect(card).toBeVisible();
+  // Amber while people wait on the recruiter.
+  expect(await card.evaluate((el) => el.getAttribute("data-need"))).toBe("true");
+  const rows = card.getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  for (const name of PROPOSED) {
+    const row = card.getByRole("listitem").filter({ hasText: name });
+    await expect(row.getByLabel(/^Fit \d+ of 100$/)).toBeVisible();
+    await expect(row.getByRole("checkbox", { name: `Select ${name}` })).toHaveAttribute("aria-checked", "false");
+  }
+  await expect(card.getByText("Staff Engineer, Payments at Lumen Pay · 9 yrs · Toronto")).toBeVisible();
+  await expect(card.getByRole("button", { name: "Approve selected" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Skip selected" })).toBeDisabled();
+  await expect(card.getByText("0 selected")).toBeVisible();
+});
+
+test("approving one person changes their stage, takes them off the card and lowers the count", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  const ids = await peopleIds(request, account, search.id);
+  const before = await needsOf(request, account, search.id);
+  await expectSidebarCounts(page, search.id, before);
+  const card = peopleCard(page, CARD);
+
+  await card.getByRole("checkbox", { name: "Select Maya Okafor" }).click();
+  await expect(card.getByText("1 selected")).toBeVisible();
+  const act = page.waitForResponse((r) => r.url().endsWith("/api/act") && r.request().method() === "POST");
+  await card.getByRole("button", { name: "Approve selected" }).click();
+  const response = await act;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON()).toMatchObject({ verb: "approve", ref: `people:search:${search.id}:proposed`, args: { candidate_ids: [ids["Maya Okafor"]] } });
+
+  const after = peopleCard(page, "1 proposed person");
+  await expect(after.getByRole("status")).toHaveText("Approved 1 person.");
+  await expect(after.getByRole("listitem")).toHaveCount(1);
+  await expect(after).not.toContainText("Maya Okafor");
+  expect(await stageOf(request, account, ids["Maya Okafor"]!)).toBe("approved");
+  // The decision is in the log, once, and only for her.
+  expect(await stageChanges(request, account, ids["Maya Okafor"]!)).toEqual([{ from: "new", to: "approved", actor: "user" }]);
+  expect(await stageChanges(request, account, ids["Daniel Reyes"]!)).toEqual([]);
+  // The sidebar's count for the search and the Needs you badge drop by one, on screen.
+  await expectSidebarCounts(page, search.id, { search: before.search - 1, total: before.total - 1 });
+  expect(await needsOf(request, account, search.id)).toEqual({ search: before.search - 1, total: before.total - 1 });
+
+  // It stays that way after a reload.
+  await page.reload();
+  await expect(peopleCard(page, "1 proposed person")).toBeVisible();
+  await expect(peopleCard(page, "1 proposed person")).not.toContainText("Maya Okafor");
+});
+
+test("select all and skip clears the card, and the empty state says so", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  const ids = await peopleIds(request, account, search.id);
+  const before = await needsOf(request, account, search.id);
+  const card = peopleCard(page, CARD);
+
+  await card.getByRole("button", { name: "Select all" }).click();
+  await expect(card.getByText("2 selected")).toBeVisible();
+  await card.getByRole("button", { name: "Clear selection" }).click();
+  await expect(card.getByText("0 selected")).toBeVisible();
+  await card.getByRole("button", { name: "Select all" }).click();
+  await card.getByRole("button", { name: "Skip selected" }).click();
+
+  const empty = peopleCard(page, "0 proposed people");
+  await expect(empty.getByRole("status")).toHaveText("Skipped 2 people.");
+  await expect(empty).toContainText("No one is waiting for your approval.");
+  expect(await empty.evaluate((el) => el.getAttribute("data-need"))).toBeNull();
+  await expect(empty.getByRole("button", { name: "Approve selected" })).toHaveCount(0);
+  for (const name of PROPOSED) {
+    expect(await stageOf(request, account, ids[name]!)).toBe("skipped");
+    expect(await stageChanges(request, account, ids[name]!)).toEqual([{ from: "new", to: "skipped", actor: "user" }]);
+  }
+  await expectSidebarCounts(page, search.id, { search: before.search - 2, total: before.total - 2 });
+});
+
+test("Undo on the status line moves the people just approved back onto the card", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  const ids = await peopleIds(request, account, search.id);
+  const before = await needsOf(request, account, search.id);
+  const card = peopleCard(page, CARD);
+
+  await card.getByRole("button", { name: "Select all" }).click();
+  await card.getByRole("button", { name: "Approve selected" }).click();
+  const empty = peopleCard(page, "0 proposed people");
+  await expect(empty.getByRole("status")).toHaveText("Approved 2 people.");
+  for (const name of PROPOSED) expect(await stageOf(request, account, ids[name]!)).toBe("approved");
+  await expectSidebarCounts(page, search.id, { search: before.search - 2, total: before.total - 2 });
+
+  const act = page.waitForResponse((r) => r.url().endsWith("/api/act") && r.request().method() === "POST");
+  await empty.getByRole("button", { name: "Undo" }).click();
+  const response = await act;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON()).toMatchObject({
+    verb: "undo",
+    ref: `people:search:${search.id}:proposed`,
+    args: { candidate_ids: expect.arrayContaining(PROPOSED.map((name) => ids[name])) },
+  });
+
+  const back = peopleCard(page, CARD);
+  await expect(back.getByRole("status")).toHaveText("Moved 2 people back to waiting.");
+  await expect(back.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  await expect(back.getByRole("listitem")).toHaveCount(2);
+  for (const name of PROPOSED) {
+    await expect(back.getByRole("button", { name, exact: true })).toBeVisible();
+    expect(await stageOf(request, account, ids[name]!)).toBe("new");
+  }
+  await expectSidebarCounts(page, search.id, before);
+
+  // Skipping offers Undo too.
+  await back.getByRole("checkbox", { name: "Select Daniel Reyes" }).click();
+  await back.getByRole("button", { name: "Skip selected" }).click();
+  const one = peopleCard(page, "1 proposed person");
+  await expect(one.getByRole("status")).toHaveText("Skipped 1 person.");
+  await one.getByRole("button", { name: "Undo" }).click();
+  await expect(peopleCard(page, CARD).getByRole("status")).toHaveText("Moved 1 person back to waiting.");
+  expect(await stageOf(request, account, ids["Daniel Reyes"]!)).toBe("new");
+
+  // Every decision and every undo is in the log, in order, one row each.
+  expect(await stageChanges(request, account, ids["Maya Okafor"]!)).toEqual([
+    { from: "new", to: "approved", actor: "user" },
+    { from: "approved", to: "new", actor: "user" },
+  ]);
+  expect(await stageChanges(request, account, ids["Daniel Reyes"]!)).toEqual([
+    { from: "new", to: "approved", actor: "user" },
+    { from: "approved", to: "new", actor: "user" },
+    { from: "new", to: "skipped", actor: "user" },
+    { from: "skipped", to: "new", actor: "user" },
+  ]);
+});
+
+test("J, K and X move and select, and Enter opens the person", async ({ page, request }) => {
+  await onActiveSearch(page, request);
+  const card = peopleCard(page, CARD);
+  const rows = card.getByRole("listitem");
+  await rows.first().focus();
+  await page.keyboard.press("j");
+  await expect(rows.nth(1)).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(rows.nth(0)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.nth(1)).toBeFocused();
+  await page.keyboard.press("x");
+  await expect(card.getByText("1 selected")).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(card.getByText("0 selected")).toBeVisible();
+  const name = (await rows.nth(1).getAttribute("aria-label"))!.split(",")[0]!;
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\?candidate=/);
+  await expect(page.getByRole("dialog", { name: "Candidate" }).getByRole("heading", { name, level: 2 })).toBeVisible();
+});
+
+test("a refused action is shown on the card and nothing changes", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  const ids = await peopleIds(request, account, search.id);
+  const card = peopleCard(page, CARD);
+  // Close the search behind the open card, so the real API refuses the next decision.
+  const closed = await request.patch(`${API_URL}/api/searches/${search.id}`, {
+    headers: { Authorization: `Bearer ${account.token}` },
+    data: { status: "closed" },
+  });
+  expect(closed.ok(), await closed.text()).toBe(true);
+  await card.getByRole("checkbox", { name: "Select Maya Okafor" }).click();
+  const act = page.waitForResponse((r) => r.url().endsWith("/api/act") && r.request().method() === "POST");
+  await card.getByRole("button", { name: "Approve selected" }).click();
+  expect((await act).status()).toBe(409);
+  await expect(card.getByRole("alert")).toHaveText("This search is closed, so its people can't change.");
+  await expect(card.getByRole("listitem")).toHaveCount(2);
+  expect(await stageOf(request, account, ids["Maya Okafor"]!)).toBe("new");
+  // The selection is kept after a refusal.
+  await expect(card.getByText("1 selected")).toBeVisible();
+});
+
+test("the card shows a loading state and a failure with Try again", async ({ page, request }) => {
+  const { search } = await onActiveSearch(page, request);
+  const key = `people:search:${search.id}:proposed`;
+  const asksForPeople = (url: URL) => url.pathname === "/api/cards" && url.searchParams.getAll("ref").includes(key);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(asksForPeople, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload();
+  await expect(thread(page).locator('[data-card-loading="people"]')).toBeVisible();
+  release();
+  await expect(peopleCard(page, CARD)).toBeVisible();
+  await page.unroute(asksForPeople);
+
+  await page.route(asksForPeople, (route) => route.abort("connectionrefused"));
+  await page.reload();
+  // The plan card shares the request, so both fail; the people card comes after it.
+  const failed = thread(page).getByRole("region", { name: "Card failed to load" }).last();
+  await expect(failed.getByRole("alert")).toBeVisible();
+  await page.unroute(asksForPeople);
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect(peopleCard(page, CARD)).toBeVisible();
+});
+
+test("the card follows the dark theme", async ({ page, request }) => {
+  await onActiveSearch(page, request);
+  const card = peopleCard(page, CARD);
+  expect(await card.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe("rgb(239, 223, 174)");
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  expect(await card.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgb(27, 28, 31)");
+  expect(await card.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe("rgb(90, 75, 34)");
+});

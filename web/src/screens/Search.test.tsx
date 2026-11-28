@@ -234,7 +234,7 @@ describe("New search", () => {
     open("/new");
     const input = await screen.findByTestId("attach-input");
     fireEvent.change(input, { target: { files: [new File(["x"], "jd.docx")] } });
-    expect((await screen.findByRole("alert")).textContent).toBe("jd.docx isn't a PDF or a text file. Attach a PDF, a .txt or a .md file.");
+    expect((await screen.findByRole("alert")).textContent).toBe("jd.docx isn't a PDF, CSV or text file. Attach a PDF, a .csv, a .txt or a .md file.");
     expect(api.calls.some((c) => c.path === "/api/files")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Remove jd.docx" }));
     expect(screen.queryByRole("alert")).toBeNull();

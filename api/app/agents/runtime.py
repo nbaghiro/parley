@@ -25,10 +25,11 @@ scripts it for tests and the end-to-end stack. Nothing here imports the Anthropi
 """
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from datetime import time as clock
@@ -216,6 +217,9 @@ class RunContext:
     # Cards the run adds to its reply, in order, and events waiting to be streamed.
     cards: list[dict[str, str]] = field(default_factory=list)
     pending: list[CardAdded | StatusLine] = field(default_factory=list)
+    # Set when `pending` gains an event, so the loop streams it while the tool is still working
+    # (a status line such as "Filling in Maya's profile" is only useful while it's true).
+    woken: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     # Tokens tools spent on their own model requests (brief parsing) since the last step. The
     # loop adds them to the run's budget.
     spent: int = 0
@@ -228,14 +232,21 @@ class RunContext:
         if entry not in self.cards:
             self.cards.append(entry)
             self.pending.append(CardAdded(card_type, ref))
+            self.woken.set()
 
     def status(self, text: str) -> None:
         self.pending.append(StatusLine(text))
+        self.woken.set()
 
-    async def spend(self, task: str, usage: Usage) -> None:
+    async def spend(self, task: str, usage: Usage, *, counts_toward_run: bool = True) -> None:
         """Count a tool's own model request (structured output) against the run's budget and,
-        through a `run.structured` log row, against the daily allowance."""
-        self.spent += usage.total
+        through a `run.structured` log row, against the daily allowance.
+
+        Bulk scoring passes `counts_toward_run=False`: one import can score up to
+        `scorer.BATCH` people, which would trip the per-run budget meant to stop a runaway
+        loop. Those requests are bounded by the batch size and still count against the day."""
+        if counts_toward_run:
+            self.spent += usage.total
         await write_log(
             self.session,
             user_id=self.user.id,
@@ -332,6 +343,36 @@ async def _run_tool(ctx: RunContext, by_name: dict[str, Tool], call: ToolCall) -
     return ToolResult(call.id, result)
 
 
+async def _run_tool_streaming(
+    ctx: RunContext, by_name: dict[str, Tool], call: ToolCall
+) -> AsyncGenerator[CardAdded | StatusLine | ToolResult]:
+    """Run one tool, yielding the cards and status lines it adds as it adds them, then its
+    result. The tool runs as a task; nothing but the tool touches `ctx.session` meanwhile, since
+    the events go straight to the reply's stream. If the consumer stops listening, the tool is
+    cancelled rather than left running on the session."""
+    task = asyncio.ensure_future(_run_tool(ctx, by_name, call))
+    try:
+        while True:
+            while ctx.pending:
+                yield ctx.pending.pop(0)
+            if task.done():
+                break
+            ctx.woken.clear()
+            if ctx.pending:
+                continue
+            woke = asyncio.ensure_future(ctx.woken.wait())
+            try:
+                await asyncio.wait({task, woke}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                woke.cancel()
+        yield task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
 async def run_agent(
     ctx: RunContext,
     *,
@@ -418,7 +459,14 @@ async def run_agent(
             results: list[ToolResult] = []
             calls: list[dict[str, Any]] = []
             for call in turn.tool_calls:
-                result = await _run_tool(ctx, by_name, call)
+                result: ToolResult | None = None
+                async with contextlib.aclosing(_run_tool_streaming(ctx, by_name, call)) as items:
+                    async for event in items:
+                        if isinstance(event, ToolResult):
+                            result = event
+                        else:
+                            yield event
+                assert result is not None
                 results.append(result)
                 calls.append(
                     {

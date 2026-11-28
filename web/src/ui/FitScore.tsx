@@ -1,7 +1,11 @@
 import { clampFit } from "@/lib/spark";
 
-/** The fit score as a short bar and a number, right-aligned in a candidate row. */
-export function FitScore({ score }: { score: number }) {
+/** The fit score as a short bar and a number, right-aligned in a candidate row; "Not scored"
+    before the person has been scored. */
+export function FitScore({ score }: { score: number | null }) {
+  if (score === null) {
+    return <span className="text-right text-xs text-faint">Not scored</span>;
+  }
   const fit = clampFit(score);
   return (
     <span className="flex items-center justify-end gap-2" aria-label={`Fit ${fit} of 100`}>

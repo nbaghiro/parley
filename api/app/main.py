@@ -13,7 +13,18 @@ from pydantic.json_schema import models_json_schema
 
 from app.db import dispose_engine
 from app.errors import DATABASE_DOWN, database_unavailable
-from app.routes import act, auth, cards, dev, files, health, messages, searches
+from app.routes import (
+    act,
+    auth,
+    cards,
+    connections,
+    dev,
+    files,
+    health,
+    log,
+    messages,
+    searches,
+)
 from app.routes import settings as settings_routes
 from app.settings import get_settings
 
@@ -93,6 +104,8 @@ def create_app() -> FastAPI:
         cards.router,
         act.router,
         files.router,
+        connections.router,
+        log.router,
     ):
         app.include_router(router)
     with_schemas(app, messages.STREAM_SCHEMAS)

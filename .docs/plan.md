@@ -247,6 +247,7 @@ candidate send on schedule).
 | Proposed | `stage = 'new'` and score at or above `brief.line` |
 | Sequence step, next follow-up | sent outbound messages for the candidate against `brief.sequence` |
 | Last touch | latest `sent_at` for the candidate |
+| Email status (`reach.email_status`) | `missing` without an email, `found` with one; from M4, the latest `email.verified` log row on the candidate (`verified`, `risky` or `invalid`) while it is for the address the candidate still has |
 | What needs you | proposed candidates, draft messages, replies with an answer waiting, handed-off candidates, `notice` log rows not yet resolved |
 | Funnel, reply rate, trends | counts over `candidate` and `message` |
 | Sends today | outbound messages with `sent_at` today in the recruiter's time zone |
@@ -275,8 +276,8 @@ reference, a list of actions, and one React component (`web/src/cards/<Type>Card
 | Card | Ref | Data | Actions |
 |---|---|---|---|
 | `plan` | search | title, status, every brief section with `by` and `at` | `edit_section`, `start` |
-| `people` | search + `filter` + `limit` | total, rows: candidate id, name, title, company, years, location, fit, one-line reason, reach | `approve`, `skip`, `open` |
-| `person` | candidate | profile, fit, stage, verdicts, career, reach (email and status, LinkedIn), origin | `approve`, `skip` |
+| `people` | search + `filter` + `limit` | total, rows: candidate id, name, title, company, years, location, fit, one-line reason, reach | `approve`, `skip`, `undo`, `open` |
+| `person` | candidate | profile, fit, stage, verdicts, career, reach (email, `email_status`, LinkedIn), origin | `approve`, `skip`, `undo` |
 | `draft` | message | candidate (id, name, fit), channel, from address, subject, body, status, `due_at` | `approve`, `edit`, `discard`; LinkedIn: `copy_open`, `mark_sent` |
 | `reply` | message | candidate, channel, received at, body, intent, a one-line summary, the answer draft | `send_answer`, `edit_answer`, `take_over`, `not_now` |
 | `needs` | user | counts and one line each for people, drafts, replies, changes, checks | `open` |
@@ -293,6 +294,10 @@ reference, a list of actions, and one React component (`web/src/cards/<Type>Card
   and returns the refreshed card. Actions are plain functions; agents call the same functions
   through their tools.
 - The web app renders cards with a registry keyed on `type`. An unknown type renders as a link.
+- The people card's `open` is navigation: the web opens the candidate sheet itself (a name
+  click, Enter or O) and the sheet's `GET /api/cards` checks the person belongs to the
+  recruiter, so the web never posts `open`. The verb stays in the API for agents and other
+  clients, which get the same ownership check without loading the person.
 - The same components appear in the thread, on Today, on Needs you and in the sheet.
 
 ## 6. API
@@ -417,7 +422,7 @@ An eval set (section 12) is run by hand before any prompt or effort change.
 | Job | Picks up | Does |
 |---|---|---|
 | Send | `message` with `status = 'approved'` and `due_at <= now()` | Runs the send checks, sends through Gmail, sets `sent_at`, `external_id`, `thread_id`, moves the candidate to `contacted`, schedules the next follow-up as a draft (or approved, under `intro_only`) |
-| Source | `search` with `status = 'live'` and `next_source_at <= now()` | Runs the Sourcer, then sets `next_source_at` to the next morning |
+| Source | `search` with `status = 'live'` and `next_source_at <= now()` | Runs the Sourcer, then sets `next_source_at` to the next morning. While people from a large import are still unscored, it sets `next_source_at` back to now and the next ticks score them a batch at a time, without searching again, until none are left or the daily cap is hit |
 | Mail | Each Gmail connection, every 2 minutes | Reads Gmail history since the last seen id (kept in the latest `mail.synced` log row), records replies on the matching `thread_id`, stops follow-ups, runs the Writer |
 | Brief | Recruiters whose `brief_at` has passed today with no brief yet | Runs the Planner's morning summary into the Today thread |
 

@@ -112,11 +112,25 @@ def _attachments(user_id: uuid.UUID, message: Message) -> list[storage.StoredFil
     return found
 
 
+CSV_PREVIEW_LINES = 6
+
+
+def _csv_preview(f: storage.StoredFile) -> str:
+    """A CSV is shown by its first lines and size, not whole: an export of a few hundred people
+    would fill the model's context. `import_candidates` reads the whole file from storage."""
+    lines = f.text.splitlines()
+    rows = max(0, len([ln for ln in lines if ln.strip()]) - 1)
+    head = "\n".join(lines[:CSV_PREVIEW_LINES])
+    return f'Attached file "{f.name}" (a CSV export, about {rows} rows). Its first lines:\n{head}'
+
+
 def recruiter_text(user_id: uuid.UUID, message: Message, *, with_files: bool) -> str:
     parts = [message.body.strip()] if message.body.strip() else []
     for f in _attachments(user_id, message):
         pages = f" ({f.pages} pages)" if f.pages and f.pages > 1 else ""
-        if with_files:
+        if with_files and f.content_type == "text/csv":
+            parts.append(_csv_preview(f))
+        elif with_files:
             parts.append(f'Attached file "{f.name}"{pages}:\n{f.text}')
         else:
             parts.append(f'[Attached file "{f.name}"]')
@@ -253,6 +267,7 @@ async def reply(
                     "text": recruiter_text(user.id, recruiter, with_files=True),
                     "source_text": "\n\n".join(f.text for f in files) or recruiter.body,
                     "files": [f.key for f in files],
+                    "body": recruiter.body,
                 },
             )
             history = await thread_history(session, user, search_id, exclude=(row.id, recruiter.id))
