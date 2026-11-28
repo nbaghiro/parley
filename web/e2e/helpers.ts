@@ -76,3 +76,63 @@ export function todayHeading(page: Page, name: string) {
 export function uniqueEmail(prefix: string): string {
   return `${prefix}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}@example.com`;
 }
+
+/** A job description FakeLLM's Planner turns into a plan (api/app/agents/fake.py reads the first
+    line as the title, "<Company> is hiring", the cities, the salary and the years). */
+export const JOB_DESCRIPTION = [
+  "Staff Data Engineer",
+  "Lakeview is hiring a Staff Data Engineer to build the pipelines behind its pricing platform. The role is based in",
+  "Vancouver or remote in Canada and pays $180k to $210k CAD. You need 7+ years of experience with Python and SQL,",
+  "and experience running Airflow and Spark in production.",
+].join("\n");
+
+/** The title FakeLLM gives a plan written from JOB_DESCRIPTION. */
+export const JOB_TITLE = "Staff Data Engineer";
+
+/** The account's only (or newest) search, read from the real API. */
+export async function firstSearch(request: APIRequestContext, account: SeededAccount): Promise<SearchSummary> {
+  const response = await request.get(`${API_URL}/api/searches`, { headers: { Authorization: `Bearer ${account.token}` } });
+  expect(response.ok(), await response.text()).toBe(true);
+  const [search] = (await response.json()) as SearchSummary[];
+  if (!search) throw new Error(`${account.email} has no search`);
+  return search;
+}
+
+/** A new draft search for the account, made through the real API. */
+export async function createSearch(request: APIRequestContext, account: SeededAccount): Promise<{ id: string; title: string }> {
+  const response = await request.post(`${API_URL}/api/searches`, { headers: { Authorization: `Bearer ${account.token}` }, data: {} });
+  expect(response.status(), await response.text()).toBe(201);
+  return (await response.json()) as { id: string; title: string };
+}
+
+/** A drafting-stage account signed in on its search's thread, with the plan card loaded. */
+export async function onDraftSearch(page: Page, request: APIRequestContext): Promise<{ account: SeededAccount; search: SearchSummary }> {
+  const account = await newAccount(request, "drafting");
+  const search = await firstSearch(request, account);
+  await openAs(page, account, `/searches/${search.id}`);
+  await expect(planCard(page, search.title).first()).toBeVisible();
+  return { account, search };
+}
+
+/** A plan card by its title. */
+export function planCard(page: Page, title: string) {
+  return page.getByRole("region", { name: `Plan: ${title}`, exact: true });
+}
+
+/** The conversation's log. */
+export function thread(page: Page) {
+  return page.getByRole("log", { name: "Conversation" });
+}
+
+/** Types `text` into the composer labelled `label` and sends it with Enter.
+
+    The composer ignores Enter while Parley is still answering the last message (or a file is
+    still uploading), so this waits for Send to be enabled first. Without the wait a spec that
+    sends twice in a row races the first reply's stream and, under load, the second Enter is
+    dropped. */
+export async function send(page: Page, text: string, label = "Message Parley"): Promise<void> {
+  const box = page.getByLabel(label);
+  await box.fill(text);
+  await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+  await box.press("Enter");
+}

@@ -15,8 +15,8 @@ The stages, in the order a recruiter meets them:
 - `drafting` first search drafted from a pasted job description, plan not started yet
 - `started`  first search just started: live, nothing sourced yet, nothing waiting
 - `active`   a few weeks in: Gmail and People Data Labs connected, searches live, paused and
-             closed, candidates at every stage, drafts waiting for approval, a reply, a hand-off
-             and a block list
+             closed, candidates at every stage, drafts waiting for approval, a reply, a hand-off,
+             a block list, and a reply on the paused search that failed (a notice with Try again)
 - `wrapped`  between roles: one search closed with a hire in progress, one paused, nothing
              waiting
 
@@ -40,6 +40,7 @@ from app import crypto
 from app.auth import dev_sub
 from app.db import dispose_engine, get_sessionmaker
 from app.log import subject
+from app.providers import storage
 from app.settings import get_settings
 from app.shapes import (
     Brief,
@@ -303,8 +304,11 @@ def _linkedin(name: str) -> str:
 
 
 async def _clear(session: AsyncSession, emails: list[str]) -> None:
-    # Deleting the user cascades to everything they own.
-    await session.execute(delete(User).where(User.auth_id.in_([dev_sub(e) for e in emails])))
+    # Deleting the user cascades to everything they own; their uploaded files go with them.
+    subs = [dev_sub(e) for e in emails]
+    for user_id in (await session.scalars(select(User.id).where(User.auth_id.in_(subs)))).all():
+        storage.delete_user(user_id)
+    await session.execute(delete(User).where(User.auth_id.in_(subs)))
 
 
 async def _user(session: AsyncSession, account: Account, *, rules: Rules) -> User:
@@ -469,6 +473,71 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
             )
         )
     await session.flush()
+
+    # The closed search's thread: the description and the plan card it was run from, which now
+    # reads as closed and can't be edited or started.
+    session.add_all(
+        [
+            Message(
+                user_id=user.id,
+                search_id=data.id,
+                channel="chat",
+                speaker="user",
+                body="Data Engineer at Coastline, remote in Canada. Needs dbt, Airflow and "
+                "Snowflake.",
+                created_at=_now() - timedelta(days=40, minutes=2),
+            ),
+            Message(
+                user_id=user.id,
+                search_id=data.id,
+                channel="chat",
+                speaker="planner",
+                body="Here's the plan. Change anything before I start.",
+                cards=[{"type": "plan", "ref": f"search:{data.id}"}],
+                created_at=_now() - timedelta(days=40, minutes=1),
+            ),
+        ]
+    )
+
+    # A reply on the paused design search that didn't finish, waiting with Try again.
+    ask = Message(
+        user_id=user.id,
+        search_id=designer.id,
+        channel="chat",
+        speaker="user",
+        body="Can you tighten the rubric so design systems work counts for more?",
+        created_at=_now() - timedelta(days=3, minutes=5),
+    )
+    session.add(ask)
+    await session.flush()
+    failed = _log(
+        user,
+        "notice.raised",
+        subject("search", designer.id),
+        {
+            "level": "error",
+            "text": "Parley couldn't finish this reply. Your message is saved, so you can try "
+            "again.",
+            "fix": "retry",
+            "search_id": str(designer.id),
+            "message_id": str(ask.id),
+        },
+        actor="planner",
+        ago=timedelta(days=3, minutes=4),
+    )
+    session.add(failed)
+    await session.flush()
+    session.add(
+        Message(
+            user_id=user.id,
+            search_id=designer.id,
+            channel="chat",
+            speaker="planner",
+            body="",
+            cards=[{"type": "notice", "ref": f"log:{failed.id}"}],
+            created_at=_now() - timedelta(days=3, minutes=4),
+        )
+    )
 
     def email(
         c: Candidate,

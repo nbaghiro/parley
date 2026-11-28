@@ -6,7 +6,13 @@ import type { Me } from "@/lib/api/endpoints";
 import { setFetcher } from "@/lib/api/http";
 import { defaultRules } from "@/lib/rules";
 
-export type FakeReply = { status?: number; body?: unknown; headers?: Record<string, string> };
+export type FakeReply = {
+  status?: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** Sent as it is instead of JSON, for the event stream. */
+  raw?: string;
+};
 export type FakeHandler = (body: unknown, url: URL) => FakeReply | Promise<FakeReply>;
 export type FakeCall = { method: string; path: string; body: unknown; headers: Record<string, string> };
 
@@ -16,12 +22,22 @@ export function fakeApi(routes: Record<string, FakeHandler | FakeReply>) {
     const url = new URL(request.url);
     const method = request.method.toUpperCase();
     const text = await request.text();
-    const body = text ? (JSON.parse(text) as unknown) : undefined;
+    let body: unknown = undefined;
+    if (text) {
+      try {
+        body = JSON.parse(text) as unknown;
+      } catch {
+        body = text; // multipart uploads
+      }
+    }
     calls.push({ method, path: url.pathname, body, headers: Object.fromEntries(request.headers.entries()) });
     const route = routes[`${method} ${url.pathname}`];
     if (!route) return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
     const reply = typeof route === "function" ? await route(body, url) : route;
     const status = reply.status ?? 200;
+    if (reply.raw !== undefined) {
+      return new Response(reply.raw, { status, headers: { "Content-Type": "text/event-stream", ...(reply.headers ?? {}) } });
+    }
     const payload = reply.body === undefined || status === 204 ? null : JSON.stringify(reply.body);
     return new Response(payload, {
       status,

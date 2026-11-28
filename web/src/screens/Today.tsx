@@ -1,26 +1,32 @@
-/* Today (plan section 1, M1): the centered prompt with the date, the question and the composer,
-   and what needs the recruiter underneath. The agent isn't wired in yet, so sending explains
-   that instead of starting the Today thread. */
+/* Today (plan section 1): the centered prompt with the date, the question and the composer, and
+   what needs the recruiter underneath. The Today thread arrives in M6; until then a message sent
+   here can start a search, which is where Parley answers. */
 
 import { useState } from "react";
 
 import { totalNeeds } from "@/lib/api/endpoints";
+import { describeError } from "@/lib/api/http";
+import { startSearch } from "@/lib/pending";
 import { formatDayLine, todayQuestion } from "@/lib/format";
 import { approvalLine } from "@/lib/rules";
 import { useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";
 import { Composer } from "@/thread/Composer";
+import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
 import { Link } from "@/ui/Link";
 import { TopBar } from "@/ui/TopBar";
 
-export const NOT_YET_NOTE = "Parley can't answer messages yet. That part of the app is still being built.";
+export const NOT_YET_NOTE =
+  "Parley answers inside a search for now. Start a search with this message and Parley will reply with a plan.";
 
 export function Today({ now = new Date() }: { now?: Date }) {
   const me = useMe();
   const searches = useSearches();
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const needs = totalNeeds(searches.searches);
   const waiting = searches.searches.filter((s) => s.needs > 0);
 
@@ -40,15 +46,39 @@ export function Today({ now = new Date() }: { now?: Date }) {
             onChange={(value) => {
               setDraft(value);
               if (note) setNote(null);
+              if (startError) setStartError(null);
             }}
             onSubmit={() => setNote(NOT_YET_NOTE)}
+            attachOffNote="Attach a job description from New search"
             placeholder="Describe a role, ask about a search, or give an instruction"
             autonomy={approvalLine(me.rules.approval)}
           />
           {note ? (
-            <p role="status" className="mt-3 mb-0 text-center text-[13px] text-mute">
-              {note}
-            </p>
+            <div className="mt-3 flex flex-col items-center gap-2">
+              <p role="status" className="m-0 text-center text-[13px] text-mute">
+                {note}
+              </p>
+              <Button
+                size="sm"
+                busy={starting}
+                onClick={() => {
+                  setStarting(true);
+                  setStartError(null);
+                  startSearch({ body: draft.trim(), files: [] }).catch((e: unknown) => {
+                    setStarting(false);
+                    setStartError(describeError(e, "The search couldn't be created. Try again."));
+                  });
+                }}
+              >
+                <Icon name="plus" size={13} />
+                Start a search with this
+              </Button>
+              {startError ? (
+                <p role="alert" className="m-0 text-center text-[13px] text-bad">
+                  {startError}
+                </p>
+              ) : null}
+            </div>
           ) : null}
 
           <section aria-labelledby="needs-title" className="mt-[34px] rounded-[14px] border border-line bg-card">

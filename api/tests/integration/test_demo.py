@@ -52,6 +52,22 @@ async def test_the_active_account_has_work_waiting(client: AsyncClient) -> None:
     assert {s["status"] for s in rows} == {"live", "paused", "closed"}
     payments = next(s for s in rows if s["status"] == "live")
     assert payments["needs"] == 3  # two drafts and one handed-off candidate
+    paused = next(s for s in rows if s["status"] == "paused")
+    assert paused["needs"] == 1  # the failed reply's notice
+    thread = (await client.get("/api/messages", params={"search": str(paused["id"])})).json()
+    [failed] = [m for m in thread["messages"] if m["cards"]]
+    [card] = failed["cards"]
+    key = f"{card['type']}:{card['ref']}"
+    [notice] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert notice["fix"]["verb"] == "retry" and notice["resolved"] is False
+    assert notice["message_id"] == thread["messages"][0]["id"]
+    # The closed search keeps the plan card it ran from, which now reads as closed.
+    closed = next(s for s in rows if s["status"] == "closed")
+    thread = (await client.get("/api/messages", params={"search": str(closed["id"])})).json()
+    [planned] = [m for m in thread["messages"] if m["cards"]]
+    assert planned["cards"] == [{"type": "plan", "ref": f"search:{closed['id']}"}]
+    [plan] = (await client.get("/api/cards", params={"ref": f"plan:search:{closed['id']}"})).json()
+    assert (plan["status"], plan["can_start"]) == ("closed", False)
     me = (await client.get("/api/me")).json()
     assert {c["provider"] for c in me["connections"]} == {"gmail", "pdl"}
 

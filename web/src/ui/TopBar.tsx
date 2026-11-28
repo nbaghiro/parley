@@ -15,9 +15,13 @@ type TopBarProps = {
   /** Things waiting on the recruiter, shown amber in the chip when above zero. */
   need?: number;
   actions?: ReactNode;
+  /** Makes the chip a button that opens details (d2: "About this search"). */
+  onChip?: () => void;
+  chipExpanded?: boolean;
+  chipLabel?: string;
 };
 
-export function TopBar({ parts, need = 0, actions }: TopBarProps) {
+export function TopBar({ parts, need = 0, actions, onChip, chipExpanded = false, chipLabel }: TopBarProps) {
   const shell = useShell();
   return (
     <header className="flex h-[52px] flex-none items-center gap-2.5 pr-4 pl-5 max-md:pl-2">
@@ -29,7 +33,7 @@ export function TopBar({ parts, need = 0, actions }: TopBarProps) {
           <MarkTile size={24} markSize={15} />
         </span>
       ) : null}
-      <div className="inline-flex max-w-[70%] items-center gap-2 rounded-lg border border-transparent px-2.5 py-[5px] text-[13.5px]">
+      <ChipFrame onChip={onChip} expanded={chipExpanded} label={chipLabel}>
         {parts.map((part, i) => (
           <Fragment key={i}>
             {i > 0 ? <span className="text-line2" aria-hidden="true">·</span> : null}
@@ -48,8 +52,26 @@ export function TopBar({ parts, need = 0, actions }: TopBarProps) {
             </span>
           </>
         ) : null}
-      </div>
+        {onChip ? <Icon name="chevronDown" size={14} /> : null}
+      </ChipFrame>
       <div className="ml-auto flex items-center gap-1.5">{actions}</div>
     </header>
+  );
+}
+
+const CHIP = "inline-flex max-w-[70%] min-w-0 items-center gap-2 rounded-lg border px-2.5 py-[5px] text-[13.5px] max-md:max-w-[60%]";
+
+function ChipFrame({ onChip, expanded, label, children }: { onChip?: () => void; expanded: boolean; label?: string; children: ReactNode }) {
+  if (!onChip) return <div className={`${CHIP} border-transparent`}>{children}</div>;
+  return (
+    <button
+      type="button"
+      onClick={onChip}
+      aria-expanded={expanded}
+      title={label}
+      className={`${CHIP} cursor-pointer bg-transparent text-left text-ink hover:border-line hover:bg-soft ${expanded ? "border-line bg-soft" : "border-transparent"}`}
+    >
+      {children}
+    </button>
   );
 }

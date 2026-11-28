@@ -133,3 +133,22 @@ async def test_lists_show_only_your_own_rows(
     assert (await client.get("/api/searches")).json() == []
     mine = (await client.post("/api/searches", json={"title": "B's search"})).json()
     assert [s["id"] for s in (await client.get("/api/searches")).json()] == [mine["id"]]
+
+
+async def test_ids_in_queries_and_bodies_answer_404(
+    client: AsyncClient, owned: Owned, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """Routes that take an id outside the path: messages by search, sending to a search, and
+    card keys (cards and files have their own tests in test_cards.py and test_files.py)."""
+    sign_in(client, await make_user(email="b@example.com", name="Recruiter B"))
+    a = str(owned.search.id)
+    r = await client.get("/api/messages", params={"search": a})
+    assert r.status_code == 404
+    r = await client.post("/api/messages", json={"search_id": a, "body": "hello"})
+    assert r.status_code == 404
+    r = await client.post("/api/act", json={"verb": "start", "ref": f"plan:search:{a}"})
+    assert r.status_code == 404
+    [card] = (await client.get("/api/cards", params={"ref": f"plan:search:{a}"})).json()
+    assert card["type"] == "unavailable" and card["reason"] == "not_found"
+    await session.refresh(owned.search)
+    assert owned.search.status == "draft"

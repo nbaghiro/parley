@@ -1,11 +1,14 @@
 /* The composer (plan 3.3): an auto-growing textarea, an attach button, the line saying what
    Parley may do on its own, and send. Suggestion chips sit above it when there are any. */
 
-import { useLayoutEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
 
+import { UPLOAD_TYPES } from "@/lib/api/conversation";
 import { shouldSubmit } from "@/lib/keys";
 import { Icon } from "@/ui/Icon";
 import { cx } from "@/ui/cx";
+
+import type { Attachment } from "./attachments";
 
 type ComposerProps = {
   value: string;
@@ -17,16 +20,22 @@ type ComposerProps = {
   /** "You approve every message before it sends", from the recruiter's rules. */
   autonomy?: string;
   chips?: string[];
-  /** Attaching files arrives with the conversation (M2); until then the button is off. */
-  canAttach?: boolean;
-  onAttach?: () => void;
+  /** Called with the files the recruiter picked. Without it the attach button is off. */
+  onAttach?: (files: File[]) => void;
+  /** Files attached to the next message, shown as chips above the text. */
+  attachments?: Attachment[];
+  onRemoveAttachment?: (id: string) => void;
   busy?: boolean;
   label?: string;
+  /** Why the attach button is off, for its tooltip. */
+  attachOffNote?: string;
 };
+
+export type ComposerHandle = { focus: () => void };
 
 const MAX_HEIGHT = 240;
 
-export function Composer({
+export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer({
   value,
   onChange,
   onSubmit,
@@ -34,13 +43,17 @@ export function Composer({
   big = false,
   autonomy,
   chips = [],
-  canAttach = false,
   onAttach,
+  attachments = [],
+  onRemoveAttachment,
   busy = false,
   label = "Message Parley",
-}: ComposerProps) {
+  attachOffNote = "Attaching files isn't available here",
+}, ref) {
   const area = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const minHeight = big ? 52 : 26;
+  useImperativeHandle(ref, () => ({ focus: () => area.current?.focus() }), []);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -49,11 +62,14 @@ export function Composer({
     el.style.height = `${Math.min(MAX_HEIGHT, Math.max(minHeight, el.scrollHeight))}px`;
   }, [value, minHeight]);
 
-  const empty = value.trim() === "";
+  const uploading = attachments.some((a) => a.status === "uploading");
+  const hasFiles = attachments.some((a) => a.status === "ready");
+  const empty = value.trim() === "" && !hasFiles;
+  const canAttach = Boolean(onAttach);
 
   function submit(event?: FormEvent) {
     event?.preventDefault();
-    if (empty || busy) return;
+    if (empty || busy || uploading) return;
     onSubmit(value.trim());
   }
 
@@ -92,6 +108,40 @@ export function Composer({
           big ? "rounded-[18px] pt-4 pr-3.5 pb-2.5 pl-[18px]" : "rounded-2xl pt-3 pr-3 pb-2 pl-4",
         )}
       >
+        {attachments.length ? (
+          <ul aria-label="Attached files" className="m-0 mb-2 flex list-none flex-wrap gap-1.5 p-0">
+            {attachments.map((a) => (
+              <li
+                key={a.id}
+                className={cx(
+                  "inline-flex max-w-full items-center gap-1.5 rounded-lg border py-1 pr-1 pl-2 text-[12.5px]",
+                  a.status === "failed" ? "border-[color-mix(in_srgb,var(--bad)_35%,transparent)] text-bad" : "border-line bg-soft text-ink",
+                )}
+              >
+                <Icon name={a.status === "failed" ? "alert" : "file"} size={13} />
+                <span className="truncate">{a.name}</span>
+                <span className="flex-none text-faint">
+                  {a.status === "uploading" ? "Uploading" : a.status === "failed" ? "" : a.pagesLabel}
+                </span>
+                {onRemoveAttachment ? (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${a.name}`}
+                    onClick={() => onRemoveAttachment(a.id)}
+                    className="grid size-5 cursor-pointer place-items-center rounded border-0 bg-transparent text-mute hover:bg-soft2 hover:text-ink"
+                  >
+                    <Icon name="x" size={12} />
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {attachments.filter((a) => a.status === "failed" && a.error).map((a) => (
+          <p key={a.id} role="alert" className="m-0 mb-2 text-[12.5px] text-bad">
+            {a.error}
+          </p>
+        ))}
         <textarea
           ref={area}
           value={value}
@@ -110,13 +160,30 @@ export function Composer({
           <button
             type="button"
             aria-label="Attach a file"
-            title={canAttach ? "Attach a file" : "Attaching files isn't available yet"}
-            disabled={!canAttach}
-            onClick={onAttach}
+            title={canAttach ? "Attach a PDF or text file" : attachOffNote}
+            disabled={!canAttach || busy}
+            onClick={() => picker.current?.click()}
             className="grid size-8 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-mute hover:bg-soft2 hover:text-ink disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
           >
             <Icon name="plus" size={17} />
           </button>
+          {canAttach ? (
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              accept={UPLOAD_TYPES}
+              className="hidden"
+              data-testid="attach-input"
+              aria-hidden="true"
+              tabIndex={-1}
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                if (files.length) onAttach?.(files);
+              }}
+            />
+          ) : null}
           {autonomy ? (
             <span className="flex min-w-0 items-center gap-1.5 truncate text-xs text-faint">
               <i aria-hidden="true" className="size-1.5 flex-none rounded-full bg-good" />
@@ -126,7 +193,7 @@ export function Composer({
           <button
             type="submit"
             aria-label="Send"
-            disabled={empty || busy}
+            disabled={empty || busy || uploading}
             className="ml-auto grid size-8 flex-none cursor-pointer place-items-center rounded-[10px] border-0 bg-pri text-pri-ink disabled:cursor-default disabled:opacity-40"
           >
             <Icon name="arrowUp" size={17} stroke={2.2} />
@@ -136,4 +203,4 @@ export function Composer({
       {big ? chipRow : null}
     </div>
   );
-}
+});

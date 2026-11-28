@@ -314,7 +314,9 @@ POST   /api/dev/accounts           {stage} -> a new account at that demo stage, 
 GET    /api/searches               sidebar list: id, title, status, needs count
 POST   /api/searches               {title?}  creates a draft
 GET    /api/searches/{id}          search with brief
-PATCH  /api/searches/{id}          {status}
+PATCH  /api/searches/{id}          {status}: to live runs the plan card's start checks; pause
+                                   only from live; close from any open status; never back to
+                                   draft; a closed search stays closed (409 action_refused)
 
 GET    /api/messages?search={id}&before={cursor}     thread page (chat channel)
 GET    /api/messages?today=1                         Today thread

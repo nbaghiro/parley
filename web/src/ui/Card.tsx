@@ -1,13 +1,21 @@
 /* The card frame every thread card sits in (plan 5): header, body rows and a footer. The `need`
    variant gets the amber edge and header, used only for things waiting on the recruiter. */
 
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 
 import { cx } from "./cx";
 
-export function Card({ need = false, className, children }: { need?: boolean; className?: string; children: ReactNode }) {
+export function Card({
+  need = false,
+  label,
+  className,
+  children,
+  ...rest
+}: { need?: boolean; label?: string; className?: string; children: ReactNode } & Omit<HTMLAttributes<HTMLElement>, "className" | "children">) {
   return (
     <section
+      aria-label={label}
+      {...rest}
       className={cx(
         "mt-3.5 overflow-hidden rounded-[14px] border bg-card",
         need ? "border-hl-line" : "border-line",

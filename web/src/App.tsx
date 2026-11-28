@@ -7,7 +7,9 @@ import { useEffect, type ReactNode } from "react";
 import { SessionProvider } from "@/app/SessionProvider";
 import { Shell } from "@/app/Shell";
 import { Offline, SignInUnavailable } from "@/screens/Offline";
-import { SearchPlaceholder } from "@/screens/SearchPlaceholder";
+import { CardsGallery } from "@/dev/CardsGallery";
+import { NewSearch } from "@/screens/NewSearch";
+import { Search } from "@/screens/Search";
 import { NotYet } from "@/screens/NotYet";
 import { Settings } from "@/screens/Settings";
 import { Today } from "@/screens/Today";
@@ -80,34 +82,28 @@ function screenFor(route: Route): ReactNode {
         </NotYet>
       );
     case "new":
-      return (
-        <NotYet title="New search">
-          <p>
-            Starting a search from a job description isn't available yet. When it is, you'll paste or attach the
-            description here and Parley will reply with a plan you can edit.
-          </p>
-        </NotYet>
-      );
+      return <NewSearch />;
     case "search":
-      return <SearchPlaceholder id={route.id} />;
+      return <Search key={route.id} id={route.id} />;
     case "devCards":
-      return (
-        <NotYet title="Cards">
-          <p>The card gallery arrives with the card registry.</p>
-        </NotYet>
-      );
+      // The card gallery is a development tool (plan 3.3); production builds leave it out.
+      return import.meta.env.DEV ? <CardsGallery /> : notFound();
     default:
-      return (
-        <NotYet title="Page not found">
-          <p>There's nothing at this address.</p>
-          <p>
-            <Link to="/" className="font-medium text-ink underline underline-offset-[3px]">
-              Go to Today
-            </Link>
-          </p>
-        </NotYet>
-      );
+      return notFound();
   }
+}
+
+function notFound(): ReactNode {
+  return (
+    <NotYet title="Page not found">
+      <p>There's nothing at this address.</p>
+      <p>
+        <Link to="/" className="font-medium text-ink underline underline-offset-[3px]">
+          Go to Today
+        </Link>
+      </p>
+    </NotYet>
+  );
 }
 
 function Splash() {

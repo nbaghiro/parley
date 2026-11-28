@@ -1,0 +1,12 @@
+Senior Backend Engineer, Payments
+
+Northwind is hiring a senior backend engineer to own our ledger and payouts
+services. You will design idempotent payment flows, run Postgres at scale and
+mentor two engineers.
+
+Location: Toronto or remote in Canada.
+Salary: $170k to $195k CAD.
+
+What you bring
+Go or Java in production, six or more years of backend work, and experience
+with payments or ledger systems. Kafka and Kubernetes are a plus.

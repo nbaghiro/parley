@@ -11,10 +11,12 @@ import {
   uniqueEmail,
 } from "./helpers";
 
-/** The status line SearchPlaceholder shows under a search's name. */
-const STATUS_LINE: Record<string, string> = {
-  draft: "Draft. The plan hasn't been started.",
-  live: "Live.",
+/** The status the search's top bar chip shows beside its name. */
+const STATUS_LABEL: Record<string, string> = {
+  draft: "Draft",
+  live: "Live",
+  paused: "Paused",
+  closed: "Closed",
 };
 
 /* Every sign-in path the dev adapter offers, against the real API and its dev issuer: the
@@ -37,7 +39,7 @@ test("each demo account signs in and lands on the right screen", async ({ page, 
       if (!only) throw new Error("no search");
       await expect(page).toHaveURL(new RegExp(`/searches/${encodeURIComponent(only.id)}$`));
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(only.title);
-      await expect(page.getByText(STATUS_LINE[only.status] ?? "")).toBeVisible();
+      await expect(page.locator("main header").getByText(STATUS_LABEL[only.status] ?? "", { exact: true })).toBeVisible();
       await expect(page.getByRole("navigation", { name: "Searches" }).getByRole("link")).toHaveCount(1);
     } else {
       await expect(todayHeading(page, account.name)).toBeVisible();

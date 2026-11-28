@@ -72,6 +72,13 @@ class Settings(BaseSettings):
     llm: Literal["anthropic", "fake"] = "anthropic"
     fake_providers: bool = False
 
+    # The model behind every role (plan section 7.2).
+    anthropic_model: str = "claude-opus-5-5"
+    # Tokens one search (or a recruiter's Today conversation) may spend on agent runs per day,
+    # in the recruiter's time zone. Past it, agent work pauses until tomorrow and a notice
+    # says so (plan section 7.1).
+    search_daily_tokens: int = Field(2_000_000, ge=1)
+
     def production_errors(self) -> list[str]:
         """Reasons this configuration is unsafe to serve in production; empty when it's fine."""
         if self.environment != "production":

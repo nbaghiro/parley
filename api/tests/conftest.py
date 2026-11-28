@@ -12,12 +12,15 @@ which empties every table first.
 """
 
 import os
+import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
 os.environ["ENVIRONMENT"] = "test"
 os.environ["AUTH_DEV_ISSUER"] = "true"
 os.environ["LLM"] = "fake"
 os.environ["FAKE_PROVIDERS"] = "true"
+# Uploaded files go to a throwaway folder, never the developer's api/.storage.
+os.environ["STORAGE_URL"] = tempfile.mkdtemp(prefix="parley-test-storage-")
 os.environ.update(
     dict.fromkeys(
         [
@@ -59,6 +62,8 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from app import auth  # noqa: E402
+from app.agents.fake import FakeLLM  # noqa: E402
+from app.agents.llm import get_llm  # noqa: E402
 from app.db import Base, get_sessionmaker  # noqa: E402
 from app.e2e import ensure_database, rebuild_schema  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -101,6 +106,27 @@ def fresh_jwks() -> Iterator[None]:
 @pytest.fixture
 def app() -> FastAPI:
     return create_app()
+
+
+@pytest.fixture
+def llm(app: FastAPI) -> FakeLLM:
+    """The FakeLLM every request of this test talks to (the scripted Planner unless a test
+    swaps in a script with `use_llm`)."""
+    fake = FakeLLM()
+    app.dependency_overrides[get_llm] = lambda: fake
+    return fake
+
+
+UseLLM = Callable[[FakeLLM], FakeLLM]
+
+
+@pytest.fixture
+def use_llm(app: FastAPI) -> UseLLM:
+    def use(fake: FakeLLM) -> FakeLLM:
+        app.dependency_overrides[get_llm] = lambda: fake
+        return fake
+
+    return use
 
 
 @pytest.fixture

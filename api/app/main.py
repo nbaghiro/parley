@@ -2,14 +2,18 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute
+from pydantic import BaseModel
+from pydantic.json_schema import models_json_schema
 
 from app.db import dispose_engine
 from app.errors import DATABASE_DOWN, database_unavailable
-from app.routes import auth, dev, health, searches
+from app.routes import act, auth, cards, dev, files, health, messages, searches
 from app.routes import settings as settings_routes
 from app.settings import get_settings
 
@@ -17,6 +21,31 @@ from app.settings import get_settings
 def operation_id(route: APIRoute) -> str:
     """Name each operation after its route function (`health`), so generated types stay short."""
     return route.name
+
+
+def with_schemas(app: FastAPI, models: list[type[BaseModel]]) -> None:
+    """Add models no route returns as JSON (the chat stream's events) to the OpenAPI
+    components, so the web app's generated types include them."""
+
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title,
+            version=app.version,
+            routes=app.routes,
+            separate_input_output_schemas=True,
+        )
+        _, extra = models_json_schema(
+            [(m, "serialization") for m in models], ref_template="#/components/schemas/{model}"
+        )
+        components = schema.setdefault("components", {}).setdefault("schemas", {})
+        for name, definition in extra.get("$defs", {}).items():
+            components.setdefault(name, definition)
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
 
 
 def create_app() -> FastAPI:
@@ -60,8 +89,13 @@ def create_app() -> FastAPI:
         dev.router,
         settings_routes.router,
         searches.router,
+        messages.router,
+        cards.router,
+        act.router,
+        files.router,
     ):
         app.include_router(router)
+    with_schemas(app, messages.STREAM_SCHEMAS)
     return app
 
 

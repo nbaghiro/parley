@@ -1,0 +1,9 @@
+# Local names served by ~/Documents/code/dev-proxy (Caddy on port 80). After editing, run:
+#   node ~/Documents/code/dev-proxy/sync.mjs
+name: parley
+hosts:
+  parley: 8030                # http://parley.localhost, the web app (it proxies /api to 8031)
+  api.parley: 8031            # http://api.parley.localhost, the API and its /docs
+  gallery.parley:             # http://gallery.parley.localhost, the design references
+    dir: .
+    open: /.docs/design/

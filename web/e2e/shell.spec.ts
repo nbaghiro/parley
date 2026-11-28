@@ -62,14 +62,24 @@ test("Today and the sidebar show an active recruiter's searches and what needs t
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(first.title);
 });
 
-test("sending from Today explains that Parley can't answer yet", async ({ page, request }) => {
+test("sending from Today offers to start a search with the message", async ({ page, request }) => {
   await signedInAt(page, request, "new");
   const box = page.getByLabel("Message Parley");
   await box.fill("Find me a payments engineer in Toronto");
   await box.press("Enter");
-  await expect(page.getByRole("status")).toHaveText(/can't answer messages yet/);
+  await expect(page.getByRole("status")).toHaveText(
+    "Parley answers inside a search for now. Start a search with this message and Parley will reply with a plan.",
+  );
   // Enter sent the message rather than adding a line.
   await expect(box).toHaveValue("Find me a payments engineer in Toronto");
+
+  await page.getByRole("button", { name: "Start a search with this" }).click();
+  await expect(page).toHaveURL(/\/searches\/[^/]+$/);
+  const log = page.getByRole("log", { name: "Conversation" });
+  await expect(log.getByText("Find me a payments engineer in Toronto")).toBeVisible();
+  // FakeLLM's Planner answers a short message by asking for the description.
+  await expect(log.getByRole("article", { name: "Parley, Planner" })).toContainText("Paste the job description");
+  await expect(page.getByRole("navigation", { name: "Searches" }).getByRole("link", { name: "New search" })).toBeVisible();
 });
 
 test("the Today composer: Send, Shift+Enter, the empty box and Attach", async ({ page, request }) => {
@@ -85,10 +95,10 @@ test("the Today composer: Send, Shift+Enter, the empty box and Attach", async ({
   await box.press("Enter");
   await expect(status).toHaveCount(0);
 
-  // Attaching files isn't built yet, and the button says so.
+  // Files are attached from New search, and the button says so.
   const attach = page.getByRole("button", { name: "Attach a file" });
   await expect(attach).toBeDisabled();
-  await expect(attach).toHaveAttribute("title", "Attaching files isn't available yet");
+  await expect(attach).toHaveAttribute("title", "Attach a job description from New search");
 
   // Shift+Enter adds a line and sends nothing.
   await box.fill("");
@@ -101,7 +111,7 @@ test("the Today composer: Send, Shift+Enter, the empty box and Attach", async ({
   // The Send button sends.
   await expect(send).toBeEnabled();
   await send.click();
-  await expect(status).toHaveText("Parley can't answer messages yet. That part of the app is still being built.");
+  await expect(status).toContainText("Parley answers inside a search for now.");
 
   // Typing again clears the note.
   await box.pressSequentially(".");
@@ -179,7 +189,7 @@ test("the sidebar links open each screen", async ({ page, request }) => {
 
   await sidebar.getByRole("navigation", { name: "Searches" }).getByRole("link").first().click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Senior Backend Engineer, Payments");
-  await expect(page.getByText("Draft. The plan hasn't been started.")).toBeVisible();
+  await expect(page.getByRole("log", { name: "Conversation" })).toBeVisible();
 
   await sidebar.getByRole("link", { name: "Today", exact: true }).first().click();
   await expect(page).toHaveURL(/\/$/);
@@ -195,7 +205,7 @@ test("a search that isn't the recruiter's, and an unknown address, say so", asyn
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 });
 
-test("when the search list fails, the sidebar, Today and a search page each say so", async ({ page, request }) => {
+test("when the search list fails, the sidebar and Today say so, and a search still opens", async ({ page, request }) => {
   const account = await newAccount(request, "active");
   // Only the list fails; /api/me and everything else reach the real API. A server error on
   // this one route is a failure the real stack can't produce on demand.
@@ -210,32 +220,36 @@ test("when the search list fails, the sidebar, Today and a search page each say 
   );
   await expect(page.getByText("Your searches couldn't be loaded, so this list may be incomplete.")).toBeVisible();
 
-  await page.goto("/searches/0193e0c4-0000-7000-8000-000000000000");
-  await expect(page.getByRole("heading", { name: "Search not found" })).toBeVisible();
-  await expect(page.getByText("Your searches couldn't be loaded. Check your connection and reload the page.")).toBeVisible();
+  // A search's own page reads the search itself, so it opens without the list.
+  const [first] = await searchesOf(request, account);
+  if (!first) throw new Error("the active demo stage has searches");
+  await page.goto(`/searches/${first.id}`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(first.title);
+  await expect(page.getByRole("log", { name: "Conversation" })).toBeVisible();
 });
 
-test("a search page says it's loading until the search list arrives", async ({ page, request }) => {
+test("a search page shows the conversation loading until it arrives", async ({ page, request }) => {
   const account = await newAccount(request, "drafting");
   const list = await request.get(`${API_URL}/api/searches`, { headers: { Authorization: `Bearer ${account.token}` } });
   const [search] = (await list.json()) as { id: string; title: string }[];
   expect(search).toBeDefined();
 
-  // Hold the real list request until the loading state has been seen, then let it through.
+  // Hold the real thread request until the loading state has been seen, then let it through.
   let release: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (release = resolve));
   await page.route(
-    (url) => url.pathname === "/api/searches",
+    (url) => url.pathname === "/api/messages",
     async (route) => {
       await held;
       await route.continue();
     },
   );
   await openAs(page, account, `/searches/${search!.id}`);
-  await expect(page.getByText("Loading the search.")).toBeVisible();
+  await expect(page.getByText("Loading the conversation.")).toBeVisible();
   release();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(search!.title);
-  await expect(page.getByText("Loading the search.")).toHaveCount(0);
+  await expect(page.getByRole("log", { name: "Conversation" })).toBeVisible();
+  await expect(page.getByText("Loading the conversation.")).toHaveCount(0);
 });
 
 test("the card gallery route is reachable", async ({ page, request }) => {

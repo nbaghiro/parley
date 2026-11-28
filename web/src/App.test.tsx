@@ -331,13 +331,17 @@ describe("the dev sign-in", () => {
     restore = fakeApi({
       "GET /api/me": () => (auth.log.signedIn ? { body: AVERY } : SIGNED_OUT),
       "GET /api/searches": { body: [{ id: "s1", title: "Senior Backend Engineer, Payments", status: "draft", needs: 0 }] },
+      "GET /api/searches/s1": {
+        body: { id: "s1", title: "Senior Backend Engineer, Payments", status: "draft", brief: {}, next_source_at: null, created_at: "2026-11-27T10:00:00Z" },
+      },
+      "GET /api/messages": { body: { messages: [], before: null } },
     }).restore;
     at("/signin");
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in as Sam Patel" }));
     expect(await screen.findByRole("heading", { name: "Senior Backend Engineer, Payments" })).toBeTruthy();
     expect(window.location.pathname).toBe("/searches/s1");
-    expect(screen.getByText("Draft. The plan hasn't been started.")).toBeTruthy();
+    expect(await screen.findByText("Draft")).toBeTruthy();
   });
 
   it("signs in as any other address after checking it", async () => {
@@ -392,7 +396,7 @@ describe("the shell", () => {
     expect(screen.getByText("You approve every message before it sends")).toBeTruthy();
   });
 
-  it("explains that Parley can't answer yet when a message is sent", async () => {
+  it("offers to start a search with a message sent from Today", async () => {
     signedIn();
     restore = fakeApi({ "GET /api/me": { body: AVERY }, "GET /api/searches": { body: [] } }).restore;
     render(<App />);
@@ -400,7 +404,10 @@ describe("the shell", () => {
     expect(screen.getByText("Nothing needs you right now")).toBeTruthy();
     fireEvent.change(box, { target: { value: "Find me a payments engineer" } });
     fireEvent.keyDown(box, { key: "Enter" });
-    expect((await screen.findByRole("status")).textContent).toMatch(/can't answer messages yet/);
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Parley answers inside a search for now. Start a search with this message and Parley will reply with a plan.",
+    );
+    expect(screen.getByRole("button", { name: "Start a search with this" })).toBeTruthy();
   });
 
   it("goes to New search on N, but not while typing", async () => {

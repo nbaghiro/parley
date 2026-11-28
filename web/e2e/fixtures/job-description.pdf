@@ -1,0 +1,53 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 365 >>
+stream
+BT /F1 11 Tf 72 740 Td 14 TL
+(Staff Data Engineer) Tj T*
+(Lakeview is hiring a Staff Data Engineer to build the pipelines behind its pricing platform. The role is based in) Tj T*
+(Vancouver or remote in Canada and pays $180k to $210k CAD. You need 7+ years of experience with Python and SQL,) Tj T*
+(and experience running Airflow and Spark in production.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 173 >>
+stream
+BT /F1 11 Tf 72 740 Td 14 TL
+(What you'll do) Tj T*
+(Run the nightly pricing jobs.) Tj T*
+(Own the warehouse models.) Tj T*
+(Mentor two engineers on the data team.) Tj T*
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000607 00000 n 
+0000000733 00000 n 
+0000000957 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1083
+%%EOF

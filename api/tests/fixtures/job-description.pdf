@@ -1,0 +1,45 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 564 >>
+stream
+BT /F1 11 Tf 72 740 Td 14 TL
+(Senior Backend Engineer, Payments) Tj T*
+() Tj T*
+(Northwind is hiring a senior backend engineer to own our ledger and payouts) Tj T*
+(services. You will design idempotent payment flows, run Postgres at scale and) Tj T*
+(mentor two engineers.) Tj T*
+() Tj T*
+(Location: Toronto or remote in Canada.) Tj T*
+(Salary: $170k to $195k CAD.) Tj T*
+() Tj T*
+(What you bring) Tj T*
+(Go or Java in production, six or more years of backend work, and experience) Tj T*
+(with payments or ledger systems. Kafka and Kubernetes are a plus.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000185 00000 n 
+0000000800 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+926
+%%EOF

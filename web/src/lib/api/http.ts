@@ -130,6 +130,10 @@ function firstValidationMessage(detail: unknown): string | undefined {
   return undefined;
 }
 
+function sentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
 function structured(error: ApiError): { code?: unknown; message?: unknown } | undefined {
   const raw = error.detail;
   return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as { code?: unknown; message?: unknown }) : undefined;
@@ -158,10 +162,13 @@ export function describeError(error: unknown, fallback = "Something went wrong. 
   if (error.status === 0 || (error.status >= 502 && error.status <= 504)) return UNREACHABLE;
 
   if (error.status === 429) return `Too many attempts. ${waitPhrase(error.retryAfter)}`;
-  if (error.status === 422) return firstValidationMessage(error.detail) ?? "Check the highlighted fields and try again.";
+  if (error.status === 422) {
+    const message = errorMessage(error);
+    return firstValidationMessage(error.detail) ?? (message ? sentence(message) : "Check the highlighted fields and try again.");
+  }
   if (code && TOO_MANY.has(code)) return `Too many attempts. ${waitPhrase(error.retryAfter)}`;
   const message = errorMessage(error);
-  if (message) return /[.!?]$/.test(message) ? message : `${message}.`;
+  if (message) return sentence(message);
   return fallback;
 }
 

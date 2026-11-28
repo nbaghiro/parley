@@ -1,0 +1,123 @@
+"""`POST /api/files` and the `file` card."""
+
+import asyncio
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.extract import MAX_BYTES, extract
+from app.providers import storage
+from app.tables import Log
+from tests.conftest import MakeUser
+from tests.helpers import pdf_bytes, sign_in
+
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+
+
+async def upload(client: AsyncClient, name: str, data: bytes, kind: str = "application/pdf"):  # type: ignore[no-untyped-def]
+    return await client.post("/api/files", files={"file": (name, data, kind)})
+
+
+async def test_a_pdf_is_read_and_stored(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    data = pdf_bytes([["Staff Designer", "Toronto"], ["Second page"]])
+    r = await upload(client, "C:\\Users\\me\\jd.pdf", data)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"] == "jd.pdf"
+    assert body["pages"] == 2 and body["content_type"] == "application/pdf"
+    assert body["size"] == len(data)
+    assert body["text"] == "Staff Designer\nToronto\n\nSecond page"
+    assert storage.valid_key(body["key"])
+    stored = storage.get(user.id, body["key"])
+    assert stored is not None and stored.text == body["text"]
+    logged = await session.scalar(select(Log).where(Log.verb == "file.uploaded"))
+    assert logged is not None and logged.subject == f"file:{body['key']}"
+
+    key = f"file:file:{body['key']}"
+    [card] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert card["type"] == "file" and card["name"] == "jd.pdf"
+    assert card["lines"] == ["Staff Designer", "Toronto", "Second page"]
+    assert card["text"] is None
+    r = await client.post("/api/act", json={"verb": "open", "ref": key})
+    assert r.status_code == 200 and r.json()["text"] == body["text"]
+
+
+async def test_text_files_and_the_fixture(client: AsyncClient, make_user: MakeUser) -> None:
+    sign_in(client, await make_user())
+    r = await upload(client, "jd.md", "\ufeff# Role\r\n\r\n\r\nDetails\n".encode(), "text/markdown")
+    assert r.status_code == 201
+    assert r.json()["text"] == "# Role\n\nDetails" and r.json()["content_type"] == "text/markdown"
+    r = await upload(client, "job-description.pdf", (FIXTURES / "job-description.pdf").read_bytes())
+    assert r.status_code == 201
+    assert r.json()["text"].startswith("Senior Backend Engineer, Payments")
+
+
+async def test_unreadable_files_say_why(client: AsyncClient, make_user: MakeUser) -> None:
+    sign_in(client, await make_user())
+    cases = [
+        ("empty.pdf", b""),
+        ("scan.pdf", pdf_bytes([[]])),
+        ("broken.pdf", b"%PDF-1.4 nonsense"),
+        ("bomb.pdf", pdf_bytes([["x"]], inflate_to=200_000_000)),
+        ("photo.png", b"\x89PNG\r\n\x1a\n...."),
+        ("big.txt", b"a" * (MAX_BYTES + 1)),
+        ("binary.txt", b"abc\x00def"),
+    ]
+    for name, data in cases:
+        r = await upload(client, name, data)
+        assert r.status_code == 422, name
+        assert r.json()["detail"]["code"] == "unreadable_file"
+        assert r.json()["detail"]["message"].endswith("."), name
+
+
+async def test_files_are_private(client: AsyncClient, make_user: MakeUser) -> None:
+    a = await make_user(email="a@example.com")
+    sign_in(client, a)
+    key = (await upload(client, "a.txt", b"A's job description", "text/plain")).json()["key"]
+    sign_in(client, await make_user(email="b@example.com"))
+    [card] = (await client.get("/api/cards", params={"ref": f"file:file:{key}"})).json()
+    assert card["type"] == "unavailable"
+    r = await client.post("/api/act", json={"verb": "open", "ref": f"file:file:{key}"})
+    assert r.status_code == 404
+    r = await client.post("/api/messages", json={"body": "hi", "files": [key]})
+    assert r.status_code == 404
+
+
+async def test_extraction_runs_off_the_event_loop(
+    client: AsyncClient, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow extraction (a long PDF) runs in a worker thread, so other requests on the same
+    process keep being answered while it works."""
+    sign_in(client, await make_user())
+    started = threading.Event()
+
+    def slow(name: str, data: bytes):  # type: ignore[no-untyped-def]
+        started.set()
+        time.sleep(0.6)
+        return extract(name, data)
+
+    monkeypatch.setattr("app.routes.files.extract", slow)
+    finished: list[str] = []
+
+    async def upload_slowly() -> None:
+        r = await upload(client, "jd.pdf", pdf_bytes([["Staff Designer"]]))
+        assert r.status_code == 201, r.text
+        finished.append("upload")
+
+    async def meanwhile() -> None:
+        assert await asyncio.to_thread(started.wait, 5)
+        r = await client.get("/api/searches")
+        assert r.status_code == 200
+        finished.append("searches")
+
+    await asyncio.gather(upload_slowly(), meanwhile())
+    assert finished == ["searches", "upload"]

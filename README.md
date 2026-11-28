@@ -5,10 +5,11 @@ description, Parley turns it into a search plan, scores candidates against it, d
 from the recruiter's Gmail and handles replies, and the recruiter approves each step. The
 implementation plan is in `.docs/plan.md`.
 
-This repository is at milestone M1a. The database has the seven tables from the plan, sign-in
-runs through Neon Auth, a recruiter can edit their rules, and the worker runs its claiming loop
-with no jobs yet. There's no agent, no candidates and no outreach so far; those arrive in M2 to
-M5.
+This repository is at milestone M2. The database has the seven tables from the plan, sign-in
+runs through Neon Auth, and a recruiter can edit their rules. M2 adds the conversation: the
+recruiter pastes or attaches a job description, the Planner drafts a plan from it, and the
+recruiter changes the plan in chat or on its card and starts the search. The worker runs its
+claiming loop with no jobs yet. Candidates, outreach and replies arrive in M3 to M5.
 
 ## Layout
 
@@ -69,6 +70,38 @@ development issuer on.
 
 If `~/.cache/uv` isn't writable on your machine, prefix uv commands with
 `UV_CACHE_DIR=/tmp/uv-cache`.
+
+## The assistant
+
+Parley's agents run on our own loop over the Claude Messages API (`api/app/agents/`), with
+`claude-opus-5-5`. M2 builds the Planner. A recruiter's message goes to `POST /api/messages`,
+which saves it and streams Parley's reply as server-sent events: the reply's id, progress
+lines, text as it's written, cards as tools show them, and `done`. The reply is saved as it
+streams, so it's complete in the thread even if the page closes mid-reply.
+
+- **Runtime.** Each run is limited to 12 model turns, 50,000 tokens and 90 seconds, and each
+  search (or the Today conversation) to `SEARCH_DAILY_TOKENS` per day. Every model turn is a
+  `run.step` row in `log`, with the tools it called and the tokens it used. When a run fails or
+  hits a limit, the reply carries a `notice` card that says what happened and, where it helps,
+  offers Try again.
+- **Brief parsing.** The Planner's `write_brief` tool sends the job description (pasted, or
+  extracted from an attached PDF or text file) in one structured-output request and saves every
+  section. Sections the recruiter set themselves are kept.
+- **Cards.** A card in a message is `{type, ref}`, such as `{"type": "plan", "ref":
+  "search:<id>"}`. The API addresses one by its key, `type:ref`: `GET
+  /api/cards?ref=plan:search:<id>` returns its current data, and `POST /api/act {verb, ref,
+  args}` runs one of its actions and returns the refreshed card. M2 builds the `plan` card
+  (`edit_section`, `start`), the `file` card (`open`) and the `notice` card (`dismiss`,
+  `retry`); other card types load as `unavailable` until their milestone.
+- **Files.** `POST /api/files` takes a PDF or a text file, extracts its text and stores both
+  under the recruiter's folder in `STORAGE_URL`. The key it returns goes in the message's
+  `files`.
+
+Tests and `make e2e` use `FakeLLM` (`LLM=fake`), which plays the Planner for the cases the
+specs drive and reads job descriptions with simple patterns. It never calls Anthropic. Four
+phrases in a message reach the states that are otherwise hard to produce: "simulate an error",
+"simulate a long run", "simulate the daily limit" and "simulate a slow reply".
+`api/tests/fixtures/job-description.pdf` is a sample description for upload tests.
 
 ## Checks
 

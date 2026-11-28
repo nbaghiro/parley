@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/api/act": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Act */
+        post: operations["act"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cards */
+        get: operations["get_cards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dev/accounts": {
         parameters: {
             query?: never;
@@ -56,6 +90,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload File */
+        post: operations["upload_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -84,6 +135,24 @@ export interface paths {
         get: operations["me"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Messages */
+        get: operations["list_messages"];
+        put?: never;
+        /** Send Message */
+        post: operations["send_message"];
         delete?: never;
         options?: never;
         head?: never;
@@ -154,6 +223,22 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Act */
+        Act: {
+            /** Args */
+            args?: {
+                [key: string]: unknown;
+            };
+            /** Ref */
+            ref: string;
+            /** Verb */
+            verb: string;
+        };
+        /** Body_upload_file */
+        Body_upload_file: {
+            /** File */
+            file: string;
+        };
         /** Brief */
         Brief: {
             criteria: components["schemas"]["Section_Criteria_"];
@@ -164,6 +249,16 @@ export interface components {
             rubric: components["schemas"]["Section_list_RubricLine__"];
             sequence: components["schemas"]["Section_list_Step__"];
             source: components["schemas"]["Section_Source_"];
+        };
+        /** CardRef */
+        CardRef: {
+            /** Ref */
+            ref: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "plan" | "people" | "person" | "draft" | "reply" | "needs" | "stats" | "notice" | "file";
         };
         /**
          * ConnectionSummary
@@ -225,6 +320,57 @@ export interface components {
             code: string;
             /** Message */
             message: string;
+        };
+        /** FileCard */
+        FileCard: {
+            /** Content Type */
+            content_type: string;
+            /** File Key */
+            file_key: string;
+            /** Key */
+            key: string;
+            /** Lines */
+            lines: string[];
+            /** Name */
+            name: string;
+            /** Pages */
+            pages: number | null;
+            /** Ref */
+            ref: string;
+            /** Size */
+            size: number;
+            /** Text */
+            text: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "file";
+        };
+        /** FileOut */
+        FileOut: {
+            /** Content Type */
+            content_type: string;
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Pages */
+            pages: number | null;
+            /** Size */
+            size: number;
+            /** Text */
+            text: string;
+        };
+        /** Fix */
+        Fix: {
+            /** Label */
+            label: string;
+            /**
+             * Verb
+             * @constant
+             */
+            verb: "retry";
         };
         /**
          * Footer
@@ -303,6 +449,51 @@ export interface components {
             rules: components["schemas"]["Rules-Output"];
             user: components["schemas"]["UserOut"];
         };
+        /** MessageOut */
+        MessageOut: {
+            /** Body */
+            body: string;
+            /** Candidate Id */
+            candidate_id: string | null;
+            /** Cards */
+            cards: components["schemas"]["CardRef"][];
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "chat" | "email" | "linkedin";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Due At */
+            due_at: string | null;
+            /** Id */
+            id: string;
+            /** Intent */
+            intent: ("interested" | "question" | "not_now" | "decline" | "opt_out") | null;
+            /** Search Id */
+            search_id: string | null;
+            /** Sent At */
+            sent_at: string | null;
+            /**
+             * Speaker
+             * @enum {string}
+             */
+            speaker: "user" | "planner" | "sourcer" | "writer" | "candidate";
+            /** Status */
+            status: ("draft" | "approved" | "sent" | "failed") | null;
+            /** Subject */
+            subject: string | null;
+        };
+        /** MessagePage */
+        MessagePage: {
+            /** Before */
+            before: string | null;
+            /** Messages */
+            messages: components["schemas"]["MessageOut"][];
+        };
         /** NewAccount */
         NewAccount: {
             /**
@@ -311,10 +502,81 @@ export interface components {
              */
             stage: "new" | "drafting" | "started" | "active" | "wrapped";
         };
+        /** NewMessage */
+        NewMessage: {
+            /**
+             * Body
+             * @default
+             */
+            body: string;
+            /** Files */
+            files?: string[];
+            /** Search Id */
+            search_id?: string | null;
+        };
         /** NewSearch */
         NewSearch: {
             /** Title */
             title?: string | null;
+        };
+        /** NoticeCard */
+        NoticeCard: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            fix: components["schemas"]["Fix"] | null;
+            /** Key */
+            key: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "info" | "warning" | "error";
+            /** Message Id */
+            message_id: string | null;
+            /** Notice Id */
+            notice_id: string;
+            /** Ref */
+            ref: string;
+            /** Resolved */
+            resolved: boolean;
+            /** Search Id */
+            search_id: string | null;
+            /** Text */
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "notice";
+        };
+        /** PlanCard */
+        PlanCard: {
+            brief: components["schemas"]["Brief"];
+            /** Can Start */
+            can_start: boolean;
+            /** Key */
+            key: string;
+            /** Missing */
+            missing: string[];
+            /** Ref */
+            ref: string;
+            /** Search Id */
+            search_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "live" | "paused" | "closed";
+            /** Title */
+            title: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "plan";
         };
         /** QuietHours */
         "QuietHours-Input": {
@@ -603,6 +865,106 @@ export interface components {
              */
             label: string;
         };
+        /** StreamCard */
+        StreamCard: {
+            data: components["schemas"]["StreamCardData"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            event: "card";
+        };
+        /** StreamCardData */
+        StreamCardData: {
+            /** Key */
+            key: string;
+            /** Ref */
+            ref: string;
+            /** Type */
+            type: string;
+        };
+        /** StreamDone */
+        StreamDone: {
+            data: components["schemas"]["StreamDoneData"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            event: "done";
+        };
+        /** StreamDoneData */
+        StreamDoneData: {
+            /** Id */
+            id: string | null;
+        };
+        /** StreamError */
+        StreamError: {
+            data: components["schemas"]["StreamErrorData"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            event: "error";
+        };
+        /** StreamErrorData */
+        StreamErrorData: {
+            /** Notice */
+            notice: string | null;
+            /** Text */
+            text: string;
+        };
+        /**
+         * StreamEvent
+         * @description One server-sent event of `POST /api/messages`: `event: <event>` and `data: <json>`.
+         */
+        StreamEvent: components["schemas"]["StreamMessage"] | components["schemas"]["StreamText"] | components["schemas"]["StreamStatus"] | components["schemas"]["StreamCard"] | components["schemas"]["StreamError"] | components["schemas"]["StreamDone"];
+        /** StreamMessage */
+        StreamMessage: {
+            data: components["schemas"]["StreamMessageData"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            event: "message";
+        };
+        /** StreamMessageData */
+        StreamMessageData: {
+            /** Id */
+            id: string;
+            /**
+             * Speaker
+             * @enum {string}
+             */
+            speaker: "user" | "planner" | "sourcer" | "writer" | "candidate";
+        };
+        /** StreamStatus */
+        StreamStatus: {
+            data: components["schemas"]["StreamStatusData"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            event: "status";
+        };
+        /** StreamStatusData */
+        StreamStatusData: {
+            /** Text */
+            text: string;
+        };
+        /** StreamText */
+        StreamText: {
+            data: components["schemas"]["StreamTextData"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            event: "text";
+        };
+        /** StreamTextData */
+        StreamTextData: {
+            /** Delta */
+            delta: string;
+        };
         /** Token */
         Token: {
             /** Expires In */
@@ -624,6 +986,31 @@ export interface components {
              * @default true
              */
             verified: boolean;
+        };
+        /**
+         * UnavailableCard
+         * @description A card that can't be shown: its row is gone or isn't yours (`not_found`), or its type
+         *     isn't built yet (`unsupported`).
+         */
+        UnavailableCard: {
+            /** Card Type */
+            card_type: string;
+            /** Key */
+            key: string;
+            /** Message */
+            message: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "not_found" | "unsupported";
+            /** Ref */
+            ref: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "unavailable";
         };
         /** UserOut */
         UserOut: {
@@ -661,6 +1048,106 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    act: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Act"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["UnavailableCard"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_cards: {
+        parameters: {
+            query: {
+                ref: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["UnavailableCard"])[];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     dev_accounts: {
         parameters: {
             query?: never;
@@ -803,6 +1290,48 @@ export interface operations {
             };
         };
     };
+    upload_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_file"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
@@ -843,6 +1372,110 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_messages: {
+        parameters: {
+            query?: {
+                search?: string | null;
+                today?: boolean;
+                candidate?: string | null;
+                before?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagePage"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    send_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMessage"];
+            };
+        };
+        responses: {
+            /** @description Parley's reply as server-sent events (see StreamEvent) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["StreamEvent"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1014,13 +1647,22 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

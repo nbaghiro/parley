@@ -9,6 +9,7 @@ import { isAuthUnavailable, isUnreachable, setTokenSource, setUnauthorizedHandle
 import { getAuth } from "@/lib/auth";
 import { navigate, signInPath } from "@/lib/router";
 import type { Rules } from "@/lib/rules";
+import { cardStore } from "@/lib/cards";
 import { resetSearches } from "@/lib/searches";
 import { SessionContext, type Session, type SessionStatus } from "@/lib/session";
 
@@ -63,6 +64,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // The local session is cleared either way.
     }
     resetSearches();
+    cardStore.reset();
     setMe(null);
     setStatus("anon");
     navigate(to, { replace: true });

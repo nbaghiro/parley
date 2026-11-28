@@ -2,6 +2,17 @@
 
 Every query is scoped to the signed-in recruiter. A search that belongs to someone else answers
 404, the same as one that doesn't exist.
+
+`PATCH {status}` allows the moves the search screen offers and nothing that skips a check:
+
+- to `live` (Start or Resume) goes through the plan card's `start`, so it gets the same checks
+  (a job title and a weighted rubric, never from closed) and sets `next_source_at` for the
+  source job;
+- to `paused` only from `live`;
+- to `closed` from any open status;
+- back to `draft` never.
+
+A move that isn't allowed answers 409 `action_refused` with a message that can be shown as it is.
 """
 
 import uuid
@@ -14,8 +25,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import CurrentUser
+from app.cards import notice, plan
+from app.cards.base import ActionRefused
 from app.db import Session
-from app.errors import UNAUTHENTICATED, errors, not_found
+from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.log import subject, write_log
 from app.shapes import Brief, dump
 from app.tables import Candidate, Message, Search, User
@@ -71,7 +84,8 @@ async def owned_search(session: AsyncSession, user: User, search_id: uuid.UUID) 
 
 
 async def needs_by_search(session: AsyncSession, user: User) -> dict[uuid.UUID, int]:
-    """What waits on the recruiter, per search: drafts to approve and handed-off candidates.
+    """What waits on the recruiter, per search: drafts to approve, handed-off candidates and
+    unresolved notices.
 
     Proposed candidates and unanswered replies join this count when scoring (M3) and replies
     (M5) exist; the full definition is in plan section 4.3.
@@ -95,6 +109,11 @@ async def needs_by_search(session: AsyncSession, user: User) -> dict[uuid.UUID, 
     for search_id, count in [*drafts.all(), *handed.all()]:
         if search_id is not None:
             counts[search_id] = counts.get(search_id, 0) + count
+    for row in (await session.scalars(notice.unresolved_query(user))).all():
+        raw = row.data.get("search_id")
+        if raw:
+            found = uuid.UUID(raw)
+            counts[found] = counts.get(found, 0) + 1
     return counts
 
 
@@ -141,20 +160,41 @@ async def get_search(search_id: uuid.UUID, user: CurrentUser, session: Session) 
     return _out(await owned_search(session, user, search_id))
 
 
-@router.patch("/searches/{search_id}", response_model=SearchOut, responses=NOT_FOUND)
+@router.patch("/searches/{search_id}", response_model=SearchOut, responses=errors(404, 409, 422))
 async def patch_search(
     search_id: uuid.UUID, body: SearchPatch, user: CurrentUser, session: Session
 ) -> SearchOut:
     search = await owned_search(session, user, search_id)
-    if search.status != body.status:
-        old = search.status
-        search.status = body.status
-        await write_log(
-            session,
-            user_id=user.id,
-            actor="user",
-            verb="search.status_changed",
-            subject=subject("search", search.id),
-            data={"from": old, "to": body.status},
-        )
+    try:
+        await _change_status(session, user, search, body.status)
+    except ActionRefused as e:
+        raise problem(409, "action_refused", str(e)) from None
     return _out(search)
+
+
+async def _change_status(
+    session: AsyncSession, user: User, search: Search, to: SearchStatus
+) -> None:
+    if to == "live":
+        if search.status != "live":
+            await plan.start(session, user, search, actor="user")
+        return
+    await plan.lock(session, search)
+    old = search.status
+    if old == to:
+        return
+    if old == "closed":
+        raise ActionRefused("This search is closed. Start a new search to hire for it again.")
+    if to == "draft":
+        raise ActionRefused("A search can't go back to draft. Pause it or close it instead.")
+    if to == "paused" and old != "live":
+        raise ActionRefused("Only a running search can be paused.")
+    search.status = to
+    await write_log(
+        session,
+        user_id=user.id,
+        actor="user",
+        verb="search.status_changed",
+        subject=subject("search", search.id),
+        data={"from": old, "to": to},
+    )
