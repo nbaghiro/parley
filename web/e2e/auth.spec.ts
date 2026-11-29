@@ -25,7 +25,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 test("each demo account signs in and lands on the right screen", async ({ page, request }) => {
   const accounts = await demoAccounts(request);
-  expect(accounts.map((a) => a.key)).toEqual(["new", "drafting", "started", "active", "outreach", "wrapped"]);
+  expect(accounts.map((a) => a.key)).toEqual(["new", "drafting", "started", "active", "outreach", "replies", "wrapped"]);
 
   for (const account of accounts) {
     // The account's searches as the API sees them, to know exactly which one it should open on.

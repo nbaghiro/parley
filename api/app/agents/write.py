@@ -79,6 +79,7 @@ def due_query() -> Select[Any]:
             sent_msg.channel.in_(outreach.OUTBOUND_CHANNELS),
             sent_msg.speaker != "candidate",
             sent_msg.status == "sent",
+            outreach.not_answer(sent_msg),
         )
         .correlate(Candidate)
         .scalar_subquery()
@@ -88,6 +89,7 @@ def due_query() -> Select[Any]:
         pending_msg.channel.in_(outreach.OUTBOUND_CHANNELS),
         pending_msg.speaker != "candidate",
         pending_msg.status.in_(outreach.PENDING),
+        outreach.not_answer(pending_msg),
     )
     steps = func.coalesce(func.jsonb_array_length(Search.brief["sequence"]["value"]), 2)
     subj = literal("candidate:") + cast(Candidate.id, String)

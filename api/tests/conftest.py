@@ -96,6 +96,17 @@ async def session(db: str) -> AsyncIterator[AsyncSession]:
 
 
 @pytest.fixture(autouse=True)
+def fresh_mailboxes() -> Iterator[None]:
+    """Every test starts with empty fake Gmail mailboxes (they live in the storage folder)."""
+    import shutil
+
+    from app.providers import storage
+
+    shutil.rmtree(storage.root() / "fake-gmail", ignore_errors=True)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def fresh_jwks() -> Iterator[None]:
     """No test sees a Neon key set another test cached."""
     auth.reset_jwks()

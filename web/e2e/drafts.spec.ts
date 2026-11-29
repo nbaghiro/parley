@@ -193,11 +193,17 @@ test("a person with history shows what was sent and what they replied", async ({
   const { account, search } = await onActiveSearch(page, request);
   const kwame = await candidateId(request, account, search.id, "Kwame Mensah");
   await page.goto(`/searches/${search.id}?candidate=${kwame}`);
+  // The intro, Kwame's reply and the answer that went back (api/app/demo.py).
   const history = candidateSheet(page).getByRole("list", { name: "Sent and received" });
-  await expect(history.getByRole("listitem")).toHaveCount(2);
-  await expect(history.getByRole("listitem").first()).toContainText("You");
-  await expect(history.getByRole("listitem").last()).toContainText("Kwame");
+  await expect(history.getByRole("listitem")).toHaveCount(3);
+  await expect(history.getByRole("listitem").nth(0)).toContainText("You");
+  await expect(history.getByRole("listitem").nth(1)).toContainText("Kwame");
+  await expect(history.getByRole("listitem").nth(2)).toContainText("You");
   await expect(candidateSheet(page).locator('[data-card="draft"]')).toHaveCount(0);
+  // His reply's card says the answer went, with nothing left to do.
+  const reply = candidateSheet(page).locator('[data-card="reply"]');
+  await expect(reply.getByTestId("reply-status")).toHaveText(/^Answer sent/);
+  await expect(reply.getByRole("button")).toHaveCount(0);
 });
 
 test("approving a proposed person has the Writer draft their intro", async ({ page, request }) => {

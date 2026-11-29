@@ -65,8 +65,10 @@ export type PersonData = {
   line: number | null;
   stage: Stage;
   proposed: boolean;
-  /** Which decisions the API allows right now (none on a closed search). */
-  can: { approve: boolean; skip: boolean; undo: boolean };
+  /** Which decisions the API allows right now (none on a closed search). `resolve` marks a
+      handed-off person done, which takes them off Needs you. */
+  /** `logReply`: they've been written to, so a reply they sent on LinkedIn can be added. */
+  can: { approve: boolean; skip: boolean; undo: boolean; resolve: boolean; logReply: boolean };
   verdicts: Verdict[];
   career: CareerItem[];
   reach: Reach;
@@ -277,6 +279,8 @@ export function toPersonData(data: unknown, ref: string): PersonData {
       approve: typeof c.can_approve === "boolean" ? c.can_approve : canDecide(stage, "approve"),
       skip: typeof c.can_skip === "boolean" ? c.can_skip : canDecide(stage, "skip"),
       undo: typeof c.can_undo === "boolean" ? c.can_undo : canDecide(stage, "undo"),
+      resolve: typeof c.can_resolve === "boolean" ? c.can_resolve : false,
+      logReply: typeof c.can_log_reply === "boolean" ? c.can_log_reply : false,
     },
     verdicts: (Array.isArray(c.verdicts) ? c.verdicts : []).map(toVerdict).filter((v): v is Verdict => v !== null),
     career,
@@ -385,9 +389,11 @@ export function careerRange(item: Pick<CareerItem, "from" | "to">): string {
 }
 
 /** The stage line on the person card, amber only while the person waits on the recruiter. */
-export function stageNote(p: Pick<PersonData, "stage" | "proposed">): { text: string; need: boolean } {
+/** The stage line on a person. A handed-off person waits on the recruiter (amber) until they
+    mark it done; without `can` it's read as still waiting. */
+export function stageNote(p: Pick<PersonData, "stage" | "proposed"> & { can?: Pick<PersonData["can"], "resolve"> }): { text: string; need: boolean } {
   if (p.stage === "new") return p.proposed ? { text: "Waiting for your approval", need: true } : { text: "Below the fit line", need: false };
-  if (p.stage === "handed_off") return { text: STAGE_LABELS.handed_off, need: true };
+  if (p.stage === "handed_off") return { text: STAGE_LABELS.handed_off, need: p.can ? p.can.resolve : true };
   return { text: STAGE_LABELS[p.stage], need: false };
 }
 

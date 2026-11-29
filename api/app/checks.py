@@ -22,6 +22,10 @@ Between 3 and 4, `schedule` holds a follow-up until its day in the sequence (the
 time plus the step's `day`), whatever its `due_at` says, so nothing that moves `due_at` forward
 can send a follow-up early.
 
+An answer to a candidate's reply (M5, `app.outreach.ANSWER`) goes through the same checks, with
+two differences: the candidate may also be `replied` or `interested` (they wrote to us), and
+`recent` and `schedule` don't apply (it answers them, it isn't outreach or a sequence step).
+
 A failing check either fails the message (1 to 3: sending later wouldn't change the answer) or
 defers it (`schedule` and 4 to 6: `retry_at` says when to look again). Each `reason` is written
 for the recruiter and shown on the draft card.
@@ -64,6 +68,8 @@ CheckName = Literal[
     "content",
 ]
 SENDABLE_STAGES = frozenset({"approved", "contacted"})
+# Where a candidate can be for an answer to their reply to go.
+ANSWERABLE_STAGES = frozenset({"contacted", "replied", "interested"})
 RECENT_DAYS = 90
 # How long a send waits for Gmail to be connected or reconnected before it looks again.
 GMAIL_RETRY = timedelta(minutes=10)
@@ -268,7 +274,7 @@ async def gmail_connection(session: AsyncSession, user: User) -> Connection | No
 async def follow_up_day(session: AsyncSession, message: Message, search: Search) -> datetime | None:
     """When a follow-up's step comes due (the intro's send time plus the step's day); None for
     the intro or a step the brief doesn't have."""
-    if message.candidate_id is None:
+    if message.candidate_id is None or await outreach.is_answer(session, message.id):
         return None
     number = await outreach.step_of(session, message)
     if number == 0:
@@ -300,7 +306,8 @@ async def _standing(
     """Checks 1 to 3, which don't change with the time of day."""
     if search.status == "closed":
         return Check("stage", "This search is closed, so nothing more is sent from it.")
-    if candidate.stage not in SENDABLE_STAGES:
+    answer = message.id is not None and await outreach.is_answer(session, message.id)
+    if candidate.stage not in (ANSWERABLE_STAGES if answer else SENDABLE_STAGES):
         words = STAGE_WORDS.get(candidate.stage, candidate.stage)
         return Check("stage", f"{candidate.name} is {words}, so this can't be sent.")
     if message.channel == "email":
@@ -317,7 +324,7 @@ async def _standing(
             )
     if await block_for(session, user.id, [candidate.email, candidate.linkedin]) is not None:
         return Check("block", f"{candidate.name} is on your never-contact list.")
-    if await recently_contacted(session, user, candidate, now):
+    if not answer and await recently_contacted(session, user, candidate, now):
         return Check(
             "recent",
             f"{_first(candidate.name)} was contacted from another search in the last "

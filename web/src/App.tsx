@@ -9,6 +9,8 @@ import { SessionProvider } from "@/app/SessionProvider";
 import { Shell } from "@/app/Shell";
 import { Offline, SignInUnavailable } from "@/screens/Offline";
 import { CardsGallery } from "@/dev/CardsGallery";
+import { Conversation } from "@/screens/Conversation";
+import { NeedsYou } from "@/screens/NeedsYou";
 import { NewSearch } from "@/screens/NewSearch";
 import { Search } from "@/screens/Search";
 import { NotYet } from "@/screens/NotYet";
@@ -78,12 +80,9 @@ function screenFor(route: Route): ReactNode {
         </NotYet>
       );
     case "needs":
-      return (
-        <NotYet title="Needs you">
-          <p>Approvals, drafts and replies from every search will collect here for review, one card at a time.</p>
-          <p>Nothing can need you until a search is running, and searches aren't available yet.</p>
-        </NotYet>
-      );
+      return <NeedsYou />;
+    case "conversation":
+      return <Conversation key={route.id} id={route.id} />;
     case "new":
       return <NewSearch />;
     case "search":

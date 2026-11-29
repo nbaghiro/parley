@@ -141,12 +141,26 @@ export function cardShowsSearch(key: string, searchId: string): boolean {
   return ref === `search:${searchId}` || ref.startsWith(`search:${searchId}:`);
 }
 
+/** Whether a chat reply on search `searchId` that showed `shown` can have changed the card at
+    `key`. Chat can change the brief (every card about the search), and a card the reply shows
+    may be one already on screen that the run just changed: the Writer rewriting an answer
+    shows the reply card the thread already holds. Those, and what an action on them would
+    change, read again. */
+export function changedByReply(key: string, searchId: string, shown: readonly { type: string; ref: string }[]): boolean {
+  if (cardShowsSearch(key, searchId)) return true;
+  return shown.some((card) => key === `${card.type}:${card.ref}` || relatedTo(card.type, key));
+}
+
 /** Whether an action on a card of `type` can change the card at `key`. Approving or skipping
     someone changes the people cards that list them, their person card, and the counts on the
     needs and stats cards. A draft that's approved, discarded or marked sent changes the needs
-    and stats counts, and marking a LinkedIn note sent moves the person to contacted. */
+    and stats counts, and marking a LinkedIn note sent moves the person to contacted. Acting on
+    a reply (sending the answer, taking over, not now) changes the person's stage, the answer's
+    draft card, and the counts. */
 export function relatedTo(type: string, key: string): boolean {
-  if (type !== "people" && type !== "person" && type !== "draft") return false;
+  if (type !== "people" && type !== "person" && type !== "draft" && type !== "reply") return false;
   const other = key.slice(0, key.indexOf(":"));
-  return other === "people" || other === "person" || other === "needs" || other === "stats";
+  if (other === "people" || other === "person" || other === "needs" || other === "stats") return true;
+  // A draft and the reply it answers show the same message.
+  return (type === "reply" && other === "draft") || (type === "draft" && other === "reply");
 }

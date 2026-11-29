@@ -51,7 +51,8 @@ async def test_the_active_account_has_work_waiting(client: AsyncClient) -> None:
     rows = await searches(client, "active")
     assert {s["status"] for s in rows} == {"live", "paused", "closed"}
     payments = next(s for s in rows if s["status"] == "live")
-    # Two proposed candidates, two drafts and one handed-off candidate.
+    # Two proposed candidates, a draft, a reply with its answer drafted and one handed-off
+    # candidate.
     assert payments["needs"] == 5
     paused = next(s for s in rows if s["status"] == "paused")
     assert paused["needs"] == 1  # the failed reply's notice
@@ -78,15 +79,15 @@ async def test_seeding_again_replaces_the_accounts(
 ) -> None:
     await demo.seed()
     await demo.seed()
-    assert await session.scalar(select(func.count()).select_from(User)) == 6
-    assert await session.scalar(select(func.count()).select_from(Search)) == 9
-    assert await session.scalar(select(func.count()).select_from(Candidate)) == 26
-    assert await session.scalar(select(func.count()).select_from(Connection)) == 4
+    assert await session.scalar(select(func.count()).select_from(User)) == 7
+    assert await session.scalar(select(func.count()).select_from(Search)) == 10
+    assert await session.scalar(select(func.count()).select_from(Candidate)) == 32
+    assert await session.scalar(select(func.count()).select_from(Connection)) == 5
     assert (
         await session.scalar(
             select(func.count()).select_from(Message).where(Message.status == "draft")
         )
-        == 5
+        == 6
     )
 
 
@@ -103,7 +104,7 @@ async def test_seed_stage_makes_a_separate_copy(session: AsyncSession) -> None:
     again = await demo.seed_stage(session, "new", email="copy@example.com", name="Copy")
     await session.commit()
     assert again.id != copy.id
-    assert await session.scalar(select(func.count()).select_from(User)) == 7
+    assert await session.scalar(select(func.count()).select_from(User)) == 8
 
 
 async def test_the_outreach_account_has_drafts_to_approve(client: AsyncClient) -> None:
@@ -130,3 +131,50 @@ async def test_the_outreach_account_has_drafts_to_approve(client: AsyncClient) -
     assert cards[1]["from"] == "demo.outreach@example.com" and cards[1]["can_approve"]
     assert cards[2]["can_copy_open"] and cards[2]["can_mark_sent"]
     assert cards[1]["candidate"]["email_status"] == "verified"
+
+
+async def test_the_replies_account_has_replies_in_every_state(client: AsyncClient) -> None:
+    from app import worker
+
+    await demo.seed()
+    [search] = await searches(client, "replies")
+    assert search["status"] == "live"
+    # Daniel's question with an answer drafted, and Maya handed over by the pay rule.
+    assert search["needs"] == 2
+    needs = (await client.get("/api/needs")).json()
+    groups = {g["key"]: g for g in needs["groups"]}
+    [reply] = groups["replies"]["items"]
+    data = reply["data"]
+    assert data["candidate"]["name"] == "Daniel Reyes"
+    assert (data["state"], data["intent"]) == ("open", "question")
+    assert data["answer"]["status"] == "draft" and data["can_send_answer"] is True
+    [handed] = groups["handoffs"]["items"]
+    assert handed["data"]["name"] == "Maya Okafor"
+
+    thread = (await client.get("/api/messages", params={"search": str(search["id"])})).json()
+    keys = [f"{c['type']}:{c['ref']}" for m in thread["messages"] for c in m["cards"]]
+    replies = [k for k in keys if k.startswith("reply:")]
+    cards = (await client.get("/api/cards", params=[("ref", k) for k in replies])).json()
+    states = {c["candidate"]["name"]: (c["state"], c["handoff"]) for c in cards}
+    assert states == {
+        "Owen Grant": ("closed", None),
+        "Elena Petrova": ("answered", None),
+        "Maya Okafor": ("open", "asks about pay"),
+        "Daniel Reyes": ("open", None),
+    }
+    # Seeded replies are already read, and nothing is due to send or draft for them.
+    assert await worker.run_job(worker.REPLY) == 0
+    assert await worker.run_job(worker.WRITE) == 0
+    assert await worker.run_job(worker.SEND) == 0
+
+
+async def test_the_active_accounts_replies_are_already_read(client: AsyncClient) -> None:
+    from app import worker
+
+    await demo.seed()
+    assert await worker.run_job(worker.REPLY) == 0
+    as_account(client, "active")
+    needs = (await client.get("/api/needs")).json()
+    [reply] = next(g for g in needs["groups"] if g["key"] == "replies")["items"]
+    assert reply["data"]["candidate"]["name"] == "Hannah Lee"
+    assert reply["data"]["answer"]["body"].startswith("Thanks Hannah.")

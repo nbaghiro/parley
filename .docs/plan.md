@@ -277,7 +277,7 @@ reference, a list of actions, and one React component (`web/src/cards/<Type>Card
 |---|---|---|---|
 | `plan` | search | title, status, every brief section with `by` and `at` | `edit_section`, `start` |
 | `people` | search + `filter` + `limit` | total, rows: candidate id, name, title, company, years, location, fit, one-line reason, reach | `approve`, `skip`, `undo`, `open` |
-| `person` | candidate | profile, fit, stage, verdicts, career, reach (email, `email_status`, LinkedIn), origin | `approve`, `skip`, `undo` |
+| `person` | candidate | profile, fit, stage, verdicts, career, reach (email, `email_status`, LinkedIn), origin | `approve`, `skip`, `undo`; from M5 `resolve` (a hand-off is done) and `log_reply {body}` (a reply they sent on LinkedIn, pasted in by the recruiter) |
 | `draft` | message | candidate (id, name, fit), channel, from address, subject, body, status, `due_at` | `approve`, `edit`, `discard`; LinkedIn: `copy_open`, `mark_sent` |
 | `reply` | message | candidate, channel, received at, body, intent, a one-line summary, the answer draft | `send_answer`, `edit_answer`, `take_over`, `not_now` |
 | `needs` | user | counts and one line each for people, drafts, replies, changes, checks | `open` |
@@ -388,7 +388,7 @@ Types for the web app are generated from the OpenAPI schema with `openapi-typesc
 
 | Role | Runs when | Tools |
 |---|---|---|
-| Planner | The recruiter sends a message; the morning summary | `read_brief`, `set_brief_section`, `start_search`, `read_candidates`, `read_thread`, `read_stats`, `show_plan`, `show_people`, `show_stats`, `show_needs` |
+| Planner | The recruiter sends a message; the morning summary | `read_brief`, `set_brief_section`, `start_search`, `read_candidates`, `read_thread`, `read_stats`, `show_plan`, `show_people`, `show_stats`, `show_needs`; from M4 `rewrite_draft`; from M5 `read_replies` and `rewrite_answer` |
 | Sourcer | `next_source_at` on a live search; an import | `import_candidates`, `search_people`, `enrich_profile`, `score_candidate`, `show_people` |
 | Writer | A candidate is approved; a reply arrives; the recruiter asks for a rewrite | `find_email`, `verify_email`, `draft_message`, `classify_reply`, `draft_answer`, `hand_off`, `show_draft`, `show_reply` |
 
@@ -398,6 +398,13 @@ sends it.
 A recruiter's message always goes to the Planner, which can hand work to the other roles through
 the same functions they use. The recruiter sees one assistant; the role appears in small type
 next to "Parley".
+
+Rewrites asked for in chat (M5): a sequence message goes back to the Writer through the write job
+(`rewrite_draft`, a `draft.reset` row). An answer to a reply is rewritten there and then:
+`rewrite_answer` runs the Writer inside the Planner's run with only `draft_answer` and
+`show_reply`, and the new text goes through `replies.save_answer`, as the reply card's Edit does.
+It only works on a reply in the search that's still open, has been read, and whose answer isn't
+approved.
 
 ### 7.4 Prompts
 
@@ -722,6 +729,16 @@ and 11 above now describe it. The others change parts of the plan that haven't b
    on some screens; the data model doesn't change.
 5. **Repository.** A public repository on Naib's GitHub profile. Before the first push: check that
    no secrets are in the history and add a licence decision.
+
+### Deferred during the build
+
+Not decisions by Naib: scope the build left for later, written down so it isn't lost.
+
+- **Changing an answer from the candidate's conversation.** d2's conversation screen has its own
+  composer ("Tell Parley how to change the reply"). M5 takes that request in the search's chat
+  instead ("make the answer to Fatima shorter", `rewrite_answer`). The composer on the candidate
+  conversation screen waits for a later milestone; meanwhile the answer can also be edited by
+  hand on the reply card.
 
 ### Still open
 

@@ -52,6 +52,7 @@ async def test_accounts_lists_the_demo_stages(client: AsyncClient) -> None:
         "started",
         "active",
         "outreach",
+        "replies",
         "wrapped",
     ]
     assert all(r["email"].endswith("@example.com") for r in rows)
@@ -105,6 +106,7 @@ async def test_every_dev_route_is_404_when_the_issuer_is_off(
         ("POST", "/api/dev/accounts", {"stage": "active"}),
         ("GET", "/api/dev/outbox", None),
         ("GET", "/api/dev/gmail/expired-state", None),
+        ("POST", "/api/dev/gmail/inbox", {"kind": "reply"}),
     ]
     paths = {p for p in app.openapi()["paths"] if p.startswith("/api/dev/")}
     assert paths == {path for _, path, _ in calls}
@@ -126,5 +128,6 @@ def test_the_demo_stages_and_the_route_agree() -> None:
         "started",
         "active",
         "outreach",
+        "replies",
         "wrapped",
     ]

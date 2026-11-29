@@ -110,7 +110,11 @@ export async function onDraftSearch(page: Page, request: APIRequestContext): Pro
   const account = await newAccount(request, "drafting");
   const search = await firstSearch(request, account);
   await openAs(page, account, `/searches/${search.id}`);
-  await expect(planCard(page, search.title).first()).toBeVisible();
+  // The card appears only after the thread page and then the card data have loaded, two round
+  // trips that share the API with the worker and every other spec's requests. Under a full
+  // parallel run that takes longer than the default 5s, so this waits as long as the other
+  // worker-dependent helpers do.
+  await expect(planCard(page, search.title).first()).toBeVisible({ timeout: 15_000 });
   return { account, search };
 }
 
@@ -393,4 +397,157 @@ export function threadDraft(page: Page, name: string) {
 /** A notice in the conversation by its text. */
 export function threadNotice(page: Page, text: string | RegExp) {
   return thread(page).locator('[data-card="notice"]').filter({ hasText: text });
+}
+
+/* ---------- replies and Needs you (M5) ---------- */
+
+export type CardRefRow = { type: string; ref: string; key: string };
+
+/** Every card reference GET /api/needs lists for the account, whatever its grouping. */
+export async function needsRefs(request: APIRequestContext, account: { token: string }): Promise<CardRefRow[]> {
+  const body = await apiGet<unknown>(request, account, "/api/needs");
+  const found: CardRefRow[] = [];
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) return value.forEach(walk);
+    if (!value || typeof value !== "object") return;
+    const v = value as Record<string, unknown>;
+    const inner = v.card && typeof v.card === "object" ? (v.card as Record<string, unknown>) : v;
+    if (typeof inner.type === "string" && typeof inner.ref === "string") {
+      const key = typeof inner.key === "string" ? inner.key : `${inner.type}:${inner.ref}`;
+      if (!found.some((f) => f.key === key)) found.push({ type: inner.type, ref: inner.ref, key });
+      return;
+    }
+    Object.values(v).forEach(walk);
+  };
+  walk(body);
+  return found;
+}
+
+export type ReplyCardData = {
+  message_id: string;
+  candidate: { id: string; name: string; stage?: string };
+  intent: string | null;
+  state: string;
+  answer: { message_id: string; body: string; subject?: string | null; status: string } | null;
+  [key: string]: unknown;
+};
+
+/** The open replies Needs you lists, with their reply card data, read through the real API. */
+export async function openReplies(request: APIRequestContext, account: { token: string }): Promise<ReplyCardData[]> {
+  const refs = (await needsRefs(request, account)).filter((r) => r.type === "reply");
+  const cards = await Promise.all(refs.map((r) => cardData(request, account, r.key)));
+  return (cards as unknown as ReplyCardData[]).filter((c) => c.state === "open");
+}
+
+/** An open reply with an answer drafted: a fresh outreach-stage account, whose intro to Tomás
+    went out two days ago, gets a question back from him through the fake Gmail, and the worker
+    records it and has the Writer draft an answer (FakeLLM). */
+export async function replyWithAnswer(request: APIRequestContext): Promise<{ account: SeededAccount; reply: ReplyCardData }> {
+  // The replies demo stage has one waiting already; delivering one is the fallback.
+  const seeded = await newAccount(request, "replies");
+  const waiting = (await openReplies(request, seeded)).find((r) => r.answer && r.answer.status === "draft" && r.answer.body.trim());
+  if (waiting) return { account: seeded, reply: waiting };
+  const account = await newAccount(request, "outreach");
+  const searches = await apiGet<SearchSummary[]>(request, account, "/api/searches");
+  const search = searches.find((s) => s.status === "live");
+  if (!search) throw new Error(`${account.email} has no live search`);
+  const tomas = await candidateId(request, account, search.id, "Tomás Alvarez");
+  await deliverReply(request, account, tomas, "Thanks for reaching out. What does the on-call rotation look like on this team?");
+  const replyId = (
+    await eventually(
+      () => messagesOf(request, account, tomas),
+      (rows) => rows.some((m) => m.speaker === "candidate"),
+    )
+  ).find((m) => m.speaker === "candidate")!.id;
+  const reply = await eventually(
+    () => replyData(request, account, replyId),
+    (r) => r.state === "open" && r.answer !== null && r.answer.status === "draft",
+    20_000,
+  );
+  return { account, reply };
+}
+
+/** A reply card by the person who replied. */
+export function replyCard(page: Page, name: string) {
+  return page.getByRole("region", { name: `${name} replied`, exact: true }).and(page.locator('[data-card="reply"]'));
+}
+
+/** A reply card's data by its inbound message, through the real API. */
+export async function replyData(request: APIRequestContext, account: { token: string }, messageId: string): Promise<ReplyCardData> {
+  return (await cardData(request, account, `reply:message:${messageId}`)) as unknown as ReplyCardData;
+}
+
+export type InboxKind = "reply" | "auto_reply" | "bounce" | "complaint" | "unrelated";
+export type Delivered = { gmail_id: string; thread_id: string; replies: string[]; bounces: number; caught_up: boolean; seen: number };
+
+/** Has the fake Gmail deliver a message into the recruiter's mailbox (POST /api/dev/gmail/inbox)
+    about the last email sent to the candidate: a `reply` or an `auto_reply` on its thread (from
+    `sender` instead of the candidate, for someone else writing on the thread), a `bounce` or a
+    `complaint` about it, or an `unrelated` email. The mail job reads it before this returns;
+    the worker reads a reply and drafts the answer on its next tick. With `catch_up` that read
+    catches up instead, relisting the last week of mail on Parley's threads, as after a gap
+    longer than Gmail keeps history for. */
+export async function deliverToInbox(
+  request: APIRequestContext,
+  account: { token: string },
+  kind: InboxKind,
+  candidateId: string,
+  extra: { body?: string; sender?: string; catch_up?: boolean } = {},
+): Promise<Delivered> {
+  const response = await apiCall(request, account, "POST", "/api/dev/gmail/inbox", { kind, candidate_id: candidateId, ...extra });
+  expect(response.ok(), await response.text()).toBe(true);
+  return (await response.json()) as Delivered;
+}
+
+/** A reply from the candidate on the thread of the last email sent to them. */
+export async function deliverReply(request: APIRequestContext, account: { token: string }, candidateId: string, body: string): Promise<void> {
+  await deliverToInbox(request, account, "reply", candidateId, { body });
+}
+
+/** A fresh outreach-stage account and Tomás Alvarez on its live search, written to two days ago
+    with a follow-up approved for later (api/app/demo.py). */
+export async function outreachTomas(request: APIRequestContext): Promise<{ account: SeededAccount; search: SearchSummary; tomas: string; followUp: MessageRow }> {
+  const account = await newAccount(request, "outreach");
+  const search = (await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.status === "live");
+  if (!search) throw new Error(`${account.email} has no live search`);
+  const tomas = await candidateId(request, account, search.id, "Tomás Alvarez");
+  const followUp = (await messagesOf(request, account, tomas)).find((m) => m.status === "approved");
+  if (!followUp) throw new Error("Tomás has no follow-up approved");
+  return { account, search, tomas, followUp };
+}
+
+/** The candidate's reply the mail job recorded, once it's there. */
+export async function recordedReply(request: APIRequestContext, account: { token: string }, candidateId: string): Promise<MessageRow> {
+  const rows = await eventually(
+    () => messagesOf(request, account, candidateId),
+    (list) => list.some((m) => m.speaker === "candidate"),
+    20_000,
+  );
+  return rows.filter((m) => m.speaker === "candidate").at(-1)!;
+}
+
+/** The reply card once the reply job has finished with it: read (or reading failed) and, when
+    `answered`, with the answer drafted. */
+export async function readReply(request: APIRequestContext, account: { token: string }, replyId: string, answered: boolean): Promise<ReplyCardData> {
+  return eventually(
+    () => replyData(request, account, replyId),
+    (r) => (r.intent !== null || r.reading_failed === true) && (!answered || r.answer !== null),
+    20_000,
+  );
+}
+
+/** The Writer's messages in a search's conversation, through the real API. */
+export async function writerPosts(request: APIRequestContext, account: { token: string }, searchId: string): Promise<{ id: string; body: string; cards: { type: string; ref: string }[] }[]> {
+  const page = await apiGet<{ messages: { id: string; speaker: string; body: string; cards: { type: string; ref: string }[] }[] }>(request, account, `/api/messages?search=${encodeURIComponent(searchId)}`);
+  return page.messages.filter((m) => m.speaker === "writer");
+}
+
+/** The account's never-contact list, through the real API. */
+export async function blocksOf(request: APIRequestContext, account: { token: string }): Promise<{ id: string; value: string; reason: string }[]> {
+  return apiGet(request, account, "/api/blocks");
+}
+
+/** The Needs you review list's items, in order, by card key. */
+export function reviewItems(page: Page) {
+  return page.locator("[data-review-item]");
 }

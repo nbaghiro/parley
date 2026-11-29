@@ -1,18 +1,21 @@
-/* The candidate sheet's outreach (M4): the drafts waiting for this person, as the same draft
-   cards the thread shows, and a short history of what was sent and what they replied. The list
+/* The candidate sheet's outreach (M4, M5): the reply card for their latest reply and the drafts
+   waiting for this person, as the same cards the thread shows, a short history of what was sent
+   and what they replied, and a link to the whole conversation. The list
    is read from `GET /api/messages?candidate={id}` and read again after a draft's action and every
    few seconds while the sheet is open, so a draft the Writer adds after an approval shows up. */
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import { ThreadCard } from "@/cards/registry";
+import { Waiting } from "@/app/Waiting";
 import { CardEventsContext, type CardEvents } from "@/cards/types";
 import { listCandidateMessages, type Message } from "@/lib/api/conversation";
 import { describeError } from "@/lib/api/http";
+import { closeCandidate, conversationPath } from "@/lib/candidate";
 import { firstName } from "@/lib/format";
 import { history, historyLine, historyWho, shortDate, waitingDrafts } from "@/lib/outreach";
 import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
+import { Link } from "@/ui/Link";
 
 const POLL_MS = 4000;
 
@@ -81,17 +84,27 @@ export function CandidateMessages({ candidateId, name }: { candidateId: string; 
   const drafts = waitingDrafts(state.messages);
   const past = history(state.messages);
   const first = firstName(name);
+  const replied = state.messages.some((m) => m.speaker === "candidate");
 
   return (
     <CardEventsContext.Provider value={events}>
       <section aria-label="Outreach" className="border-t border-line py-4">
-        <h3 className="m-0 mb-1 text-[12.5px] font-medium text-faint">Outreach</h3>
-        {drafts.length === 0 && past.length === 0 ? (
+        <h3 className="m-0 mb-1 flex items-center text-[12.5px] font-medium text-faint">
+          Outreach
+          {past.length > 0 ? (
+            <Link
+              to={conversationPath(candidateId)}
+              onClick={() => closeCandidate()}
+              className="ml-auto text-[12.5px] font-medium text-acc no-underline hover:underline"
+            >
+              Open conversation
+            </Link>
+          ) : null}
+        </h3>
+        {drafts.length === 0 && past.length === 0 && !replied ? (
           <p className="m-0 text-[13px] text-faint">Nothing drafted or sent yet. Parley drafts an intro after you approve someone.</p>
         ) : null}
-        {drafts.map((m) => (
-          <ThreadCard key={m.id} type="draft" cardRef={`message:${m.id}`} />
-        ))}
+        <Waiting messages={state.messages} />
         {past.length > 0 ? (
           <ol aria-label="Sent and received" className="m-0 mt-3 list-none p-0">
             {past.map((m) => (

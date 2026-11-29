@@ -1,0 +1,28 @@
+From: Feedback Loop <fbl@isp.example>
+To: avery@example.com
+Subject: Complaint about your message
+Date: Tue, 24 Nov 2026 13:40:01 -0800
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=feedback-report; boundary="arf"
+
+--arf
+Content-Type: text/plain
+
+This is an email abuse report for an email message received from IP 192.0.2.1.
+
+--arf
+Content-Type: message/feedback-report
+
+Feedback-Type: abuse
+User-Agent: SomeFBL/1.0
+Version: 1
+Original-Rcpt-To: maya@lumenpay.example
+
+--arf
+Content-Type: text/rfc822-headers
+
+Message-ID: <parley-0193a1b2-0000-7000-8000-000000000004@example.com>
+From: avery@example.com
+To: maya@lumenpay.example
+
+--arf--

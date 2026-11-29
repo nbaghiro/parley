@@ -36,9 +36,12 @@ that stopped mid-way. A quota or rate limit from Gmail (`GmailError.limit`) defe
 (`gmail_limit`): an hour for the daily limit, `send_retry_seconds` for a rate limit. It doesn't
 count as a try and doesn't touch the connection.
 
-Bounces aren't handled yet. A bounce arrives as a delivery-status message in the recruiter's
-inbox, so it belongs to the mail job (M5), which will add a `bounce` block row, move the
-candidate to `declined` and fail what's still waiting to them.
+An answer to a candidate's reply (M5) is sent the same way, on the reply's Gmail thread and
+with `In-Reply-To` naming the candidate's email, so it reads as a reply in their inbox.
+
+Bounces can't be seen here: Gmail accepts the message first and the bounce arrives later as a
+delivery-status message in the recruiter's inbox. The mail job (`app.mail`) reads it, adds a
+`bounce` block row, moves the candidate to `declined` and fails what's still waiting to them.
 """
 
 import logging
@@ -125,6 +128,8 @@ async def _defer(session: AsyncSession, message: Message, check: Check) -> None:
 
 
 async def _label(session: AsyncSession, message: Message, search: Search) -> str:
+    if await outreach.is_answer(session, message.id):
+        return "answer"
     info = outreach.step_info(
         Brief.model_validate(search.brief), await outreach.step_of(session, message)
     )
@@ -478,6 +483,7 @@ async def _record_sent(session: AsyncSession, message_id: uuid.UUID) -> None:
         return
     candidate, search, user = found
     connection = await checks.gmail_connection(session, user)
+    marker = await outreach.answer_marker(session, message.id)
     await write_log(
         session,
         user_id=user.id,
@@ -490,11 +496,39 @@ async def _record_sent(session: AsyncSession, message_id: uuid.UUID) -> None:
             "channel": "email",
             "to": candidate.email,
             "from": connection.handle if connection else None,
-            "step": await outreach.step_of(session, message),
+            "step": None if marker else await outreach.step_of(session, message),
+            **({"reply_id": marker.data.get("reply_id")} if marker else {}),
         },
     )
     if candidate.stage == "approved":
         await set_stage(session, candidate, "contacted", actor="worker", why="Sent the intro")
+
+
+async def _answering(session: AsyncSession, message: Message) -> tuple[Message, str | None] | None:
+    """For an answer: the candidate's reply it answers, and that email's Message-ID (from the
+    `reply.received` row the mail job wrote), so the answer threads under it."""
+    marker = await outreach.answer_marker(session, message.id)
+    raw = marker.data.get("reply_id") if marker else None
+    if not raw:
+        return None
+    try:
+        reply_id = uuid.UUID(str(raw))
+    except ValueError:
+        return None
+    reply = await session.get(Message, reply_id)
+    if reply is None or reply.user_id != message.user_id:
+        return None
+    received = await session.scalar(
+        select(Log)
+        .where(
+            Log.user_id == message.user_id,
+            Log.verb == "reply.received",
+            Log.subject == subject("message", reply.id),
+        )
+        .limit(1)
+    )
+    rfc_id = received.data.get("rfc_id") if received else None
+    return reply, str(rfc_id) if rfc_id else None
 
 
 async def deliver(
@@ -543,6 +577,12 @@ async def deliver(
                 return False
             at = now or datetime.now(UTC)
             parent = await outreach.thread_parent(session, message)
+            thread_id = parent.thread_id if parent else None
+            in_reply_to = None
+            answering = await _answering(session, message)
+            if answering is not None:
+                reply, in_reply_to = answering
+                thread_id = reply.thread_id or thread_id
             try:
                 raw = outreach.render(
                     user=user,
@@ -552,6 +592,7 @@ async def deliver(
                     message=message,
                     replying_to=parent,
                     at=at,
+                    in_reply_to=in_reply_to,
                 ).raw()
             except (ValueError, TypeError, UnicodeError) as e:
                 # Nothing reached Gmail. Failing it here, in this transaction, means the
@@ -569,9 +610,7 @@ async def deliver(
                 return False
             try:
                 sent = await gmail.send(
-                    refresh_token_of(connection.secret),
-                    raw,
-                    thread_id=parent.thread_id if parent else None,
+                    refresh_token_of(connection.secret), raw, thread_id=thread_id
                 )
             except (GmailError, crypto.Unsealable) as e:
                 error = (

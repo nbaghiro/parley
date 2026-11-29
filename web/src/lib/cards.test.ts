@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api/http";
 import type { CardOut } from "@/lib/api/conversation";
 
-import { CardStore, relatedTo } from "./cards";
+import { CardStore, changedByReply, relatedTo } from "./cards";
 
 const plan = (status = "draft"): CardOut => ({ type: "plan", ref: "search:s1", key: "plan:search:s1", data: { status } });
 
@@ -99,5 +99,31 @@ describe("relatedTo", () => {
     expect(relatedTo("draft", "stats:user:u1")).toBe(true);
     expect(relatedTo("draft", "draft:message:m2")).toBe(false);
     expect(relatedTo("draft", "plan:search:s1")).toBe(false);
+  });
+
+  it("links reply actions to the person, the counts and the answer's draft card", () => {
+    expect(relatedTo("reply", "person:candidate:c1")).toBe(true);
+    expect(relatedTo("reply", "needs:user:u1")).toBe(true);
+    expect(relatedTo("reply", "draft:message:m2")).toBe(true);
+    expect(relatedTo("draft", "reply:message:m1")).toBe(true);
+    expect(relatedTo("reply", "plan:search:s1")).toBe(false);
+  });
+});
+
+describe("changedByReply", () => {
+  const reply = { type: "reply", ref: "message:r1" };
+
+  it("reads every card about the search again", () => {
+    expect(changedByReply("plan:search:s1", "s1", [])).toBe(true);
+    expect(changedByReply("people:search:s1:proposed", "s1", [])).toBe(true);
+    expect(changedByReply("plan:search:s2", "s1", [])).toBe(false);
+  });
+
+  it("reads the cards the reply showed again, and what they change", () => {
+    expect(changedByReply("reply:message:r1", "s1", [reply])).toBe(true);
+    expect(changedByReply("draft:message:a1", "s1", [reply])).toBe(true);
+    expect(changedByReply("person:candidate:c1", "s1", [reply])).toBe(true);
+    expect(changedByReply("reply:message:r2", "s1", [reply])).toBe(false);
+    expect(changedByReply("reply:message:r1", "s1", [])).toBe(false);
   });
 });

@@ -18,6 +18,8 @@ Actions: `dismiss`, and the fix:
   `reconnect_gmail` notice by itself.
 - `draft_again` (M4) resolves the notice and asks the Writer to try the candidate's next message
   again (a `draft.reset` log row on the candidate, which the write job picks up).
+- `read_again` (M5) resolves the notice and asks Parley to read a candidate's reply again (a
+  `reply.reset` log row on the reply, which the reply job picks up).
 """
 
 import uuid
@@ -38,14 +40,17 @@ RAISED = "notice.raised"
 RESOLVED = "notice.resolved"
 
 Level = Literal["info", "warning", "error"]
-FixVerb = Literal["retry", "open_settings", "reconnect_gmail", "draft_again"]
+FixVerb = Literal["retry", "open_settings", "reconnect_gmail", "draft_again", "read_again"]
 FIX_LABELS: dict[str, str] = {
     "retry": "Try again",
     "open_settings": "Open Settings",
     "reconnect_gmail": "Reconnect Gmail",
     "draft_again": "Draft again",
+    "read_again": "Read again",
 }
 DRAFT_RESET = "draft.reset"
+# The same verb as `app.replies.RESET` (not imported: replies imports the cards).
+REPLY_RESET = "reply.reset"
 
 
 class Fix(BaseModel):
@@ -228,10 +233,28 @@ async def draft_again(session: AsyncSession, user: User, ref: Ref, args: Args) -
     await _resolve(session, user, ref, "draft_again")
 
 
+async def read_again(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
+    row = await _row(session, user, ref)
+    reply_id = row.data.get("reply_id")
+    if row.data.get("fix") != "read_again" or not reply_id:
+        raise ActionRefused("This notice has no reply to read again.")
+    if not await _resolved(session, user, row):
+        await write_log(
+            session,
+            user_id=user.id,
+            actor="user",
+            verb=REPLY_RESET,
+            subject=subject("message", reply_id),
+            data={"notice_id": str(row.id), "search_id": row.data.get("search_id")},
+        )
+    await _resolve(session, user, ref, "read_again")
+
+
 ACTIONS = {
     "dismiss": dismiss,
     "retry": retry,
     "open_settings": open_settings,
     "reconnect_gmail": reconnect_gmail,
     "draft_again": draft_again,
+    "read_again": read_again,
 }

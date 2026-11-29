@@ -1,5 +1,5 @@
 /* The card registry (plan 5): one component per card type, keyed on `type`. Types that arrive in
-   later milestones (reply, needs, stats) render as a link until their component is added here. */
+   later milestones (needs, stats) render as a link until their component is added here. */
 
 import { useContext, type ComponentType } from "react";
 
@@ -18,6 +18,7 @@ import { NoticeCard } from "./NoticeCard";
 import { PeopleCard } from "./PeopleCard";
 import { PersonCard } from "./PersonCard";
 import { PlanCard } from "./PlanCard";
+import { ReplyCard } from "./ReplyCard";
 import { CardEventsContext, type CardProps } from "./types";
 import { unknownCardHref } from "./shapes";
 
@@ -28,10 +29,10 @@ const REGISTRY: Record<string, ComponentType<CardProps>> = {
   people: PeopleCard,
   person: PersonCard,
   draft: DraftCard,
+  reply: ReplyCard,
 };
 
 const TYPE_NAMES: Record<string, string> = {
-  reply: "Reply",
   needs: "Needs you",
   stats: "Pipeline",
 };

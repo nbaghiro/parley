@@ -203,11 +203,14 @@ test("the card shows a loading state and a failure with Try again", async ({ pag
 
   await page.route(asksForPeople, (route) => route.abort("connectionrefused"));
   await page.reload();
-  // The plan card shares the request, so both fail; the people card comes after it.
-  const failed = thread(page).getByRole("region", { name: "Card failed to load" }).last();
-  await expect(failed.getByRole("alert")).toBeVisible();
+  // Every card in the same request fails with it (the plan card, and the reply cards further
+  // down); Try again on each loads them again.
+  const failed = thread(page).getByRole("region", { name: "Card failed to load" });
+  await expect(failed.first().getByRole("alert")).toBeVisible();
   await page.unroute(asksForPeople);
-  await failed.getByRole("button", { name: "Try again" }).click();
+  while ((await failed.count()) > 0) {
+    await failed.first().getByRole("button", { name: "Try again" }).click();
+  }
   await expect(peopleCard(page, CARD)).toBeVisible();
 });
 

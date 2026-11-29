@@ -22,8 +22,14 @@ Jobs (plan section 8), in the order each tick runs them:
   approved and sent again.
 - `source` (M3): live searches whose `next_source_at` has passed. Moves `next_source_at` to
   the next morning, then runs the Sourcer (`app.agents.source`).
+- `mail` (M5): Gmail connections not read for `MAIL_POLL_SECONDS` (two minutes). Reads the new
+  mail as the follow-up (`app.mail.sync`): replies are recorded and stop the follow-ups,
+  bounces and complaints block the address and decline the person.
+- `reply` (M5): recorded replies, by email or LinkedIn, not read yet, in turns across
+  recruiters. Records the request, then reads the reply and drafts the answer
+  (`app.agents.answer`); a search out of today's allowance defers its replies to tomorrow.
 
-The mail and brief jobs join in M5 and M6.
+The brief job joins in M6.
 """
 
 import asyncio
@@ -41,7 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db import dispose_engine, get_sessionmaker
 from app.settings import get_settings
 from app.shapes import Rules
-from app.tables import Candidate, Message, Search, User
+from app.tables import Candidate, Connection, Message, Search, User
 
 log = logging.getLogger("parley.worker")
 
@@ -144,7 +150,57 @@ async def claim_send(session: AsyncSession, message: Message) -> FollowUp | None
 
 SEND = Job("send", due_sends, claim_send, batch=10)
 
-JOBS: tuple[Job, ...] = (WRITE, SEND, SOURCE)
+
+# --- mail ------------------------------------------------------------------------------------
+
+
+def due_mail(now: datetime) -> Select[Any]:
+    from app.mail import due_query
+
+    return due_query(now)
+
+
+async def claim_mail(session: AsyncSession, connection: Connection) -> FollowUp:
+    from app.mail import sync
+
+    connection_id = connection.id
+
+    async def run() -> None:
+        await sync(connection_id)
+
+    return run
+
+
+MAIL = Job("mail", due_mail, claim_mail, batch=10)
+
+
+# --- reply -----------------------------------------------------------------------------------
+
+
+def due_replies(now: datetime) -> Select[Any]:
+    from app.agents.answer import due_query
+
+    return due_query(now)
+
+
+async def claim_reply(session: AsyncSession, reply: Message) -> FollowUp | None:
+    from app.agents.answer import answer
+    from app.agents.answer import claim as claim_one
+
+    if await claim_one(session, reply) is None:
+        return None
+    reply_id = reply.id
+
+    async def run() -> None:
+        await answer(reply_id)
+
+    return run
+
+
+REPLY = Job("reply", due_replies, claim_reply, batch=5, lock_of=Message)
+
+# Mail before replies, so a reply recorded on this tick is read on it too.
+JOBS: tuple[Job, ...] = (MAIL, REPLY, WRITE, SEND, SOURCE)
 
 
 async def claim(

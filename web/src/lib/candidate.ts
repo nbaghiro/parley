@@ -32,3 +32,8 @@ export function openCandidate(id: string): void {
 export function closeCandidate(): void {
   navigate(withCandidate(current(), null), { replace: true });
 }
+
+/** Where a candidate's conversation opens (the email and LinkedIn history, M5). */
+export function conversationPath(candidateId: string): string {
+  return `/candidates/${encodeURIComponent(candidateId)}`;
+}

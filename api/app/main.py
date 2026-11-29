@@ -24,6 +24,7 @@ from app.routes import (
     health,
     log,
     messages,
+    needs,
     searches,
     unsubscribe,
 )
@@ -102,6 +103,7 @@ def create_app() -> FastAPI:
         messages.router,
         cards.router,
         act.router,
+        needs.router,
         files.router,
         connections.router,
         blocks.router,

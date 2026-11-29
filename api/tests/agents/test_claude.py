@@ -64,6 +64,8 @@ def test_streamed_requests_follow_plan_7_2() -> None:
         "find_people",
         "show_people",
         "rewrite_draft",
+        "read_replies",
+        "rewrite_answer",
     ]
 
 

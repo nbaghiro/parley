@@ -18,16 +18,18 @@ B's request only ever touches B's row.
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto
 from app.auth import mint_dev_token
-from app.tables import Block, Candidate, Connection, Message, Search
+from app.cards import notice
+from app.tables import Block, Candidate, Connection, Log, Message, Search, User
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
@@ -58,11 +60,17 @@ OWN_ROWS = {"provider"}
 class Owned:
     """Recruiter A's rows, which recruiter B tries to reach."""
 
+    user: User
     search: Search
     candidate: Candidate
+    # Someone A has written to, so a reply can be recorded for them (`log_reply`).
+    contacted: Candidate
     connection: Connection
     block: Block
     draft: Message
+    reply: Message
+    # One unresolved notice per fix (and `read_again`'s names `reply`), keyed by the fix.
+    notices: dict[str, Log]
 
 
 # Path parameter name -> the id of A's row to put there.
@@ -125,11 +133,18 @@ async def owned(session: AsyncSession, make_user: MakeUser) -> Owned:
         name="A's candidate",
         origin={"kind": "paste", "fetched_at": "2026-11-01T00:00:00Z"},
     )
+    contacted = Candidate(
+        search_id=search.id,
+        name="A's contacted candidate",
+        email="contacted@candidate.example",
+        stage="contacted",
+        origin={"kind": "paste", "fetched_at": "2026-11-01T00:00:00Z"},
+    )
     connection = Connection(
         user_id=a.id, provider="pdl", handle="Key ending 1234", secret=crypto.seal("a-key-1234")
     )
     block = Block(user_id=a.id, value="someone@example.com", reason="manual")
-    session.add_all([candidate, connection, block])
+    session.add_all([candidate, contacted, connection, block])
     await session.flush()
     draft = Message(
         user_id=a.id,
@@ -140,12 +155,43 @@ async def owned(session: AsyncSession, make_user: MakeUser) -> Owned:
         body="Hi there",
         status="draft",
     )
-    session.add(draft)
+    reply = Message(
+        user_id=a.id,
+        search_id=search.id,
+        candidate_id=candidate.id,
+        channel="email",
+        speaker="candidate",
+        body="Is it remote?",
+        intent="question",
+        external_id="gmail-a-1",
+    )
+    session.add_all([draft, reply])
+    await session.flush()
+    notices = {
+        fix: await notice.raise_notice(
+            session,
+            a,
+            level="warning",
+            text=f"A's notice ({fix})",
+            fix=fix,
+            search_id=search.id,
+            data={"candidate_id": str(contacted.id), "reply_id": str(reply.id)},
+        )
+        for fix in get_args(notice.FixVerb)
+    }
     await session.commit()
-    for row in (search, candidate, connection, block, draft):
+    for row in (search, candidate, contacted, connection, block, draft, reply):
         await session.refresh(row)
     return Owned(
-        search=search, candidate=candidate, connection=connection, block=block, draft=draft
+        user=a,
+        search=search,
+        candidate=candidate,
+        contacted=contacted,
+        notices=notices,
+        connection=connection,
+        block=block,
+        draft=draft,
+        reply=reply,
     )
 
 
@@ -204,6 +250,10 @@ async def test_ids_in_queries_and_bodies_answer_404(
         ("open", f"people:search:{a}", {"candidate_id": c}),
         ("approve", f"person:candidate:{c}", {}),
         ("undo", f"person:candidate:{c}", {}),
+        ("resolve", f"person:candidate:{c}", {}),
+        ("log_reply", f"person:candidate:{c}", {"body": "hi"}),
+        ("resolve", f"person:candidate:{owned.contacted.id}", {}),
+        ("log_reply", f"person:candidate:{owned.contacted.id}", {"body": "hi"}),
     ]:
         r = await client.post("/api/act", json={"verb": verb, "ref": ref, "args": args})
         assert r.status_code == 404, (verb, ref)
@@ -219,9 +269,36 @@ async def test_ids_in_queries_and_bodies_answer_404(
             "/api/act", json={"verb": verb, "ref": f"draft:message:{d}", "args": args}
         )
         assert r.status_code == 404, verb
-    keys = [f"people:search:{a}:all", f"person:candidate:{c}", f"draft:message:{d}"]
+    rp = str(owned.reply.id)
+    for verb, args in [
+        ("send_answer", {"body": "Yes"}),
+        ("edit_answer", {"body": "Yes"}),
+        ("take_over", {}),
+        ("not_now", {}),
+    ]:
+        r = await client.post(
+            "/api/act", json={"verb": verb, "ref": f"reply:message:{rp}", "args": args}
+        )
+        assert r.status_code == 404, verb
+    # Every notice verb, on a notice whose fix is that verb, so a refusal can't pass for a 404.
+    for fix, row in owned.notices.items():
+        for verb in ("dismiss", fix):
+            r = await client.post(
+                "/api/act", json={"verb": verb, "ref": f"notice:log:{row.id}", "args": {}}
+            )
+            assert r.status_code == 404, (verb, fix)
+    keys = [
+        f"people:search:{a}:all",
+        f"person:candidate:{c}",
+        f"draft:message:{d}",
+        f"reply:message:{rp}",
+    ]
     cards = (await client.get("/api/cards", params=[("ref", k) for k in keys])).json()
-    assert [x["reason"] for x in cards] == ["not_found", "not_found", "not_found"]
+    assert [x["reason"] for x in cards] == ["not_found"] * 4
+    assert (await client.get("/api/needs", params={"search": a})).status_code == 404
+    assert (await client.get("/api/needs")).json()["total"] == 0
+    r = await client.post("/api/dev/gmail/inbox", json={"candidate_id": c})
+    assert r.status_code in (404, 409)
     assert (await client.get("/api/messages", params={"candidate": c})).status_code == 404
     assert (await client.get("/api/log", params={"search": a})).status_code == 404
     assert (await client.get("/api/log", params={"subject": f"search:{a}"})).json() == {
@@ -233,7 +310,54 @@ async def test_ids_in_queries_and_bodies_answer_404(
     await session.refresh(owned.draft)
     assert owned.search.status == "draft" and owned.candidate.stage == "new"
     assert owned.draft.status == "draft" and owned.draft.body == "Hi there"
+    await session.refresh(owned.reply)
+    assert owned.reply.intent == "question"
     assert [b["value"] for b in (await client.get("/api/blocks")).json()] == []
+    # Nothing B posted wrote on A's behalf: no notice resolved, no read or draft asked for
+    # again, no reply recorded for A's contacted candidate and no hand-off marked done.
+    written = (
+        await session.scalars(
+            select(Log.verb).where(
+                Log.user_id == owned.user.id,
+                Log.verb.in_(
+                    [
+                        notice.RESOLVED,
+                        notice.REPLY_RESET,
+                        notice.DRAFT_RESET,
+                        "reply.received",
+                        "handoff.resolved",
+                    ]
+                ),
+            )
+        )
+    ).all()
+    assert written == []
+    await session.refresh(owned.contacted)
+    assert owned.contacted.stage == "contacted"
+    assert (
+        await session.scalars(select(Message).where(Message.candidate_id == owned.contacted.id))
+    ).all() == []
+
+    # The same requests as A do reach those rows, so the 404s above were about ownership.
+    sign_in(client, owned.user)
+    read_again = owned.notices["read_again"]
+    r = await client.post(
+        "/api/act", json={"verb": "read_again", "ref": f"notice:log:{read_again.id}", "args": {}}
+    )
+    assert r.status_code == 200, r.text
+    reset = await session.scalar(
+        select(Log).where(Log.verb == notice.REPLY_RESET, Log.user_id == owned.user.id)
+    )
+    assert reset is not None and reset.subject == f"message:{owned.reply.id}"
+    r = await client.post(
+        "/api/act",
+        json={
+            "verb": "log_reply",
+            "ref": f"person:candidate:{owned.contacted.id}",
+            "args": {"body": "hi"},
+        },
+    )
+    assert r.status_code == 200, r.text
 
 
 async def test_connections_are_per_recruiter(

@@ -85,6 +85,9 @@ class Settings(BaseSettings):
     # How long a send waits before trying Gmail again after a failure worth retrying (rate
     # limit, Google down). `make e2e` shortens it so a spec sees the retries run out.
     send_retry_seconds: float = Field(300.0, gt=0, le=3600)
+    # How often the mail job reads each connected Gmail for replies and bounces (plan section
+    # 8: every two minutes). `make e2e` shortens it so a spec sees a reply arrive quickly.
+    mail_poll_seconds: float = Field(120.0, gt=0, le=3600)
 
     def production_errors(self) -> list[str]:
         """Reasons this configuration is unsafe to serve in production; empty when it's fine."""

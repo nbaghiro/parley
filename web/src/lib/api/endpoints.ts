@@ -32,6 +32,11 @@ export function listSearches(): Promise<SearchSummary[]> {
   return unwrap(api.GET("/api/searches"));
 }
 
+/** Everything waiting on the recruiter, as one number, including notices of no search. */
+export async function countNeeds(): Promise<number> {
+  return (await unwrap(api.GET("/api/needs/count"))).total;
+}
+
 export function getSettings(): Promise<Rules> {
   return unwrap(api.GET("/api/settings"));
 }

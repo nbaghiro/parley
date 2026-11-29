@@ -22,29 +22,18 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path
 from fastapi.responses import HTMLResponse, PlainTextResponse
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.blocking import stop_contact
 from app.db import Session
 from app.log import subject, write_log
-from app.outreach import Unsubscribe, outbound, parse_unsubscribe
-from app.stage import set_stage
-from app.tables import Block, Candidate, Message, Search, User
+from app.outreach import Unsubscribe, parse_unsubscribe
+from app.tables import Candidate, Search, User
 
 router = APIRouter(tags=["unsubscribe"])
 
 Token = Annotated[str, Path(max_length=1000)]
-
-
-async def _block(session: AsyncSession, user: User, value: str) -> bool:
-    row = await session.scalar(select(Block).where(Block.user_id == user.id, Block.value == value))
-    if row is not None:
-        if row.reason == "manual":
-            row.reason = "opt_out"
-        return False
-    session.add(Block(user_id=user.id, value=value, reason="opt_out"))
-    await session.flush()
-    return True
 
 
 async def unsubscribe(session: AsyncSession, request: Unsubscribe) -> User | None:
@@ -58,53 +47,23 @@ async def unsubscribe(session: AsyncSession, request: Unsubscribe) -> User | Non
         .join(Search, Search.id == Candidate.search_id)
         .where(Candidate.id == request.candidate_id, Search.user_id == user.id)
     )
-    values = [request.email]
-    if candidate is not None and candidate.linkedin:
-        values.append(candidate.linkedin)
-    added = [v for v in values if await _block(session, user, v)]
-
-    matches = [Candidate.email == request.email]
-    if candidate is not None and candidate.linkedin:
-        matches.append(Candidate.linkedin == candidate.linkedin)
-    people = (
-        await session.scalars(
-            select(Candidate)
-            .join(Search, Search.id == Candidate.search_id)
-            .where(Search.user_id == user.id, or_(*matches))
-        )
-    ).all()
-    for person in people:
-        waiting = (
-            await session.scalars(
-                select(Message).where(
-                    *outbound(person.id), Message.status.in_(("draft", "approved"))
-                )
-            )
-        ).all()
-        for m in waiting:
-            m.status = "failed"
-            await write_log(
-                session,
-                user_id=user.id,
-                actor="candidate",
-                verb="send.failed",
-                subject=subject("message", m.id),
-                data={
-                    "check": "block",
-                    "reason": f"{person.name} unsubscribed, so nothing more goes to them.",
-                    "candidate_id": str(person.id),
-                },
-            )
-        if person.stage != "declined":
-            await set_stage(session, person, "declined", actor="candidate", why="Unsubscribed")
-    if added:
+    stopped = await stop_contact(
+        session,
+        user,
+        values=[request.email, candidate.linkedin if candidate is not None else None],
+        reason="opt_out",
+        actor="candidate",
+        stage_why="Unsubscribed",
+        failed_why=lambda person: f"{person.name} unsubscribed, so nothing more goes to them.",
+    )
+    if stopped.blocked:
         await write_log(
             session,
             user_id=user.id,
             actor="candidate",
             verb="candidate.unsubscribed",
             subject=subject("candidate", request.candidate_id),
-            data={"email": request.email, "blocked": added},
+            data={"email": request.email, "blocked": stopped.blocked},
         )
     return user
 

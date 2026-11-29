@@ -18,21 +18,36 @@ include them either way. With the flag on:
 - `GET /api/dev/gmail/expired-state` (signed in) answers a Gmail consent `state` for the
   signed-in recruiter that has already expired, so a spec can run the real callback on a stale
   link without waiting ten minutes.
+- `POST /api/dev/gmail/inbox {kind, candidate_id?, message_id?, body?, sender?, sync?}`
+  (signed in, and only with `FAKE_PROVIDERS=true`) puts a message in the fake Gmail mailbox
+  of the signed-in recruiter, as if it had arrived: a candidate's `reply` (or an
+  `auto_reply`) on the thread of the last email sent to them (from `sender` instead, for
+  someone else writing on the thread), a `bounce` or a `complaint` about that email, or an
+  `unrelated` email nobody at Parley should touch. With `sync` (the default) the mail job
+  reads the mailbox straight away, so the reply is recorded before the call returns; the
+  worker reads it and drafts the answer on its next tick, as it would for a real reply.
+  With `catch_up`, the mail job's place in the mailbox is first set to history Gmail no
+  longer keeps, so that sync catches up instead: it lists the last week of mail on Parley's
+  threads again, including what it has already recorded, as it would after a long gap.
 """
 
 import secrets
-from datetime import datetime
-from typing import Annotated, Literal
+import uuid
+from datetime import UTC, datetime
+from email.message import EmailMessage
+from email.utils import format_datetime, formataddr, make_msgid
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import auth, demo
 from app.checks import gmail_connection
 from app.db import Session
-from app.errors import errors, not_found
-from app.outreach import render
+from app.errors import errors, not_found, problem
+from app.outreach import header_id, render
 from app.settings import get_settings
 from app.shapes import Rules
 from app.tables import Candidate, Message
@@ -202,3 +217,211 @@ async def dev_outbox(user: auth.CurrentUser, session: Session) -> list[OutboxEma
             )
         )
     return out
+
+
+# --- the fake inbox --------------------------------------------------------------------------
+
+InboxKind = Literal["reply", "auto_reply", "bounce", "complaint", "unrelated"]
+
+
+class InboxRequest(BaseModel):
+    kind: InboxKind = "reply"
+    # The candidate whose last sent email it answers, or the email itself.
+    candidate_id: uuid.UUID | None = None
+    message_id: uuid.UUID | None = None
+    body: str = Field("", max_length=10_000)
+    # For a reply: the address it comes from when someone other than the candidate writes on
+    # the thread (a colleague, someone copied in). The candidate's own address by default.
+    sender: EmailField | None = None
+    sync: bool = True
+    # Make the sync catch up (relist the last week) rather than read the history since the last
+    # one, so a spec can see that what's listed again isn't recorded again.
+    catch_up: bool = False
+
+
+class InboxDelivered(BaseModel):
+    gmail_id: str
+    thread_id: str
+    # The replies the mail job recorded (with `sync`), and how many people bounced.
+    replies: list[str]
+    bounces: int
+    # The sync caught up, relisting the last week, rather than reading new history.
+    caught_up: bool = False
+    # How many messages that sync listed.
+    seen: int = 0
+
+
+DEFAULT_REPLY = (
+    "Thanks for reaching out. This sounds interesting. Could you tell me more about the team?"
+)
+
+
+def _inbox_mail(
+    kind: InboxKind,
+    *,
+    candidate: Candidate,
+    sent: Message,
+    mailbox: str,
+    body: str,
+    sender: str | None = None,
+) -> bytes:
+    """The message as it would arrive, as raw RFC 2822 bytes."""
+    original = header_id(sent.id, mailbox)
+    subject = sent.subject or "Your message"
+    if kind in ("reply", "auto_reply", "unrelated"):
+        mail = EmailMessage()
+        mail["Date"] = format_datetime(datetime.now(UTC))
+        mail["Message-ID"] = make_msgid(domain="mail.example")
+        mail["To"] = mailbox
+        if kind == "unrelated":
+            mail["From"] = formataddr(("A newsletter", "news@newsletter.example"))
+            mail["Subject"] = "This week's news"
+            mail.set_content(body or "Nothing to do with any candidate.")
+            return mail.as_bytes()
+        mail["From"] = (
+            formataddr(("", sender))
+            if sender
+            else formataddr((candidate.name, candidate.email or ""))
+        )
+        mail["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
+        mail["In-Reply-To"] = original
+        mail["References"] = original
+        if kind == "auto_reply":
+            mail["Auto-Submitted"] = "auto-replied"
+            mail.replace_header("Subject", f"Automatic reply: {subject}")
+        text = body or (
+            "I'm out of the office until Monday." if kind == "auto_reply" else DEFAULT_REPLY
+        )
+        mail.set_content(f"{text}\n\nOn Monday, {mailbox} wrote:\n> {sent.body[:200]}\n")
+        return mail.as_bytes()
+
+    boundary = f"report-{secrets.token_hex(8)}"
+    headers = f"Message-ID: {original}\r\nFrom: {mailbox}\r\nTo: {candidate.email}\r\n"
+    if kind == "bounce":
+        top = (
+            "From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>\r\n"
+            "Subject: Delivery Status Notification (Failure)\r\n"
+            f"X-Failed-Recipients: {candidate.email}\r\n"
+            f"References: {original}\r\n"
+        )
+        report_type = "delivery-status"
+        text = body or (
+            f"Your message to {candidate.email} couldn't be delivered: the address doesn't exist."
+        )
+        report = (
+            "Content-Type: message/delivery-status\r\n\r\n"
+            "Reporting-MTA: dns; googlemail.com\r\n\r\n"
+            f"Final-Recipient: rfc822; {candidate.email}\r\nAction: failed\r\nStatus: 5.1.1\r\n"
+        )
+    else:
+        top = "From: Feedback Loop <fbl@isp.example>\r\nSubject: Complaint about your message\r\n"
+        report_type = "feedback-report"
+        text = body or "A recipient reported this message as spam."
+        report = (
+            "Content-Type: message/feedback-report\r\n\r\n"
+            "Feedback-Type: abuse\r\nUser-Agent: fake-fbl/1.0\r\nVersion: 1\r\n"
+            f"Original-Rcpt-To: {candidate.email}\r\n"
+        )
+    raw = (
+        f"{top}To: {mailbox}\r\nDate: {format_datetime(datetime.now(UTC))}\r\n"
+        f"Message-ID: {make_msgid(domain='mail.example')}\r\nMIME-Version: 1.0\r\n"
+        f'Content-Type: multipart/report; report-type={report_type}; boundary="{boundary}"\r\n'
+        f"\r\n--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n"
+        f"\r\n--{boundary}\r\n{report}"
+        f"\r\n--{boundary}\r\nContent-Type: text/rfc822-headers\r\n\r\n{headers}"
+        f"\r\n--{boundary}--\r\n"
+    )
+    return raw.encode()
+
+
+@router.post(
+    "/gmail/inbox", response_model=InboxDelivered, dependencies=[DevOnly], responses=errors(409)
+)
+async def dev_gmail_inbox(
+    body: InboxRequest, user: auth.CurrentUser, session: Session
+) -> InboxDelivered:
+    from app import mail
+    from app.providers import fake_outreach
+
+    if not get_settings().fake_providers:
+        raise problem(409, "not_fake", "The fake inbox needs FAKE_PROVIDERS=true.")
+    connection = await gmail_connection(session, user)
+    if connection is None:
+        raise problem(409, "no_gmail", "Connect Gmail first.")
+    query = (
+        select(Message, Candidate)
+        .join(Candidate, Candidate.id == Message.candidate_id)
+        .where(
+            Message.user_id == user.id,
+            Message.channel == "email",
+            Message.speaker != "candidate",
+            Message.status == "sent",
+        )
+        .order_by(Message.sent_at.desc())
+        .limit(1)
+    )
+    if body.message_id is not None:
+        query = query.where(Message.id == body.message_id)
+    elif body.candidate_id is not None:
+        query = query.where(Message.candidate_id == body.candidate_id)
+    found = (await session.execute(query)).first()
+    if found is None:
+        raise not_found("A sent email to that person")
+    sent, candidate = found
+    raw = _inbox_mail(
+        body.kind,
+        candidate=candidate,
+        sent=sent,
+        mailbox=connection.handle,
+        body=body.body,
+        sender=body.sender,
+    )
+    thread = sent.thread_id if body.kind in ("reply", "auto_reply", "bounce") else None
+    connection_id = connection.id
+    first = await mail.last_history_id(session, connection) is None
+    # The mail job reads with its own sessions; this request's rows are already committed or
+    # read-only, so it sees the same database.
+    await session.commit()
+    if body.sync and first:
+        # As if the worker had been reading this mailbox all along: the message arrives after
+        # the first sync, so it's read as new mail rather than caught up on.
+        await mail.sync(connection_id)
+    delivered = fake_outreach.deliver(connection.handle, raw, thread_id=thread)
+    result = mail.SyncResult()
+    if body.sync and body.catch_up:
+        result = await _catch_up(session, user.id, connection_id)
+    elif body.sync:
+        result = await mail.sync(connection_id)
+    return InboxDelivered(
+        gmail_id=delivered.id,
+        thread_id=delivered.thread_id,
+        replies=[str(r) for r in result.replies],
+        bounces=result.bounces,
+        caught_up=result.caught_up,
+        seen=result.seen,
+    )
+
+
+async def _catch_up(session: AsyncSession, user_id: uuid.UUID, connection_id: uuid.UUID) -> Any:
+    """Sync after setting the mail job's place to history the fake Gmail no longer keeps, until
+    this route's own sync is the one that catches up (the worker may read the mailbox in
+    between and move the place on)."""
+    from app import mail
+    from app.log import subject, write_log
+    from app.providers import fake_outreach
+
+    result = mail.SyncResult()
+    for _ in range(5):
+        await write_log(
+            session,
+            user_id=user_id,
+            actor="worker",
+            verb=mail.SYNCED,
+            subject=subject("connection", connection_id),
+            data={"history_id": str(fake_outreach.FIRST_HISTORY - 1), "rewound": True},
+        )
+        await session.commit()
+        result = await mail.sync(connection_id)
+        if result.caught_up:
+            break
+    return result

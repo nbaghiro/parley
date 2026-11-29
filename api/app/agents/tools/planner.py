@@ -5,8 +5,10 @@ Each tool is a thin wrapper over the same functions the API's card actions call
 validated the same way. M2 built the brief and thread tools. M3 adds the hand-overs to the
 Sourcer: `import_candidates` and `show_people` (the Sourcer's own tools) and `find_people`, which
 asks the source job to run now. M4 adds `rewrite_draft`, the hand-over to the Writer when the
-recruiter asks for a different version of a message. `read_stats`, `show_stats` and
-`show_needs` arrive with their cards in M6.
+recruiter asks for a different version of a message. M5 adds `read_replies`, the replies in
+this search still waiting on the recruiter, and `rewrite_answer`, which hands the answer to one
+of them back to the Writer with the recruiter's instructions (`app.agents.answer.rewrite`).
+`read_stats`, `show_stats` and `show_needs` arrive with their cards in M6.
 """
 
 import json
@@ -17,7 +19,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app import candidates, outreach
+from app import candidates, outreach, replies
 from app.agents.brief import apply_draft, parse_brief
 from app.agents.runtime import JsonObject, RunContext, Tool, ToolFailed
 from app.agents.tools import sourcer
@@ -28,7 +30,7 @@ from app.checks import SENDABLE_STAGES, STAGE_WORDS
 from app.log import subject, write_log
 from app.providers.people import connections_for
 from app.shapes import Brief, Source, dump
-from app.tables import Message, Search
+from app.tables import Candidate, Message, Search
 
 MIN_DESCRIPTION = 40
 
@@ -72,6 +74,23 @@ class RewriteInput(Input):
         "",
         max_length=1000,
         description="What the recruiter wants different, in their words",
+    )
+
+
+class ReadRepliesInput(Input):
+    candidate_id: str = Field(
+        "",
+        description="Only this candidate's replies (an id from read_candidates); leave empty "
+        "for every open reply in this search",
+    )
+
+
+class RewriteAnswerInput(Input):
+    reply_id: str = Field(description="The reply's id, from read_replies")
+    instructions: str = Field(
+        "",
+        max_length=1000,
+        description="What the recruiter wants different about the answer, in their words",
     )
 
 
@@ -345,6 +364,123 @@ async def rewrite_draft(ctx: RunContext, args: RewriteInput) -> JsonObject:
     }
 
 
+# How many replies read_replies looks through, newest first.
+REPLIES_READ = 50
+
+
+def _excerpt(text: str, limit: int = 1000) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+async def read_replies(ctx: RunContext, args: ReadRepliesInput) -> JsonObject:
+    """The replies in this search still waiting on the recruiter (state `open`), newest first,
+    with what Parley read in each and the answer drafted for it."""
+    search = _search(ctx)
+    query = (
+        select(Message, Candidate)
+        .join(Candidate, Candidate.id == Message.candidate_id)
+        .where(
+            Candidate.search_id == search.id,
+            Message.user_id == ctx.user.id,
+            Message.speaker == "candidate",
+            Message.channel.in_(replies.REPLY_CHANNELS),
+        )
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(REPLIES_READ)
+    )
+    if args.candidate_id.strip():
+        try:
+            only = uuid.UUID(args.candidate_id.strip())
+        except ValueError:
+            raise ToolFailed(f"{args.candidate_id} isn't a candidate id.") from None
+        query = query.where(Candidate.id == only)
+    out: list[JsonObject] = []
+    for reply, c in (await ctx.session.execute(query)).all():
+        answer = await replies.answer_for(ctx.session, reply)
+        if await replies.state_of(ctx.session, reply, c, answer) != "open":
+            continue
+        read = await replies.classification(ctx.session, reply)
+        out.append(
+            {
+                "reply_id": str(reply.id),
+                "candidate_id": str(c.id),
+                "candidate": c.name,
+                "stage": c.stage,
+                "channel": reply.channel,
+                "received_at": (reply.sent_at or reply.created_at).isoformat(),
+                "body": _excerpt(reply.body),
+                "intent": reply.intent,
+                "summary": str(read.data.get("summary") or "") if read else "",
+                "from_someone_else": await replies.other_sender(ctx.session, reply),
+                "answer": {
+                    "subject": answer.subject or "",
+                    "body": answer.body,
+                    "status": answer.status,
+                }
+                if answer is not None
+                else None,
+            }
+        )
+    return {"open_replies": out}
+
+
+async def rewrite_answer(ctx: RunContext, args: RewriteAnswerInput) -> JsonObject:
+    """Hand the answer to an open reply in this search back to the Writer with the recruiter's
+    instructions. The Writer runs now, inside this run, and replaces the answer's text the way
+    the reply card's Edit does; the reply card joins this reply."""
+    from app.agents.answer import rewrite
+
+    search = _search(ctx)
+    try:
+        reply_id = uuid.UUID(args.reply_id)
+    except ValueError:
+        raise ToolFailed(f"{args.reply_id} isn't a reply id.") from None
+    found = await replies.owned_reply(ctx.session, ctx.user, reply_id)
+    if found is None or found[2].id != search.id:
+        raise ToolFailed(f"There's no reply {args.reply_id} in this search.")
+    reply, c, s = found
+    first = replies.first_name(c.name)
+    if s.status == "closed":
+        raise ToolFailed("This search is closed, so its messages can't change.")
+    answer = await replies.answer_for(ctx.session, reply)
+    state = await replies.state_of(ctx.session, reply, c, answer)
+    if state == "answered":
+        raise ToolFailed(f"The answer to {first} has already been approved, so it can't change.")
+    if state != "open":
+        words = {
+            "taken_over": "the recruiter took this conversation over",
+            "not_now": "the recruiter closed it without an answer",
+            "closed": "it's closed",
+        }[state]
+        raise ToolFailed(f"{first}'s reply isn't waiting for an answer: {words}.")
+    if c.stage in ("declined", "handed_off"):
+        words = "declined" if c.stage == "declined" else "handed to the recruiter"
+        raise ToolFailed(f"{c.name} is {words}, so Parley doesn't answer them.")
+    if reply.intent is None:
+        if await replies.reading_failed(ctx.session, reply):
+            raise ToolFailed(
+                f"Parley couldn't read {first}'s reply. The recruiter can try Read again, or "
+                "write the answer on the reply card."
+            )
+        raise ToolFailed(f"Parley is still reading {first}'s reply. Try again in a minute.")
+    before = (answer.subject, answer.body) if answer is not None else None
+    ctx.status(f"Rewriting the answer to {first}")
+    result = await rewrite(ctx, reply, c, s, args.instructions)
+    ctx.show("reply", f"message:{reply.id}")
+    after = await replies.answer_for(ctx.session, reply)
+    rewritten = after is not None and (after.subject, after.body) != before
+    return {
+        "candidate": c.name,
+        "reply_id": str(reply.id),
+        "rewritten": rewritten,
+        "answer": {"subject": after.subject or "", "body": after.body, "status": after.status}
+        if after is not None
+        else None,
+        "writer_status": result.status,
+        "writer_note": result.text or result.error or "",
+    }
+
+
 async def show_plan(ctx: RunContext, _: NoInput) -> JsonObject:
     search = _search(ctx)
     ctx.show(plan.TYPE, plan.ref_of(search))
@@ -413,5 +549,21 @@ TOOLS = [
         "this conversation shortly.",
         RewriteInput,
         rewrite_draft,
+    ),
+    Tool(
+        "read_replies",
+        "Read the candidates' replies in this search that are still waiting on the recruiter, "
+        "newest first, with what Parley read in each and the answer drafted for it.",
+        ReadRepliesInput,
+        read_replies,
+    ),
+    Tool(
+        "rewrite_answer",
+        "Ask the Writer for a new version of the answer to a candidate's reply, with the "
+        "recruiter's instructions. The Writer rewrites it now and the reply card shows the new "
+        "version. Only for a reply still waiting on the recruiter whose answer hasn't been "
+        "approved.",
+        RewriteAnswerInput,
+        rewrite_answer,
     ),
 ]

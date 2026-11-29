@@ -8,8 +8,9 @@ The recruiter's own `log` rows, newest first, a page at a time:
 - `before` (a log row id) is the cursor for the next older page; the answer's `before` is the
   cursor to pass next, or null at the end.
 
-The agent's own trace (`run.step`, `run.structured`, `run.finished`) is left out unless
-`runs=true`, so the activity reads as what happened rather than how.
+The agent's own trace (`run.step`, `run.structured`, `run.finished`) and the mail job's polling
+(`mail.synced`, `mail.failed`, one row per poll) are left out unless `runs=true`, so the
+activity reads as what happened rather than how.
 """
 
 import uuid
@@ -29,7 +30,7 @@ from app.tables import Log
 router = APIRouter(prefix="/api", tags=["log"], responses=UNAUTHENTICATED)
 
 PAGE = 50
-RUN_VERBS = ("run.step", "run.structured", "run.finished")
+RUN_VERBS = ("run.step", "run.structured", "run.finished", "mail.synced", "mail.failed")
 
 
 class LogEntry(BaseModel):

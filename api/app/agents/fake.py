@@ -14,7 +14,9 @@ Two ways to drive it:
   a profile PDF or a CSV export is imported and shown on a people card, "find more people" asks
   the source job to run, "show the shortlist" shows the people card, "make Daniel's intro
   shorter" (or "rewrite", "redraft") reads the candidates and hands the named person's message
-  back to the Writer with `rewrite_draft`, and anything else gets a short answer. The Sourcer
+  back to the Writer with `rewrite_draft`, "make the answer to Maya shorter" (a rewrite that
+  mentions an answer or a reply) reads the open replies and hands the named person's answer
+  back with `rewrite_answer`, and anything else gets a short answer. The Sourcer
   (chosen when the tools include `search_people`) scores anyone
   waiting, searches, scores what it found and shows the proposed people. The Writer (chosen
   when the tools include `draft_message`) finds and verifies a work email for an email step,
@@ -22,10 +24,20 @@ Two ways to drive it:
   shows the draft card. With no address it can check and no LinkedIn profile it drafts nothing,
   so the run ends in a notice with Draft again; asked again after the address couldn't be
   checked, it drafts the email anyway. A rewrite whose instructions ask for something shorter
-  gets a shorter intro.
+  gets a shorter intro. Given a candidate's reply (`<reply>`), it drafts an answer that fits
+  the intent and shows the reply card; asked for a new version (`<asked>`), it writes a
+  shorter answer when the instructions say "short" and a reworded one otherwise.
 - **Structured answers.** Brief parsing reads the description with simple patterns, scoring
   (`score`) checks each rubric line against the profile's words, years, seniority and location,
-  and profile reading (`profile`) uses the parsers in `app.imports`.
+  profile reading (`profile`) uses the parsers in `app.imports`, and reading a reply
+  (`classify`) looks for plain phrases: "unsubscribe" or "stop emailing" is an opt-out, "not
+  interested" a decline, "not right now" or "a few months" not now, a question mark a question,
+  and "sounds good", "happy to" or "interested" interest. A hand-off rule matches when the reply
+  touches what it's about: pay ("salary", "pay", "compensation", "range"), a person ("speak
+  with", "talk to someone", "call me"), rescheduling ("reschedule"), another offer ("competing
+  offer", "another offer"), or the rule's own words. A reply containing "simulate an error"
+  fails to be read; one containing "simulate an error once" fails the first time and is read
+  on the next try (Read again).
 
 It also behaves like the API's prompt cache: a request whose tools and cached system blocks
 match an earlier one reports `cache_read_input_tokens`, so a change that breaks the cached
@@ -172,7 +184,7 @@ class FakeLLM(AgentLLM):
             turn = self._script[self.calls]
         else:
             names = {t.name for t in tools}
-            if "draft_message" in names:
+            if "draft_message" in names or "draft_answer" in names:
                 turn = writer_turn(history, usage)
             elif "search_people" in names:
                 turn = sourcer_turn(history, usage)
@@ -209,6 +221,8 @@ class FakeLLM(AgentLLM):
             return Structured(fake_score(user), usage)
         if name == "profile":
             return Structured(fake_profile(user), usage)
+        if name == "classify":
+            return Structured(fake_classify(user), usage)
         raise LLMError(f"FakeLLM has no structured answer for {name!r}.")
 
 
@@ -253,6 +267,7 @@ _SHOW_PEOPLE = re.compile(
 _REWRITE = re.compile(
     r"\b(rewrite|redraft|re-draft|shorter|another version|different version)\b", re.I
 )
+_ANSWER = re.compile(r"\b(answers?|repl(?:y|ies)|response)\b", re.I)
 
 
 def _named(text: str, candidates: list[Any]) -> JsonObject | None:
@@ -345,6 +360,29 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
             )
         if call.name == "show_people":
             return _say(_after_people(history, result), usage)
+        if call.name == "read_replies":
+            open_replies = list(result.get("open_replies", []))
+            named = _named(latest, [{**r, "name": r.get("candidate")} for r in open_replies])
+            if named is None:
+                if not open_replies:
+                    return _say("There's no reply in this search waiting for an answer.", usage)
+                return _say("Whose answer should I rewrite? Tell me their name.", usage)
+            return _call(
+                "rewrite_answer",
+                {"reply_id": str(named["reply_id"]), "instructions": latest.strip()},
+                usage,
+                step,
+            )
+        if call.name == "rewrite_answer":
+            name = str(result.get("candidate", "")).split()
+            first = name[0] if name else "them"
+            if not result.get("rewritten"):
+                return _say(
+                    f"The Writer couldn't write a new answer for {first}. "
+                    f"{result.get('writer_note', '')}".strip(),
+                    usage,
+                )
+            return _say(f"I've rewritten the answer to {first}. It's on the card.", usage)
         if call.name == "read_candidates" and _REWRITE.search(latest):
             person = _named(latest, list(result.get("candidates", [])))
             if person is None:
@@ -367,6 +405,8 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
 
     if _wants_import(latest):
         return _call("import_candidates", {"notes": ""}, usage, step)
+    if _REWRITE.search(latest) and _ANSWER.search(latest) and len(latest) < 200:
+        return _call("read_replies", {"candidate_id": ""}, usage, step)
     if _REWRITE.search(latest) and len(latest) < 200:
         return _call("read_candidates", {"limit": 50}, usage, step)
     if _FIND.search(latest):
@@ -944,8 +984,161 @@ def fake_message(
     return {"subject": "", "body": body.strip()}
 
 
+_OPT_OUT = re.compile(
+    r"\b(unsubscribe|stop (?:emailing|contacting|writing)|remove me|take me off|"
+    r"do not (?:contact|email)|don't (?:contact|email) me)\b",
+    re.I,
+)
+_DECLINE = re.compile(
+    r"\b(not interested|no thanks|no, thanks|not for me|i'll pass|happy where i am)\b", re.I
+)
+_NOT_NOW = re.compile(
+    r"\b(not right now|not now|a few months|next quarter|maybe later|later this year|"
+    r"not looking right now|bad time|check back)\b",
+    re.I,
+)
+_INTERESTED = re.compile(r"\b(sounds good|happy to|interested|let's talk|i'd love|keen)\b", re.I)
+HANDOFF_WORDS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
+    (("pay", "salary", "compensation"), ("salary", "pay ", "pay?", "compensation", "range")),
+    (
+        ("person", "human", "someone"),
+        ("speak with", "speak to", "talk to someone", "call me", "a person", "on the phone"),
+    ),
+    (("reschedul",), ("reschedule", "move our call", "push our call")),
+    (("offer",), ("another offer", "competing offer", "other offer")),
+]
+
+
+_FAILED_ONCE: set[str] = set()
+
+
+def fake_classify(user: str) -> JsonObject:
+    """Reading a reply the way the classifier would, from plain phrases."""
+    reply = str(_block(user, "reply") or "")
+    rules = [str(r) for r in (_block(user, "rules") or [])]
+    lower = reply.lower()
+    if "simulate an error once" in lower:
+        # Fails the first time this reply is read in this process, then reads it, so a spec can
+        # drive Read again to a reading that works.
+        if reply not in _FAILED_ONCE:
+            _FAILED_ONCE.add(reply)
+            raise LLMError("The fake model failed on purpose.")
+    elif "simulate an error" in lower:
+        raise LLMError("The fake model failed on purpose.")
+    if _OPT_OUT.search(reply):
+        intent = "opt_out"
+    elif _DECLINE.search(reply):
+        intent = "decline"
+    elif _NOT_NOW.search(reply):
+        intent = "not_now"
+    elif "?" in reply:
+        intent = "question"
+    elif _INTERESTED.search(reply):
+        intent = "interested"
+    else:
+        intent = "question"
+    handoff = None
+    if intent not in ("decline", "opt_out"):
+        for rule in rules:
+            low = rule.lower()
+            if low in lower:
+                handoff = rule
+                break
+            for topics, words in HANDOFF_WORDS:
+                if any(t in low for t in topics) and any(w in lower + " " for w in words):
+                    handoff = rule
+                    break
+            if handoff:
+                break
+    first = _first_sentence(reply.strip()) or "They replied."
+    summary = {
+        "opt_out": "Asks not to be contacted again.",
+        "decline": "Says they're not interested.",
+        "not_now": "Says now isn't a good time.",
+        "interested": "Says they're interested and open to a call.",
+    }.get(intent, f'Asks: "{first[:140]}"')
+    return {"intent": intent, "summary": summary, "handoff": handoff}
+
+
+def fake_answer(
+    role: JsonObject, person: JsonObject, reply: JsonObject, *, asked: JsonObject | None = None
+) -> str:
+    first = str(person.get("name", "")).split()[0] if person.get("name") else "there"
+    sender = str(role.get("recruiter") or "").strip()
+    title = str(role.get("title") or "role").strip()
+    intent = str(reply.get("intent", "question"))
+    if asked is not None:
+        if "short" in str(asked.get("instructions", "")).lower():
+            body = {
+                "interested": f"Thanks {first}. Does Tuesday afternoon work for a short call?",
+                "not_now": f"Understood, {first}. May I check back in a few months?",
+            }.get(intent, f"Good question, {first}. I'll find out and get back to you.")
+        else:
+            body = {
+                "interested": f"Great to hear, {first}. Could we find 20 minutes this week?",
+                "not_now": f"Thanks {first}, that makes sense. I'll check back later in the year.",
+            }.get(
+                intent,
+                f"Thanks {first}. Let me confirm the details on the {title} role and come back "
+                "to you this week.",
+            )
+        return f"{body}\n\n{sender}".strip()
+    if intent == "interested":
+        body = (
+            f"Thanks {first}, glad to hear it. Would Tuesday or Wednesday afternoon work for a "
+            "20 minute call?"
+        )
+    elif intent == "not_now":
+        body = (
+            f"Thanks for letting me know, {first}. Would it be all right if I checked back in a "
+            "few months?"
+        )
+    else:
+        body = (
+            f"Thanks for the question, {first}. I'll find out the details on the {title} role "
+            "and come back to you. Would a short call this week help in the meantime?"
+        )
+    return f"{body}\n\n{sender}".strip()
+
+
+def reply_turn(history: list[Msg], usage: Usage) -> LLMTurn:
+    trigger = _trigger(history)
+    role = _block(trigger, "role") or {}
+    person = _block(trigger, "candidate") or {}
+    reply = _block(trigger, "reply") or {}
+    reply_id = str(reply.get("id", ""))
+    n = sum(1 for m in history if isinstance(m, ToolResults))
+    first = str(person.get("name", "")).split()[0] if person.get("name") else "They"
+    asked = _block(trigger, "asked")
+    last = _last_call(history)
+    if last is None:
+        body = fake_answer(role, person, reply, asked=asked)
+        args = {"reply_id": reply_id, "body": body, "subject": ""}
+        return _call("draft_answer", args, usage, n)
+    call, result, failed = last
+    if failed:
+        return _say(
+            f"I couldn't draft an answer for {first}. {result.get('error', '')}".strip(), usage
+        )
+    if call.name == "draft_answer":
+        return _call("show_reply", {"reply_id": reply_id}, usage, n)
+    if asked is not None:
+        short = "short" in str(asked.get("instructions", "")).lower()
+        return _say(
+            f"Here's a {'shorter' if short else 'new'} version of the answer to {first}.", usage
+        )
+    intent = str(reply.get("intent", "question"))
+    lead = {
+        "interested": f"{first} is interested. Here's an answer proposing a call.",
+        "not_now": f"{first} says now isn't a good time. Here's a short answer.",
+    }.get(intent, f"{first} asked a question. Here's an answer to check before it goes.")
+    return _say(lead, usage)
+
+
 def writer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
     trigger = _trigger(history)
+    if "<reply>" in trigger:
+        return reply_turn(history, usage)
     role = _block(trigger, "role") or {}
     person = _block(trigger, "candidate") or {}
     step = _block(trigger, "step") or {}

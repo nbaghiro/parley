@@ -1,10 +1,18 @@
 /* The person card (plan 5, d2's candidate sheet): one candidate's fit, the evidence for each
    rubric line, their career, how to reach them and where they came from, with Approve and Skip
    while the stage allows it. In the thread it sits in a card frame; in the candidate sheet the
-   same component fills the sheet (CardPlacementContext). */
+   same component fills the sheet (CardPlacementContext).
 
-import { useContext, useEffect, useId, useState, type ReactNode } from "react";
+   A person handed to the recruiter shows Mark done until they've dealt with it, which takes them
+   off Needs you; the stage stays "Handed to you".
 
+   Keyboard: in the sheet, A approves (or marks a hand-off done) and S skips from anywhere outside
+   a text field. In a card frame (the thread, Needs you), the same keys work while the card has
+   focus, and O or Enter opens the candidate sheet. */
+
+import { useContext, useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+
+import { openCandidate } from "@/lib/candidate";
 import { describeError } from "@/lib/api/http";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { Avatar } from "@/ui/Avatar";
@@ -27,30 +35,34 @@ import {
   type PersonData,
   type Verdict,
 } from "./people";
-import { CardPlacementContext, type CardProps } from "./types";
+import { CardEventsContext, CardPlacementContext, type CardProps } from "./types";
 
-type Verb = "approve" | "skip" | "undo";
+type Verb = "approve" | "skip" | "undo" | "resolve";
 
 const DONE: Record<Verb, (name: string) => string> = {
   approve: (name) => `Approved ${name}.`,
   skip: (name) => `Skipped ${name}.`,
   undo: (name) => `Moved ${name} back to waiting.`,
+  resolve: (name) => `Marked done. ${name} stays handed to you and is off Needs you.`,
 };
 
 const FAILED: Record<Verb, string> = {
   approve: "This person couldn't be approved. Try again.",
   skip: "This person couldn't be skipped. Try again.",
   undo: "This person couldn't be moved back. Try again.",
+  resolve: "This couldn't be marked done. Try again.",
 };
 
 export function PersonCard({ card, act }: CardProps) {
   const person = toPersonData(card.data, card.ref);
   const placement = useContext(CardPlacementContext);
+  const events = useContext(CardEventsContext);
   const [busy, setBusy] = useState<Verb | null>(null);
   const [note, setNote] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const canApprove = person.can.approve;
   const canSkip = person.can.skip;
   const canUndo = person.can.undo;
+  const canResolve = person.can.resolve;
   const status = stageNote(person);
 
   async function run(verb: Verb) {
@@ -77,6 +89,9 @@ export function PersonCard({ card, act }: CardProps) {
       if (isPlainKey(event, "a") && canApprove) {
         event.preventDefault();
         void run("approve");
+      } else if (isPlainKey(event, "a") && canResolve) {
+        event.preventDefault();
+        void run("resolve");
       } else if (isPlainKey(event, "s") && canSkip) {
         event.preventDefault();
         void run("skip");
@@ -87,8 +102,22 @@ export function PersonCard({ card, act }: CardProps) {
   });
 
   const actions =
-    canApprove || canSkip || canUndo ? (
+    canApprove || canSkip || canUndo || canResolve ? (
       <>
+        {canResolve ? (
+          <Button
+            variant="primary"
+            size={inSheet ? "md" : "sm"}
+            busy={busy === "resolve"}
+            disabled={busy !== null}
+            aria-keyshortcuts="A"
+            title="Mark done (A)"
+            onClick={() => void run("resolve")}
+          >
+            <Icon name="check" size={14} stroke={2.2} />
+            {busy === "resolve" ? "Marking done" : "Mark done"}
+          </Button>
+        ) : null}
         {canApprove ? (
           <Button variant="primary" size={inSheet ? "md" : "sm"} busy={busy === "approve"} disabled={busy !== null} onClick={() => void run("approve")}>
             <Icon name="check" size={14} stroke={2.2} />
@@ -146,6 +175,10 @@ export function PersonCard({ card, act }: CardProps) {
               <>
                 <Key>A</Key> approve <Key>S</Key> skip <Key>Esc</Key> close
               </>
+            ) : canResolve ? (
+              <>
+                <Key>A</Key> mark done <Key>Esc</Key> close
+              </>
             ) : (
               STAGE_LABELS[person.stage]
             )}
@@ -156,8 +189,40 @@ export function PersonCard({ card, act }: CardProps) {
     );
   }
 
+  function onCardKey(event: ReactKeyboardEvent<HTMLElement>) {
+    if (busy || isTypingTarget(event.target)) return;
+    // Only when the card itself has focus, so a button inside keeps its own keys.
+    if (event.target !== event.currentTarget) return;
+    if (isPlainKey(event.nativeEvent, "a") && canApprove) {
+      event.preventDefault();
+      event.stopPropagation();
+      void run("approve");
+    } else if (isPlainKey(event.nativeEvent, "a") && canResolve) {
+      event.preventDefault();
+      event.stopPropagation();
+      void run("resolve");
+    } else if (isPlainKey(event.nativeEvent, "s") && canSkip) {
+      event.preventDefault();
+      event.stopPropagation();
+      void run("skip");
+    } else if ((isPlainKey(event.nativeEvent, "o") || event.key === "Enter") && person.id) {
+      event.preventDefault();
+      (events.onOpenCandidate ?? openCandidate)(person.id);
+    }
+  }
+
+  const shortcuts = [canApprove || canResolve ? "A" : null, canSkip ? "S" : null, "O"].filter(Boolean).join(" ");
+
   return (
-    <Card need={status.need} label={`Candidate: ${person.name}`} data-card="person">
+    <Card
+      need={status.need}
+      label={`Candidate: ${person.name}`}
+      data-card="person"
+      tabIndex={0}
+      aria-keyshortcuts={shortcuts}
+      onKeyDown={onCardKey}
+      className="outline-none focus-visible:ring-2 focus-visible:ring-acc"
+    >
       <header className={cx("flex items-center gap-3 px-4 py-3", status.need && "bg-hl")}>
         <Avatar name={person.name} seed={person.id} />
         <div className="min-w-0 flex-1">

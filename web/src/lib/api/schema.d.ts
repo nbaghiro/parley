@@ -177,6 +177,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/gmail/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dev Gmail Inbox */
+        post: operations["dev_gmail_inbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dev/jwks.json": {
         parameters: {
             query?: never;
@@ -308,6 +325,44 @@ export interface paths {
         put?: never;
         /** Send Message */
         post: operations["send_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/needs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Needs */
+        get: operations["get_needs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/needs/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Needs
+         * @description The number the sidebar and Today show: the same total as `GET /api/needs`, without the
+         *     cards.
+         */
+        get: operations["count_needs"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -531,7 +586,7 @@ export interface components {
              * Key
              * @enum {string}
              */
-            key: "new" | "drafting" | "started" | "active" | "outreach" | "wrapped";
+            key: "new" | "drafting" | "started" | "active" | "outreach" | "replies" | "wrapped";
             /**
              * Lands
              * @enum {string}
@@ -682,7 +737,7 @@ export interface components {
              * Verb
              * @enum {string}
              */
-            verb: "retry" | "open_settings" | "reconnect_gmail" | "draft_again";
+            verb: "retry" | "open_settings" | "reconnect_gmail" | "draft_again" | "read_again";
         };
         /**
          * Footer
@@ -773,6 +828,57 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "degraded";
+        };
+        /** InboxDelivered */
+        InboxDelivered: {
+            /** Bounces */
+            bounces: number;
+            /**
+             * Caught Up
+             * @default false
+             */
+            caught_up: boolean;
+            /** Gmail Id */
+            gmail_id: string;
+            /** Replies */
+            replies: string[];
+            /**
+             * Seen
+             * @default 0
+             */
+            seen: number;
+            /** Thread Id */
+            thread_id: string;
+        };
+        /** InboxRequest */
+        InboxRequest: {
+            /**
+             * Body
+             * @default
+             */
+            body: string;
+            /** Candidate Id */
+            candidate_id?: string | null;
+            /**
+             * Catch Up
+             * @default false
+             */
+            catch_up: boolean;
+            /**
+             * Kind
+             * @default reply
+             * @enum {string}
+             */
+            kind: "reply" | "auto_reply" | "bounce" | "complaint" | "unrelated";
+            /** Message Id */
+            message_id?: string | null;
+            /** Sender */
+            sender?: string | null;
+            /**
+             * Sync
+             * @default true
+             */
+            sync: boolean;
         };
         /** Jwk */
         Jwk: {
@@ -880,13 +986,54 @@ export interface components {
             /** Messages */
             messages: components["schemas"]["MessageOut"][];
         };
+        /** NeedGroup */
+        NeedGroup: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["NeedItem"][];
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "replies" | "people" | "drafts" | "handoffs" | "notices";
+            /** Label */
+            label: string;
+        };
+        /** NeedItem */
+        NeedItem: {
+            /** Data */
+            data: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["UnavailableCard"];
+            /** Key */
+            key: string;
+            /** Ref */
+            ref: string;
+            /** Search Id */
+            search_id: string | null;
+            /** Search Title */
+            search_title: string;
+            /** Type */
+            type: string;
+        };
+        /** Needs */
+        Needs: {
+            /** Groups */
+            groups: components["schemas"]["NeedGroup"][];
+            /** Total */
+            total: number;
+        };
+        /** NeedsCount */
+        NeedsCount: {
+            /** Total */
+            total: number;
+        };
         /** NewAccount */
         NewAccount: {
             /**
              * Stage
              * @enum {string}
              */
-            stage: "new" | "drafting" | "started" | "active" | "outreach" | "wrapped";
+            stage: "new" | "drafting" | "started" | "active" | "outreach" | "replies" | "wrapped";
         };
         /** NewBlock */
         NewBlock: {
@@ -1047,6 +1194,10 @@ export interface components {
         PersonCard: {
             /** Can Approve */
             can_approve: boolean;
+            /** Can Log Reply */
+            can_log_reply: boolean;
+            /** Can Resolve */
+            can_resolve: boolean;
             /** Can Skip */
             can_skip: boolean;
             /** Can Undo */
@@ -1240,6 +1391,116 @@ export interface components {
             email_status: "missing" | "found" | "verified" | "risky" | "invalid";
             /** Linkedin */
             linkedin: string | null;
+        };
+        /** ReplyAnswer */
+        ReplyAnswer: {
+            /** Body */
+            body: string;
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "email" | "linkedin";
+            /** Due At */
+            due_at: string | null;
+            /** From */
+            from: string | null;
+            /** Held */
+            held: string | null;
+            /** Message Id */
+            message_id: string;
+            /** Sent At */
+            sent_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "approved" | "sent" | "failed" | "discarded";
+            /** Subject */
+            subject: string;
+        };
+        /** ReplyCandidate */
+        ReplyCandidate: {
+            /** Company */
+            company: string;
+            /** Email */
+            email: string | null;
+            /** Fit */
+            fit: number | null;
+            /** Id */
+            id: string;
+            /** Linkedin */
+            linkedin: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            /** Title */
+            title: string;
+        };
+        /** ReplyCard */
+        ReplyCard: {
+            answer: components["schemas"]["ReplyAnswer"] | null;
+            /** Body */
+            body: string;
+            /** Can Edit Answer */
+            can_edit_answer: boolean;
+            /** Can Not Now */
+            can_not_now: boolean;
+            /** Can Send Answer */
+            can_send_answer: boolean;
+            /** Can Take Over */
+            can_take_over: boolean;
+            candidate: components["schemas"]["ReplyCandidate"];
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "email" | "linkedin";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Handoff */
+            handoff: string | null;
+            /** Intent */
+            intent: ("interested" | "question" | "not_now" | "decline" | "opt_out") | null;
+            /** Key */
+            key: string;
+            /** Message Id */
+            message_id: string;
+            /** Other Sender */
+            other_sender: string | null;
+            /** Problem */
+            problem: string;
+            /** Reading Failed */
+            reading_failed: boolean;
+            /** Received At */
+            received_at: string | null;
+            /** Ref */
+            ref: string;
+            /** Search Id */
+            search_id: string;
+            /** Search Title */
+            search_title: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "open" | "answered" | "taken_over" | "not_now" | "closed";
+            /** Subject */
+            subject: string;
+            /** Summary */
+            summary: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "reply";
         };
         /** Role */
         Role: {
@@ -1448,7 +1709,7 @@ export interface components {
              * Key
              * @enum {string}
              */
-            key: "new" | "drafting" | "started" | "active" | "outreach" | "wrapped";
+            key: "new" | "drafting" | "started" | "active" | "outreach" | "replies" | "wrapped";
             /**
              * Lands
              * @enum {string}
@@ -1705,7 +1966,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["UnavailableCard"];
+                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["UnavailableCard"];
                 };
             };
             /** @description Not signed in */
@@ -1890,7 +2151,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["UnavailableCard"])[];
+                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["UnavailableCard"])[];
                 };
             };
             /** @description Not signed in */
@@ -2229,6 +2490,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    dev_gmail_inbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxDelivered"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2572,6 +2884,84 @@ export interface operations {
             };
             /** @description Unprocessable Content */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_needs: {
+        parameters: {
+            query?: {
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Needs"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    count_needs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NeedsCount"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

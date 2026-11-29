@@ -6,11 +6,10 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 
 import { CandidateSheet } from "@/app/CandidateSheet";
 import { GmailReturn } from "@/app/GmailReturn";
-import { totalNeeds } from "@/lib/api/endpoints";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { readFlag, writeFlag } from "@/lib/prefs";
 import { navigate, type Route } from "@/lib/router";
-import { useSearches } from "@/lib/searches";
+import { needsOf, useSearches } from "@/lib/searches";
 import { useMe, useSession } from "@/lib/session";
 import { ShellContext } from "@/lib/shell";
 import { Sidebar } from "@/ui/Sidebar";
@@ -56,7 +55,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       onToggle={toggle}
       searches={searches.searches}
       searchesStatus={searches.status}
-      needs={totalNeeds(searches.searches)}
+      needs={needsOf(searches)}
       user={{ name: me.user.name, email: me.user.email }}
       onSignOut={() => void signOut()}
       onNavigate={mobile ? () => setDrawer(false) : undefined}

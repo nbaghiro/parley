@@ -21,18 +21,18 @@ from typing import Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import scoring
+from app import needs
 from app.auth import CurrentUser
-from app.cards import notice, plan
+from app.cards import plan
 from app.cards.base import ActionRefused
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.log import subject, write_log
 from app.shapes import Brief, dump
-from app.tables import Candidate, Message, Search, User
+from app.tables import Search, User
 
 router = APIRouter(prefix="/api", tags=["searches"], responses=UNAUTHENTICATED)
 
@@ -85,50 +85,10 @@ async def owned_search(session: AsyncSession, user: User, search_id: uuid.UUID) 
 
 
 async def needs_by_search(session: AsyncSession, user: User) -> dict[uuid.UUID, int]:
-    """What waits on the recruiter, per search: proposed candidates (still new and at or above
-    the bar, on a search that isn't closed), drafts to approve, handed-off candidates and
-    unresolved notices.
-
-    Unanswered replies join this count with replies (M5); the full definition is in plan
-    section 4.3.
-    """
-    counts: dict[uuid.UUID, int] = {}
-    drafts = await session.execute(
-        select(Message.search_id, func.count())
-        .where(
-            Message.user_id == user.id,
-            Message.status == "draft",
-            Message.search_id.is_not(None),
-        )
-        .group_by(Message.search_id)
-    )
-    handed = await session.execute(
-        select(Candidate.search_id, func.count())
-        .join(Search, Search.id == Candidate.search_id)
-        .where(Search.user_id == user.id, Candidate.stage == "handed_off")
-        .group_by(Candidate.search_id)
-    )
-    waiting = await session.execute(
-        select(Candidate.search_id, Candidate.stage, Candidate.verdicts, Search.brief)
-        .join(Search, Search.id == Candidate.search_id)
-        .where(Search.user_id == user.id, Search.status != "closed", Candidate.stage == "new")
-    )
-    briefs: dict[uuid.UUID, Brief] = {}
-    for search_id, stage, verdicts, raw_brief in waiting.all():
-        brief = briefs.get(search_id) or briefs.setdefault(
-            search_id, Brief.model_validate(raw_brief)
-        )
-        if scoring.score(stage, verdicts, brief).proposed:
-            counts[search_id] = counts.get(search_id, 0) + 1
-    for search_id, count in [*drafts.all(), *handed.all()]:
-        if search_id is not None:
-            counts[search_id] = counts.get(search_id, 0) + count
-    for row in (await session.scalars(notice.unresolved_query(user))).all():
-        raw = row.data.get("search_id")
-        if raw:
-            found = uuid.UUID(raw)
-            counts[found] = counts.get(found, 0) + 1
-    return counts
+    """What waits on the recruiter, per search (plan section 4.3, `app.needs`): replies to
+    answer, proposed candidates, drafts to approve, handed-off candidates and unresolved
+    notices."""
+    return await needs.counts_by_search(session, user)
 
 
 @router.get("/searches", response_model=list[SearchSummary])

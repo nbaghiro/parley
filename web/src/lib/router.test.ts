@@ -16,6 +16,12 @@ describe("matchRoute", () => {
     expect(matchRoute("/searches/0193a%2Fb")).toEqual({ name: "search", id: "0193a/b" });
   });
 
+  it("reads a candidate's conversation", () => {
+    expect(matchRoute("/candidates/c1")).toEqual({ name: "conversation", id: "c1" });
+    expect(matchRoute("/candidates/c1/")).toEqual({ name: "conversation", id: "c1" });
+    expect(matchRoute("/candidates/a/b")).toEqual({ name: "notFound" });
+  });
+
   it("falls back to not found", () => {
     expect(matchRoute("/nope")).toEqual({ name: "notFound" });
     // Neon Auth owns verification and passwords, so the old link pages are gone.

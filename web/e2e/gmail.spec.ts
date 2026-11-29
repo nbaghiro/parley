@@ -121,8 +121,9 @@ test("a grant Google stops honouring asks to reconnect in the thread, and reconn
   const { account, search } = await onOutreachSearch(page, request);
   const daniel = await candidateId(request, account, search.id, "Daniel Reyes");
   const intro = (await messagesOf(request, account, daniel)).find((m) => m.status === "draft")!;
-  // A grant that connects, then is refused on the first send (the fake's "revoked" code).
-  await reconnectGmailWith(page, "fake-gmail-revoked");
+  // A grant that connects, then is refused on the first send (the fake's "revoked-on-send"
+  // code; a plain "revoked" grant would also fail the mail job's first read).
+  await reconnectGmailWith(page, "fake-gmail-revoked-on-send");
   expect((await gmailOf(request, account))?.status).toBe("ok");
 
   await page.goto(`/searches/${search.id}`);

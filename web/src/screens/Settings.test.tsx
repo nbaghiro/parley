@@ -225,6 +225,29 @@ describe("Settings", () => {
     expect(within(gmail).getByTestId("gmail-status").textContent).toBe("Not connected");
   });
 
+  it("a status read that was already on its way doesn't bring Gmail back after a disconnect", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    start(AVERY.rules, {}, {
+      // The read is still on its way when the recruiter disconnects (the card shows what the
+      // session said meanwhile), and answers with the old connection after the disconnect.
+      "GET /api/connections": async () => {
+        await held;
+        return { body: [{ provider: "gmail", status: "ok", handle: "avery@northwind.example" }] };
+      },
+      "DELETE /api/connections/gmail": () => ({ status: 204 }),
+      "GET /api/me": { body: { ...AVERY, connections: [{ provider: "gmail", status: "ok" }] } },
+    });
+    const gmail = await screen.findByRole("region", { name: "Gmail" });
+    expect(within(gmail).getByTestId("gmail-status").textContent).toBe("Connected");
+    fireEvent.click(within(gmail).getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(within(gmail).getByRole("button", { name: "Disconnect" }));
+    await within(gmail).findByText("Gmail is disconnected. Approved emails wait until you connect it again.");
+    release();
+    await waitFor(() => expect(gmail.getAttribute("aria-busy")).toBeNull());
+    expect(within(gmail).getByTestId("gmail-status").textContent).toBe("Not connected");
+  });
+
   it("says when Gmail's status couldn't be loaded, and Try again loads it", async () => {
     let fail = true;
     start(AVERY.rules, {}, {

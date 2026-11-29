@@ -167,7 +167,7 @@ async def test_unavailable_cards_come_back_in_order(
     sign_in(client, user)
     search = await payments_search(session, user)
     keys = [
-        f"reply:message:{search.id}",
+        f"stats:search:{search.id}",
         f"plan:search:{uuid.uuid4()}",
         f"plan:search:{search.id}",
         "plan:search:not-a-uuid",
@@ -188,7 +188,7 @@ async def test_unavailable_cards_come_back_in_order(
         ("unavailable", "not_found"),
         ("unavailable", "unsupported"),
     ]
-    assert cards[0]["card_type"] == "reply"
+    assert cards[0]["card_type"] == "stats"
     assert cards[0]["message"] == "This card isn't available yet."
 
     r = await client.get("/api/cards", params={"ref": "plan"})

@@ -34,7 +34,7 @@ async def test_tick_runs_every_job_and_survives_a_failure(
 
 
 def test_the_jobs_are_the_ones_built_so_far() -> None:
-    assert [j.name for j in worker.JOBS] == ["write", "send", "source"]
+    assert [j.name for j in worker.JOBS] == ["mail", "reply", "write", "send", "source"]
 
 
 async def test_run_stops_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:

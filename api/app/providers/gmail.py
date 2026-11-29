@@ -1,8 +1,9 @@
 """Gmail: the recruiter's own mailbox, for sending approved email (plan sections 8 and 9).
 
 Connecting is Google's OAuth consent screen, a grant of its own, separate from signing in. The
-scopes are `gmail.send` and `gmail.readonly` (reading replies arrives in M5); the read scope is
-restricted, so until Google verifies the app it works for up to 100 named test users.
+scopes are `gmail.send` and `gmail.readonly` (the mail job reads replies and bounces with it);
+the read scope is restricted, so until Google verifies the app it works for up to 100 named test
+users.
 
 - `authorize_url(state, login_hint)`: the consent screen, asking for offline access so Google
   returns a refresh token. `prompt=consent` makes it return one on every connect, not only the
@@ -13,6 +14,21 @@ restricted, so until Google verifies the app it works for up to 100 named test u
   in the given Gmail thread for a follow-up. Access tokens are fetched from the refresh token
   and kept in memory until shortly before they expire.
 - `revoke(refresh_token)`: best effort, when the recruiter disconnects.
+
+Reading, for the mail job (`app.mail`, M5). Each takes the mailbox's address as well, which the
+Google adapter only uses in error messages and the fake uses to find its mailbox:
+
+- `history_id(refresh_token, mailbox=)`: where the mailbox's history stands now
+  (`users/me/profile`), the starting point of the first sync.
+- `changes(refresh_token, mailbox=, since=)`: the messages added since that history id (id,
+  thread id and labels; `users/me/history`, `historyTypes=messageAdded`), and the history id to
+  start from next time. Gmail keeps about a week of history; an older start raises
+  `HistoryGone`.
+- `recent(refresh_token, mailbox=, days=)`: the messages from the last few days (id and thread
+  id; `users/me/messages?q=newer_than:Nd`), oldest first, for the first sync and to catch up
+  after `HistoryGone`.
+- `fetch(refresh_token, mailbox=, message_id=)`: one message as raw RFC 2822 bytes with its thread
+  id and labels (`format=raw`), or None when it has been deleted since.
 
 Errors raise `GmailError`. `auth` marks a grant Google no longer honours (revoked, expired,
 missing a scope): the connection is marked failed and the recruiter is asked to reconnect.
@@ -61,6 +77,8 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 TIMEOUT = 30.0
 # Refetch an access token this long before Google says it expires.
 EXPIRY_MARGIN = 120.0
+# The most pages one read of the history or the message list follows.
+MAX_PAGES = 10
 # Failures that mean the send request never got a connection, so Gmail can't have seen it.
 # Anything else once the request was on its way may have reached Gmail.
 NEVER_SENT = (
@@ -89,6 +107,33 @@ class Sent:
     thread_id: str
 
 
+@dataclass(frozen=True)
+class Listed:
+    """A message as a listing names it, before it's fetched."""
+
+    id: str
+    thread_id: str
+    labels: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Changes:
+    """Messages added to the mailbox since a history id, and the history id to read from next."""
+
+    messages: tuple[Listed, ...]
+    history_id: str
+
+
+@dataclass(frozen=True)
+class Fetched:
+    id: str
+    thread_id: str
+    labels: tuple[str, ...]
+    raw: bytes
+    # When Gmail received it, in milliseconds since the epoch (`internalDate`), if it said.
+    internal_date: int | None = None
+
+
 class GmailError(Exception):
     def __init__(
         self,
@@ -110,6 +155,10 @@ class GmailError(Exception):
         self.limit = limit
 
 
+class HistoryGone(GmailError):
+    """The history id is older than the history Gmail keeps, so the changes since it are lost."""
+
+
 class Gmail(Protocol):
     def authorize_url(self, state: str, login_hint: str) -> str: ...
 
@@ -118,6 +167,16 @@ class Gmail(Protocol):
     async def send(self, refresh_token: str, raw: bytes, *, thread_id: str | None) -> Sent: ...
 
     async def revoke(self, refresh_token: str) -> None: ...
+
+    async def history_id(self, refresh_token: str, *, mailbox: str) -> str: ...
+
+    async def changes(self, refresh_token: str, *, mailbox: str, since: str) -> Changes: ...
+
+    async def recent(self, refresh_token: str, *, mailbox: str, days: int) -> list[Listed]: ...
+
+    async def fetch(
+        self, refresh_token: str, *, mailbox: str, message_id: str
+    ) -> Fetched | None: ...
 
 
 def redirect_uri() -> str:
@@ -227,6 +286,14 @@ def _classify(resp: httpx.Response) -> GmailError:
             auth=True,
         )
     return GmailError(f"Gmail refused the message ({status} {code})".strip(), status=status)
+
+
+def _listed(message: dict[str, Any]) -> Listed | None:
+    found, thread = message.get("id"), message.get("threadId")
+    if not isinstance(found, str) or not isinstance(thread, str):
+        return None
+    labels = message.get("labelIds")
+    return Listed(found, thread, tuple(str(x) for x in labels) if isinstance(labels, list) else ())
 
 
 class GoogleGmail:
@@ -357,6 +424,135 @@ class GoogleGmail:
                 await client.post(REVOKE_URL, data={"token": refresh_token})
         except httpx.HTTPError:
             return
+
+    # --- reading -----------------------------------------------------------------------------
+
+    async def _read(
+        self, refresh_token: str, path: str, params: dict[str, str] | None = None
+    ) -> httpx.Response:
+        """A GET on the mailbox. Reading changes nothing, so every failure to get an answer is
+        worth trying again on the next poll (`transient`)."""
+        access = await self._access_token(refresh_token)
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                resp = await client.get(
+                    f"{API}{path}", params=params, headers={"Authorization": f"Bearer {access}"}
+                )
+        except httpx.HTTPError as e:
+            raise GmailError(
+                f"Gmail couldn't be reached ({type(e).__name__})", transient=True
+            ) from e
+        if resp.status_code == 401:
+            self._access.pop(self._key(refresh_token), None)
+        return resp
+
+    @staticmethod
+    def _json(resp: httpx.Response) -> dict[str, Any]:
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise GmailError("Gmail sent an answer Parley can't read", transient=True)
+        return body
+
+    async def history_id(self, refresh_token: str, *, mailbox: str) -> str:
+        resp = await self._read(refresh_token, "/profile")
+        if resp.status_code >= 400:
+            raise _classify(resp)
+        found = self._json(resp).get("historyId")
+        if not isinstance(found, str | int) or not str(found):
+            raise GmailError(f"Gmail didn't say where {mailbox}'s history stands", transient=True)
+        return str(found)
+
+    async def changes(self, refresh_token: str, *, mailbox: str, since: str) -> Changes:
+        found: dict[str, Listed] = {}
+        latest = since
+        token: str | None = None
+        for _ in range(MAX_PAGES):
+            params = {
+                "startHistoryId": since,
+                "historyTypes": "messageAdded",
+                "maxResults": "500",
+            }
+            if token:
+                params["pageToken"] = token
+            resp = await self._read(refresh_token, "/history", params)
+            if resp.status_code == 404:
+                raise HistoryGone(
+                    f"Gmail no longer has {mailbox}'s history from {since}", status=404
+                )
+            if resp.status_code >= 400:
+                raise _classify(resp)
+            body = self._json(resp)
+            for entry in body.get("history") or []:
+                if not isinstance(entry, dict):
+                    continue
+                for added in entry.get("messagesAdded") or []:
+                    message = added.get("message") if isinstance(added, dict) else None
+                    if isinstance(message, dict):
+                        listed = _listed(message)
+                        if listed is not None and listed.id not in found:
+                            found[listed.id] = listed
+            if isinstance(body.get("historyId"), str | int):
+                latest = str(body["historyId"])
+            token = (
+                body.get("nextPageToken") if isinstance(body.get("nextPageToken"), str) else None
+            )
+            if not token:
+                break
+        return Changes(messages=tuple(found.values()), history_id=latest)
+
+    async def recent(self, refresh_token: str, *, mailbox: str, days: int) -> list[Listed]:
+        ids: list[Listed] = []
+        token: str | None = None
+        for _ in range(MAX_PAGES):
+            params = {"q": f"newer_than:{days}d", "maxResults": "100"}
+            if token:
+                params["pageToken"] = token
+            resp = await self._read(refresh_token, "/messages", params)
+            if resp.status_code >= 400:
+                raise _classify(resp)
+            body = self._json(resp)
+            for item in body.get("messages") or []:
+                listed = _listed(item) if isinstance(item, dict) else None
+                if listed is not None and all(x.id != listed.id for x in ids):
+                    ids.append(listed)
+            token = (
+                body.get("nextPageToken") if isinstance(body.get("nextPageToken"), str) else None
+            )
+            if not token:
+                break
+        # Oldest first, so replies are recorded in the order they arrived.
+        ids.reverse()
+        return ids
+
+    async def fetch(self, refresh_token: str, *, mailbox: str, message_id: str) -> Fetched | None:
+        resp = await self._read(refresh_token, f"/messages/{message_id}", {"format": "raw"})
+        if resp.status_code == 404:
+            return None
+        if resp.status_code >= 400:
+            raise _classify(resp)
+        body = self._json(resp)
+        raw = body.get("raw")
+        thread = body.get("threadId")
+        if not isinstance(raw, str) or not isinstance(thread, str):
+            raise GmailError("Gmail sent a message Parley can't read", transient=True)
+        try:
+            data = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+        except ValueError as e:
+            raise GmailError("Gmail sent a message Parley can't read", transient=True) from e
+        labels = body.get("labelIds")
+        internal = body.get("internalDate")
+        return Fetched(
+            id=str(body.get("id") or message_id),
+            thread_id=thread,
+            labels=tuple(str(x) for x in labels) if isinstance(labels, list) else (),
+            raw=data,
+            internal_date=int(internal)
+            if isinstance(internal, str | int) and str(internal).isdigit()
+            else None,
+        )
 
 
 def gmail_client() -> Gmail | None:

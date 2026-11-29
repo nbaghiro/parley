@@ -5,7 +5,7 @@ description, Parley turns it into a search plan, scores candidates against it, d
 from the recruiter's Gmail and handles replies, and the recruiter approves each step. The
 implementation plan is in `.docs/plan.md`.
 
-This repository is at milestone M4. The database has the seven tables from the plan, sign-in
+This repository is at milestone M5. The database has the seven tables from the plan, sign-in
 runs through Neon Auth, and a recruiter can edit their rules. M2 added the conversation: the
 recruiter pastes or attaches a job description, the Planner drafts a plan from it, and the
 recruiter changes the plan in chat or on its card and starts the search. M3 adds candidates:
@@ -15,7 +15,10 @@ is scored against the rubric with reasons, and the recruiter approves or skips t
 people card or the candidate's sheet. M4 adds outreach: the recruiter connects their Gmail,
 approving a candidate gets an intro drafted (Parley finds and verifies a work email first), the
 recruiter approves the draft, and the worker sends it from their Gmail once the send checks pass,
-with follow-ups drafted on schedule and an unsubscribe link in every email. Replies arrive in M5.
+with follow-ups drafted on schedule and an unsubscribe link in every email. M5 adds replies: the
+worker reads the recruiter's Gmail every two minutes, a reply stops the follow-ups and the Writer
+reads it and drafts an answer on a reply card, which the recruiter sends, edits, takes over or
+closes. Bounces block the address. What needs you collects everything waiting across searches.
 
 ## Layout
 
@@ -64,7 +67,7 @@ by a local key and serves `/api/dev/*` to mint them, and the web app shows a "Si
 of the demo accounts:
 
 ```sh
-make seed                                          # six demo accounts, one per stage
+make seed                                          # seven demo accounts, one per stage
 AUTH_DEV_ISSUER=true make api                      # in one terminal
 VITE_AUTH_PROVIDER=dev make web                    # in another
 ```
@@ -72,7 +75,9 @@ VITE_AUTH_PROVIDER=dev make web                    # in another
 The demo accounts are `new` (first sign-in, nothing set up), `drafting` (a search drafted, not
 started), `started` (a search live, nothing sourced yet), `active` (a few weeks in, with work
 waiting), `outreach` (Gmail connected and drafts waiting, with no quiet hours so sends never
-wait on the clock) and `wrapped` (between roles, nothing waiting). Production refuses to start with the
+wait on the clock), `replies` (replies coming in: an answer drafted to send, a person handed over
+by the hand-off rules, an opt-out, an answered reply, and two people still waiting on the intro)
+and `wrapped` (between roles, nothing waiting). Production refuses to start with the
 development issuer on.
 
 If `~/.cache/uv` isn't writable on your machine, prefix uv commands with
@@ -196,6 +201,50 @@ containing `catchall` risky. `GET /api/dev/outbox` (signed in, development issue
 what was sent for the recruiter, rendered as Gmail got it, so a spec can read the unsubscribe
 link and follow it.
 
+## Replies and What needs you
+
+- **The mail job.** Every two minutes (`MAIL_POLL_SECONDS`) the worker reads each connected
+  Gmail from where it last stopped, through Gmail's history (`api/app/mail.py`). A message on
+  the thread of an email Parley sent, or naming one of Parley's Message-IDs, is a reply: it's
+  recorded once (Gmail's id is the message's `external_id`, unique per recruiter), the
+  follow-ups still waiting are discarded, and the candidate moves to `replied`. An automatic
+  answer (out of office) is noted but isn't a reply. A delivery-status bounce or a spam
+  complaint blocks the address, declines the person, fails what's still waiting to them and
+  posts a notice, but only when it names an email Parley sent or arrives on that email's
+  thread, and only for addresses Parley wrote to. Other mail is left alone. The first sync, and one after Gmail's history has
+  expired, catches up on the last week of Parley's own threads.
+- **The reply job.** Each recorded reply is read once (`api/app/agents/answer.py`): a structured
+  request at effort `low` classifies it (interested, a question, not now, a decline, an
+  opt-out) and checks it against the hand-off rules from Settings and the brief. An opt-out
+  blocks and declines like an unsubscribe, a decline declines, a hand-off rule hands the person
+  to the recruiter, and interest moves them to `interested`. For the rest, the Writer drafts an
+  answer and posts it on a reply card in the search's conversation. Nothing is sent: the answer
+  waits for the recruiter. A reply that can't be read gets a notice with Read again, and so does
+  one whose run fails for any other reason. A read that never finished (the worker restarted
+  mid-run) is tried again after 15 minutes. Replies are taken in turns across recruiters, and a
+  search out of today's token allowance leaves its replies until midnight in the recruiter's
+  time zone.
+- **LinkedIn replies.** Parley can't read LinkedIn, so the recruiter pastes a reply in from the
+  candidate's conversation ("Add a reply from LinkedIn", the person card's `log_reply`). It's
+  handled like an email reply: the follow-ups stop, the person moves to `replied`, and the reply
+  job drafts a LinkedIn answer, which the recruiter copies, sends on LinkedIn and marks sent.
+- **The reply card.** `reply:message:<id>` (the candidate's message) shows the reply, what
+  Parley read in it, the hand-off rule it matched and the answer. It takes `send_answer` (with
+  optional new text; the worker sends it on the reply's thread after the send checks),
+  `edit_answer`, `take_over` (the person moves to `handed_off` and Parley stops answering) and
+  `not_now` (closed without an answer).
+- **What needs you.** `GET /api/needs[?search=]` groups replies to answer, proposed people,
+  drafts to approve, people handed over and unresolved notices, each with its card data. The
+  sidebar's count per search is the same total.
+
+With `FAKE_PROVIDERS=true`, each connected address has a fake mailbox in the storage folder.
+`POST /api/dev/gmail/inbox {kind, candidate_id?, catch_up?}` (signed in, development issuer
+only) delivers a candidate's `reply` (or `auto_reply`), a `bounce` or a `complaint` about the
+last email sent to them, or an `unrelated` email, and reads the mailbox straight away; the worker
+reads the reply and drafts the answer on its next tick. With `catch_up` that read catches up on
+the last week instead, as after Gmail's history expired, so a spec can check that what's listed
+again isn't recorded twice.
+
 ## Checks
 
 ```sh
@@ -221,7 +270,7 @@ service.
 `make e2e` runs the Playwright specs in `web/e2e/` against the real stack. It rebuilds a
 `parley_e2e_test` database from the migrations and seeds the demo accounts, starts the API on
 port 8033 with the development issuer, the scripted FakeLLM and fake providers, starts the
-worker on a one-second tick, and then runs Playwright, which serves the web app on 8030 with `VITE_AUTH_PROVIDER=dev`
+worker on a one-second tick (and Gmail read every second), and then runs Playwright, which serves the web app on 8030 with `VITE_AUTH_PROVIDER=dev`
 and a second copy on 8034 with `VITE_AUTH_PROVIDER=fake-neon`. The second copy renders the
 production sign-in screens (email and a one-time code, or Google) over a stand-in for Neon Auth
 that mints its tokens from the dev issuer, so the specs in `web/e2e/neon/` cover those screens

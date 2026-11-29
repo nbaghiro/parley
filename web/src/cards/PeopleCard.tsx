@@ -3,7 +3,8 @@
    After a decision, the status line offers Undo, which moves the same people back to waiting.
 
    Keyboard, once a row has focus: J or the down arrow and K or the up arrow move between rows,
-   X or Space selects the row, and Enter or O opens the person. */
+   X or Space selects the row, Enter or O opens the person, and A approves or S skips the
+   selected people (the focused person when nobody is selected). */
 
 import { useContext, useRef, useState, type KeyboardEvent } from "react";
 
@@ -75,7 +76,7 @@ export function PeopleCard({ card, act }: CardProps) {
     setPicked(allPicked ? new Set() : new Set(people.rows.map((r) => r.id)));
   }
 
-  async function run(verb: "approve" | "skip" | "undo", targets: string[]) {
+  async function run(verb: "approve" | "skip" | "undo", targets: string[], refocus?: number) {
     if (targets.length === 0) return;
     setBusy(verb);
     setNote(null);
@@ -84,6 +85,13 @@ export function PeopleCard({ card, act }: CardProps) {
       setPicked(new Set());
       setLast(verb === "undo" ? null : targets);
       setNote({ tone: "good", text: actedNote(verb, targets.length) });
+      if (refocus !== undefined) {
+        // The people decided on leave the card, so focus stays at the same place in the list.
+        requestAnimationFrame(() => {
+          const rows = list.current ? [...list.current.querySelectorAll<HTMLElement>("[data-row]")] : [];
+          rows[Math.min(refocus, rows.length - 1)]?.focus();
+        });
+      }
     } catch (e) {
       setLast(null);
       setNote({ tone: "bad", text: describeError(e, FAILED[verb]) });
@@ -113,6 +121,14 @@ export function PeopleCard({ card, act }: CardProps) {
     } else if ((event.key === "Enter" && onRow) || key === "o") {
       event.preventDefault();
       open(id);
+    } else if ((key === "a" || key === "s") && !event.shiftKey && busy === null) {
+      const verb = key === "a" ? "approve" : "skip";
+      const pool = selected.length > 0 ? selected : [id];
+      const targets = pool.filter((t) => canDecide(stageOf(t), verb));
+      if (targets.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void run(verb, targets, index);
     }
   }
 

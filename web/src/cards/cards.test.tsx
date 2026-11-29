@@ -176,7 +176,7 @@ describe("NoticeCard, FileCard and unknown cards", () => {
 
   it("renders a card type it doesn't know as a link to its search", () => {
     render(<CardView card={fixture("Unknown type")} act={vi.fn()} />);
-    expect(screen.getByRole("link", { name: "Reply" }).getAttribute("href")).toBe("/searches/fixture-draft");
+    expect(screen.getByRole("link", { name: "Pipeline" }).getAttribute("href")).toBe("/searches/fixture-draft");
     expect(screen.getByText("This card can't be shown here yet.")).toBeTruthy();
   });
 });
@@ -333,4 +333,29 @@ describe("PersonCard", () => {
     await waitFor(() => expect(act).toHaveBeenCalledWith("skip"));
     expect(await screen.findByText("Skipped Maya Okafor.")).toBeTruthy();
   });
+});
+
+describe("editor focus", () => {
+  const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+  for (const [title, region, editor] of [
+    ["Draft, intro email", /^Intro email to /, "Edit draft"],
+    ["Reply, with an answer drafted", / replied$/, "Edit answer"],
+  ] as const) {
+    it(`${title}: Edit focuses the message, and a click into the subject keeps focus there`, async () => {
+      renderCard(fixture(title));
+      const card = screen.getAllByRole("region", { name: region })[0]!;
+      fireEvent.click(within(card).getByRole("button", { name: "Edit" }));
+      const form = within(card).getByRole("form", { name: editor });
+      // Focus moves into the editor as it opens, not a frame later.
+      expect(form.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement?.tagName).toBe("TEXTAREA");
+      const subject = within(form).queryByLabelText("Subject");
+      if (!subject) return;
+      subject.focus();
+      await nextFrame();
+      await nextFrame();
+      expect(document.activeElement).toBe(subject);
+    });
+  }
 });

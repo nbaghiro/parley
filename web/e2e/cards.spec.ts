@@ -26,6 +26,10 @@ const SECTIONS = [
   "Draft, Gmail not connected",
   "Draft, LinkedIn note",
   "Draft, sent",
+  "Reply, with an answer drafted",
+  "Reply, handed to you",
+  "Reply, answered",
+  "Reply, opted out",
   "Unknown type",
 ];
 
@@ -68,7 +72,7 @@ test("each card's actions work in the gallery", async ({ page, request }) => {
 
   const unknown = page.getByRole("group", { name: "Unknown type, light" });
   await expect(unknown.getByText("This card can't be shown here yet.")).toBeVisible();
-  await unknown.getByRole("link", { name: "Reply" }).click();
+  await unknown.getByRole("link", { name: "Pipeline" }).click();
   await expect(page).toHaveURL(/\/searches\/fixture-draft$/);
   await expect(page.getByRole("heading", { name: "Search not found" })).toBeVisible();
 });
@@ -177,4 +181,28 @@ test("the Gmail notice's fix goes through the real connect flow and comes back t
   await expect(page.getByRole("status").filter({ hasText: "Gmail is connected." })).toHaveCount(0);
   const connections = await (await request.get(`${process.env.E2E_API_URL ?? "http://localhost:8033"}/api/connections`, { headers: { Authorization: `Bearer ${account.token}` } })).json();
   expect((connections as { provider: string; status: string }[]).find((c) => c.provider === "gmail")?.status).toBe("ok");
+});
+
+test("the reply card's actions work in the gallery", async ({ page, request }) => {
+  await signedInAt(page, request, "new", "/dev/cards");
+  const reply = page.getByRole("group", { name: "Reply, with an answer drafted, light" });
+  const card = reply.getByRole("region", { name: "Fatima Haddad replied" });
+  await expect(card).toHaveAttribute("data-need", "true");
+  await card.getByRole("button", { name: "Edit" }).click();
+  await card.getByRole("textbox", { name: "Answer", exact: true }).fill("Happy to explain on a call. Does Tuesday work?");
+  await card.getByRole("textbox", { name: "Answer", exact: true }).press("Control+Enter");
+  await expect(card.getByTestId("reply-answer")).toHaveText("Happy to explain on a call. Does Tuesday work?");
+  await card.getByRole("button", { name: "Send answer" }).click();
+  await expect(card.getByTestId("reply-status")).toHaveText(/^Approved\. Sends at /);
+  await expect(card).not.toHaveAttribute("data-need", "true");
+
+  const dark = page.getByRole("group", { name: "Reply, with an answer drafted, dark" }).getByRole("region", { name: "Fatima Haddad replied" });
+  await dark.getByRole("button", { name: "Take over" }).click();
+  await dark.getByRole("button", { name: "Take over" }).last().click();
+  await expect(dark.getByTestId("reply-status")).toHaveText(/^You took over\./);
+
+  const handoff = page.getByRole("group", { name: "Reply, handed to you, light" }).getByRole("region", { name: "Hannah Lee replied" });
+  await expect(handoff.getByTestId("reply-status")).toHaveText("Handed to you because Hannah asks about pay.");
+  await handoff.getByRole("button", { name: "Not now" }).click();
+  await expect(handoff.getByTestId("reply-status")).toHaveText("Marked not now. Parley won't follow up with Hannah.");
 });

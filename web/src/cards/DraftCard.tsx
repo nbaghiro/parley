@@ -31,6 +31,7 @@ import {
   toDraftData,
   type DraftEditErrors,
 } from "./draft";
+import { useEditFocus } from "./editFocus";
 import type { CardProps } from "./types";
 
 type Verb = "approve" | "edit" | "discard" | "copy_open" | "mark_sent";
@@ -63,6 +64,7 @@ export function DraftCard({ card, act }: CardProps) {
   const [note, setNote] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const frame = useRef<HTMLElement>(null);
   const bodyBox = useRef<HTMLTextAreaElement>(null);
+  const { focusBox, focusFrame } = useEditFocus(editing, frame, bodyBox);
 
   async function run(verb: Verb, args: Record<string, unknown> = {}, done?: string): Promise<boolean> {
     setBusy(verb);
@@ -86,13 +88,13 @@ export function DraftCard({ card, act }: CardProps) {
     setNote(null);
     setConfirmDiscard(false);
     setEditing(true);
-    requestAnimationFrame(() => bodyBox.current?.focus());
+    focusBox();
   }
 
   function stopEditing() {
     setEditing(false);
     setErrors({});
-    requestAnimationFrame(() => frame.current?.focus());
+    focusFrame();
   }
 
   async function save() {

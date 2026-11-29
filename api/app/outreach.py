@@ -2,6 +2,10 @@
 
 - **Where a candidate is in the sequence**, derived, never stored: the step is the number of
   outbound messages already sent to them, and the brief's `sequence` says what that step is.
+- **Answers** (M5): a message that answers a candidate's reply is an outbound email like any
+  other, marked by an `answer.drafted` log row (subject `message:<answer id>`, `reply_id` in its
+  data) written in the same transaction that creates it. Answers aren't steps of the sequence,
+  so `outbound` leaves them out of everything that counts steps.
 - **Email status** (`reach.email_status`): `missing` without an address, `found` with one, and
   from M4 the result of the latest `email.verified` log row on the candidate (`verified`,
   `risky` or `invalid`) while it's for the address the candidate still has.
@@ -20,9 +24,9 @@ from datetime import UTC, datetime, timedelta
 from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr
-from typing import Literal
+from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto
@@ -39,6 +43,8 @@ OUTBOUND_CHANNELS = ("email", "linkedin")
 # waits to be approved again or discarded, so the Writer doesn't draft the same step twice.
 PENDING = ("draft", "approved", "failed")
 VERIFIED = "email.verified"
+# The log row that marks an outbound message as the answer to a candidate's reply.
+ANSWER = "answer.drafted"
 # A verification older than this is done again before a send.
 VERIFY_MAX_AGE = timedelta(days=30)
 
@@ -46,13 +52,34 @@ VERIFY_MAX_AGE = timedelta(days=30)
 # --- the sequence ----------------------------------------------------------------------------
 
 
+def not_answer(message: Any = Message) -> ColumnElement[bool]:
+    """The message (or an alias of `Message`) isn't an answer to a reply."""
+    return ~exists().where(Log.verb == ANSWER, Log.subject == func.concat("message:", message.id))
+
+
 def outbound(candidate_id: uuid.UUID) -> list[ColumnElement[bool]]:
-    """Conditions for messages Parley or the recruiter sent (or will send) to the candidate."""
+    """Conditions for the sequence messages Parley or the recruiter sent (or will send) to the
+    candidate. Answers to their replies aren't part of the sequence and are left out."""
     return [
         Message.candidate_id == candidate_id,
         Message.channel.in_(OUTBOUND_CHANNELS),
         Message.speaker != "candidate",
+        not_answer(),
     ]
+
+
+async def answer_marker(session: AsyncSession, message_id: uuid.UUID) -> Log | None:
+    """The `answer.drafted` row when the message answers a reply, else None."""
+    return await session.scalar(
+        select(Log)
+        .where(Log.verb == ANSWER, Log.subject == subject("message", message_id))
+        .order_by(Log.created_at.desc())
+        .limit(1)
+    )
+
+
+async def is_answer(session: AsyncSession, message_id: uuid.UUID) -> bool:
+    return await answer_marker(session, message_id) is not None
 
 
 async def sent_count(session: AsyncSession, candidate_id: uuid.UUID) -> int:
@@ -342,8 +369,10 @@ def render(
     message: Message,
     replying_to: Message | None = None,
     at: datetime | None = None,
+    in_reply_to: str | None = None,
 ) -> Rendered:
-    """The email exactly as Gmail is given it."""
+    """The email exactly as Gmail is given it. `in_reply_to` is the Message-ID of the
+    candidate's email an answer replies to; without it a follow-up replies to `replying_to`."""
     assert candidate.email
     unsubscribe = unsubscribe_url(user.id, candidate.id, candidate.email)
     text = f"{message.body.strip()}\n\n{footer_text(user, rules, unsubscribe)}\n"
@@ -355,7 +384,11 @@ def render(
     email["Subject"] = one_line(message.subject or "")
     email["Date"] = format_datetime(at or datetime.now(UTC))
     email["Message-ID"] = header_id(message.id, sender)
-    if replying_to is not None:
+    if in_reply_to:
+        email["In-Reply-To"] = one_line(in_reply_to)
+        refs = [header_id(replying_to.id, sender)] if replying_to is not None else []
+        email["References"] = " ".join([*refs, one_line(in_reply_to)])
+    elif replying_to is not None:
         parent = header_id(replying_to.id, sender)
         email["In-Reply-To"] = parent
         email["References"] = parent

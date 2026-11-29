@@ -230,7 +230,7 @@ export function draftStatusLine(
 }
 
 /** "at 2:30 PM" or "tomorrow at 8:30 AM", whichever reads right after a verb. */
-function atPhrase(when: string): string {
+export function atPhrase(when: string): string {
   return /^(tomorrow|[A-Z][a-z]{2} \d)/.test(when) ? when : `at ${when}`;
 }
 

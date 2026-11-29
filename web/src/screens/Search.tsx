@@ -8,7 +8,7 @@ import { STATUS_LABELS } from "@/cards/plan";
 import { CardEventsContext, type CardEvents } from "@/cards/types";
 import { getSearch, setSearchStatus, type Message, type Search as SearchRow, type Upload } from "@/lib/api/conversation";
 import { ApiError, describeError } from "@/lib/api/http";
-import { cardShowsSearch, cardStore } from "@/lib/cards";
+import { cardShowsSearch, cardStore, changedByReply } from "@/lib/cards";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { takePendingMessage } from "@/lib/pending";
 import { readFlag, writeFlag } from "@/lib/prefs";
@@ -123,10 +123,11 @@ function SearchConversation({
   }, [reloadSearch]);
 
   const { state: convo, send, loadEarlier, reload } = useConversation(id, {
-    onReplyDone: () => {
+    onReplyDone: (shown) => {
       // Parley may have changed the brief from chat: every plan card for this search, the
-      // panel and the sidebar read it again.
-      cardStore.refresh((key) => cardShowsSearch(key, id));
+      // panel and the sidebar read it again. So do the cards the reply showed, which the run
+      // may have changed (a rewritten answer on a reply card already in the thread).
+      cardStore.refresh((key) => changedByReply(key, id, shown));
       refreshAround();
     },
     // The Sourcer found people or raised a notice: the cards about this search and the sidebar's

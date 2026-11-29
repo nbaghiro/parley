@@ -51,8 +51,10 @@ DraftStatus = Literal["draft", "approved", "sent", "failed", "discarded"]
 
 SUBJECT_MAX = 200
 BODY_MAX = 10_000
-# LinkedIn caps a connection request note at 300 characters.
+# LinkedIn caps a connection request note at 300 characters, and a message in a conversation
+# (an answer to someone who replied there) at 8,000.
 LINKEDIN_MAX = 300
+LINKEDIN_MESSAGE_MAX = 8_000
 
 
 class DraftCandidate(BaseModel):
@@ -151,6 +153,9 @@ async def card(session: AsyncSession, user: User, m: Message, c: Candidate, s: S
     number = await outreach.step_of(session, m)
     info = outreach.step_info(brief, number)
     label = info.label if info else ("Intro" if number == 0 else "Follow-up")
+    if await outreach.is_answer(session, m.id):
+        # An answer to the candidate's reply (M5), not a step of the sequence.
+        label = "Answer"
     status = await outreach.email_status(session, user.id, c)
     connection = await checks.gmail_connection(session, user) if m.channel == "email" else None
     subj = subject("message", m.id)
@@ -280,16 +285,24 @@ def _first(name: str) -> str:
 # --- creating one ----------------------------------------------------------------------------
 
 
-def check_text(channel: str, subject_line: str, body: str) -> tuple[str | None, str]:
-    """The subject and body, trimmed, or `BadArgs` saying what's wrong."""
+def check_text(
+    channel: str, subject_line: str, body: str, *, note: bool = True
+) -> tuple[str | None, str]:
+    """The subject and body, trimmed, or `BadArgs` saying what's wrong. On LinkedIn, `note` is a
+    first note (300 characters); an answer in a conversation already going is a message."""
     body = body.strip()
     if not body:
         raise BadArgs("The message is empty. Write something or discard the draft.")
     if channel == "linkedin":
-        if len(body) > LINKEDIN_MAX:
+        if note and len(body) > LINKEDIN_MAX:
             raise BadArgs(
                 f"LinkedIn notes are limited to {LINKEDIN_MAX} characters. This one has "
                 f"{len(body)}."
+            )
+        if len(body) > LINKEDIN_MESSAGE_MAX:
+            raise BadArgs(
+                f"LinkedIn messages are limited to {LINKEDIN_MESSAGE_MAX:,} characters. This one "
+                f"has {len(body):,}."
             )
         return None, body
     # A subject is one header line: a newline or tab in it (from the Writer or an edit) is
@@ -321,6 +334,11 @@ async def create(
     with a reason."""
     if search.status != "live":
         raise ActionRefused("The search isn't running, so Parley doesn't write to anyone for it.")
+    # The stage as it is now, locked until this commits: a Writer run loads the candidate when it
+    # starts, and the recruiter may have moved them back (or declined them) since. A move that
+    # commits first is seen here; one that comes after waits, then discards this draft.
+    await session.flush()
+    await session.refresh(candidate, with_for_update=True)
     if candidate.stage not in checks.SENDABLE_STAGES:
         words = checks.STAGE_WORDS.get(candidate.stage, candidate.stage)
         raise ActionRefused(f"{candidate.name} is {words}, so Parley won't write to them.")
@@ -445,7 +463,9 @@ async def approve(session: AsyncSession, user: User, ref: Ref, args: Args) -> No
     m.status = "approved"
     # Now for the intro, the step's day for a follow-up. Worked out afresh rather than kept, so
     # a failed send that was held off for a while goes as soon as it's approved again.
-    info = outreach.step_info(Brief.model_validate(s.brief), await outreach.step_of(session, m))
+    info = None
+    if not await outreach.is_answer(session, m.id):
+        info = outreach.step_info(Brief.model_validate(s.brief), await outreach.step_of(session, m))
     m.due_at = await outreach.due_for(session, c.id, info) if info else datetime.now(UTC)
     await write_log(
         session,
@@ -470,7 +490,8 @@ async def edit(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
         )
     new_subject = str(args.get("subject", m.subject or ""))
     new_body = str(args.get("body", m.body))
-    subject_text, body_text = check_text(m.channel, new_subject, new_body)
+    answer = await outreach.is_answer(session, m.id)
+    subject_text, body_text = check_text(m.channel, new_subject, new_body, note=not answer)
     before = {"subject": m.subject, "body": m.body}
     m.subject, m.body = subject_text, body_text
     if m.status == "failed":
@@ -528,7 +549,8 @@ async def mark_sent(session: AsyncSession, user: User, ref: Ref, args: Args) -> 
         return
     if m.status not in ("draft", "failed"):
         raise ActionRefused("This note can't be marked sent.")
-    if c.stage not in checks.SENDABLE_STAGES:
+    answer = await outreach.is_answer(session, m.id)
+    if c.stage not in (checks.ANSWERABLE_STAGES if answer else checks.SENDABLE_STAGES):
         words = checks.STAGE_WORDS.get(c.stage, c.stage)
         raise ActionRefused(f"{c.name} is {words}, so this can't be marked sent.")
     now = datetime.now(UTC)

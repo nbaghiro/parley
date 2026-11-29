@@ -192,6 +192,32 @@ const DRAFT_INTRO = {
 
 const LIVE_BRIEF = { ...PLAN_BRIEF, role: { ...PLAN_BRIEF.role, value: { ...PLAN_BRIEF.role.value, title: "Data Engineer", salary: "" } } };
 
+const REPLY_ANSWER = {
+  message_id: "fixture-answer",
+  subject: "Re: Senior backend role on payments at Northwind",
+  body: "Hi Fatima, good question. The team runs a one-week rotation every six weeks with a secondary, and last quarter averaged about two pages a week. Would Tuesday at 2pm or Wednesday at 11am work for a call?",
+  status: "draft",
+  due_at: null,
+  sent_at: null,
+  from: "avery@northwind.example",
+};
+
+const REPLY_QUESTION = {
+  message_id: "fixture-reply",
+  search_id: "fixture-live",
+  search_title: "Senior Backend Engineer, Payments",
+  candidate: { id: "fixture-fatima", name: "Fatima Haddad", fit: 91, title: "Staff Engineer", company: "Lumen Pay", stage: "replied" },
+  channel: "email",
+  received_at: "2026-11-27T14:38:00Z",
+  subject: "Re: Senior backend role on payments at Northwind",
+  body: "I'm interested in hearing more. Before a call, can you tell me what on-call looks like for the team? I'm coming off a rough rotation.",
+  intent: "question",
+  summary: "Fatima is interested and asked about on-call before a call. Parley answered from the brief.",
+  answer: REPLY_ANSWER,
+  handoff: null,
+  state: "open",
+};
+
 export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
   {
     title: "Plan, draft",
@@ -385,9 +411,52 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
     }),
   },
   {
+    title: "Reply, with an answer drafted",
+    note: "A question Parley can answer from the brief. Send answer approves the draft and the worker sends it on the same thread.",
+    card: card("reply", "message:fixture-reply", REPLY_QUESTION),
+  },
+  {
+    title: "Reply, handed to you",
+    note: "The reply matched a hand-off rule, so Parley didn't draft an answer. Take over, or mark it not now.",
+    card: card("reply", "message:fixture-handoff", {
+      ...REPLY_QUESTION,
+      message_id: "fixture-handoff",
+      candidate: { id: "fixture-hannah", name: "Hannah Lee", fit: 84, title: "Senior Software Engineer", company: "Brightledger", stage: "replied" },
+      body: "Thanks for reaching out. What's the salary range for this one?",
+      intent: "question",
+      summary: "Hannah asked about pay before agreeing to a call.",
+      handoff: "asks about pay",
+      answer: null,
+    }),
+  },
+  {
+    title: "Reply, answered",
+    note: "After the answer went out: the reply and the answer as sent, with no actions.",
+    card: card("reply", "message:fixture-answered", {
+      ...REPLY_QUESTION,
+      message_id: "fixture-answered",
+      intent: "interested",
+      state: "answered",
+      answer: { ...REPLY_ANSWER, status: "sent", sent_at: "2026-11-27T16:40:00Z" },
+    }),
+  },
+  {
+    title: "Reply, opted out",
+    note: "Someone asked not to be contacted: their address is blocked and there's nothing to answer.",
+    card: card("reply", "message:fixture-optout", {
+      ...REPLY_QUESTION,
+      message_id: "fixture-optout",
+      body: "Please remove me from your list.",
+      intent: "opt_out",
+      summary: "Fatima asked not to be contacted again.",
+      answer: null,
+      state: "closed",
+    }),
+  },
+  {
     title: "Unknown type",
     note: "A card type this version can't show yet renders as a link.",
-    card: card("reply", "search:fixture-draft", {}),
+    card: card("stats", "search:fixture-draft", {}),
   },
 ];
 
@@ -440,6 +509,18 @@ export function fakeAct(current: CardOut, verb: string, args: Record<string, unk
       data.status = "sent";
       data.sent_at = new Date().toISOString();
     }
+  }
+  if (current.type === "reply") {
+    const answer = data.answer ? { ...(data.answer as Record<string, unknown>) } : null;
+    if (verb === "send_answer" && answer) {
+      answer.status = "approved";
+      answer.due_at = new Date(Date.now() + 5 * 60_000).toISOString();
+      data.state = "answered";
+    }
+    if (verb === "edit_answer" && answer) Object.assign(answer, args);
+    if (verb === "take_over") data.state = "taken_over";
+    if (verb === "not_now") data.state = "not_now";
+    data.answer = answer;
   }
   return { ...current, data };
 }

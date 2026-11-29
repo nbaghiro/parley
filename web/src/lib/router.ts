@@ -12,6 +12,7 @@ export type Route =
   | { name: "needs" }
   | { name: "new" }
   | { name: "search"; id: string }
+  | { name: "conversation"; id: string }
   | { name: "devCards" }
   | { name: "gmailCallback" }
   | { name: "notFound" };
@@ -40,6 +41,8 @@ export function matchRoute(pathname: string): Route {
   if (fixed) return fixed;
   const search = /^\/searches\/([^/]+)$/.exec(path);
   if (search?.[1]) return { name: "search", id: decodeURIComponent(search[1]) };
+  const candidate = /^\/candidates\/([^/]+)$/.exec(path);
+  if (candidate?.[1]) return { name: "conversation", id: decodeURIComponent(candidate[1]) };
   return { name: "notFound" };
 }
 

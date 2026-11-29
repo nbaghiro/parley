@@ -2,7 +2,7 @@
    are read from it. Connecting goes through Google's consent screen and comes back here with
    `?gmail=` saying how it went (lib/api/gmail.ts). */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { listConnections, type Connection } from "@/lib/api/connections";
 import { connectGmail, disconnectGmail, gmailLine, gmailOutcome, withoutGmailParam, type GmailOutcome } from "@/lib/api/gmail";
@@ -32,11 +32,20 @@ export function GmailConnection() {
     if (location.search.has("gmail")) navigate(withoutGmailParam(location.href), { replace: true });
   }, [location.search, location.href]);
 
+  // Bumped by a disconnect, so a list that was already on its way (read before the disconnect
+  // landed) doesn't put the old connection back.
+  const changed = useRef(0);
+
   const load = useCallback(() => {
     let live = true;
+    const at = changed.current;
     listConnections().then(
       (rows) => {
         if (!live) return;
+        if (at !== changed.current) {
+          setLoading(false);
+          return;
+        }
         setConnection(rows.find((c) => c.provider === "gmail"));
         setLoading(false);
       },
@@ -71,6 +80,7 @@ export function GmailConnection() {
     setNote(null);
     try {
       await disconnectGmail();
+      changed.current += 1;
       setConnection(undefined);
       setConfirm(false);
       setNote({ tone: "good", text: "Gmail is disconnected. Approved emails wait until you connect it again." });
