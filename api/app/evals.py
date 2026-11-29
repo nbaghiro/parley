@@ -1,0 +1,633 @@
+"""The eval set (plan section 12): `make eval`, run by hand before changing a prompt, the model or
+an effort level.
+
+The set lives in `api/evals/`:
+
+- `jobs.json`: ten job descriptions, each with what a good brief must contain (words the title
+  and location should have, terms the criteria or rubric should mention, whether a salary is
+  given).
+- `profiles.json`: fifty profiles, five per job, each with the recruiter's judgement (`yes`,
+  contact them; `no`; `maybe`) and the reason.
+- `replies.json`: twenty candidate replies with the intent and hand-off rule a recruiter would
+  give them.
+
+The profiles and replies are invented and anonymised, and the judgements are a stand-in written
+for this set, not a recruiter's. So agreement and kappa measure the model against our own guess
+and can't yet catch score drift the way plan section 14 relies on. Replace them with a pilot
+recruiter's own judgements as they come in, marking each entry `"judged_by": "recruiter"`; the
+checks don't change. Until every entry is marked, the summary says how many are stand-ins.
+
+Four checks, each against the real code path:
+
+1. **Brief quality.** Each description goes through `parse_brief` (effort `high`). The brief
+   passes when the title and location match, at least two thirds of the expected terms appear
+   in the criteria or rubric, the rubric has three to eight weighted lines, the bar is between
+   50 and 95, the salary is captured exactly when the description gives one, and the sequence
+   starts on day 0.
+2. **Scoring agreement.** Each profile is scored against its job's parsed brief with
+   `score_one` (effort `medium`). Proposed (fit at or above the bar) is compared with the
+   recruiter's yes or no: agreement, Cohen's kappa, the people proposed whom the recruiter
+   would skip, and the people missed. `maybe` profiles are reported by fit only.
+3. **Draft quality.** For each `yes` profile, the Writer drafts the intro through the same
+   `write` the worker runs, in a throwaway database (`parley_eval_test`, rebuilt each run) with
+   the email providers faked. Each draft is checked: it exists, the intro is at most 150 words,
+   it names the person, it mentions something specific from their profile, it says nothing
+   about pay when the brief has no salary, it has no em dash, it asks a question, and an email
+   has a subject of at most 70 characters.
+4. **Reply classification.** Each reply goes through `classify` (effort `low`) with the
+   default hand-off rules: intent accuracy, hand-off accuracy and the confusions.
+
+Usage (from `api/`):
+
+    uv run python -m app.evals                   # every check, against Claude (ANTHROPIC_API_KEY)
+    uv run python -m app.evals --llm fake        # a dry run with FakeLLM, no API calls
+    uv run python -m app.evals --only score,classify --limit 2
+
+`make eval ARGS="--llm fake"` passes the same arguments. A summary is printed and the full
+results are written to `api/evals/results/` (not committed).
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import uuid
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+EVALS_DIR = Path(__file__).resolve().parents[1] / "evals"
+RESULTS_DIR = EVALS_DIR / "results"
+EVAL_DATABASE = "parley_eval_test"
+CHECKS = ("brief", "score", "draft", "classify")
+CONCURRENCY = 6
+INTRO_WORDS = 150
+SUBJECT_MAX = 70
+EM_DASH = "\u2014"
+PAY_WORDS = ("$", "salary", "compensation", " pay ", "per year", "/yr")
+
+# Stand-in names for drafting: the profiles are anonymised ("Candidate P01"), but a draft needs
+# a first name to address.
+FIRST = ["Priya", "Daniel", "Maya", "Marcus", "Elena", "Omar", "Grace", "Noah", "Aisha", "Leo"]
+LAST = [
+    "Raman",
+    "Reyes",
+    "Chen",
+    "Okafor",
+    "Novak",
+    "Haddad",
+    "Kim",
+    "Tremblay",
+    "Diallo",
+    "Moretti",
+]
+
+Judgement = Literal["yes", "no", "maybe"]
+
+
+@dataclass
+class Job:
+    id: str
+    description: str
+    expect: dict[str, Any]
+
+
+@dataclass
+class Person:
+    id: str
+    job: str
+    name: str
+    judgement: Judgement
+    note: str
+    profile: dict[str, Any]
+    # "stand-in" (written for this set) or "recruiter" (a pilot recruiter's own judgement).
+    judged_by: str = "stand-in"
+
+
+@dataclass
+class Reply:
+    id: str
+    role: str
+    reply: str
+    intent: str
+    handoff: str | None
+    judged_by: str = "stand-in"
+
+
+@dataclass
+class EvalSet:
+    jobs: list[Job]
+    people: list[Person]
+    replies: list[Reply]
+
+
+def load_set(root: Path = EVALS_DIR) -> EvalSet:
+    jobs = [Job(**j) for j in json.loads((root / "jobs.json").read_text(encoding="utf-8"))]
+    people = [Person(**p) for p in json.loads((root / "profiles.json").read_text(encoding="utf-8"))]
+    replies = [Reply(**r) for r in json.loads((root / "replies.json").read_text(encoding="utf-8"))]
+    return EvalSet(jobs, people, replies)
+
+
+def stand_in_note(data: EvalSet) -> str | None:
+    """A line for the summary while any judgement is a stand-in rather than a recruiter's."""
+    people = sum(1 for p in data.people if p.judged_by != "recruiter")
+    replies = sum(1 for r in data.replies if r.judged_by != "recruiter")
+    if not people and not replies:
+        return None
+    return (
+        f"Note       {people} of {len(data.people)} profile judgements and {replies} of "
+        f"{len(data.replies)} reply intents are stand-ins written for this set, not a "
+        "recruiter's, so agreement and kappa aren't yet a check on score drift."
+    )
+
+
+def stand_in_name(person_id: str) -> str:
+    n = int("".join(ch for ch in person_id if ch.isdigit()) or "0")
+    return f"{FIRST[n % len(FIRST)]} {LAST[(n // len(FIRST)) % len(LAST)]}"
+
+
+async def _gather[T](items: list[T], run: Callable[[T], Awaitable[Any]]) -> list[Any]:
+    gate = asyncio.Semaphore(CONCURRENCY)
+
+    async def one(item: T) -> Any:
+        async with gate:
+            try:
+                return await run(item)
+            except Exception as e:
+                return e
+
+    return await asyncio.gather(*(one(i) for i in items))
+
+
+# --- 1. brief quality ------------------------------------------------------------------------
+
+
+def brief_checks(job: Job, brief: Any) -> dict[str, bool]:
+    """`brief` is an `app.shapes.Brief`."""
+    expect = job.expect
+    role = brief.role.value
+    criteria = brief.criteria.value
+    title = role.title.lower()
+    places = " ".join([role.location, *criteria.locations]).lower()
+    terms_text = " ".join(
+        [
+            *criteria.must,
+            *criteria.nice,
+            *criteria.titles,
+            *[f"{r.line} {r.detail}" for r in brief.rubric.value],
+        ]
+    ).lower()
+    terms = [t.lower() for t in expect["must_terms"]]
+    found = sum(1 for t in terms if t in terms_text)
+    rubric = brief.rubric.value
+    steps = brief.sequence.value
+    return {
+        "title": any(w in title for w in expect["title_words"]),
+        "location": any(w in places for w in expect["location_words"]),
+        "terms": found * 3 >= len(terms) * 2,
+        "rubric": 3 <= len(rubric) <= 8 and sum(r.weight for r in rubric) > 0,
+        "bar": 50 <= brief.line.value <= 95,
+        "salary": bool(role.salary.strip()) == bool(expect["salary"]),
+        "sequence": bool(steps) and steps[0].day == 0,
+    }
+
+
+async def eval_briefs(llm: Any, jobs: list[Job]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Returns the per-job results and the parsed briefs by job id."""
+    from app.agents.brief import apply_draft, parse_brief
+    from app.shapes import Brief, Source
+
+    async def parse(job: Job) -> Any:
+        parsed = await parse_brief(llm, job.description)
+        return apply_draft(Brief(), parsed.draft, Source(kind="paste", text=job.description))
+
+    answers = await _gather(jobs, parse)
+    results: dict[str, Any] = {}
+    briefs: dict[str, Any] = {}
+    for job, answer in zip(jobs, answers, strict=True):
+        if isinstance(answer, Exception):
+            results[job.id] = {"error": f"{type(answer).__name__}: {answer}", "passed": False}
+            continue
+        briefs[job.id] = answer.brief
+        checks = brief_checks(job, answer.brief)
+        role = answer.brief.role.value
+        results[job.id] = {
+            "checks": checks,
+            "passed": all(checks.values()),
+            "title": role.title,
+            "location": role.location,
+            "salary": role.salary,
+            "line": answer.brief.line.value,
+            "rubric": [r.line for r in answer.brief.rubric.value],
+        }
+    return results, briefs
+
+
+# --- 2. scoring agreement --------------------------------------------------------------------
+
+
+def kappa(pairs: list[tuple[bool, bool]]) -> float | None:
+    """Cohen's kappa for two yes/no raters; None when it's undefined."""
+    n = len(pairs)
+    if not n:
+        return None
+    agree = sum(1 for a, b in pairs if a == b) / n
+    a_yes = sum(1 for a, _ in pairs if a) / n
+    b_yes = sum(1 for _, b in pairs if b) / n
+    chance = a_yes * b_yes + (1 - a_yes) * (1 - b_yes)
+    if chance >= 1:
+        return None
+    return round((agree - chance) / (1 - chance), 3)
+
+
+async def eval_scoring(
+    llm: Any, people: list[Person], briefs: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Returns the summary with per-person results, and the verdicts by person id."""
+    from app import scoring
+    from app.agents.scorer import score_one
+    from app.shapes import Profile
+
+    chosen = [p for p in people if p.job in briefs]
+
+    async def score(p: Person) -> Any:
+        return await score_one(llm, briefs[p.job], p.name, Profile.model_validate(p.profile))
+
+    answers = await _gather(chosen, score)
+    rows: list[dict[str, Any]] = []
+    verdicts: dict[str, Any] = {}
+    pairs: list[tuple[bool, bool]] = []
+    for p, answer in zip(chosen, answers, strict=True):
+        if isinstance(answer, Exception):
+            rows.append({"id": p.id, "judgement": p.judgement, "error": str(answer)})
+            continue
+        found, _usage = answer
+        verdicts[p.id] = found
+        brief = briefs[p.job]
+        fit = scoring.fit(found, brief.rubric.value)
+        proposed = scoring.proposed("new", fit, brief.line.value)
+        if p.judgement != "maybe":
+            pairs.append((p.judgement == "yes", proposed))
+        rows.append(
+            {
+                "id": p.id,
+                "job": p.job,
+                "judgement": p.judgement,
+                "fit": fit,
+                "line": brief.line.value,
+                "proposed": proposed,
+                "agrees": None if p.judgement == "maybe" else (p.judgement == "yes") == proposed,
+                "note": p.note,
+            }
+        )
+    decided = [r for r in rows if r.get("agrees") is not None]
+    summary = {
+        "decided": len(decided),
+        "agreed": sum(1 for r in decided if r["agrees"]),
+        "kappa": kappa(pairs),
+        "proposed_but_no": [r["id"] for r in decided if r["judgement"] == "no" and r["proposed"]],
+        "missed_yes": [r["id"] for r in decided if r["judgement"] == "yes" and not r["proposed"]],
+        "errors": [r["id"] for r in rows if "error" in r],
+        "people": rows,
+    }
+    return summary, verdicts
+
+
+# --- 3. draft quality ------------------------------------------------------------------------
+
+
+def draft_checks(
+    channel: str, subject: str | None, body: str, first: str, profile: dict[str, Any], salary: str
+) -> dict[str, bool]:
+    text = f"{subject or ''}\n{body}"
+    lower = f" {body.lower()} "
+    specifics = [profile.get("company", ""), *profile.get("skills", [])]
+    return {
+        "short": len(body.split()) <= INTRO_WORDS,
+        "names_them": first.lower() in body.lower(),
+        "specific": any(s and s.lower() in body.lower() for s in specifics),
+        "no_unsupported_pay": bool(salary.strip()) or not any(w in lower for w in PAY_WORDS),
+        "no_em_dash": EM_DASH not in text,
+        "asks": "?" in body,
+        "subject": channel != "email"
+        or (bool((subject or "").strip()) and len(subject or "") <= SUBJECT_MAX),
+    }
+
+
+async def eval_drafts(
+    llm: Any, people: list[Person], briefs: dict[str, Any], verdicts: dict[str, Any]
+) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app.agents.write import write
+    from app.auth import dev_sub
+    from app.db import get_sessionmaker
+    from app.shapes import Footer, Origin, Profile, Rules, dump
+    from app.tables import Candidate, Message, Search, User
+
+    chosen = [p for p in people if p.judgement == "yes" and p.job in briefs]
+    maker = get_sessionmaker()
+    tag = uuid.uuid4().hex[:8]
+    async with maker() as session:
+        email = f"eval.{tag}@example.com"
+        user = User(
+            auth_id=dev_sub(email),
+            email=email,
+            name="Avery Chen",
+            rules=dump(
+                Rules(footer=Footer(name="Avery Chen", address="100 King St W, Toronto ON"))
+            ),
+        )
+        session.add(user)
+        await session.flush()
+        searches: dict[str, uuid.UUID] = {}
+        for job_id, brief in briefs.items():
+            search = Search(
+                user_id=user.id,
+                title=brief.role.value.title or job_id,
+                brief=dump(brief),
+                status="live",
+            )
+            session.add(search)
+            await session.flush()
+            searches[job_id] = search.id
+        placed: list[tuple[Person, uuid.UUID, str]] = []
+        for p in chosen:
+            name = stand_in_name(p.id)
+            c = Candidate(
+                search_id=searches[p.job],
+                name=name,
+                linkedin=f"https://www.linkedin.com/in/eval-{tag}-{p.id}",
+                profile=dump(Profile.model_validate(p.profile)),
+                origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
+                verdicts=dump(verdicts.get(p.id, [])),
+                stage="approved",
+            )
+            session.add(c)
+            await session.flush()
+            placed.append((p, c.id, name))
+        await session.commit()
+
+    rows: list[dict[str, Any]] = []
+    for p, candidate_id, name in placed:
+        try:
+            await write(candidate_id, 0, llm=llm)
+        except Exception as e:
+            rows.append({"id": p.id, "error": f"{type(e).__name__}: {e}", "checks": {}})
+            continue
+        async with maker() as session:
+            message = await session.scalar(
+                select(Message)
+                .where(Message.candidate_id == candidate_id, Message.channel != "chat")
+                .order_by(Message.created_at.desc())
+                .limit(1)
+            )
+        if message is None:
+            rows.append({"id": p.id, "drafted": False, "checks": {"drafted": False}})
+            continue
+        salary = briefs[p.job].role.value.salary
+        checks = {
+            "drafted": True,
+            **draft_checks(
+                message.channel, message.subject, message.body, name.split()[0], p.profile, salary
+            ),
+        }
+        rows.append(
+            {
+                "id": p.id,
+                "job": p.job,
+                "channel": message.channel,
+                "subject": message.subject,
+                "body": message.body,
+                "checks": checks,
+                "passed": all(checks.values()),
+            }
+        )
+    totals: Counter[str] = Counter()
+    for r in rows:
+        for check, ok in r.get("checks", {}).items():
+            totals[check] += int(bool(ok))
+    return {
+        "drafts": len(rows),
+        "passed": sum(1 for r in rows if r.get("passed")),
+        "by_check": dict(totals),
+        "people": rows,
+    }
+
+
+# --- 4. reply classification -----------------------------------------------------------------
+
+
+async def eval_replies(llm: Any, replies: list[Reply]) -> dict[str, Any]:
+    from app.agents.classify import classify
+    from app.shapes import Rules
+
+    rules = Rules().handoff
+
+    async def read(r: Reply) -> Any:
+        return await classify(
+            llm,
+            role=r.role,
+            candidate=stand_in_name(r.id),
+            thread=[{"from": "recruiter", "body": f"An intro about the {r.role} role."}],
+            reply=r.reply,
+            rules=rules,
+        )
+
+    answers = await _gather(replies, read)
+    rows: list[dict[str, Any]] = []
+    confusions: Counter[str] = Counter()
+    for r, answer in zip(replies, answers, strict=True):
+        if isinstance(answer, Exception):
+            rows.append({"id": r.id, "error": str(answer)})
+            continue
+        reading, _usage = answer
+        intent_ok = reading.intent == r.intent
+        handoff_ok = reading.handoff == r.handoff
+        if not intent_ok:
+            confusions[f"{r.intent} read as {reading.intent}"] += 1
+        rows.append(
+            {
+                "id": r.id,
+                "reply": r.reply,
+                "expected": {"intent": r.intent, "handoff": r.handoff},
+                "got": {
+                    "intent": reading.intent,
+                    "handoff": reading.handoff,
+                    "summary": reading.summary,
+                },
+                "intent_ok": intent_ok,
+                "handoff_ok": handoff_ok,
+            }
+        )
+    return {
+        "replies": len(rows),
+        "intent_correct": sum(1 for r in rows if r.get("intent_ok")),
+        "handoff_correct": sum(1 for r in rows if r.get("handoff_ok")),
+        "confusions": dict(confusions),
+        "errors": [r["id"] for r in rows if "error" in r],
+        "rows": rows,
+    }
+
+
+# --- running it ------------------------------------------------------------------------------
+
+
+@dataclass
+class Report:
+    llm: str
+    started_at: str
+    results: dict[str, Any] = field(default_factory=dict)
+    note: str | None = None
+
+    def summary(self) -> list[str]:
+        lines = [f"Parley eval set, {self.llm}, {self.started_at}"]
+        brief = self.results.get("brief")
+        if brief is not None:
+            jobs = brief["jobs"]
+            passed = sum(1 for j in jobs.values() if j.get("passed"))
+            checks = [ok for j in jobs.values() for ok in j.get("checks", {}).values()]
+            lines.append(
+                f"Brief      {passed}/{len(jobs)} jobs pass every check; "
+                f"{sum(checks)}/{len(checks)} checks pass"
+            )
+        score = self.results.get("score")
+        if score is not None:
+            pct = round(score["agreed"] * 100 / score["decided"]) if score["decided"] else 0
+            lines.append(
+                f"Scoring    {score['agreed']}/{score['decided']} agree on yes or no ({pct}%), "
+                f"kappa {score['kappa']}; proposed but no: {len(score['proposed_but_no'])}, "
+                f"missed yes: {len(score['missed_yes'])}"
+            )
+        draft = self.results.get("draft")
+        if draft is not None:
+            by = ", ".join(f"{k} {v}" for k, v in sorted(draft["by_check"].items()))
+            lines.append(f"Drafts     {draft['passed']}/{draft['drafts']} pass every check ({by})")
+        replies = self.results.get("classify")
+        if replies is not None:
+            lines.append(
+                f"Replies    intent {replies['intent_correct']}/{replies['replies']}, "
+                f"hand-off {replies['handoff_correct']}/{replies['replies']}"
+            )
+        if self.note:
+            lines.append(self.note)
+        return lines
+
+
+async def run(
+    llm: Any,
+    *,
+    llm_name: str,
+    only: tuple[str, ...] = CHECKS,
+    limit: int | None = None,
+    data: EvalSet | None = None,
+) -> Report:
+    """Run the chosen checks. `limit` caps the profiles per job and the replies. Drafting needs
+    the database the app's settings point at."""
+    data = data or load_set()
+    people = data.people
+    replies = data.replies
+    if limit is not None:
+        per_job: Counter[str] = Counter()
+        kept = []
+        for p in people:
+            if per_job[p.job] < limit:
+                kept.append(p)
+                per_job[p.job] += 1
+        people = kept
+        replies = replies[:limit]
+    report = Report(
+        llm=llm_name,
+        started_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        note=stand_in_note(data),
+    )
+    briefs: dict[str, Any] = {}
+    verdicts: dict[str, Any] = {}
+    if {"brief", "score", "draft"} & set(only):
+        jobs, briefs = await eval_briefs(llm, data.jobs)
+        if "brief" in only:
+            report.results["brief"] = {"jobs": jobs}
+    if {"score", "draft"} & set(only):
+        summary, verdicts = await eval_scoring(llm, people, briefs)
+        if "score" in only:
+            report.results["score"] = summary
+    if "draft" in only:
+        report.results["draft"] = await eval_drafts(llm, people, briefs, verdicts)
+    if "classify" in only:
+        report.results["classify"] = await eval_replies(llm, replies)
+    return report
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="make eval", description="Run Parley's eval set.")
+    parser.add_argument("--llm", choices=("anthropic", "fake"), default="anthropic")
+    parser.add_argument(
+        "--only", default=",".join(CHECKS), help=f"comma-separated: {', '.join(CHECKS)}"
+    )
+    parser.add_argument("--limit", type=int, default=None, help="profiles per job, and replies")
+    parser.add_argument("--out", type=Path, default=None, help="where to write the JSON results")
+    args = parser.parse_args(argv)
+    chosen = tuple(c.strip() for c in args.only.split(",") if c.strip())
+    unknown = [c for c in chosen if c not in CHECKS]
+    if unknown:
+        parser.error(f"unknown check: {', '.join(unknown)}")
+    args.only = chosen
+    return args
+
+
+async def _main(args: argparse.Namespace) -> Report:
+    from sqlalchemy import make_url
+
+    from app.db import dispose_engine
+    from app.e2e import ensure_database, rebuild_schema
+    from app.settings import get_settings
+
+    settings = get_settings()
+    if "draft" in args.only:
+        url = make_url(settings.database_url).set(database=EVAL_DATABASE)
+        rendered = url.render_as_string(hide_password=False)
+        os.environ["DATABASE_URL"] = rendered
+        get_settings.cache_clear()
+        await ensure_database(rendered)
+        await rebuild_schema(rendered)
+    if args.llm == "fake":
+        from app.agents.fake import FakeLLM
+
+        llm: Any = FakeLLM()
+    else:
+        from app.agents.claude import ClaudeLLM
+
+        if not settings.anthropic_api_key:
+            raise SystemExit("Set ANTHROPIC_API_KEY to run the eval set, or pass --llm fake.")
+        llm = ClaudeLLM(api_key=settings.anthropic_api_key, model=settings.anthropic_model)
+    try:
+        return await run(llm, llm_name=args.llm, only=args.only, limit=args.limit)
+    finally:
+        await dispose_engine()
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    # Drafting finds and verifies addresses: always against the fakes, never a live provider.
+    os.environ["FAKE_PROVIDERS"] = "true"
+    os.environ["LLM"] = args.llm
+    from app.settings import get_settings
+
+    get_settings.cache_clear()
+    if get_settings().environment == "production":
+        raise SystemExit("The eval set doesn't run in production.")
+    report = asyncio.run(_main(args))
+    out = args.out or RESULTS_DIR / f"{report.started_at.replace(':', '')}-{args.llm}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    results = {**report.results, "note": report.note} if report.note else report.results
+    out.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+    print("\n".join(report.summary()))
+    print(f"Full results: {out}")
+
+
+if __name__ == "__main__":
+    main()

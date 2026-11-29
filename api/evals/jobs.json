@@ -1,0 +1,102 @@
+[
+  {
+    "id": "payments-backend",
+    "description": "Senior Backend Engineer, Payments Platform\nNorthwind Pay, Toronto, Ontario (hybrid, three days in the office)\n\nWe move money for 4,000 Canadian small businesses. The Payments Platform team owns our ledger, settlement and payouts. You'll design and run the services that reconcile card and EFT settlement files, and you'll make sure every cent is accounted for.\n\nWhat you'll need:\n- 6+ years building backend services in production\n- Experience with payments, ledgers or settlement systems\n- Go or Java, and PostgreSQL\n- Comfort being on call for systems that move money\n\nNice to have: experience with Interac, ISO 20022 or card network settlement files; Kafka.\n\nSalary: $165,000 to $190,000 CAD plus equity.",
+    "expect": {
+      "title_words": ["backend", "payments"],
+      "location_words": ["toronto"],
+      "must_terms": ["payments", "postgres", "go"],
+      "salary": true
+    }
+  },
+  {
+    "id": "staff-data",
+    "description": "Staff Data Engineer\nHarbourline Logistics, Vancouver, BC or remote in Canada\n\nHarbourline tracks 30 million shipments a year across North American ports. We're looking for a Staff Data Engineer to lead our data platform: the batch and streaming pipelines that feed pricing, ETA prediction and customer reporting.\n\nYou have:\n- 8+ years in data engineering, with at least two as a technical lead\n- Deep experience with Spark or Flink, and Airflow or Dagster\n- Strong SQL and data modelling on Snowflake or BigQuery\n- Python\n\nBonus: streaming with Kafka, experience in logistics or supply chain data.\n\nCompensation: $185,000 to $215,000 CAD.",
+    "expect": {
+      "title_words": ["data engineer"],
+      "location_words": ["vancouver", "canada"],
+      "must_terms": ["spark", "airflow", "sql"],
+      "salary": true
+    }
+  },
+  {
+    "id": "fraud-em",
+    "description": "Engineering Manager, Fraud and Risk\nCopperline Bank, New York, NY (hybrid)\n\nOur Fraud and Risk engineering group builds the real-time decisioning that approves or blocks 2 million card transactions a day. You'll manage a team of seven engineers, own the roadmap for our rules engine and model serving, and work closely with data science and compliance.\n\nWe're looking for:\n- 3+ years managing software engineers\n- A background as a backend or ML engineer before management\n- Experience with fraud, risk, or real-time decision systems\n- A record of hiring and growing engineers\n\nBase salary $230,000 to $265,000 USD plus bonus.",
+    "expect": {
+      "title_words": ["engineering manager"],
+      "location_words": ["new york"],
+      "must_terms": ["fraud", "managing"],
+      "salary": true
+    }
+  },
+  {
+    "id": "product-designer",
+    "description": "Product Designer\nLumen Health, remote (United States)\n\nLumen builds scheduling and intake software for physiotherapy clinics. We're hiring a product designer to own the patient-facing booking flow and the clinic dashboard.\n\nYou'll:\n- Run discovery with clinic staff and patients\n- Take features from rough idea to shipped, polished interface\n- Maintain and extend our design system in Figma\n\nYou have 4+ years of product design for web or mobile apps, a portfolio that shows end-to-end work and research, and you're comfortable working directly with engineers. Healthcare experience is a plus, as is experience designing for accessibility (WCAG).",
+    "expect": {
+      "title_words": ["designer"],
+      "location_words": ["remote", "united states", "us"],
+      "must_terms": ["figma", "product design"],
+      "salary": false
+    }
+  },
+  {
+    "id": "frontend-react",
+    "description": "Senior Frontend Engineer (React)\nMaplestack, Montreal, Quebec (hybrid)\n\nMaplestack makes accounting software used by 20,000 firms in Canada. We're rebuilding our web app on React and TypeScript and need a senior engineer to lead the frontend architecture.\n\nRequirements:\n- 5+ years of frontend development\n- Expert React and TypeScript\n- Experience with large single-page apps, state management and performance work\n- Working proficiency in French and English\n\nNice to have: experience with design systems, accessibility, and testing with Playwright.\n\nSalary range: $140,000 to $165,000 CAD.",
+    "expect": {
+      "title_words": ["frontend"],
+      "location_words": ["montreal"],
+      "must_terms": ["react", "typescript", "french"],
+      "salary": true
+    }
+  },
+  {
+    "id": "sre",
+    "description": "Site Reliability Engineer\nBluebonnet Energy, Austin, TX\n\nBluebonnet runs the software that balances supply on a regional power grid, so downtime has consequences. Our SRE team keeps the platform up: Kubernetes on AWS, Terraform, Prometheus and a lot of careful incident response.\n\nYou bring:\n- 4+ years in SRE, DevOps or infrastructure engineering\n- Kubernetes and Terraform in production\n- AWS\n- Experience leading incident response and writing postmortems\n\nNice to have: Go or Python tooling, experience in energy or other regulated industries.\n\nPay: $150,000 to $175,000 USD.",
+    "expect": {
+      "title_words": ["reliability", "sre"],
+      "location_words": ["austin"],
+      "must_terms": ["kubernetes", "terraform", "aws"],
+      "salary": true
+    }
+  },
+  {
+    "id": "ml-engineer",
+    "description": "Machine Learning Engineer, Search Ranking\nTrailhead Commerce, San Francisco, CA\n\nTrailhead is a marketplace for outdoor gear with 6 million monthly shoppers. You'll join the Search team to improve ranking: building features, training learning-to-rank models and running online experiments.\n\nYou have:\n- 3+ years training and deploying ML models in production\n- Python and PyTorch or TensorFlow\n- Experience with search, ranking or recommendation systems\n- A/B testing\n\nBonus: Elasticsearch or OpenSearch, Spark.\n\nSalary $190,000 to $230,000 USD plus equity.",
+    "expect": {
+      "title_words": ["machine learning"],
+      "location_words": ["san francisco"],
+      "must_terms": ["python", "ranking"],
+      "salary": true
+    }
+  },
+  {
+    "id": "pm-b2b",
+    "description": "Senior Product Manager, Billing\nCedarpoint Software, Toronto, ON\n\nCedarpoint sells field-service software to trades businesses across Canada and the US. We need a senior product manager for Billing: invoicing, payments and subscriptions inside our app.\n\nWhat we're looking for:\n- 5+ years of product management on B2B SaaS\n- Experience owning billing, payments or fintech features\n- Comfort with data: you write your own SQL queries\n- A history of shipping with engineering teams and talking to customers every week\n\nExperience with Stripe or tax rules across provinces and states is a plus.",
+    "expect": {
+      "title_words": ["product manager"],
+      "location_words": ["toronto"],
+      "must_terms": ["b2b", "billing"],
+      "salary": false
+    }
+  },
+  {
+    "id": "ios",
+    "description": "Senior iOS Engineer\nPacific Ridge Fitness, Seattle, WA (hybrid)\n\nOur app coaches 800,000 runners through training plans. We're hiring a senior iOS engineer to lead work on workouts, Apple Watch and HealthKit.\n\nRequirements:\n- 5+ years building iOS apps\n- Swift and SwiftUI\n- Experience shipping apps with significant user bases\n- HealthKit or watchOS experience\n\nNice to have: offline sync, Core Data, accessibility.\n\nSalary: $170,000 to $195,000 USD.",
+    "expect": {
+      "title_words": ["ios"],
+      "location_words": ["seattle"],
+      "must_terms": ["swift", "healthkit"],
+      "salary": true
+    }
+  },
+  {
+    "id": "account-exec",
+    "description": "Account Executive, Mid-Market\nGrainhouse Analytics, Chicago, IL\n\nGrainhouse sells crop analytics to agribusinesses. Our mid-market team closes deals between $40k and $150k a year.\n\nYou'll own the full sales cycle from first call to signed contract, work with our solutions engineers on demos, and keep an accurate pipeline in Salesforce.\n\nYou have:\n- 3+ years closing B2B SaaS deals\n- A record of meeting or beating quota\n- Experience selling to operations or technical buyers\n\nAgriculture or supply chain experience is a strong plus.\n\nOTE $180,000 to $210,000 USD (50/50 split).",
+    "expect": {
+      "title_words": ["account executive"],
+      "location_words": ["chicago"],
+      "must_terms": ["saas", "quota"],
+      "salary": true
+    }
+  }
+]

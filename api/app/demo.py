@@ -39,6 +39,11 @@ The stages, in the order a recruiter meets them:
 `seed_stage` builds one stage for any address, which `POST /api/dev/accounts` uses to give each
 Playwright spec its own account, so specs running in parallel never share rows.
 
+Every account with an open search also gets this morning's summary in its Today conversation
+(`_brief_today`), written from the facts without a model, as the brief job does when the model
+can't be used, and marked as today's so the worker doesn't write another. Without it, whether
+Today showed a summary would depend on the time of day the seed ran.
+
 Candidates are created at their stage directly rather than walked through `set_stage`: this is
 seed data describing a history, and the log rows below record the parts of it the app shows.
 """
@@ -819,27 +824,45 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
             Block(user_id=user.id, value="bounced.address@example.com", reason="bounce"),
             _log(user, "search.created", subject("search", payments.id), ago=timedelta(days=21)),
             _log(user, "search.started", subject("search", payments.id), ago=timedelta(days=21)),
-            _log(user, "search.paused", subject("search", designer.id), ago=timedelta(days=3)),
             _log(
                 user,
-                "search.closed",
+                "search.status_changed",
+                subject("search", designer.id),
+                {"from": "live", "to": "paused"},
+                ago=timedelta(days=3),
+            ),
+            _log(
+                user,
+                "search.status_changed",
                 subject("search", data.id),
-                {"why": "Role filled"},
+                {"from": "live", "to": "closed", "why": "Role filled"},
                 ago=timedelta(days=5),
             ),
             _log(
                 user,
-                "candidate.stage",
+                "stage.changed",
                 subject("candidate", sofia.id),
-                {"from": "replied", "to": "handed_off", "why": "Asked to speak to a person"},
+                {
+                    "from": "replied",
+                    "to": "handed_off",
+                    "why": "Asked to speak to a person",
+                    "search_id": str(sofia.search_id),
+                    "name": sofia.name,
+                },
                 actor="writer",
                 ago=timedelta(days=2),
             ),
             _log(
                 user,
-                "candidate.stage",
+                "stage.changed",
                 subject("candidate", grace.id),
-                {"from": "replied", "to": "declined", "why": "Not looking right now"},
+                {
+                    "from": "replied",
+                    "to": "declined",
+                    "why": "Not looking right now",
+                    "search_id": str(grace.search_id),
+                    "name": grace.name,
+                },
                 actor="writer",
                 ago=timedelta(days=11),
             ),
@@ -1098,12 +1121,18 @@ async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
             _log(user, "search.created", subject("search", data.id), ago=timedelta(days=45)),
             _log(
                 user,
-                "search.closed",
+                "search.status_changed",
                 subject("search", data.id),
-                {"why": "Role filled"},
+                {"from": "live", "to": "closed", "why": "Role filled"},
                 ago=timedelta(days=4),
             ),
-            _log(user, "search.paused", subject("search", designer.id), ago=timedelta(days=6)),
+            _log(
+                user,
+                "search.status_changed",
+                subject("search", designer.id),
+                {"from": "live", "to": "paused"},
+                ago=timedelta(days=6),
+            ),
         ]
     )
 
@@ -1821,17 +1850,72 @@ def account_for(key: Stage) -> Account:
     return next(a for a in ACCOUNTS if a.key == key)
 
 
-async def seed_stage(session: AsyncSession, key: Stage, *, email: str, name: str) -> User:
+async def seed_stage(
+    session: AsyncSession, key: Stage, *, email: str, name: str, brief: bool = True
+) -> User:
     """Create one account at stage `key` for `email`, replacing any earlier one. Flushed, not
-    committed."""
+    committed. With `brief=False` it gets no seeded morning summary, so the brief job writes
+    today's."""
     template = account_for(key)
     account = Account(key, email, name or template.name, template.stage, template.lands)
     await _clear(session, [email])
-    await SEEDERS[key](session, account)
+    return await _seed_one(session, account, brief=brief)
+
+
+async def _seed_one(session: AsyncSession, account: Account, *, brief: bool = True) -> User:
+    await SEEDERS[account.key](session, account)
     await session.flush()
-    user = await session.scalar(select(User).where(User.auth_id == dev_sub(email)))
+    user = await session.scalar(select(User).where(User.auth_id == dev_sub(account.email)))
     assert user is not None
+    if brief:
+        await _brief_today(session, user)
     return user
+
+
+async def _brief_today(session: AsyncSession, user: User) -> None:
+    """This morning's summary, when the account has a search still open."""
+    from app import morning
+    from app.cards import needs as needs_card
+    from app.cards import stats as stats_card
+
+    has_open = await session.scalar(
+        select(Search.id).where(Search.user_id == user.id, Search.status != "closed").limit(1)
+    )
+    if has_open is None:
+        return
+    facts = await morning.gather(session, user)
+    day = facts.day.isoformat()
+    message = Message(
+        user_id=user.id,
+        channel="chat",
+        speaker="planner",
+        body=morning.plain_summary(facts),
+        cards=[
+            {"type": needs_card.TYPE, "ref": needs_card.ref_of(user)},
+            {"type": stats_card.TYPE, "ref": stats_card.ref_of_user(user)},
+        ],
+    )
+    session.add(message)
+    await session.flush()
+    session.add_all(
+        [
+            Log(
+                user_id=user.id,
+                actor="worker",
+                verb=morning.REQUESTED,
+                subject=subject("user", user.id),
+                data={"date": day, "seeded": True},
+            ),
+            Log(
+                user_id=user.id,
+                actor="planner",
+                verb=morning.POSTED,
+                subject=subject("message", message.id),
+                data={"date": day, "status": "seeded"},
+            ),
+        ]
+    )
+    await session.flush()
 
 
 async def seed() -> list[Account]:
@@ -1841,7 +1925,7 @@ async def seed() -> list[Account]:
     async with get_sessionmaker()() as session:
         await _clear(session, [a.email for a in ACCOUNTS])
         for account in ACCOUNTS:
-            await SEEDERS[account.key](session, account)
+            await _seed_one(session, account)
         await session.commit()
         # Read back, so the summary reflects what's actually stored.
         found = set(

@@ -176,7 +176,7 @@ describe("NoticeCard, FileCard and unknown cards", () => {
 
   it("renders a card type it doesn't know as a link to its search", () => {
     render(<CardView card={fixture("Unknown type")} act={vi.fn()} />);
-    expect(screen.getByRole("link", { name: "Pipeline" }).getAttribute("href")).toBe("/searches/fixture-draft");
+    expect(screen.getByRole("link", { name: "timeline" }).getAttribute("href")).toBe("/searches/fixture-draft");
     expect(screen.getByText("This card can't be shown here yet.")).toBeTruthy();
   });
 });

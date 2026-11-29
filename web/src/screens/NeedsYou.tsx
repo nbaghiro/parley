@@ -17,6 +17,7 @@ import {
   getNeeds,
   inTab,
   mergeReview,
+  parseTab,
   nextWaiting,
   progressLabel,
   step,
@@ -24,6 +25,7 @@ import {
   type NeedItem,
   type Tab,
 } from "@/lib/needs";
+import { useLocation } from "@/lib/router";
 import { useSearches } from "@/lib/searches";
 import { timeLabel } from "@/thread/days";
 import { Button } from "@/ui/Button";
@@ -48,7 +50,9 @@ function focusTarget(item: HTMLElement): HTMLElement {
 
 export function NeedsYou() {
   const [state, setState] = useState<State>({ status: "loading" });
-  const [tab, setTab] = useState<Tab>("all");
+  const location = useLocation();
+  // The needs card's Open lands on its line's tab (`/needs?tab=people`).
+  const [tab, setTab] = useState<Tab>(() => parseTab(location.search.get("tab")));
   const searches = useSearches();
   const list = useRef<HTMLDivElement>(null);
   // The card the recruiter just acted on from the keyboard, so focus can move on once it clears.
@@ -91,7 +95,9 @@ export function NeedsYou() {
   const items = state.status === "ready" ? state.items : [];
   const cleared = state.status === "ready" ? state.cleared : new Set<string>();
   const shown = items.filter((i) => inTab(i, tab));
-  const tabs = visibleTabs(items);
+  const present = visibleTabs(items);
+  // A tab asked for in the URL stays in the row even when nothing of its kind is waiting.
+  const tabs = present.includes(tab) ? present : [...present, tab];
   const waiting = items.filter((i) => !cleared.has(i.key));
 
   const itemElements = useCallback(() => [...(list.current?.querySelectorAll<HTMLElement>("[data-review-item]") ?? [])], []);

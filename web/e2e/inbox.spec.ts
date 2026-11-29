@@ -63,8 +63,8 @@ for (const kind of ["bounce", "complaint"] as const) {
     const what = kind === "bounce" ? "bounced" : "was reported as spam";
     await expect(draft.first().getByTestId("draft-status")).toHaveText(`Email to ${TOMAS_EMAIL} ${what}, so nothing more goes to them.`);
 
-    // Settings lists the address, and it stays on the list.
-    await page.goto("/settings");
+    // Ground rules lists the address, and it stays on the list.
+    await page.goto("/rules");
     const row = page.getByRole("region", { name: "Never contact" }).getByRole("listitem").filter({ hasText: TOMAS_EMAIL });
     await expect(row).toContainText(kind === "bounce" ? "Bounced" : "Marked as spam");
     await expect(row.getByText("Stays on the list")).toBeVisible();

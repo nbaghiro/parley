@@ -29,13 +29,16 @@ Jobs (plan section 8), in the order each tick runs them:
   recruiters. Records the request, then reads the reply and drafts the answer
   (`app.agents.answer`); a search out of today's allowance defers its replies to tomorrow.
 
-The brief job joins in M6.
+- `brief` (M6): recruiters whose morning summary is due (`brief_at` has passed today in
+  their time zone and none was written yet). Records the request, then the Planner writes the
+  summary into the Today conversation (`app.morning`).
 """
 
 import asyncio
 import contextlib
 import logging
 import signal
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -199,8 +202,33 @@ async def claim_reply(session: AsyncSession, reply: Message) -> FollowUp | None:
 
 REPLY = Job("reply", due_replies, claim_reply, batch=5, lock_of=Message)
 
-# Mail before replies, so a reply recorded on this tick is read on it too.
-JOBS: tuple[Job, ...] = (MAIL, REPLY, WRITE, SEND, SOURCE)
+# --- brief -----------------------------------------------------------------------------------
+
+
+def due_briefs(now: datetime) -> Select[Any]:
+    from app.morning import due_query
+
+    return due_query(now)
+
+
+async def claim_brief(session: AsyncSession, user: User) -> FollowUp:
+    from app.morning import claim as claim_user
+    from app.morning import write
+
+    await claim_user(session, user)
+    user_id = user.id
+
+    async def run() -> None:
+        await write(user_id)
+
+    return run
+
+
+BRIEF = Job("brief", due_briefs, claim_brief, batch=5)
+
+# Mail before replies, so a reply recorded on this tick is read on it too. The brief comes
+# last, so the morning's summary counts what the other jobs just did.
+JOBS: tuple[Job, ...] = (MAIL, REPLY, WRITE, SEND, SOURCE, BRIEF)
 
 
 async def claim(
@@ -221,16 +249,24 @@ async def run_job(
     """Claim and handle one batch, then run the follow-ups the handlers returned, one at a
     time. Returns how many rows were handled successfully."""
     maker = sessionmaker or get_sessionmaker()
+    started = time.perf_counter()
+    rows: Sequence[Any] = ()
     handled = 0
     follow_ups: list[FollowUp] = []
     async with maker() as session, session.begin():
         rows = await claim(session, job.due(now or datetime.now(UTC)), job.batch, of=job.lock_of)
         for row in rows:
+            # Read before handling: a failed savepoint expires the row.
+            row_id = str(row.id)
             try:
                 async with session.begin_nested():
                     follow_up = await job.handle(session, row)
             except Exception:
-                log.exception("worker job %s failed on one row", job.name)
+                log.exception(
+                    "worker job %s failed on one row",
+                    job.name,
+                    extra={"job": job.name, "row": row_id},
+                )
             else:
                 handled += 1
                 if follow_up is not None:
@@ -239,7 +275,20 @@ async def run_job(
         try:
             await follow_up()
         except Exception:
-            log.exception("worker job %s failed in a follow-up", job.name)
+            log.exception("worker job %s failed in a follow-up", job.name, extra={"job": job.name})
+    if rows:
+        log.info(
+            "worker job %s handled %d of %d",
+            job.name,
+            handled,
+            len(rows),
+            extra={
+                "job": job.name,
+                "claimed": len(rows),
+                "handled": handled,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+            },
+        )
     return handled
 
 
@@ -249,7 +298,7 @@ async def tick(jobs: Sequence[Job] = JOBS, **kwargs: Any) -> None:
         try:
             await run_job(job, **kwargs)
         except Exception:
-            log.exception("worker job %s failed", job.name)
+            log.exception("worker job %s failed", job.name, extra={"job": job.name})
 
 
 async def run(stop: asyncio.Event) -> None:
@@ -263,9 +312,13 @@ async def run(stop: asyncio.Event) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    from app.observability import configure_errors, configure_logging
+
+    settings = get_settings()
+    configure_logging("worker", settings)
     # The worker is what sends, so it refuses the same unsafe settings the API does.
-    get_settings().refuse_unsafe("worker")
+    settings.refuse_unsafe("worker")
+    configure_errors("worker", settings)
 
     async def _main() -> None:
         stop = asyncio.Event()

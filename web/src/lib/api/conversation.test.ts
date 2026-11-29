@@ -112,6 +112,8 @@ describe("messages and searches", () => {
     }).restore;
     await listMessages("s1", "m9");
     expect(query).toBe("?search=s1&before=m9");
+    await listMessages(null, "m3");
+    expect(query).toBe("?today=1&before=m3");
   });
 
   it("creates, reads and pauses a search", async () => {

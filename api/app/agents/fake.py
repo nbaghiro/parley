@@ -16,7 +16,10 @@ Two ways to drive it:
   shorter" (or "rewrite", "redraft") reads the candidates and hands the named person's message
   back to the Writer with `rewrite_draft`, "make the answer to Maya shorter" (a rewrite that
   mentions an answer or a reply) reads the open replies and hands the named person's answer
-  back with `rewrite_answer`, and anything else gets a short answer. The Sourcer
+  back with `rewrite_answer`, "how's it going" or "how are my searches doing" (or "reply
+  rate", "pipeline", "stats") reads the numbers and shows the stats card, "what needs me"
+  shows the needs card, the morning summary (a `<morning>` block) shows the needs and stats
+  cards and writes two sentences from the facts, and anything else gets a short answer. The Sourcer
   (chosen when the tools include `search_people`) scores anyone
   waiting, searches, scores what it found and shows the proposed people. The Writer (chosen
   when the tools include `draft_message`) finds and verifies a work email for an email step,
@@ -393,6 +396,19 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
                 usage,
                 step,
             )
+        if call.name == "show_needs" and _MORNING in latest:
+            facts = _morning_facts(latest)
+            if facts.get("searches"):
+                return _call("show_stats", {}, usage, step)
+            return _say(fake_morning(facts), usage)
+        if call.name == "show_stats" and _MORNING in latest:
+            return _say(fake_morning(_morning_facts(latest)), usage)
+        if call.name == "read_stats":
+            return _call("show_stats", {}, usage, step)
+        if call.name == "show_stats":
+            return _say(_after_stats(history), usage)
+        if call.name == "show_needs":
+            return _say(_after_needs(result), usage)
         if call.name == "rewrite_draft":
             name = str(result.get("candidate", "")).split()
             first = name[0] if name else "them"
@@ -403,6 +419,8 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
             )
         return _say("Done.", usage)
 
+    if _MORNING in latest:
+        return _call("show_needs", {}, usage, step)
     if _wants_import(latest):
         return _call("import_candidates", {"notes": ""}, usage, step)
     if _REWRITE.search(latest) and _ANSWER.search(latest) and len(latest) < 200:
@@ -413,6 +431,10 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
         return _call("find_people", {}, usage, step)
     if "Attached file" in latest or len(latest) >= 200:
         return _call("write_brief", {"notes": ""}, usage, step)
+    if _NEEDS.search(latest) and len(latest) < 200:
+        return _call("show_needs", {}, usage, step)
+    if _STATS.search(latest) and len(latest) < 200:
+        return _call("read_stats", {}, usage, step)
     if _START.search(latest):
         return _call("start_search", {}, usage, step)
     line = _LINE.search(latest)
@@ -434,6 +456,90 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
         "draft a plan you can change before we start.",
         usage,
     )
+
+
+_MORNING = "<morning>"
+_MORNING_BLOCK = re.compile(r"<morning>(.*?)</morning>", re.S)
+_NEEDS = re.compile(
+    r"\b(what needs me|needs (?:me|my attention)|waiting (?:on|for) me|what(?:'s| is) waiting)\b",
+    re.I,
+)
+_STATS = re.compile(
+    r"\b(how(?:'s| is| are)\b.{0,40}\b(?:going|doing)|reply rate|pipeline|funnel|stats|"
+    r"numbers)\b",
+    re.I,
+)
+
+
+def _morning_facts(text: str) -> JsonObject:
+    found = _MORNING_BLOCK.search(text)
+    if not found:
+        return {}
+    try:
+        value = json.loads(found.group(1))
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def fake_morning(facts: JsonObject) -> str:
+    """The scripted Planner's two-sentence morning summary, from the `<morning>` facts."""
+    yesterday = facts.get("yesterday") or {}
+    sent = int(yesterday.get("messages_sent") or 0)
+    got = int(yesterday.get("replies") or 0)
+    if sent or got:
+        first = (
+            f"Yesterday {_plural(sent, 'message', 'messages')} went out and "
+            f"{_plural(got, 'reply', 'replies')} came in."
+        )
+    else:
+        first = "Your searches were quiet yesterday: nothing went out and no replies came in."
+    waiting = [w for w in facts.get("waiting_on_the_recruiter") or [] if w.get("count")]
+    if not waiting:
+        return f"{first} Nothing needs you this morning."
+    total = sum(int(w["count"]) for w in waiting)
+    lead = waiting[0]
+    return (
+        f"{first} {_plural(total, 'thing needs', 'things need')} you, so start with "
+        f"{str(lead.get('label', '')).lower()}."
+    )
+
+
+def _after_stats(history: list[Msg]) -> str:
+    numbers: JsonObject | None = None
+    for i, m in enumerate(history):
+        if isinstance(m, AssistantTurn) and any(c.name == "read_stats" for c in m.tool_calls):
+            nxt = history[i + 1] if i + 1 < len(history) else None
+            if isinstance(nxt, ToolResults):
+                numbers = nxt.results[-1].content
+    if numbers is None:
+        return "Here are the numbers."
+    funnel = numbers.get("funnel") or {}
+    contacted = int(funnel.get("contacted") or 0)
+    rate = numbers.get("reply_rate")
+    if not contacted:
+        qualified = int(funnel.get("qualified") or 0)
+        return (
+            f"Nobody has been contacted yet. {_plural(qualified, 'person clears', 'people clear')} "
+            "the bar so far."
+        )
+    return (
+        f"{_plural(contacted, 'person has', 'people have')} been contacted and "
+        f"{int(funnel.get('replied') or 0)} replied, a reply rate of {rate}%."
+    )
+
+
+def _after_needs(shown: JsonObject) -> str:
+    total = int(shown.get("total") or 0)
+    if not total:
+        return "Nothing is waiting on you right now."
+    groups = shown.get("groups") or []
+    lead = str(groups[0].get("label", "")).lower() if groups else "the first item"
+    return f"{_plural(total, 'thing is', 'things are')} waiting on you. Start with {lead}."
 
 
 def _after_people(history: list[Msg], shown: JsonObject) -> str:

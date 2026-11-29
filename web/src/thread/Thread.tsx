@@ -49,7 +49,7 @@ export function ParleyMessage({
       </div>
       {text ? <Prose text={text} /> : null}
       {cards.map((c) => (
-        <ThreadCard key={c.ref} type={c.type} cardRef={c.ref} />
+        <ThreadCard key={`${c.type}:${c.ref}`} type={c.type} cardRef={c.ref} />
       ))}
       {children}
     </article>
@@ -82,7 +82,7 @@ export function RecruiterBubble({
         <FileChip key={f.key} name={f.name} pages={f.pages} text={f.text} className="w-full max-w-[80%]" />
       ))}
       {fileCards.map((c) => (
-        <div key={c.ref} className="w-full max-w-[80%]">
+        <div key={`${c.type}:${c.ref}`} className="w-full max-w-[80%]">
           <ThreadCard type={c.type} cardRef={c.ref} />
         </div>
       ))}

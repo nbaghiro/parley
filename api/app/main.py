@@ -13,6 +13,7 @@ from pydantic.json_schema import models_json_schema
 
 from app.db import dispose_engine
 from app.errors import DATABASE_DOWN, database_unavailable
+from app.observability import RequestLog, configure_errors, configure_logging, internal_error
 from app.routes import (
     act,
     auth,
@@ -26,6 +27,7 @@ from app.routes import (
     messages,
     needs,
     searches,
+    today,
     unsubscribe,
 )
 from app.routes import settings as settings_routes
@@ -65,8 +67,10 @@ def with_schemas(app: FastAPI, models: list[type[BaseModel]]) -> None:
 def create_app() -> FastAPI:
     settings = get_settings()
 
+    configure_logging("api", settings)
     # Refuse to boot on development secrets rather than serve something that looks healthy.
     settings.refuse_unsafe("API")
+    configure_errors("api", settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -91,8 +95,13 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    # Outermost, so every request has its id before anything else runs, and the CORS headers
+    # are added inside it.
+    app.add_middleware(RequestLog)
+
     for error in DATABASE_DOWN:
         app.add_exception_handler(error, database_unavailable)
+    app.add_exception_handler(Exception, internal_error)
 
     for router in (
         health.router,
@@ -104,6 +113,7 @@ def create_app() -> FastAPI:
         cards.router,
         act.router,
         needs.router,
+        today.router,
         files.router,
         connections.router,
         blocks.router,

@@ -44,3 +44,10 @@ export function getSettings(): Promise<Rules> {
 export function saveSettings(rules: Rules): Promise<Rules> {
   return unwrap(api.PUT("/api/settings", { body: rules }));
 }
+
+export type Usage = Schema<"Usage">;
+
+/** Emails sent today against the daily limit, and whether it's quiet hours now. */
+export function getUsage(signal?: AbortSignal): Promise<Usage> {
+  return unwrap(api.GET("/api/settings/usage", { signal }));
+}

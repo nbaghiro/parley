@@ -72,7 +72,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       >
         <div className="max-md:hidden">{sidebar(false)}</div>
         <main className="relative flex min-w-0 flex-col overflow-hidden bg-bg">
-          <GmailReturn skip={route.name === "settings"} />
+          <GmailReturn skip={route.name === "settings" || route.name === "rules"} />
           {children}
         </main>
       </div>

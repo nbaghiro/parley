@@ -178,3 +178,29 @@ async def test_the_active_accounts_replies_are_already_read(client: AsyncClient)
     [reply] = next(g for g in needs["groups"] if g["key"] == "replies")["items"]
     assert reply["data"]["candidate"]["name"] == "Hannah Lee"
     assert reply["data"]["answer"]["body"].startswith("Thanks Hannah.")
+
+
+async def test_accounts_with_an_open_search_have_this_mornings_summary(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    from datetime import UTC, datetime, time
+    from zoneinfo import ZoneInfo
+
+    from app import morning
+
+    await demo.seed()
+    for account in demo.ACCOUNTS:
+        as_account(client, account.key)
+        today = (await client.get("/api/today")).json()
+        if account.key == "new":
+            assert today["summary"] is None and today["has_searches"] is False
+            continue
+        summary = today["summary"]
+        assert summary is not None, account.key
+        assert [c["type"] for c in summary["cards"]] == ["needs", "stats"]
+        assert summary["body"].endswith("yesterday.") or "came in" in summary["body"]
+        assert today["started"] is False
+    # Marked as written today, so the worker leaves them until tomorrow, even late tonight.
+    zone = ZoneInfo("America/Toronto")
+    tonight = datetime.combine(datetime.now(zone).date(), time(23, 58), tzinfo=zone)
+    assert (await session.scalars(morning.due_query(tonight.astimezone(UTC)))).all() == []

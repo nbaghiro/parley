@@ -9,7 +9,7 @@ NPM ?= npm
 
 .PHONY: help up down install api worker web run-api run-worker run-web \
 	test test-api test-web lint lint-api lint-web fmt typecheck typecheck-api typecheck-web \
-	gen-api migrate revision e2e e2e-stack check seed
+	gen-api migrate revision e2e e2e-stack check seed eval
 
 help:
 	@echo "up          start Postgres 18 (docker compose), then apply migrations"
@@ -29,6 +29,8 @@ help:
 	@echo "            (dev issuer, FakeLLM, fake providers); pass specs with ARGS=\"e2e/shell.spec.ts\""
 	@echo "e2e-stack   start that API (:8033) and worker and wait, for playwright --ui"
 	@echo "seed        recreate the demo accounts, one per recruiter stage (app/demo.py)"
+	@echo "eval        run the eval set (api/evals/) against Claude: brief quality, scoring agreement,"
+	@echo "            draft quality, reply classification; ARGS=\"--llm fake\" for a dry run"
 	@echo "check       lint, typecheck and test"
 
 up:
@@ -114,3 +116,8 @@ e2e-stack:
 
 seed:
 	cd api && $(UV) run python -m app.demo
+
+# By hand, before changing a prompt, the model or an effort level (plan section 12). Needs
+# ANTHROPIC_API_KEY unless ARGS="--llm fake"; drafting uses a throwaway parley_eval_test database.
+eval:
+	cd api && $(UV) run python -m app.evals $(ARGS)

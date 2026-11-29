@@ -79,7 +79,7 @@ test("an intro goes out with the footer and an unsubscribe link, and following i
   );
 
   // The recruiter sees the address on Never contact, where it stays.
-  await page.goto("/settings");
+  await page.goto("/rules");
   const list = page.getByRole("region", { name: "Never contact" });
   const row = list.getByRole("listitem").filter({ hasText: "daniel.reyes@brightledger.example" });
   await expect(row).toContainText("Unsubscribed");

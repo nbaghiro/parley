@@ -167,7 +167,7 @@ async def test_unavailable_cards_come_back_in_order(
     sign_in(client, user)
     search = await payments_search(session, user)
     keys = [
-        f"stats:search:{search.id}",
+        f"stats:search:{uuid.uuid4()}",
         f"plan:search:{uuid.uuid4()}",
         f"plan:search:{search.id}",
         "plan:search:not-a-uuid",
@@ -179,7 +179,7 @@ async def test_unavailable_cards_come_back_in_order(
     cards = (await client.get("/api/cards", params=[("ref", k) for k in keys])).json()
     assert [c["key"] for c in cards] == keys
     assert [(c["type"], c.get("reason")) for c in cards] == [
-        ("unavailable", "unsupported"),
+        ("unavailable", "not_found"),
         ("unavailable", "not_found"),
         ("plan", None),
         ("unavailable", "not_found"),
@@ -189,7 +189,7 @@ async def test_unavailable_cards_come_back_in_order(
         ("unavailable", "unsupported"),
     ]
     assert cards[0]["card_type"] == "stats"
-    assert cards[0]["message"] == "This card isn't available yet."
+    assert cards[-1]["message"] == "Parley doesn't know this card."
 
     r = await client.get("/api/cards", params={"ref": "plan"})
     assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_ref"

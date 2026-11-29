@@ -287,14 +287,25 @@ async def test_ids_in_queries_and_bodies_answer_404(
                 "/api/act", json={"verb": verb, "ref": f"notice:log:{row.id}", "args": {}}
             )
             assert r.status_code == 404, (verb, fix)
+    u = str(owned.user.id)
+    for verb, ref in [
+        ("open", f"needs:user:{u}"),
+        ("open", f"needs:user:{u}:{a}"),
+    ]:
+        r = await client.post("/api/act", json={"verb": verb, "ref": ref, "args": {}})
+        assert r.status_code == 404, (verb, ref)
     keys = [
         f"people:search:{a}:all",
         f"person:candidate:{c}",
         f"draft:message:{d}",
         f"reply:message:{rp}",
+        f"stats:search:{a}",
+        f"stats:user:{u}",
+        f"needs:user:{u}",
+        f"needs:user:{u}:{a}",
     ]
     cards = (await client.get("/api/cards", params=[("ref", k) for k in keys])).json()
-    assert [x["reason"] for x in cards] == ["not_found"] * 4
+    assert [x["reason"] for x in cards] == ["not_found"] * 8
     assert (await client.get("/api/needs", params={"search": a})).status_code == 404
     assert (await client.get("/api/needs")).json()["total"] == 0
     r = await client.post("/api/dev/gmail/inbox", json={"candidate_id": c})

@@ -10,8 +10,10 @@ include them either way. With the flag on:
   token. The recruiter row is created on the first call that uses it, as with Neon.
 - `GET /api/dev/accounts` lists the demo accounts from `make seed`, for the web app's
   "Sign in as" list.
-- `POST /api/dev/accounts {stage}` creates a fresh account at one of those stages under a new
-  address and returns a token for it, so each Playwright spec gets rows of its own.
+- `POST /api/dev/accounts {stage, brief?}` creates a fresh account at one of those stages under
+  a new address and returns a token for it, so each Playwright spec gets rows of its own. With
+  `brief: false` the account gets no seeded morning summary (and no record of today's), so the
+  worker's brief job writes it once `brief_at` has passed.
 - `GET /api/dev/outbox` (signed in) lists the emails sent for the signed-in recruiter, newest
   first, rendered as Gmail was given them: the body with the footer and the unsubscribe link.
   The end-to-end specs read the link from here and follow it.
@@ -29,6 +31,13 @@ include them either way. With the flag on:
   With `catch_up`, the mail job's place in the mailbox is first set to history Gmail no
   longer keeps, so that sync catches up instead: it lists the last week of mail on Parley's
   threads again, including what it has already recorded, as it would after a long gap.
+- `POST /api/dev/brief {allowance_spent?}` (signed in) writes the signed-in recruiter's
+  morning summary now, as the brief job does once `brief_at` has passed, whatever the time and
+  even if today's was already written. It records today's request first, so the worker doesn't
+  write another one. With `allowance_spent` it first records a run that used the Today
+  conversation's whole allowance for the day, so the summary is written from the facts without
+  the model, as it is when the allowance has run out. The Today specs use it to see a summary
+  written after the recruiter has already started the conversation, and that fallback.
 """
 
 import secrets
@@ -110,6 +119,8 @@ class DemoAccount(BaseModel):
 
 class NewAccount(BaseModel):
     stage: Stage
+    # False: no seeded morning summary, so the brief job writes today's.
+    brief: bool = True
 
 
 class SeededAccount(DemoAccount):
@@ -142,7 +153,9 @@ async def dev_accounts() -> list[DemoAccount]:
 async def dev_seed_account(body: NewAccount, session: Session) -> SeededAccount:
     template = demo.account_for(body.stage)
     email = f"e2e.{body.stage}.{secrets.token_hex(4)}@{demo.DOMAIN}"
-    user = await demo.seed_stage(session, body.stage, email=email, name=template.name)
+    user = await demo.seed_stage(
+        session, body.stage, email=email, name=template.name, brief=body.brief
+    )
     return SeededAccount(
         key=body.stage,
         email=user.email,
@@ -400,6 +413,41 @@ async def dev_gmail_inbox(
         caught_up=result.caught_up,
         seen=result.seen,
     )
+
+
+class BriefRequest(BaseModel):
+    # Use up the Today conversation's allowance first, so the model isn't called.
+    allowance_spent: bool = False
+
+
+class BriefWritten(BaseModel):
+    message_id: str
+
+
+@router.post("/brief", response_model=BriefWritten, dependencies=[DevOnly])
+async def dev_brief(
+    user: auth.CurrentUser, session: Session, body: BriefRequest | None = None
+) -> BriefWritten:
+    from app import morning
+    from app.agents.runtime import run_subject
+    from app.log import write_log
+
+    if body is not None and body.allowance_spent:
+        await write_log(
+            session,
+            user_id=user.id,
+            actor="planner",
+            verb="run.step",
+            subject=run_subject(user, None),
+            data={"tokens": get_settings().search_daily_tokens},
+        )
+    await morning.claim(session, user)
+    # The summary is written with its own session; this request's row is committed first.
+    await session.commit()
+    message_id = await morning.write(user.id)
+    if message_id is None:
+        raise not_found("That recruiter")
+    return BriefWritten(message_id=str(message_id))
 
 
 async def _catch_up(session: AsyncSession, user_id: uuid.UUID, connection_id: uuid.UUID) -> Any:

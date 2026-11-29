@@ -89,6 +89,18 @@ class Settings(BaseSettings):
     # 8: every two minutes). `make e2e` shortens it so a spec sees a reply arrive quickly.
     mail_poll_seconds: float = Field(120.0, gt=0, le=3600)
 
+    # Logs (app.observability): one JSON object per line with `json`, plain text with `text`.
+    # Unset means JSON in production and text elsewhere.
+    log_format: Literal["text", "json"] | None = None
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "debug", "info", "warning", "error"] = (
+        "INFO"
+    )
+    # Error reporting: with a DSN, errors and uncaught exceptions go to Sentry. Empty sends
+    # nothing anywhere; errors are still in the logs.
+    sentry_dsn: str = ""
+    # The deployed commit, for the error reports. Render sets RENDER_GIT_COMMIT.
+    release: str = Field("", validation_alias=AliasChoices("release", "render_git_commit"))
+
     def production_errors(self) -> list[str]:
         """Reasons this configuration is unsafe to serve in production; empty when it's fine."""
         if self.environment != "production":
@@ -129,6 +141,10 @@ class Settings(BaseSettings):
         if self.environment != "production":
             return []
         warnings: list[str] = []
+        if not self.sentry_dsn:
+            warnings.append(
+                "SENTRY_DSN isn't set: errors are written to the logs but nobody is alerted"
+            )
         if not self.findymail_api_key:
             warnings.append(
                 "FINDYMAIL_API_KEY isn't set: Parley can't find work emails, so the Writer "

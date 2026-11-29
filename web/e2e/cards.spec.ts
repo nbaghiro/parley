@@ -30,6 +30,11 @@ const SECTIONS = [
   "Reply, handed to you",
   "Reply, answered",
   "Reply, opted out",
+  "Needs you, waiting",
+  "Needs you, nothing waiting",
+  "Stats, one search",
+  "Stats, every search",
+  "Stats, nothing yet",
   "Unknown type",
 ];
 
@@ -72,7 +77,7 @@ test("each card's actions work in the gallery", async ({ page, request }) => {
 
   const unknown = page.getByRole("group", { name: "Unknown type, light" });
   await expect(unknown.getByText("This card can't be shown here yet.")).toBeVisible();
-  await unknown.getByRole("link", { name: "Pipeline" }).click();
+  await unknown.getByRole("link", { name: "timeline" }).click();
   await expect(page).toHaveURL(/\/searches\/fixture-draft$/);
   await expect(page.getByRole("heading", { name: "Search not found" })).toBeVisible();
 });
@@ -205,4 +210,44 @@ test("the reply card's actions work in the gallery", async ({ page, request }) =
   await expect(handoff.getByTestId("reply-status")).toHaveText("Handed to you because Hannah asks about pay.");
   await handoff.getByRole("button", { name: "Not now" }).click();
   await expect(handoff.getByTestId("reply-status")).toHaveText("Marked not now. Parley won't follow up with Hannah.");
+});
+
+test("the needs card's Start review and Open go to Needs you, amber only while something waits", async ({ page, request }) => {
+  await signedInAt(page, request, "new", "/dev/cards");
+  const waiting = page.getByRole("group", { name: "Needs you, waiting, light" }).getByRole("region", { name: "Needs you" });
+  await expect(waiting).toHaveAttribute("data-need", "true");
+  expect(await waiting.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe("rgb(239, 223, 174)");
+  const dark = page.getByRole("group", { name: "Needs you, waiting, dark" }).getByRole("region", { name: "Needs you" });
+  expect(await dark.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe("rgb(90, 75, 34)");
+  const quiet = page.getByRole("group", { name: "Needs you, nothing waiting, light" }).getByRole("region", { name: "Needs you" });
+  await expect(quiet).not.toHaveAttribute("data-need", "true");
+  await expect(quiet.getByRole("button", { name: "Start review" })).toHaveCount(0);
+
+  await expect(waiting.locator("[data-need-line]")).toHaveCount(5);
+  await waiting.getByRole("button", { name: "Open reply to answer" }).click();
+  await expect(page).toHaveURL(/\/needs\?tab=replies$/);
+  await expect(page.getByRole("heading", { name: "Needs you", level: 1 })).toBeVisible();
+
+  await page.goBack();
+  await page.getByRole("group", { name: "Needs you, waiting, dark" }).getByRole("button", { name: "Start review" }).click();
+  await expect(page).toHaveURL(/\/needs$/);
+});
+
+test("the stats card draws the funnel and trend, and a search's row opens it", async ({ page, request }) => {
+  await signedInAt(page, request, "new", "/dev/cards");
+  const one = page.getByRole("group", { name: "Stats, one search, light" }).getByRole("region", { name: "Pipeline" });
+  await expect(one.getByText("29% reply rate")).toBeVisible();
+  await expect(one.getByRole("list", { name: "Funnel" }).getByRole("listitem")).toHaveCount(6);
+  await expect(one.getByRole("img", { name: "12 replies in the last 12 days" })).toBeVisible();
+  // Stats never wait on the recruiter.
+  await expect(one).not.toHaveAttribute("data-need", "true");
+
+  await expect(page.getByRole("group", { name: "Stats, nothing yet, dark" })).toContainText("Nothing to count yet.");
+
+  const all = page.getByRole("group", { name: "Stats, every search, dark" }).getByRole("region", { name: "Pipeline" });
+  const rows = all.getByRole("row");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(2).getByText("Paused")).toBeVisible();
+  await rows.nth(1).getByRole("link", { name: "Senior Backend Engineer, Payments" }).click();
+  await expect(page).toHaveURL(/\/searches\/fixture-live$/);
 });

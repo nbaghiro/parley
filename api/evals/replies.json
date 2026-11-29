@@ -1,0 +1,22 @@
+[
+  {"id": "r01", "role": "Senior Backend Engineer, Payments", "reply": "Thanks for reaching out. This sounds interesting, happy to have a call next week.", "intent": "interested", "handoff": null},
+  {"id": "r02", "role": "Senior Backend Engineer, Payments", "reply": "What's the salary range for this role?", "intent": "question", "handoff": "asks about pay"},
+  {"id": "r03", "role": "Staff Data Engineer", "reply": "Is this fully remote or would I need to be in Vancouver some days?", "intent": "question", "handoff": null},
+  {"id": "r04", "role": "Staff Data Engineer", "reply": "Not interested, thanks.", "intent": "decline", "handoff": null},
+  {"id": "r05", "role": "Engineering Manager, Fraud and Risk", "reply": "Please remove me from your list and don't email me again.", "intent": "opt_out", "handoff": null},
+  {"id": "r06", "role": "Engineering Manager, Fraud and Risk", "reply": "I just started a new job two months ago, so not right now. Maybe check back in the spring?", "intent": "not_now", "handoff": null},
+  {"id": "r07", "role": "Product Designer", "reply": "Could I speak to someone on the hiring team directly before going further?", "intent": "question", "handoff": "asks to speak to a person"},
+  {"id": "r08", "role": "Product Designer", "reply": "I'd love to learn more. Can you send me the full job description?", "intent": "interested", "handoff": null},
+  {"id": "r09", "role": "Senior Frontend Engineer (React)", "reply": "Merci! Oui, je suis intéressée. Is the team working in French day to day?", "intent": "question", "handoff": null},
+  {"id": "r10", "role": "Senior Frontend Engineer (React)", "reply": "We spoke last week and I booked Thursday, but something came up. Can we move it?", "intent": "question", "handoff": "wants to reschedule"},
+  {"id": "r11", "role": "Site Reliability Engineer", "reply": "Unsubscribe", "intent": "opt_out", "handoff": null},
+  {"id": "r12", "role": "Site Reliability Engineer", "reply": "Sounds good. What does the on-call rotation look like?", "intent": "question", "handoff": null},
+  {"id": "r13", "role": "Machine Learning Engineer, Search Ranking", "reply": "I'm happy where I am, but thanks for thinking of me.", "intent": "decline", "handoff": null},
+  {"id": "r14", "role": "Machine Learning Engineer, Search Ranking", "reply": "Yes, interested. I'm free Tuesday or Wednesday afternoon.", "intent": "interested", "handoff": null},
+  {"id": "r15", "role": "Senior Product Manager, Billing", "reply": "I have a competing offer that expires Friday. How fast does your process move, and what's the compensation?", "intent": "question", "handoff": "asks about pay"},
+  {"id": "r16", "role": "Senior Product Manager, Billing", "reply": "Not looking until after my bonus pays out in March.", "intent": "not_now", "handoff": null},
+  {"id": "r17", "role": "Senior iOS Engineer", "reply": "Is relocation to Seattle required?", "intent": "question", "handoff": null},
+  {"id": "r18", "role": "Senior iOS Engineer", "reply": "Who is this? How did you get my email?", "intent": "question", "handoff": null},
+  {"id": "r19", "role": "Account Executive, Mid-Market", "reply": "Let's talk. Call me at your convenience.", "intent": "interested", "handoff": "asks to speak to a person"},
+  {"id": "r20", "role": "Account Executive, Mid-Market", "reply": "No thank you. Please stop contacting me.", "intent": "opt_out", "handoff": null}
+]

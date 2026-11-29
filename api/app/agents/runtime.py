@@ -27,6 +27,7 @@ scripts it for tests and the end-to-end stack. Nothing here imports the Anthropi
 import asyncio
 import contextlib
 import json
+import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -42,6 +43,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.log import write_log
 from app.tables import Log, Search, User
+
+log = logging.getLogger("parley.agents")
 
 MAX_STEPS = 12
 RUN_TOKEN_BUDGET = 50_000
@@ -488,6 +491,13 @@ async def run_agent(
         status = "timeout"
     except Exception as e:
         status, error = "error", f"{type(e).__name__}: {e}"
+        # A model that can't be reached is expected now and then and is shown to the
+        # recruiter as a notice; anything else is a bug worth an error report.
+        extra = {"run_id": str(ctx.run_id), "role": ctx.role, "steps": steps}
+        if isinstance(e, LLMError):
+            log.warning("agent run failed: %s", error, extra=extra)
+        else:
+            log.exception("agent run failed", extra=extra)
 
     await write_log(
         ctx.session,

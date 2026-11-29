@@ -299,7 +299,7 @@ test("an address at a domain that accepts anything is drafted to as risky", asyn
 test("under Intros only, the follow-up after a sent intro is approved for its day", async ({ page, request }) => {
   const { account, search } = await onOutreach(page, request);
   const id = await candidateId(request, account, search.id, "Daniel Reyes");
-  await page.goto("/settings");
+  await page.goto("/rules");
   await page.getByRole("radio", { name: /Intros only/ }).click();
   await page.getByRole("button", { name: "Save changes" }).first().click();
   await expect(page.getByRole("status").filter({ hasText: "Your rules are saved." })).toBeVisible();

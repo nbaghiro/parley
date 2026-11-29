@@ -392,22 +392,7 @@ describe("the shell", () => {
     expect(sidebar.textContent).toContain("Senior Backend Engineer");
     expect(sidebar.textContent).toContain("Data Engineer");
     expect(await screen.findByText("3 need you")).toBeTruthy();
-    expect(screen.getByText("3 items waiting for you")).toBeTruthy();
     expect(screen.getByText("You approve every message before it sends")).toBeTruthy();
-  });
-
-  it("offers to start a search with a message sent from Today", async () => {
-    signedIn();
-    restore = fakeApi({ "GET /api/me": { body: AVERY }, "GET /api/searches": { body: [] } }).restore;
-    render(<App />);
-    const box = await screen.findByLabelText("Message Parley");
-    expect(screen.getByText("Nothing needs you right now")).toBeTruthy();
-    fireEvent.change(box, { target: { value: "Find me a payments engineer" } });
-    fireEvent.keyDown(box, { key: "Enter" });
-    expect((await screen.findByRole("status")).textContent).toBe(
-      "Parley answers inside a search for now. Start a search with this message and Parley will reply with a plan.",
-    );
-    expect(screen.getByRole("button", { name: "Start a search with this" })).toBeTruthy();
   });
 
   it("goes to New search on N, but not while typing", async () => {

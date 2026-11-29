@@ -51,79 +51,35 @@ function saveButtons() {
 }
 
 describe("Settings", () => {
-  it("starts clean, saves a changed rule and confirms it", async () => {
-    start({ ...AVERY.rules, daily_limit: 40 });
+  it("saves the footer and the summary time, and points to Ground rules for the rest", async () => {
+    start();
     await screen.findByRole("heading", { name: "Settings" });
+    expect(screen.queryByRole("radio", { name: /Intros only/ })).toBeNull();
+    expect(screen.queryByLabelText("Send at most")).toBeNull();
+    expect(screen.getByRole("main").querySelector('p a[href="/rules"]')?.textContent).toBe("Ground rules");
     expect(saveButtons()[0]!.hasAttribute("disabled")).toBe(true);
 
-    fireEvent.click(screen.getByRole("radio", { name: /Intros only/ }));
-    fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "25" } });
     fireEvent.change(screen.getByLabelText("Postal address"), { target: { value: "100 King St W, Toronto ON" } });
-    expect(screen.getByText("You have unsaved changes.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Write my summary of the day at"), { target: { value: "06:30" } });
     fireEvent.click(saveButtons()[0]!);
-
     expect(await screen.findByText("Your rules are saved. They apply from the next action.")).toBeTruthy();
-    const put = calls.find((c) => c.method === "PUT");
-    expect(put?.body).toMatchObject({
-      approval: "intro_only",
-      daily_limit: 25,
+    expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({
+      brief_at: "06:30",
       footer: { name: "Avery Chen", address: "100 King St W, Toronto ON" },
+      daily_limit: AVERY.rules.daily_limit,
+      handoff: AVERY.rules.handoff,
     });
   });
 
-  it("blocks saving a broken rule and says why", async () => {
+  it("blocks a summary time that isn't a time, and an empty footer name", async () => {
     start();
     await screen.findByRole("heading", { name: "Settings" });
-    fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Write my summary of the day at"), { target: { value: "7am" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: " " } });
     fireEvent.click(saveButtons()[0]!);
-    expect(await screen.findByText("Use a whole number from 1 to 200.")).toBeTruthy();
+    expect(await screen.findByText("Use a time like 07:00.")).toBeTruthy();
+    expect(screen.getByText("Add the name your emails are signed with.")).toBeTruthy();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
-  });
-
-  it("adds and removes hand-off rules", async () => {
-    start();
-    await screen.findByRole("heading", { name: "Settings" });
-    fireEvent.change(screen.getByLabelText("New hand-off rule"), { target: { value: "asks about visas" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect((screen.getByLabelText("Hand-off rule 4") as HTMLInputElement).value).toBe("asks about visas");
-    fireEvent.click(screen.getAllByRole("button", { name: "Remove" })[0]!);
-    fireEvent.click(saveButtons()[0]!);
-    await screen.findByText(/Your rules are saved/);
-    expect((calls.find((c) => c.method === "PUT")?.body as { handoff: string[] }).handoff).toEqual([
-      "asks to speak to a person",
-      "wants to reschedule",
-      "asks about visas",
-    ]);
-  });
-
-  it("keeps an edit made before the settings refresh arrives, even one that cleans to the same rules", async () => {
-    let answer: (reply: { body: unknown }) => void = () => {};
-    const api = fakeApi({
-      "GET /api/me": { body: AVERY },
-      "GET /api/searches": { body: [] },
-      "GET /api/settings": () => new Promise((resolve) => (answer = resolve)),
-    });
-    restore = api.restore;
-    undo = fakeDevAuth({ signedIn: true }).restore;
-    window.history.replaceState(null, "", "/settings");
-    render(<App />);
-    await screen.findByRole("heading", { name: "Settings" });
-    const first = AVERY.rules.handoff[0]!;
-    fireEvent.change(screen.getByLabelText("New hand-off rule"), { target: { value: ` ${first.toUpperCase()} ` } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    const added = `Hand-off rule ${AVERY.rules.handoff.length + 1}`;
-    expect(screen.getByLabelText(added)).toBeTruthy();
-    answer({ body: AVERY.rules });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect((screen.getByLabelText(added) as HTMLInputElement).value).toBe(first.toUpperCase());
-  });
-
-  it("shows the API's error when saving fails", async () => {
-    start(AVERY.rules, { status: 500, body: { detail: "boom" } });
-    await screen.findByRole("heading", { name: "Settings" });
-    fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "30" } });
-    fireEvent.click(saveButtons()[0]!);
-    expect(await screen.findByText("Your rules couldn't be saved. Try again.")).toBeTruthy();
   });
 
   it("switches the theme", async () => {
@@ -270,51 +226,4 @@ describe("Settings", () => {
     expect(gmail.getAttribute("data-need")).toBe("true");
   });
 
-  it("lists who Parley never contacts, adds an address and removes only the ones added by hand", async () => {
-    let rows = [
-      { id: "b1", value: "ethan.brooks@example.com", reason: "opt_out", created_at: "2026-11-02T10:00:00Z" },
-      { id: "b2", value: "old.friend@example.com", reason: "manual", created_at: "2026-11-01T10:00:00Z" },
-    ];
-    start(AVERY.rules, {}, {
-      "GET /api/blocks": () => ({ body: rows }),
-      "POST /api/blocks": (body) => {
-        const row = { id: "b3", value: (body as { value: string }).value, reason: "manual", created_at: "2026-11-28T10:00:00Z" };
-        rows = [row, ...rows];
-        return { status: 201, body: row };
-      },
-      "DELETE /api/blocks/b2": () => ({ status: 204 }),
-    });
-    const list = await screen.findByRole("region", { name: "Never contact" });
-    await within(list).findByText("ethan.brooks@example.com");
-    expect(within(list).getByText(/^Unsubscribed/)).toBeTruthy();
-    expect(within(list).queryByRole("button", { name: "Remove ethan.brooks@example.com" })).toBeNull();
-    expect(within(list).getByText("Stays on the list")).toBeTruthy();
-
-    const box = within(list).getByLabelText("Email address or LinkedIn profile URL");
-    fireEvent.change(box, { target: { value: "not an address" } });
-    fireEvent.click(within(list).getByRole("button", { name: "Add to the list" }));
-    expect(within(list).getByRole("alert").textContent).toMatch(/^That isn't an email address/);
-
-    fireEvent.change(box, { target: { value: "  Pat@Rival.example " } });
-    fireEvent.click(within(list).getByRole("button", { name: "Add to the list" }));
-    await within(list).findByText("pat@rival.example is on the list. Parley won't contact it.");
-    expect(calls.find((c) => c.method === "POST" && c.path === "/api/blocks")?.body).toEqual({ value: "pat@rival.example" });
-
-    fireEvent.click(within(list).getByRole("button", { name: "Remove old.friend@example.com" }));
-    await within(list).findByText("old.friend@example.com is off the list.");
-    expect(within(list).queryByRole("button", { name: "Remove old.friend@example.com" })).toBeNull();
-  });
-
-  it("says when no one is on the list, and when it can't be loaded", async () => {
-    start();
-    const list = await screen.findByRole("region", { name: "Never contact" });
-    await within(list).findByText(/^No one yet\./);
-    cleanup();
-    restore?.();
-    undo?.();
-
-    start(AVERY.rules, {}, { "GET /api/blocks": { status: 500, body: { detail: "boom" } } });
-    const failed = await screen.findByRole("region", { name: "Never contact" });
-    expect((await within(failed).findByRole("alert")).textContent).toBe("The list couldn't be loaded.");
-  });
 });

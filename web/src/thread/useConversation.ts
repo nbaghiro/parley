@@ -1,4 +1,4 @@
-/* A search's conversation: the thread from GET /api/messages, older pages on request, and the
+/* A search's conversation, or the Today conversation when the id is null: the thread from GET /api/messages, older pages on request, and the
    reply streaming in after the recruiter sends (POST /api/messages). Once the stream is done the
    latest page is read again, so what's on screen is what the API stored. While a search is live
    the worker posts the Sourcer's messages outside any stream, so the latest page is also read
@@ -105,7 +105,7 @@ export type ConversationOptions = {
   pollMs?: number;
 };
 
-export function useConversation(searchId: string, options: ConversationOptions = {}) {
+export function useConversation(searchId: string | null, options: ConversationOptions = {}) {
   const [state, setState] = useState<ConversationState>({
     status: "loading",
     error: null,
@@ -231,7 +231,7 @@ export function useConversation(searchId: string, options: ConversationOptions =
       let started = false;
       try {
         await streamMessage(
-          { search_id: searchId, body, files: files.length ? files.map((f) => f.key) : undefined },
+          { search_id: searchId ?? undefined, body, files: files.length ? files.map((f) => f.key) : undefined },
           (event) => {
             started = true;
             reply = applyEvent(reply, event);

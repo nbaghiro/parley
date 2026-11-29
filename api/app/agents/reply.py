@@ -21,6 +21,7 @@ Events, in order (each `data` is JSON):
 """
 
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -45,12 +46,15 @@ from app.agents.runtime import (
     run_agent,
 )
 from app.cards import notice
+from app.cards import plan as plan_card
 from app.cards.base import key_of
 from app.db import get_sessionmaker
 from app.providers import storage
 from app.settings import get_settings
 from app.shapes import Brief, Rules, dump
 from app.tables import Message, Search, User
+
+log = logging.getLogger("parley.agents")
 
 THREAD_LIMIT = 40
 Event = dict[str, Any]
@@ -301,6 +305,8 @@ async def reply(
 
             row.body = "".join(body).strip()
             row.cards = list(ctx.cards)
+            if search is None and ctx.search is not None:
+                _open_new_search(session, user, ctx.search, role)
             if finished is not None and finished.status != "done":
                 level, text, fix = NOTICES[finished.status]
                 await _notice_reply(
@@ -333,6 +339,7 @@ async def reply(
             await session.commit()
             return row.id
     except Exception as e:  # never leave the stream hanging or the reply empty
+        log.exception("chat reply failed", extra={"message_id": str(message_id)})
         ref = None
         if reply_id is not None:
             ref = await _save_failure(user_id, search_id, message_id, reply_id, e)
@@ -344,6 +351,25 @@ async def reply(
         return reply_id
     finally:
         emit("done", {"id": str(reply_id) if reply_id else None})
+
+
+def _open_new_search(session: AsyncSession, user: User, search: Search, role: Role) -> None:
+    """A search the Planner started from a Today message (write_brief with no search yet) has
+    its plan card in the Today thread only. Post it in the search's own thread too, so opening
+    the search shows the plan to change and start rather than an empty conversation."""
+    session.add(
+        Message(
+            user_id=user.id,
+            search_id=search.id,
+            channel="chat",
+            speaker=role.speaker,
+            body=(
+                f"I wrote this plan for {search.title} from the description you pasted on Today. "
+                "Change anything here, then start it when it looks right."
+            ),
+            cards=[{"type": plan_card.TYPE, "ref": plan_card.ref_of(search)}],
+        )
+    )
 
 
 async def _notice_reply(

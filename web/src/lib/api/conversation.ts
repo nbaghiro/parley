@@ -162,8 +162,10 @@ export function setSearchStatus(id: string, status: SearchStatus): Promise<Searc
 
 /* ---------- thread, cards, actions, files ---------- */
 
-export async function listMessages(searchId: string, before?: string | null, signal?: AbortSignal): Promise<ThreadPage> {
-  const query = new URLSearchParams({ search: searchId });
+/** A thread page: a search's conversation, or the Today conversation when `searchId` is null
+    (`GET /api/messages?today=1`, the chat messages that belong to no search). */
+export async function listMessages(searchId: string | null, before?: string | null, signal?: AbortSignal): Promise<ThreadPage> {
+  const query = new URLSearchParams(searchId === null ? { today: "1" } : { search: searchId });
   if (before) query.set("before", before);
   return toThreadPage(await request<unknown>("GET", `/api/messages?${query}`, { signal }));
 }

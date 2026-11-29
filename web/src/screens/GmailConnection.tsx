@@ -14,7 +14,8 @@ import { Card } from "@/ui/Card";
 import { Icon } from "@/ui/Icon";
 import { cx } from "@/ui/cx";
 
-export function GmailConnection() {
+/** `returnTo` is the page Google's consent screen comes back to: Settings, or Ground rules. */
+export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string } = {}) {
   const me = useMe();
   const location = useLocation();
   const [connection, setConnection] = useState<Connection | undefined>(() => {
@@ -67,7 +68,7 @@ export function GmailConnection() {
     setBusy("connect");
     setNote(null);
     try {
-      await connectGmail("/settings");
+      await connectGmail(returnTo);
       // The page is leaving for Google; keep the button busy until it does.
     } catch (e) {
       setBusy(null);

@@ -201,6 +201,11 @@ export function mergeReview(current: readonly NeedItem[], next: readonly NeedIte
 
 export type Tab = "all" | NeedKind;
 
+/** The tab named in `?tab=` (the needs card's Open links there), or All. */
+export function parseTab(value: string | null | undefined): Tab {
+  return value && (KINDS as readonly string[]).includes(value) ? (value as NeedKind) : "all";
+}
+
 export function inTab(item: Pick<NeedItem, "kind">, tab: Tab): boolean {
   return tab === "all" || item.kind === tab;
 }

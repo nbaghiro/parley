@@ -235,10 +235,10 @@ test("a check that belongs to no search counts in the sidebar, on Today and on N
   await expect(todayHeading(page, account.name)).toBeVisible();
   await expect(sidebar(page).getByRole("link", { name: /Needs you/ })).toHaveText(/^Needs you\s*1$/);
   const today = page.getByRole("region", { name: "Needs you" });
-  await expect(today).toContainText("1 item");
-  await expect(today).toContainText("Account checks");
-  await today.getByRole("link", { name: "Open" }).click();
-  await expect(page).toHaveURL(/\/needs$/);
+  await expect(today.getByText("1 item", { exact: true })).toBeVisible();
+  await expect(today).toContainText("quick check");
+  await today.getByRole("button", { name: "Open quick check" }).click();
+  await expect(page).toHaveURL(/\/needs\?tab=checks$/);
   const notice = reviewItems(page).locator('[data-card="notice"]');
   await expect(notice).toContainText("Gmail stopped accepting Parley's access, so Parley can't read replies.");
   await expect(page.getByTestId("needs-progress")).toHaveText("0 of 1 cleared");

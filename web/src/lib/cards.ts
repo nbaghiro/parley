@@ -17,12 +17,13 @@ type Loader = (keys: readonly string[]) => Promise<CardOut[]>;
 type Actor = (verb: string, key: string, args: Record<string, unknown>) => Promise<CardOut>;
 
 /** A card the API says can't be shown because its row is gone (`unavailable`, `not_found`).
-    One whose type isn't built yet stays a card, so the registry shows it as a link. */
+    One whose type the API hasn't built stays a card marked `unsupported`, so the registry shows
+    it as a link even when the web has a component for that type. */
 function stateOf(card: CardOut): CardState {
   if (card.type !== "unavailable") return { status: "ready", card };
   const data = (card.data ?? {}) as { reason?: unknown; message?: unknown; card_type?: unknown };
   if (data.reason === "unsupported" && typeof data.card_type === "string") {
-    return { status: "ready", card: { ...card, type: data.card_type, data: {} } };
+    return { status: "ready", card: { ...card, type: data.card_type, data: { unsupported: true } } };
   }
   return { status: "missing", message: typeof data.message === "string" ? data.message : undefined };
 }
@@ -156,10 +157,11 @@ export function changedByReply(key: string, searchId: string, shown: readonly { 
     needs and stats cards. A draft that's approved, discarded or marked sent changes the needs
     and stats counts, and marking a LinkedIn note sent moves the person to contacted. Acting on
     a reply (sending the answer, taking over, not now) changes the person's stage, the answer's
-    draft card, and the counts. */
+    draft card, and the counts. Resolving a notice changes the checks line on the needs card. */
 export function relatedTo(type: string, key: string): boolean {
-  if (type !== "people" && type !== "person" && type !== "draft" && type !== "reply") return false;
   const other = key.slice(0, key.indexOf(":"));
+  if (type === "notice") return other === "needs";
+  if (type !== "people" && type !== "person" && type !== "draft" && type !== "reply") return false;
   if (other === "people" || other === "person" || other === "needs" || other === "stats") return true;
   // A draft and the reply it answers show the same message.
   return (type === "reply" && other === "draft") || (type === "draft" && other === "reply");

@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import Session
 from app.errors import problem
 from app.log import subject, write_log
+from app.observability import set_user
 from app.settings import get_settings
 from app.shapes import Footer, Rules, dump
 from app.tables import User
@@ -372,7 +373,9 @@ async def current_user(request: Request, session: Session) -> User:
         raise problem(
             503, "auth_unavailable", "Sign-in is unavailable right now. Please try again shortly."
         ) from None
-    return await provision(session, claims)
+    user = await provision(session, claims)
+    set_user(user.id)
+    return user
 
 
 CurrentUser = Annotated[User, Depends(current_user)]

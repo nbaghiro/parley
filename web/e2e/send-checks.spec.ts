@@ -31,7 +31,7 @@ const WAIT = { timeout: 20_000 };
 
 test("a person on the never-contact list can't be approved, and the draft says why", async ({ page, request }) => {
   const { search } = await onOutreachSearch(page, request);
-  await page.goto("/settings");
+  await page.goto("/rules");
   const list = page.getByRole("region", { name: "Never contact" });
   await list.getByLabel("Email address or LinkedIn profile URL").fill("daniel.reyes@brightledger.example");
   await list.getByRole("button", { name: "Add to the list" }).click();
@@ -44,7 +44,7 @@ test("a person on the never-contact list can't be approved, and the draft says w
   await expect(card.getByRole("button", { name: "Approve and send" })).toBeDisabled();
 
   // Off the list again, the draft can go.
-  await page.goto("/settings");
+  await page.goto("/rules");
   await page.getByRole("region", { name: "Never contact" }).getByRole("button", { name: "Remove daniel.reyes@brightledger.example" }).click();
   await page.goto(`/searches/${search.id}`);
   await expect(threadDraft(page, "Daniel Reyes").getByTestId("draft-status")).toHaveText("Waiting for your approval");

@@ -269,7 +269,7 @@ for (const c of INTENTS) {
     if (c.intent === "opt_out") {
       const blocked = (await blocksOf(request, account)).filter((b) => b.reason === "opt_out").map((b) => b.value);
       expect(blocked).toEqual(expect.arrayContaining(["tomas.alvarez@harbourbank.example", "https://www.linkedin.com/in/tomas-alvarez"]));
-      await page.goto("/settings");
+      await page.goto("/rules");
       await expect(page.getByRole("region", { name: "Never contact" }).getByRole("listitem").filter({ hasText: "tomas.alvarez@harbourbank.example" })).toContainText("Unsubscribed");
     }
   });

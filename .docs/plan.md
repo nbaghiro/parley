@@ -326,6 +326,8 @@ PATCH  /api/searches/{id}          {status}: to live runs the plan card's start 
 
 GET    /api/messages?search={id}&before={cursor}     thread page (chat channel)
 GET    /api/messages?today=1                         Today thread
+GET    /api/today                  what Today opens on: summary, started, brief time, card keys,
+                                   all in the recruiter's time zone
 GET    /api/messages?candidate={id}                  email and LinkedIn history
 POST   /api/messages               {search_id?, body, files?}  -> text/event-stream
 
@@ -335,10 +337,11 @@ GET    /api/needs                  everything waiting, grouped
 
 POST   /api/files                  multipart; returns {key, name, pages, text}
 GET    /api/settings  PUT /api/settings              rules
+GET    /api/settings/usage         emails sent today against the daily limit, quiet hours now
 GET    /api/connections  PUT /api/connections/{provider}   {key}   DELETE /api/connections/{provider}
 GET    /api/connections/gmail/start   POST /api/connections/gmail/callback   {state, code, error}
 GET    /api/blocks  POST /api/blocks  DELETE /api/blocks/{id}
-GET    /api/log?subject=&before=   activity
+GET    /api/log?subject=&before=&decisions=   activity, each row worded (who, text, why)
 GET    /u/{token}                  unsubscribe (public)
 ```
 
@@ -681,7 +684,9 @@ and an unsubscribe click blocks the address.
       the first message.
 - [ ] Ground rules screen: approval mode, daily limit, quiet hours, hand-off rules, never contact,
       Gmail, recent decisions from the log.
-- [ ] Eval set and `make eval`.
+- [ ] Eval set and `make eval`. *(The harness, the ten jobs, 50 profiles and 20 replies are
+      built. The judgements are stand-ins we wrote, so this stays open until a pilot recruiter
+      gives their own; see "Deferred during the build" in section 15.)*
 - [ ] Error reporting and structured logs. *(The production deploy on Render is manual and later.)*
 - [ ] Onboard the pilot recruiters as Gmail test users. *(Manual, by Naib.)*
 
@@ -739,6 +744,13 @@ Not decisions by Naib: scope the build left for later, written down so it isn't 
   instead ("make the answer to Fatima shorter", `rewrite_answer`). The composer on the candidate
   conversation screen waits for a later milestone; meanwhile the answer can also be edited by
   hand on the reply card.
+- **A recruiter's judgements for the eval set.** `make eval` runs (`api/evals/`, `app/evals.py`),
+  but the yes, no and maybe on the 50 profiles and the intents on the 20 replies were written by
+  us as a stand-in. Scoring agreement and kappa are measured against our guess, so the eval can't
+  yet catch score drift before a prompt or effort change, which is the mitigation section 14
+  gives for scores disagreeing with the recruiter. A pilot recruiter judges the 50 profiles;
+  each entry they judge is marked `"judged_by": "recruiter"`. Until all are, the summary
+  `make eval` prints says how many are stand-ins.
 
 ### Still open
 

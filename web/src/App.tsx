@@ -10,6 +10,7 @@ import { Shell } from "@/app/Shell";
 import { Offline, SignInUnavailable } from "@/screens/Offline";
 import { CardsGallery } from "@/dev/CardsGallery";
 import { Conversation } from "@/screens/Conversation";
+import { GroundRules } from "@/screens/GroundRules";
 import { NeedsYou } from "@/screens/NeedsYou";
 import { NewSearch } from "@/screens/NewSearch";
 import { Search } from "@/screens/Search";
@@ -66,19 +67,7 @@ function screenFor(route: Route): ReactNode {
     case "settings":
       return <Settings />;
     case "rules":
-      return (
-        <NotYet title="Ground rules">
-          <p>
-            This page will gather your approval mode, limits, hand-off rules, the never-contact list and recent
-            decisions in one place. For now your rules live in Settings.
-          </p>
-          <p>
-            <Link to="/settings" className="font-medium text-ink underline underline-offset-[3px]">
-              Open Settings
-            </Link>
-          </p>
-        </NotYet>
-      );
+      return <GroundRules />;
     case "needs":
       return <NeedsYou />;
     case "conversation":

@@ -8,7 +8,9 @@ asks the source job to run now. M4 adds `rewrite_draft`, the hand-over to the Wr
 recruiter asks for a different version of a message. M5 adds `read_replies`, the replies in
 this search still waiting on the recruiter, and `rewrite_answer`, which hands the answer to one
 of them back to the Writer with the recruiter's instructions (`app.agents.answer.rewrite`).
-`read_stats`, `show_stats` and `show_needs` arrive with their cards in M6.
+M6 adds `read_stats`, `show_stats` and `show_needs` with their cards: in a search's conversation
+they're about that search, and in the Today conversation (and the morning summary) about every
+open search.
 """
 
 import json
@@ -24,7 +26,9 @@ from app.agents.brief import apply_draft, parse_brief
 from app.agents.runtime import JsonObject, RunContext, Tool, ToolFailed
 from app.agents.tools import sourcer
 from app.cards import draft, people, plan
-from app.cards.base import ActionRefused, BadArgs, CardNotFound
+from app.cards import needs as needs_card
+from app.cards import stats as stats_card
+from app.cards.base import ActionRefused, BadArgs, CardNotFound, parse_ref
 from app.cards.notice import DRAFT_RESET
 from app.checks import SENDABLE_STAGES, STAGE_WORDS
 from app.log import subject, write_log
@@ -487,6 +491,39 @@ async def show_plan(ctx: RunContext, _: NoInput) -> JsonObject:
     return {"shown": f"{plan.TYPE}:{plan.ref_of(search)}"}
 
 
+def _stats_ref(ctx: RunContext) -> str:
+    if ctx.search is not None:
+        return stats_card.ref_of_search(ctx.search)
+    return stats_card.ref_of_user(ctx.user)
+
+
+async def read_stats(ctx: RunContext, _: NoInput) -> JsonObject:
+    ref = _stats_ref(ctx)
+    card = await stats_card.load(ctx.session, ctx.user, parse_ref(ref))
+    return stats_card.view(card)
+
+
+async def show_stats(ctx: RunContext, _: NoInput) -> JsonObject:
+    ref = _stats_ref(ctx)
+    ctx.show(stats_card.TYPE, ref)
+    return {"shown": f"{stats_card.TYPE}:{ref}"}
+
+
+async def show_needs(ctx: RunContext, _: NoInput) -> JsonObject:
+    ref = needs_card.ref_of(ctx.user, ctx.search.id if ctx.search is not None else None)
+    card = await needs_card.load(ctx.session, ctx.user, parse_ref(ref))
+    ctx.show(needs_card.TYPE, ref)
+    return {
+        "shown": f"{needs_card.TYPE}:{ref}",
+        "total": card.total,
+        "groups": [
+            {"group": g.key, "label": g.label, "count": g.count, "line": g.line}
+            for g in card.groups
+            if g.count
+        ],
+    }
+
+
 TOOLS = [
     Tool(
         "write_brief",
@@ -565,5 +602,28 @@ TOOLS = [
         "approved.",
         RewriteAnswerInput,
         rewrite_answer,
+    ),
+    Tool(
+        "read_stats",
+        "Read the funnel (sourced, qualified, contacted, replied, interested, handed off), the "
+        "reply rate, replies and sends per day for the last 12 days, and today's numbers: for "
+        "this search, or in the Today conversation for every open search with a row each.",
+        NoInput,
+        read_stats,
+    ),
+    Tool(
+        "show_stats",
+        "Show the stats card (funnel, reply rate, 12-day trend) in your reply: this search's, "
+        "or in the Today conversation every open search's.",
+        NoInput,
+        show_stats,
+    ),
+    Tool(
+        "show_needs",
+        "Show the needs card in your reply: what's waiting on the recruiter (replies, people to "
+        "review, messages to approve, hand-offs, checks), with a count and one line each. "
+        "Returns the counts.",
+        NoInput,
+        show_needs,
     ),
 ]

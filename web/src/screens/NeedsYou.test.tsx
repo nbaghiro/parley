@@ -22,7 +22,7 @@ const person = (id: string, over: Record<string, unknown> = {}) => ({ ...(fixtur
 const MAYA = person("fixture-maya");
 const DANIEL = person("fixture-daniel");
 
-function start(needs: FakeHandler | FakeReply, act?: FakeHandler) {
+function start(needs: FakeHandler | FakeReply, act?: FakeHandler, path = "/needs") {
   const cards = [REPLY, DRAFT, PEOPLE, MAYA, DANIEL];
   const api = fakeApi({
     "GET /api/me": { body: AVERY },
@@ -33,7 +33,7 @@ function start(needs: FakeHandler | FakeReply, act?: FakeHandler) {
   });
   restore = api.restore;
   undo = fakeDevAuth({ signedIn: true }).restore;
-  window.history.replaceState(null, "", "/needs");
+  window.history.replaceState(null, "", path);
   render(<App />);
   return api.calls;
 }
@@ -70,6 +70,22 @@ const GROUPS = {
 };
 
 describe("Needs you", () => {
+  it("opens on the tab the needs card's Open asked for, even when nothing of that kind waits", async () => {
+    start({ body: GROUPS }, undefined, "/needs?tab=messages");
+    await screen.findByRole("region", { name: "Intro email to Maya Okafor" });
+    const tabs = screen.getByRole("tablist", { name: "Kinds" });
+    expect(within(tabs).getByRole("tab", { name: /Messages/ }).getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelectorAll("[data-review-item]")).toHaveLength(1);
+    cleanup();
+    restore?.();
+    undo?.();
+
+    start({ body: GROUPS }, undefined, "/needs?tab=checks");
+    const checks = await screen.findByRole("tab", { name: /Checks/ });
+    expect(checks.getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("Nothing in checks right now.")).toBeTruthy();
+  });
+
   it("stacks what's waiting with tabs, progress and the search each belongs to", async () => {
     start({ body: GROUPS });
     expect(await screen.findByRole("heading", { name: "Needs you", level: 1 })).toBeTruthy();

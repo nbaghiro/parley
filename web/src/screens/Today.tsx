@@ -1,159 +1,291 @@
-/* Today (plan section 1): the centered prompt with the date, the question and the composer, and
-   what needs the recruiter underneath. The Today thread arrives in M6; until then a message sent
-   here can start a search, which is where Parley answers. */
+/* Today (plan sections 1 and 13, M6; d2's home screen with Focus's centered start). The page
+   opens on the date, the question, the morning summary, the composer and what needs the
+   recruiter. Sending anything turns it into the Today conversation, with the composer floating
+   at the bottom like a search's thread.
 
-import { useState } from "react";
+   GET /api/today says which to show (`started`), what the summary is and when it's due, all in
+   the recruiter's time zone (lib/today.ts). The conversation is GET /api/messages?today=1. The
+   brief job posts the summary outside any stream, so the thread is read again every
+   TODAY_POLL_MS while the tab is visible, and anything new reads /api/today and the counting
+   cards again, so a summary written while the page is open shows without a reload. */
 
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Popover } from "radix-ui";
+
+import { ThreadCard } from "@/cards/registry";
+import { CardEventsContext, type CardEvents } from "@/cards/types";
 import { describeError } from "@/lib/api/http";
-import { startSearch } from "@/lib/pending";
-import { formatDayLine, todayQuestion } from "@/lib/format";
+import { cardStore } from "@/lib/cards";
+import { todayQuestion } from "@/lib/format";
+import { isPlainKey, isTypingTarget } from "@/lib/keys";
+import { navigate } from "@/lib/router";
 import { approvalLine } from "@/lib/rules";
-import { needsOf, useSearches } from "@/lib/searches";
+import { needsOf, reloadSearches, useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";
-import { Composer } from "@/thread/Composer";
+import { dailyLabel, dayLine, noSummaryLine, promptCards, statsCardFor, todayMode, useToday } from "@/lib/today";
+import { useAttachments } from "@/thread/attachments";
+import { Composer, type ComposerHandle } from "@/thread/Composer";
+import { Prose } from "@/thread/Prose";
+import { Thread } from "@/thread/Thread";
+import { useConversation } from "@/thread/useConversation";
 import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
 import { Link } from "@/ui/Link";
 import { TopBar } from "@/ui/TopBar";
 
-export const NOT_YET_NOTE =
-  "Parley answers inside a search for now. Start a search with this message and Parley will reply with a plan.";
+/** How often the Today thread is read again for the morning summary and other posts. */
+export const TODAY_POLL_MS = 10_000;
 
-export function Today({ now = new Date() }: { now?: Date }) {
+const TODAY_CHIPS = ["What needs me today?", "How are my searches doing?"];
+
+/** Cards that count what's waiting, which read again whenever something may have changed. */
+function isCountCard(key: string): boolean {
+  return key.startsWith("needs:") || key.startsWith("stats:");
+}
+
+export function Today({ now: fixedNow }: { now?: Date }) {
   const me = useMe();
   const searches = useSearches();
-  const [draft, setDraft] = useState("");
-  const [note, setNote] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [startError, setStartError] = useState<string | null>(null);
   const needs = needsOf(searches);
-  const waiting = searches.searches.filter((s) => s.needs > 0);
-  // What waits outside any search: a notice about Gmail, for example.
-  const elsewhere = Math.max(0, needs - waiting.reduce((sum, s) => sum + s.needs, 0));
+  const [draft, setDraft] = useState("");
+  const [sendError, setSendError] = useState<string | null>(null);
+  const attachments = useAttachments();
+  const composer = useRef<ComposerHandle>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+
+  const { state: todayLoad, reload: reloadToday } = useToday();
+  // Set once a message from this page has gone through, so the page stays the conversation
+  // while /api/today is read again.
+  const [startedHere, setStartedHere] = useState(false);
+
+  const refreshCounts = useCallback(() => {
+    cardStore.refresh(isCountCard);
+    void reloadSearches();
+    void reloadToday({ quiet: true });
+  }, [reloadToday]);
+
+  const { state: convo, send, loadEarlier, reload } = useConversation(null, {
+    // Parley may have made a search from a pasted description, or changed what's waiting.
+    onReplyDone: refreshCounts,
+    onArrived: refreshCounts,
+    pollMs: TODAY_POLL_MS,
+  });
+
+  const now = fixedNow ?? new Date();
+  const today = todayLoad.status === "ready" ? todayLoad.today : null;
+  const mode = todayMode(Boolean(today?.started) || startedHere, convo.sending || convo.outgoing !== null);
+  const summary = today?.summary ?? null;
+
+  const submit = useCallback(
+    async (body: string, files = attachments.ready) => {
+      setSendError(null);
+      setDraft("");
+      attachments.clear();
+      pinned.current = true;
+      const result = await send(body, files);
+      if (result.ok) {
+        setStartedHere(true);
+      } else {
+        setDraft(body);
+        setSendError(result.error);
+      }
+    },
+    [attachments, send],
+  );
+
+  const events = useMemo<CardEvents>(
+    () => ({
+      onActed: (card, verb) => {
+        if (card.type === "notice" && verb === "open_settings") navigate("/settings");
+        if (card.type === "plan") void reloadSearches();
+      },
+    }),
+    [],
+  );
+
+  // "/" puts the cursor in the composer from anywhere outside a text field.
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (isTypingTarget(event.target)) return;
+      if (isPlainKey(event, "/")) {
+        event.preventDefault();
+        composer.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (mode === "thread" && el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [mode, convo.messages, convo.reply, convo.outgoing]);
+
+  const composerProps = {
+    value: draft,
+    onChange: (value: string) => {
+      setDraft(value);
+      if (sendError) setSendError(null);
+    },
+    onSubmit: (value: string) => void submit(value),
+    autonomy: approvalLine(me.rules.approval),
+    onAttach: attachments.add,
+    attachments: attachments.items,
+    onRemoveAttachment: attachments.remove,
+    busy: convo.sending,
+  };
+
+  const sendAlert = sendError ? (
+    <p role="alert" className="m-0 mb-2 rounded-[10px] border border-line bg-card px-3 py-2 text-[13px] text-bad">
+      {sendError}
+    </p>
+  ) : null;
+
+  const actions = (
+    <>
+      <WeekButton userId={me.user.id} />
+      <Link
+        to="/settings"
+        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-[5px] text-[13px] font-medium text-mute no-underline hover:bg-soft2 hover:text-ink max-md:hidden"
+      >
+        <Icon name="calendar" size={14} />
+        {dailyLabel(me.rules.brief_at)}
+      </Link>
+    </>
+  );
 
   return (
-    <>
-      <TopBar parts={["Today"]} need={needs} />
-      <div className="flex-1 overflow-auto">
-        <div className="mx-auto max-w-[720px] px-6 pt-[12vh] pb-24 max-md:px-4 max-md:pt-8">
-          <div className="text-center text-[13px] text-faint">{formatDayLine(now)}</div>
-          <h1 className="mx-0 mt-2.5 mb-[26px] text-center font-prose text-[44px] leading-[1.1] font-normal tracking-[-0.02em] max-md:text-[34px]">
-            {todayQuestion(me.user.name, me.user.email)}
-          </h1>
+    <CardEventsContext.Provider value={events}>
+      <TopBar parts={["Today", mode === "prompt" ? "Morning brief" : "Conversation"]} need={needs} actions={actions} />
+      {mode === "prompt" ? (
+        <div className="flex-1 overflow-auto">
+          <div className="mx-auto max-w-[720px] px-6 pt-[12vh] pb-24 max-md:px-4 max-md:pt-8">
+            <div className="min-h-[1.4em] text-center text-[13px] text-faint" data-testid="today-date">
+              {today ? dayLine(today.date) : null}
+            </div>
+            <h1 className="mx-0 mt-2.5 mb-4 text-center font-prose text-[44px] leading-[1.1] font-normal tracking-[-0.02em] max-md:text-[34px]">
+              {todayQuestion(me.user.name, me.user.email)}
+            </h1>
 
-          <Composer
-            big
-            value={draft}
-            onChange={(value) => {
-              setDraft(value);
-              if (note) setNote(null);
-              if (startError) setStartError(null);
-            }}
-            onSubmit={() => setNote(NOT_YET_NOTE)}
-            attachOffNote="Attach a job description from New search"
-            placeholder="Describe a role, ask about a search, or give an instruction"
-            autonomy={approvalLine(me.rules.approval)}
-          />
-          {note ? (
-            <div className="mt-3 flex flex-col items-center gap-2">
-              <p role="status" className="m-0 text-center text-[13px] text-mute">
-                {note}
-              </p>
-              <Button
-                size="sm"
-                busy={starting}
-                onClick={() => {
-                  setStarting(true);
-                  setStartError(null);
-                  startSearch({ body: draft.trim(), files: [] }).catch((e: unknown) => {
-                    setStarting(false);
-                    setStartError(describeError(e, "The search couldn't be created. Try again."));
-                  });
-                }}
-              >
-                <Icon name="plus" size={13} />
-                Start a search with this
-              </Button>
-              {startError ? (
-                <p role="alert" className="m-0 text-center text-[13px] text-bad">
-                  {startError}
-                </p>
+            <div className="mx-auto mb-[26px] max-w-[60ch] text-center" data-testid="today-summary">
+              {todayLoad.status === "loading" ? (
+                <div aria-busy="true" aria-label="Loading the summary" className="flex flex-col items-center gap-2 pt-1">
+                  <div className="h-2.5 w-[70%] animate-pulse rounded-[5px] bg-soft2" />
+                  <div className="h-2.5 w-[52%] animate-pulse rounded-[5px] bg-soft2" />
+                </div>
+              ) : todayLoad.status === "failed" ? (
+                <div className="flex flex-col items-center gap-2">
+                  <p role="alert" className="m-0 text-[14px] text-mute">
+                    {describeError(todayLoad.error, "Today's summary couldn't be loaded.")}
+                  </p>
+                  <Button size="sm" onClick={() => void reloadToday()}>
+                    Try again
+                  </Button>
+                </div>
+              ) : summary && summary.body.trim() ? (
+                <div className="[&_.prose-parley]:text-center [&_.prose-parley]:text-mute">
+                  <Prose text={summary.body} />
+                </div>
+              ) : today ? (
+                <p className="m-0 text-[14px] text-mute">{noSummaryLine(today, now)}</p>
               ) : null}
             </div>
-          ) : null}
 
-          <section aria-labelledby="needs-title" className="mt-[34px] rounded-[14px] border border-line bg-card">
-            <header className="flex items-center gap-2.5 border-b border-line py-[11px] pr-3 pl-4 text-[13.5px]">
-              <b id="needs-title" className="font-semibold">
-                Needs you
-              </b>
-              <span className="text-mute">
-                {needs === 0 ? "Nothing waiting" : `${needs} item${needs === 1 ? "" : "s"}`}
-              </span>
-            </header>
-            {waiting.length === 0 && elsewhere === 0 ? (
-              <div className="grid grid-cols-[30px_minmax(0,1fr)] items-center gap-3 py-[11px] pr-3 pl-4">
-                <span className="grid size-[30px] place-items-center rounded-[9px] bg-soft text-mute">
-                  <Icon name="check" size={15} />
-                </span>
-                <div>
-                  <b className="block text-sm font-medium">Nothing needs you right now</b>
-                  <small className="text-[13px] text-mute">
-                    {searches.status === "failed"
-                      ? "Your searches couldn't be loaded, so this list may be incomplete."
-                      : "People to approve, drafts and replies will appear here once a search is running."}
-                  </small>
-                </div>
+            {sendAlert}
+            <Composer
+              ref={composer}
+              big
+              {...composerProps}
+              placeholder="Describe a role, ask about a search, or give an instruction"
+            />
+
+            {todayLoad.status !== "loading" ? (
+              <div className="mt-[22px]">
+                {promptCards(summary, me.user.id).map((c) => (
+                  <ThreadCard key={`${c.type}:${c.ref}`} type={c.type} cardRef={c.ref} />
+                ))}
               </div>
-            ) : (
-              [...waiting.map((s) => (
-                <div
-                  key={s.id}
-                  className="grid grid-cols-[30px_minmax(0,1fr)_auto] items-center gap-3 border-t border-line py-[11px] pr-3 pl-4 first-of-type:border-t-0"
-                >
-                  <span className="grid size-[30px] place-items-center rounded-[9px] bg-hl text-hl-ink">
-                    <Icon name="inbox" size={15} />
-                  </span>
-                  <div className="min-w-0">
-                    <b className="block truncate text-sm font-medium">{s.title}</b>
-                    <small className="text-[13px] text-mute">
-                      {s.needs} item{s.needs === 1 ? "" : "s"} waiting for you
-                    </small>
-                  </div>
-                  <Link
-                    to={`/searches/${encodeURIComponent(s.id)}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line2 bg-card px-2.5 py-[5px] text-[13px] font-medium text-ink no-underline hover:border-faint"
-                  >
-                    Open
-                  </Link>
-                </div>
-              )),
-              elsewhere > 0 ? (
-                <div
-                  key="elsewhere"
-                  className="grid grid-cols-[30px_minmax(0,1fr)_auto] items-center gap-3 border-t border-line py-[11px] pr-3 pl-4 first-of-type:border-t-0"
-                >
-                  <span className="grid size-[30px] place-items-center rounded-[9px] bg-hl text-hl-ink">
-                    <Icon name="inbox" size={15} />
-                  </span>
-                  <div className="min-w-0">
-                    <b className="block truncate text-sm font-medium">Account checks</b>
-                    <small className="text-[13px] text-mute">
-                      {elsewhere} item{elsewhere === 1 ? "" : "s"} waiting for you
-                    </small>
-                  </div>
-                  <Link
-                    to="/needs"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line2 bg-card px-2.5 py-[5px] text-[13px] font-medium text-ink no-underline hover:border-faint"
-                  >
-                    Open
-                  </Link>
-                </div>
-              ) : null]
-            )}
-          </section>
+            ) : null}
+          </div>
         </div>
-      </div>
-    </>
+      ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <h1 className="sr-only">Today</h1>
+          <div
+            ref={scroller}
+            className="flex-1 overflow-auto"
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            }}
+          >
+            <div className="mx-auto max-w-column px-6 pt-5 pb-[240px] max-md:px-4">
+              {convo.status === "failed" ? (
+                <div className="mb-4 flex items-center gap-3 rounded-[10px] border border-line bg-card px-3 py-2">
+                  <p role="alert" className="m-0 flex-1 text-[13.5px] text-mute">
+                    {describeError(convo.error, "Today's conversation couldn't be loaded.")}
+                  </p>
+                  <Button size="sm" onClick={() => reload()}>
+                    Try again
+                  </Button>
+                </div>
+              ) : null}
+              <Thread
+                messages={convo.messages}
+                recruiterName={me.user.name}
+                outgoing={convo.outgoing}
+                reply={convo.reply}
+                sending={convo.sending}
+                hasEarlier={convo.hasEarlier}
+                loadingEarlier={convo.loadingEarlier}
+                earlierError={convo.earlierError}
+                onLoadEarlier={() => void loadEarlier()}
+                now={now}
+              />
+            </div>
+          </div>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(to_bottom,transparent,var(--bg)_30px)] px-6 pt-9 pb-[18px] max-md:px-3">
+            <div className="pointer-events-auto mx-auto max-w-column">
+              {sendAlert}
+              <Composer
+                ref={composer}
+                {...composerProps}
+                placeholder="Ask Parley, or paste a job description to start a search"
+                chips={convo.sending ? [] : TODAY_CHIPS}
+              />
+              <p className="mt-2 mb-0 text-center text-[11.5px] text-faint">
+                Parley drafts and proposes. Nothing is sent to a candidate until you approve it.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+    </CardEventsContext.Provider>
+  );
+}
+
+/** "This week": the pipeline across every search, in a popover under the top bar. */
+function WeekButton({ userId }: { userId: string }) {
+  const stats = statsCardFor(userId);
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <Button variant="ghost" size="sm">
+          <Icon name="chart" size={14} />
+          This week
+        </Button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          align="end"
+          sideOffset={6}
+          aria-label="This week"
+          className="z-40 w-[440px] max-w-[calc(100vw-24px)] rounded-2xl border border-line bg-card px-3 pb-3 text-ink shadow-pop outline-none"
+        >
+          <ThreadCard type={stats.type} cardRef={stats.ref} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

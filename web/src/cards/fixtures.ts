@@ -3,6 +3,9 @@
 
 import type { CardOut } from "@/lib/api/conversation";
 
+import type { NeedsCardData } from "./needs";
+import type { StatsCardData } from "./stats";
+
 const AT = "2026-11-27T15:12:00Z";
 
 export const PLAN_BRIEF = {
@@ -69,6 +72,21 @@ function card(type: string, ref: string, data: Record<string, unknown>): CardOut
   const key = `${type}:${ref}`;
   return { type, ref, key, data: { type, ref, key, ...data } };
 }
+
+/* The needs and stats cards are typed from the generated OpenAPI schema, so a fixture that drifts
+   from the API's shape fails tsc (and NeedsStatsCards.test.tsx checks them at run time too). */
+type Generated<T> = Omit<T, "type" | "ref" | "key">;
+
+function needsCard(ref: string, data: Generated<NeedsCardData>): CardOut {
+  return card("needs", ref, data);
+}
+
+function statsCard(ref: string, data: Generated<StatsCardData>): CardOut {
+  return card("stats", ref, data);
+}
+
+/** Twelve days ending on the day of `AT`, oldest first, as the stats card sends them. */
+const TREND_DATES = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 10, 16 + i)).toISOString().slice(0, 10));
 
 const PEOPLE_ROWS = [
   {
@@ -454,9 +472,112 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
     }),
   },
   {
+    title: "Needs you, waiting",
+    note: "The morning brief's count of what's waiting, one line each. Start review and Open go to Needs you.",
+    card: needsCard("user:fixture-user", {
+      search_id: null,
+      search_title: null,
+      total: 21,
+      groups: [
+        { key: "replies", label: "Replies", count: 1, line: "Fatima Haddad: asked about on-call", first: "reply:message:fixture-reply" },
+        { key: "people", label: "People to review", count: 12, line: "In Senior Backend Engineer, Payments and Engineering Manager, Fraud", first: "person:candidate:fixture-daniel" },
+        { key: "drafts", label: "Messages to approve", count: 3, line: "For Priya, Marcus and Elena", first: "draft:message:fixture-draft" },
+        { key: "handoffs", label: "Handed to you", count: 1, line: "Tomás Alvarez", first: "person:candidate:fixture-tomas" },
+        { key: "notices", label: "Checks", count: 4, line: "Gmail needs reconnecting. And 3 more checks.", first: "notice:log:fixture-notice" },
+      ],
+    }),
+  },
+  {
+    title: "Needs you, nothing waiting",
+    note: "Nothing waits on the recruiter: no amber, and no review to start.",
+    card: needsCard("user:fixture-quiet", {
+      search_id: null,
+      search_title: null,
+      total: 0,
+      groups: [
+        { key: "replies", label: "Replies", count: 0, line: "", first: null },
+        { key: "people", label: "People to review", count: 0, line: "", first: null },
+        { key: "drafts", label: "Messages to approve", count: 0, line: "", first: null },
+        { key: "handoffs", label: "Handed to you", count: 0, line: "", first: null },
+        { key: "notices", label: "Checks", count: 0, line: "", first: null },
+      ],
+    }),
+  },
+  {
+    title: "Stats, one search",
+    note: "A search's funnel, its reply rate and replies per day over the last 12 days.",
+    card: statsCard("search:fixture-live", {
+      scope: "search",
+      search_id: "fixture-live",
+      title: "Senior Backend Engineer, Payments",
+      status: "live",
+      since: "2026-11-03T14:00:00Z",
+      funnel: { sourced: 214, qualified: 61, contacted: 41, replied: 12, interested: 5, handed_off: 2 },
+      reply_rate: 29,
+      days: TREND_DATES,
+      trend: [0, 1, 0, 2, 1, 1, 3, 0, 2, 1, 0, 1],
+      sent_trend: [3, 4, 2, 5, 3, 4, 6, 2, 4, 3, 2, 3],
+      today: { sent: 3, replies: 1, added: 6 },
+      searches: [],
+    }),
+  },
+  {
+    title: "Stats, every search",
+    note: "The recruiter's pipeline across searches, with a row per search that opens it.",
+    card: statsCard("user:fixture-user", {
+      scope: "user",
+      search_id: null,
+      title: "All searches",
+      status: null,
+      since: "2026-10-20T14:00:00Z",
+      funnel: { sourced: 402, qualified: 98, contacted: 66, replied: 17, interested: 7, handed_off: 3 },
+      reply_rate: 26,
+      days: TREND_DATES,
+      trend: [1, 2, 0, 3, 1, 2, 4, 1, 2, 2, 0, 1],
+      sent_trend: [5, 6, 4, 7, 5, 6, 8, 4, 6, 5, 3, 4],
+      today: { sent: 4, replies: 1, added: 9 },
+      searches: [
+        {
+          search_id: "fixture-live",
+          title: "Senior Backend Engineer, Payments",
+          status: "live",
+          funnel: { sourced: 214, qualified: 61, contacted: 41, replied: 12, interested: 5, handed_off: 2 },
+          reply_rate: 29,
+          trend: [0, 1, 0, 2, 1, 1, 3, 0, 2, 1, 0, 1],
+        },
+        {
+          search_id: "fixture-paused",
+          title: "Product Designer",
+          status: "paused",
+          funnel: { sourced: 188, qualified: 37, contacted: 25, replied: 5, interested: 2, handed_off: 1 },
+          reply_rate: 20,
+          trend: [1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 0],
+        },
+      ],
+    }),
+  },
+  {
+    title: "Stats, nothing yet",
+    note: "A search before anyone is sourced.",
+    card: statsCard("search:fixture-draft", {
+      scope: "search",
+      search_id: "fixture-draft",
+      title: "Data Engineer",
+      status: "draft",
+      since: null,
+      funnel: { sourced: 0, qualified: 0, contacted: 0, replied: 0, interested: 0, handed_off: 0 },
+      reply_rate: null,
+      days: TREND_DATES,
+      trend: Array<number>(12).fill(0),
+      sent_trend: Array<number>(12).fill(0),
+      today: { sent: 0, replies: 0, added: 0 },
+      searches: [],
+    }),
+  },
+  {
     title: "Unknown type",
     note: "A card type this version can't show yet renders as a link.",
-    card: card("stats", "search:fixture-draft", {}),
+    card: card("timeline", "search:fixture-draft", {}),
   },
 ];
 

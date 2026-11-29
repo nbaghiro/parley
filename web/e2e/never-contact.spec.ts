@@ -9,7 +9,7 @@ import { apiGet, newAccount, openAs, signedInAt } from "./helpers";
 type BlockRow = { id: string; value: string; reason: string };
 
 test("unsubscribes and bounces are listed and stay; an address added by hand can be removed", async ({ page, request }) => {
-  const account = await signedInAt(page, request, "active", "/settings");
+  const account = await signedInAt(page, request, "active", "/rules");
   const list = page.getByRole("region", { name: "Never contact" });
   const rows = list.getByRole("list", { name: "Blocked addresses" });
   await expect(rows.getByRole("listitem").filter({ hasText: "ethan.brooks@example.com" })).toContainText("Unsubscribed");
@@ -51,7 +51,7 @@ test("unsubscribes and bounces are listed and stay; an address added by hand can
 
 test("a new recruiter's list is empty, and a failed load offers Try again", async ({ page, request }) => {
   await page.route("**/api/blocks", (route) => (route.request().method() === "GET" ? route.abort("connectionrefused") : route.continue()));
-  await signedInAt(page, request, "new", "/settings");
+  await signedInAt(page, request, "new", "/rules");
   const list = page.getByRole("region", { name: "Never contact" });
   await expect(list.getByRole("alert")).toHaveText("Parley's server can't be reached. Check your connection and try again.");
   await page.unroute("**/api/blocks");
@@ -60,7 +60,7 @@ test("a new recruiter's list is empty, and a failed load offers Try again", asyn
 });
 
 test("a failed add keeps what was typed and changes nothing; a failed remove keeps the row", async ({ page, request }) => {
-  const account = await signedInAt(page, request, "active", "/settings");
+  const account = await signedInAt(page, request, "active", "/rules");
   const list = page.getByRole("region", { name: "Never contact" });
   const rows = list.getByRole("list", { name: "Blocked addresses" });
   await expect(rows.getByRole("listitem").first()).toBeVisible();
@@ -119,7 +119,7 @@ test("the list shows it's loading until the rows arrive", async ({ page, request
     await held;
     await route.continue();
   });
-  await openAs(page, account, "/settings");
+  await openAs(page, account, "/rules");
   const list = page.getByRole("region", { name: "Never contact" });
   await expect(list).toHaveAttribute("aria-busy", "true");
   await expect(list.getByLabel("Loading the list")).toBeVisible();

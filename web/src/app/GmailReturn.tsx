@@ -1,6 +1,7 @@
-/* Coming back from Google's consent screen to a page other than Settings (the Gmail notice's
-   Reconnect, say): `?gmail=` says how it went. This shows that once at the top of the page and
-   drops it from the URL. Settings shows it in its own Gmail section instead. */
+/* Coming back from Google's consent screen to a page other than Settings or Ground rules (the
+   Gmail notice's Reconnect, say): `?gmail=` says how it went. This shows that once at the top of
+   the page and drops it from the URL. Settings and Ground rules show it in their own Gmail
+   section instead. */
 
 import { useEffect, useState } from "react";
 

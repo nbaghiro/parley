@@ -154,9 +154,13 @@ async def test_a_description_on_today_creates_a_search(
     today = (await client.get("/api/messages", params={"today": 1})).json()["messages"]
     assert [m["speaker"] for m in today] == ["user", "planner"]
     assert all(m["search_id"] is None for m in today)
-    assert (await client.get("/api/messages", params={"search": str(search.id)})).json()[
+    # The search's own thread opens on the same plan card, so it isn't empty when opened.
+    thread = (await client.get("/api/messages", params={"search": str(search.id)})).json()[
         "messages"
-    ] == []
+    ]
+    assert [m["speaker"] for m in thread] == ["planner"]
+    assert thread[0]["cards"] == [{"type": "plan", "ref": f"search:{search.id}"}]
+    assert "from the description you pasted on Today" in thread[0]["body"]
 
 
 async def test_an_attached_file_is_read_and_shown(

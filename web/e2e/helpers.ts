@@ -39,9 +39,10 @@ export async function searchesOf(request: APIRequestContext, account: { email: s
   return (await response.json()) as SearchSummary[];
 }
 
-/** A new recruiter at a demo stage, with rows of its own and a token for it. */
-export async function newAccount(request: APIRequestContext, stage: Stage): Promise<SeededAccount> {
-  const response = await request.post(`${API_URL}/api/dev/accounts`, { data: { stage } });
+/** A new recruiter at a demo stage, with rows of its own and a token for it. With
+    `brief: false` it has no seeded morning summary, so the worker's brief job writes today's. */
+export async function newAccount(request: APIRequestContext, stage: Stage, options: { brief?: boolean } = {}): Promise<SeededAccount> {
+  const response = await request.post(`${API_URL}/api/dev/accounts`, { data: { stage, ...options } });
   expect(response.status(), await response.text()).toBe(201);
   return (await response.json()) as SeededAccount;
 }

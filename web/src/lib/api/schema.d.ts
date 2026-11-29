@@ -160,6 +160,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/brief": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dev Brief */
+        post: operations["dev_brief"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dev/gmail/expired-state": {
         parameters: {
             query?: never;
@@ -429,6 +446,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Usage */
+        get: operations["read_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/today": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Today */
+        get: operations["today"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/u/{token}": {
         parameters: {
             query?: never;
@@ -494,6 +545,19 @@ export interface components {
             rubric: components["schemas"]["Section_list_RubricLine__"];
             sequence: components["schemas"]["Section_list_Step__"];
             source: components["schemas"]["Section_Source_"];
+        };
+        /** BriefRequest */
+        BriefRequest: {
+            /**
+             * Allowance Spent
+             * @default false
+             */
+            allowance_spent: boolean;
+        };
+        /** BriefWritten */
+        BriefWritten: {
+            /** Message Id */
+            message_id: string;
         };
         /** CardRef */
         CardRef: {
@@ -771,6 +835,21 @@ export interface components {
              */
             name: string;
         };
+        /** FunnelOut */
+        FunnelOut: {
+            /** Contacted */
+            contacted: number;
+            /** Handed Off */
+            handed_off: number;
+            /** Interested */
+            interested: number;
+            /** Qualified */
+            qualified: number;
+            /** Replied */
+            replied: number;
+            /** Sourced */
+            sourced: number;
+        };
         /** GmailCallbackIn */
         GmailCallbackIn: {
             /**
@@ -924,8 +1003,14 @@ export interface components {
             run_id: string | null;
             /** Subject */
             subject: string;
+            /** Text */
+            text: string | null;
             /** Verb */
             verb: string;
+            /** Who */
+            who: string;
+            /** Why */
+            why: string | null;
         };
         /** LogPage */
         LogPage: {
@@ -1003,7 +1088,7 @@ export interface components {
         /** NeedItem */
         NeedItem: {
             /** Data */
-            data: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["UnavailableCard"];
+            data: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
             /** Key */
             key: string;
             /** Ref */
@@ -1015,12 +1100,48 @@ export interface components {
             /** Type */
             type: string;
         };
+        /** NeedLine */
+        NeedLine: {
+            /** Count */
+            count: number;
+            /** First */
+            first: string | null;
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "replies" | "people" | "drafts" | "handoffs" | "notices";
+            /** Label */
+            label: string;
+            /** Line */
+            line: string;
+        };
         /** Needs */
         Needs: {
             /** Groups */
             groups: components["schemas"]["NeedGroup"][];
             /** Total */
             total: number;
+        };
+        /** NeedsCard */
+        NeedsCard: {
+            /** Groups */
+            groups: components["schemas"]["NeedLine"][];
+            /** Key */
+            key: string;
+            /** Ref */
+            ref: string;
+            /** Search Id */
+            search_id: string | null;
+            /** Search Title */
+            search_title: string | null;
+            /** Total */
+            total: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "needs";
         };
         /** NeedsCount */
         NeedsCount: {
@@ -1029,6 +1150,11 @@ export interface components {
         };
         /** NewAccount */
         NewAccount: {
+            /**
+             * Brief
+             * @default true
+             */
+            brief: boolean;
             /**
              * Stage
              * @enum {string}
@@ -1616,6 +1742,23 @@ export interface components {
              */
             status: "draft" | "live" | "paused" | "closed";
         };
+        /** SearchStats */
+        SearchStats: {
+            funnel: components["schemas"]["FunnelOut"];
+            /** Reply Rate */
+            reply_rate: number | null;
+            /** Search Id */
+            search_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "live" | "paused" | "closed";
+            /** Title */
+            title: string;
+            /** Trend */
+            trend: number[];
+        };
         /** SearchSummary */
         SearchSummary: {
             /** Id */
@@ -1738,6 +1881,43 @@ export interface components {
              */
             text: string;
         };
+        /** StatsCard */
+        StatsCard: {
+            /** Days */
+            days: string[];
+            funnel: components["schemas"]["FunnelOut"];
+            /** Key */
+            key: string;
+            /** Ref */
+            ref: string;
+            /** Reply Rate */
+            reply_rate: number | null;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "search" | "user";
+            /** Search Id */
+            search_id: string | null;
+            /** Searches */
+            searches: components["schemas"]["SearchStats"][];
+            /** Sent Trend */
+            sent_trend: number[];
+            /** Since */
+            since: string | null;
+            /** Status */
+            status: ("draft" | "live" | "paused" | "closed") | null;
+            /** Title */
+            title: string;
+            today: components["schemas"]["TodayOut"];
+            /** Trend */
+            trend: number[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "stats";
+        };
         /** Step */
         Step: {
             /**
@@ -1853,6 +2033,64 @@ export interface components {
             /** Delta */
             delta: string;
         };
+        /** Today */
+        Today: {
+            /** Brief At */
+            brief_at: string;
+            /**
+             * Brief Due At
+             * Format: date-time
+             */
+            brief_due_at: string;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** First Name */
+            first_name: string;
+            /** Has Searches */
+            has_searches: boolean;
+            /** Name */
+            name: string;
+            /** Needs Key */
+            needs_key: string;
+            /** Needs Total */
+            needs_total: number;
+            /** Started */
+            started: boolean;
+            /** Stats Key */
+            stats_key: string;
+            summary: components["schemas"]["TodaySummary"] | null;
+            /** Tz */
+            tz: string;
+        };
+        /**
+         * TodayOut
+         * @description Today in the recruiter's time zone.
+         */
+        TodayOut: {
+            /** Added */
+            added: number;
+            /** Replies */
+            replies: number;
+            /** Sent */
+            sent: number;
+        };
+        /** TodaySummary */
+        TodaySummary: {
+            /** Body */
+            body: string;
+            /** Cards */
+            cards: components["schemas"]["CardRef"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Message Id */
+            message_id: string;
+        };
         /** Token */
         Token: {
             /** Expires In */
@@ -1899,6 +2137,17 @@ export interface components {
              * @enum {string}
              */
             type: "unavailable";
+        };
+        /** Usage */
+        Usage: {
+            /** Daily Limit */
+            daily_limit: number;
+            /** Quiet Until */
+            quiet_until: string | null;
+            /** Sends Today */
+            sends_today: number;
+            /** Tz */
+            tz: string;
         };
         /** UserOut */
         UserOut: {
@@ -1966,7 +2215,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["UnavailableCard"];
+                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
                 };
             };
             /** @description Not signed in */
@@ -2151,7 +2400,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["UnavailableCard"])[];
+                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["NoticeCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"])[];
                 };
             };
             /** @description Not signed in */
@@ -2465,6 +2714,48 @@ export interface operations {
             };
         };
     };
+    dev_brief: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["BriefRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BriefWritten"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     dev_expired_gmail_state: {
         parameters: {
             query?: never;
@@ -2714,6 +3005,7 @@ export interface operations {
                 search?: string | null;
                 before?: string | null;
                 runs?: boolean;
+                decisions?: boolean;
                 limit?: number;
             };
             header?: never;
@@ -3220,6 +3512,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    today: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Today"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

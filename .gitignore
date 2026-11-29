@@ -16,6 +16,9 @@ htmlcov/
 # Uploaded files in development
 api/.storage/
 
+# make eval results
+api/evals/results/
+
 # make e2e: server logs and uploaded files
 .e2e/
 

@@ -5,7 +5,7 @@ description, Parley turns it into a search plan, scores candidates against it, d
 from the recruiter's Gmail and handles replies, and the recruiter approves each step. The
 implementation plan is in `.docs/plan.md`.
 
-This repository is at milestone M5. The database has the seven tables from the plan, sign-in
+This repository is at milestone M6. The database has the seven tables from the plan, sign-in
 runs through Neon Auth, and a recruiter can edit their rules. M2 added the conversation: the
 recruiter pastes or attaches a job description, the Planner drafts a plan from it, and the
 recruiter changes the plan in chat or on its card and starts the search. M3 adds candidates:
@@ -19,6 +19,10 @@ with follow-ups drafted on schedule and an unsubscribe link in every email. M5 a
 worker reads the recruiter's Gmail every two minutes, a reply stops the follow-ups and the Writer
 reads it and drafts an answer on a reply card, which the recruiter sends, edits, takes over or
 closes. Bounces block the address. What needs you collects everything waiting across searches.
+M6 adds Today and the pilot tooling: each morning the Planner writes a two-sentence summary into
+the Today conversation with the needs and stats cards, Ground rules shows today's usage and the
+recent decisions from the log, `make eval` runs the eval set against Claude, and the API and the
+worker write structured logs and report errors to Sentry when a DSN is set.
 
 ## Layout
 
@@ -104,8 +108,8 @@ streams, so it's complete in the thread even if the page closes mid-reply.
   /api/cards?ref=plan:search:<id>` returns its current data, and `POST /api/act {verb, ref,
   args}` runs one of its actions and returns the refreshed card. M2 builds the `plan` card
   (`edit_section`, `start`), the `file` card (`open`) and the `notice` card (`dismiss`, and
-  its fix: `retry`, or `open_settings` from M3); card types not built yet load as
-  `unavailable` until their milestone.
+  its fix: `retry`, or `open_settings` from M3). A key naming a card type Parley doesn't know
+  loads as `unavailable`.
 - **Files.** `POST /api/files` takes a PDF, a text file or a CSV, extracts its text and stores both
   under the recruiter's folder in `STORAGE_URL`. The key it returns goes in the message's
   `files`.
@@ -245,6 +249,72 @@ reads the reply and drafts the answer on its next tick. With `catch_up` that rea
 the last week instead, as after Gmail's history expired, so a spec can check that what's listed
 again isn't recorded twice.
 
+## Today and Ground rules
+
+- **The morning summary.** Once a recruiter's `brief_at` (07:00 by default) has passed in their
+  time zone, the worker's brief job runs the Planner at effort `high` on the facts of the
+  morning (`api/app/morning.py`): what's waiting on them, yesterday's sends and replies, the
+  funnel and each open search. It writes two sentences into the Today conversation with the
+  `needs` card and the `stats` card. A recruiter is due only when they have a search still open
+  that existed before this morning's time, so someone who signs up at noon gets their first
+  summary the next morning. When the model can't be used (an error, a limit, or the Today
+  conversation's allowance is spent), the summary is written from the facts alone, so Today
+  always has one.
+- **Today.** `GET /api/today` answers what the start page needs: the recruiter's first name,
+  this morning's summary (or null before it's written), how much is waiting, the keys of the
+  needs and stats cards, whether they have open searches, and `started`, which turns true once
+  they've written in the Today conversation today. Asking "what needs me?" or "how's it going?"
+  in any conversation shows the needs or stats card.
+- **Cards.** `needs:user:<id>[:<search id>]` counts the five groups of What needs you with one
+  line each ("For Priya, Marcus and Elena") and the key of each group's first item; its `open`
+  action checks ownership and leaves navigation to the web app. `stats:search:<id>` and
+  `stats:user:<id>` show the funnel (sourced, qualified, contacted, replied, interested, handed
+  off), the reply rate and replies and sends per day for the last 12 days; the recruiter's card
+  adds a row per open search. Every card type in the plan is now built.
+- **Ground rules.** The rules themselves are `GET` and `PUT /api/settings`, the block list is
+  `/api/blocks` and Gmail is `/api/connections`. `GET /api/settings/usage` adds emails sent
+  today against the daily limit and when quiet hours end, if it's quiet now. `GET
+  /api/log?decisions=true` lists the recent decisions (approvals, skips, sends, discards, plan
+  and rule changes, the block list, connections, sends held back or moved, opt-outs and
+  bounces), and every log entry now carries `who` and `text` in plain words, with `why` when
+  one was recorded.
+
+`POST /api/dev/brief` (signed in, development issuer only) writes the signed-in recruiter's
+summary now, whatever the time, so a spec can see it without waiting for the morning. The demo
+accounts with an open search are seeded with this morning's summary already written, so Today
+looks the same whatever time `make seed` or `make e2e` runs.
+
+## The eval set
+
+`make eval` runs the eval set in `api/evals/` against Claude, by hand, before any change to a
+prompt, the model or an effort level. It has ten job descriptions, fifty profiles with a
+recruiter's yes, no or maybe, and twenty replies with the intent and hand-off rule they should
+get. It reports four things through the same code the app runs: whether each parsed brief has
+the title, location, terms, rubric, bar and salary it should; how often proposed (fit at or
+above the bar) agrees with the recruiter, with Cohen's kappa; whether the Writer's intros are
+short, name the person, mention something specific, stay off pay when the brief has no salary,
+avoid em dashes and ask a question; and how many replies get the right intent and hand-off.
+Drafting runs in a throwaway `parley_eval_test` database with the email providers faked. The
+summary is printed and the full results go to `api/evals/results/`.
+
+The profiles, replies and judgements in the set are invented stand-ins, so for now scoring
+agreement and kappa measure Claude against our guess, not a recruiter's. They should be replaced
+with a pilot recruiter's own judgements, each entry marked `"judged_by": "recruiter"`; until every
+entry is, the summary ends with a line saying how many are stand-ins. `make eval ARGS="--llm fake"` runs
+the harness without calling Claude, which is what the backend tests do.
+
+## Logs and errors
+
+The API and the worker log to stdout. With `LOG_FORMAT=json` (the default in production) each
+line is one JSON object with the time, level, logger, message, process, the request's id and the
+signed-in recruiter's id, and any extra fields. Every API request gets an id (the caller's
+`X-Request-ID` when it's a sensible value) that comes back in the `X-Request-ID` header and
+appears on each log line for that request, and one `request` line records the route, status and
+duration. An unhandled error answers 500 with `{"detail": {"code": "internal_error", ...},
+"request_id": ...}` so the recruiter can quote the id. With `SENTRY_DSN` set, errors and
+uncaught exceptions also go to Sentry, without request bodies, cookies, user details or local
+variables; without it nothing leaves the process, and production warns at startup.
+
 ## Checks
 
 ```sh
@@ -254,6 +324,7 @@ make lint         # ruff check and format check, ESLint
 make typecheck    # mypy strict, tsc --noEmit
 make gen-api      # regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema
 make e2e          # Playwright against the real API, worker and Postgres
+make eval         # the eval set against Claude, by hand (ARGS="--llm fake" for a dry run)
 ```
 
 The backend tests run against a real Postgres, in a `parley_test` database they create on first

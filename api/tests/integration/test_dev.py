@@ -88,6 +88,33 @@ async def test_two_fresh_accounts_never_share_rows(
     assert await session.scalar(select(func.count()).select_from(Search)) == 6
 
 
+async def test_a_fresh_account_without_a_seeded_summary_is_left_to_the_brief_job(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    from datetime import UTC, datetime
+
+    from app import morning
+
+    seeded = (await client.post("/api/dev/accounts", json={"stage": "active"})).json()
+    bare = (await client.post("/api/dev/accounts", json={"stage": "active", "brief": False})).json()
+    for account, has_summary in ((seeded, True), (bare, False)):
+        headers = {"Authorization": f"Bearer {account['token']}"}
+        today = (await client.get("/api/today", headers=headers)).json()
+        assert (today["summary"] is not None) is has_summary, account["email"]
+
+    # Only the bare account is due, once its brief_at has passed (it's 07:00 by default, so
+    # move it to midnight to make it due now, whatever the time of day).
+    user = await session.scalar(select(User).where(User.email == bare["email"]))
+    assert user is not None
+    user.rules = {**user.rules, "brief_at": "00:00"}
+    other = await session.scalar(select(User).where(User.email == seeded["email"]))
+    assert other is not None
+    other.rules = {**other.rules, "brief_at": "00:00"}
+    await session.commit()
+    due = (await session.scalars(morning.due_query(datetime.now(UTC)))).all()
+    assert [u.email for u in due] == [bare["email"]]
+
+
 async def test_an_unknown_stage_is_refused(client: AsyncClient) -> None:
     r = await client.post("/api/dev/accounts", json={"stage": "locked"})
     assert r.status_code == 422
@@ -107,6 +134,7 @@ async def test_every_dev_route_is_404_when_the_issuer_is_off(
         ("GET", "/api/dev/outbox", None),
         ("GET", "/api/dev/gmail/expired-state", None),
         ("POST", "/api/dev/gmail/inbox", {"kind": "reply"}),
+        ("POST", "/api/dev/brief", None),
     ]
     paths = {p for p in app.openapi()["paths"] if p.startswith("/api/dev/")}
     assert paths == {path for _, path, _ in calls}
