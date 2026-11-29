@@ -217,5 +217,51 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
     const background = await page.locator("main").evaluate((el) => getComputedStyle(el).backgroundColor);
     expect(background).toBe(scheme === "dark" ? "rgb(19, 20, 22)" : "rgb(255, 255, 255)");
+
+    // The not-found screen renders inside the themed shell too.
+    await page.goto("/nope");
+    const missing = page.getByRole("heading", { name: "Page not found" });
+    await expect(missing).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
+    expect(await page.locator("main").evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+      scheme === "dark" ? "rgb(19, 20, 22)" : "rgb(255, 255, 255)",
+    );
+    expect(await missing.evaluate((el) => getComputedStyle(el).color)).toBe(scheme === "dark" ? "rgb(236, 236, 238)" : "rgb(27, 27, 26)");
   });
 }
+
+test("collapsed, the sidebar still opens each screen and says when something needs the recruiter", async ({ page, request }) => {
+  const account = await signedInAt(page, request, "active");
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  const side = page.getByRole("complementary", { name: "Sidebar" });
+  expect((await side.boundingBox())?.width).toBeLessThanOrEqual(61);
+  // The count can't show at 60px, so the link's name carries it and an amber dot marks it.
+  const needsLink = side.getByRole("link", { name: /^Needs you, \d+ waiting$/ });
+  await expect(needsLink).toBeVisible();
+  await expect(needsLink.getByTestId("waiting-dot")).toBeVisible();
+  await needsLink.click();
+  await expect(page.getByRole("heading", { name: "Needs you", level: 1 })).toBeVisible();
+  await expect(needsLink).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
+
+  await side.getByRole("link", { name: "Ground rules" }).click();
+  await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
+  await side.getByRole("link", { name: "New search" }).click();
+  await expect(page).toHaveURL(/\/new$/);
+  await side.getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  await side.getByRole("link", { name: "Today" }).first().click();
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  // It stays collapsed across a reload.
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
+});
+
+test("collapsed, a recruiter with nothing waiting sees no dot", async ({ page, request }) => {
+  await signedInAt(page, request, "new");
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  const side = page.getByRole("complementary", { name: "Sidebar" });
+  await expect(side.getByRole("link", { name: "Needs you", exact: true })).toBeVisible();
+  await expect(side.getByTestId("waiting-dot")).toHaveCount(0);
+});

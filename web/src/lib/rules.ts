@@ -81,6 +81,37 @@ export function validateRules(rules: Rules): RulesErrors {
   return errors;
 }
 
+/** Which form field a validation error from PUT /api/settings is about, from its `loc`
+    (["body", "quiet_hours", "tz"], say). Pydantic's "from" alias and list indexes are handled. */
+const FIELD_OF: Record<string, keyof RulesErrors> = {
+  daily_limit: "daily_limit",
+  "quiet_hours.from": "quiet_from",
+  "quiet_hours.to": "quiet_to",
+  "quiet_hours.tz": "tz",
+  brief_at: "brief_at",
+  "footer.name": "footer_name",
+  handoff: "handoff",
+};
+
+/** The API's 422 detail (FastAPI's list of {loc, msg}) as errors under the fields they're about.
+    Anything that isn't about a known field is left out; the form's note still shows it. */
+export function rulesErrorsFrom(detail: unknown): RulesErrors {
+  const errors: RulesErrors = {};
+  if (!Array.isArray(detail)) return errors;
+  for (const item of detail) {
+    if (!item || typeof item !== "object") continue;
+    const { loc, msg } = item as { loc?: unknown; msg?: unknown };
+    if (!Array.isArray(loc) || typeof msg !== "string" || !msg) continue;
+    const path = loc.filter((part): part is string => typeof part === "string" && part !== "body");
+    const field = FIELD_OF[path.join(".")] ?? FIELD_OF[path[0] ?? ""];
+    if (!field || errors[field]) continue;
+    const text = msg.replace(/^Value error,\s*/i, "").trim();
+    const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+    errors[field] = /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+  }
+  return errors;
+}
+
 /** Trim free text and drop duplicate hand-off rules before saving. */
 export function cleanRules(rules: Rules): Rules {
   const seen = new Set<string>();

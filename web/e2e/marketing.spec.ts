@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { MARKETING_HEADING } from "./helpers";
 
@@ -39,3 +39,82 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.locator('div[data-theme="light"]').filter({ has: signIn })).toHaveCount(1);
   });
 }
+
+/** The hero: the page's heading and the two calls to action under it. */
+function hero(page: Page) {
+  return page.getByRole("region", { name: MARKETING_HEADING });
+}
+
+test("the hero's Create an account and Sign in open the auth pages", async ({ page }) => {
+  await page.goto("/");
+  await hero(page).getByRole("link", { name: "Create an account" }).click();
+  await expect(page).toHaveURL(/\/signup$/);
+  await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
+  await page.goBack();
+  await hero(page).getByRole("link", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/signin$/);
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+});
+
+test("What you control scrolls to its section, and the footer's Sign in opens sign-in", async ({ page }) => {
+  await page.goto("/");
+  const section = page.getByRole("region", { name: "Parley does the legwork. Decisions stay with you." });
+  await expect(section).not.toBeInViewport();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "What you control" }).click();
+  await expect(page).toHaveURL(/#control$/);
+  await expect(section).toBeInViewport();
+  await expect(section.getByText("Nothing sends until you approve it.", { exact: false })).toBeVisible();
+
+  await page.getByRole("contentinfo").getByRole("link", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/signin$/);
+});
+
+test("What the demo shows lists each chapter of the demo", async ({ page }) => {
+  await page.goto("/");
+  const chapters = page.getByRole("list", { name: "What the demo shows" });
+  await expect(chapters).toBeVisible();
+  const items = chapters.getByRole("listitem");
+  expect(await items.count()).toBeGreaterThanOrEqual(3);
+  for (const item of await items.all()) await expect(item.getByRole("heading", { level: 3 })).not.toBeEmpty();
+});
+
+test("on a phone the page fits, the main nav is hidden and the hero's calls to action show", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
+  await expect(hero(page).getByRole("link", { name: "Create an account" })).toBeInViewport();
+  await expect(hero(page).getByRole("link", { name: "Sign in" })).toBeInViewport();
+  await expect(page.getByRole("banner").getByRole("link", { name: "Create an account" })).toBeVisible();
+});
+
+test("with reduced motion the product demo is still, with no pause control", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const demo = page.getByRole("region", { name: "Product demo" });
+  await expect(demo).toBeVisible();
+  // demo.css hides the play and pause control and stops every animation, with each part shown.
+  await expect(page.getByRole("button", { name: "Pause demo" })).toBeHidden();
+  const animated = await demo.evaluate((el) =>
+    [...el.querySelectorAll<HTMLElement>(".pd-item, .pd-thread, .pd-person, .pd-badge, .pd-dot, .pd-ch-fill, .pd-ch-t")]
+      .map((node) => getComputedStyle(node).animationName)
+      .filter((name) => name !== "none"),
+  );
+  expect(animated).toEqual([]);
+  const hidden = await demo.evaluate((el) =>
+    [...el.querySelectorAll<HTMLElement>(".pd-person, .pd-badge, .pd-ch-t")].filter((node) => getComputedStyle(node).opacity !== "1").length,
+  );
+  expect(hidden).toBe(0);
+});
+
+test("without reduced motion the product demo plays", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const demo = page.getByRole("region", { name: "Product demo" });
+  await expect(page.getByRole("button", { name: "Pause demo" })).toBeVisible();
+  const animated = await demo.evaluate(
+    (el) => [...el.querySelectorAll<HTMLElement>(".pd-item, .pd-ch-fill")].filter((node) => getComputedStyle(node).animationName !== "none").length,
+  );
+  expect(animated).toBeGreaterThan(0);
+});

@@ -1,13 +1,28 @@
 import { expect, test } from "@playwright/test";
 
-import { API_URL, PROPOSED, expectSidebarCounts, needsOf, onActiveSearch, peopleCard, peopleIds, stageChanges, stageOf, thread } from "./helpers";
+import {
+  API_URL,
+  PROPOSED,
+  candidateSheet,
+  eventually,
+  expectSidebarCounts,
+  needsOf,
+  onActiveSearch,
+  peopleCard,
+  peopleIds,
+  stageChanges,
+  stageOf,
+  thread,
+} from "./helpers";
 
 /* The people card on the real stack (plan 5, M3): the active demo account's live Payments search
    has a Sourcer message with the proposed people. Approving and skipping go through
    POST /api/act, change the candidates' stages, and take them off the card; the search's count in
    the sidebar and the Needs you badge follow on screen without a reload. Undo on the status line
    moves the same people back. Each decision writes one stage.changed row to the activity log,
-   read back through GET /api/log. Keyboard: J and K move, X selects, Enter opens the sheet. */
+   read back through GET /api/log. Keyboard: J and K (or the arrows) move, X or Space selects,
+   Enter or O opens the sheet, and A or S approve or skip the selection, or the focused person
+   when nobody is selected. On a closed search the card is for reading only. */
 
 const CARD = "2 proposed people";
 
@@ -162,6 +177,110 @@ test("J, K and X move and select, and Enter opens the person", async ({ page, re
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\?candidate=/);
   await expect(page.getByRole("dialog", { name: "Candidate" }).getByRole("heading", { name, level: 2 })).toBeVisible();
+});
+
+test("A approves the focused person, and the count drops", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  const ids = await peopleIds(request, account, search.id);
+  const before = await needsOf(request, account, search.id);
+  const card = peopleCard(page, CARD);
+  const rows = card.getByRole("listitem");
+  await rows.first().focus();
+  const name = (await rows.first().getAttribute("aria-label"))!.split(",")[0]!;
+
+  const act = page.waitForResponse((r) => r.url().endsWith("/api/act") && r.request().method() === "POST");
+  await page.keyboard.press("a");
+  const response = await act;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON()).toMatchObject({ verb: "approve", args: { candidate_ids: [ids[name]] } });
+
+  await eventually(() => stageOf(request, account, ids[name]!), (stage) => stage === "approved");
+  const after = peopleCard(page, "1 proposed person");
+  await expect(after.getByRole("status")).toHaveText("Approved 1 person.");
+  await expect(after).not.toContainText(name);
+  // Focus stays in the list, on the person who moved up.
+  await expect(after.getByRole("listitem").first()).toBeFocused();
+  await expectSidebarCounts(page, search.id, { search: before.search - 1, total: before.total - 1 });
+});
+
+test("X selects two people and S skips them both", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  const ids = await peopleIds(request, account, search.id);
+  const before = await needsOf(request, account, search.id);
+  const card = peopleCard(page, CARD);
+  const rows = card.getByRole("listitem");
+  await rows.first().focus();
+  await page.keyboard.press("x");
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  await expect(card.getByText("2 selected")).toBeVisible();
+
+  const act = page.waitForResponse((r) => r.url().endsWith("/api/act") && r.request().method() === "POST");
+  await page.keyboard.press("s");
+  const response = await act;
+  expect(response.request().postDataJSON()).toMatchObject({
+    verb: "skip",
+    args: { candidate_ids: expect.arrayContaining(PROPOSED.map((n) => ids[n])) },
+  });
+  for (const name of PROPOSED) await eventually(() => stageOf(request, account, ids[name]!), (stage) => stage === "skipped");
+  await expect(peopleCard(page, "0 proposed people").getByRole("status")).toHaveText("Skipped 2 people.");
+  await expectSidebarCounts(page, search.id, { search: before.search - 2, total: before.total - 2 });
+});
+
+test("O opens the focused person, and the up arrow moves back", async ({ page, request }) => {
+  await onActiveSearch(page, request);
+  const card = peopleCard(page, CARD);
+  const rows = card.getByRole("listitem");
+  await rows.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.nth(1)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(rows.nth(0)).toBeFocused();
+  // The up arrow stops at the top.
+  await page.keyboard.press("ArrowUp");
+  await expect(rows.nth(0)).toBeFocused();
+
+  const name = (await rows.nth(0).getAttribute("aria-label"))!.split(",")[0]!;
+  await page.keyboard.press("o");
+  await expect(page).toHaveURL(/\?candidate=/);
+  await expect(candidateSheet(page).getByRole("heading", { name, level: 2 })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(candidateSheet(page)).toHaveCount(0);
+});
+
+test("on a closed search the card is for reading: A does nothing and there's nothing to select", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  const ids = await peopleIds(request, account, search.id);
+  const closed = await request.patch(`${API_URL}/api/searches/${search.id}`, {
+    headers: { Authorization: `Bearer ${account.token}` },
+    data: { status: "closed" },
+  });
+  expect(closed.ok(), await closed.text()).toBe(true);
+  await page.reload();
+
+  const card = peopleCard(page, CARD);
+  await expect(card).toBeVisible();
+  await expect(card.getByText("This search is closed, so its people can't change.")).toBeVisible();
+  expect(await card.evaluate((el) => el.getAttribute("data-need"))).toBeNull();
+  await expect(card.getByRole("checkbox")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Approve selected" })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Select all" })).toHaveCount(0);
+
+  const acts: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/act")) acts.push(r.url());
+  });
+  const rows = card.getByRole("listitem");
+  await rows.first().focus();
+  await page.keyboard.press("x");
+  await page.keyboard.press("a");
+  await page.keyboard.press("s");
+  await expect(card.getByRole("listitem")).toHaveCount(2);
+  expect(acts).toEqual([]);
+  for (const name of PROPOSED) expect(await stageOf(request, account, ids[name]!)).toBe("new");
+  // People still open from a closed search.
+  await page.keyboard.press("Enter");
+  await expect(candidateSheet(page)).toBeVisible();
 });
 
 test("a refused action is shown on the card and nothing changes", async ({ page, request }) => {

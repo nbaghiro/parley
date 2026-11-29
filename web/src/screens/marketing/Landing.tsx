@@ -72,8 +72,10 @@ export function Landing() {
       </header>
 
       <main>
-        <section className="mx-auto max-w-[1180px] px-4 pt-16 text-center sm:px-6 sm:pt-24">
-          <h1 className="mx-auto mb-5 max-w-[920px] font-prose text-[42px] leading-[1.04] font-normal tracking-[-0.025em] sm:text-[72px]">
+        <section aria-labelledby="hero-title" className="mx-auto max-w-[1180px] px-4 pt-16 text-center sm:px-6 sm:pt-24">
+          <h1
+            id="hero-title"
+            className="mx-auto mb-5 max-w-[920px] font-prose text-[42px] leading-[1.04] font-normal tracking-[-0.025em] sm:text-[72px]">
             Paste a job description. Approve who Parley finds and what it sends.
           </h1>
           <p className="mx-auto mb-8 max-w-[600px] text-[17px] leading-[1.55] text-mute sm:text-[18px]">
@@ -87,10 +89,10 @@ export function Landing() {
           <ProductDemo />
         </section>
 
-        <section id="control" className="border-t border-line">
+        <section id="control" aria-labelledby="control-title" className="scroll-mt-4 border-t border-line">
           <div className="mx-auto grid max-w-[1180px] gap-10 px-4 py-20 sm:px-6 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] md:gap-16 md:py-26">
             <div>
-              <h2 className="m-0 mb-4 font-prose text-[34px] leading-[1.1] font-normal tracking-[-0.02em] sm:text-[44px]">
+              <h2 id="control-title" className="m-0 mb-4 font-prose text-[34px] leading-[1.1] font-normal tracking-[-0.02em] sm:text-[44px]">
                 Parley does the legwork. Decisions stay with you.
               </h2>
               <p className="m-0 text-[16px] leading-[1.6] text-mute">

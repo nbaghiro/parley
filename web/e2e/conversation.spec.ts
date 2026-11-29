@@ -13,8 +13,12 @@ import {
   newAccount,
   onDraftSearch,
   openAs,
+  apiGet,
+  onActiveSearch,
+  peopleCard,
   planCard,
   searchesOf,
+  type SearchSummary,
   send,
   signedInAt,
   thread,
@@ -551,6 +555,107 @@ test("a closed search reads as closed: no Pause or Resume, no edits, no Start an
   expect(((await reopened.json()) as { detail: { code: string } }).detail.code).toBe("action_refused");
 });
 
+test("Close search in About this search asks first, then closes the search for good", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
+  await page.getByRole("button", { name: new RegExp(TITLE) }).first().click();
+  const panel = page.getByRole("complementary", { name: "About this search" });
+  const section = panel.getByRole("region", { name: "Close this search" });
+  await section.getByRole("button", { name: "Close search" }).click();
+  const confirm = section.getByRole("group", { name: "Confirm closing the search" });
+  await expect(confirm).toContainText("A closed search can't be opened again.");
+
+  // Keep it open changes nothing.
+  await confirm.getByRole("button", { name: "Keep it open" }).click();
+  await expect(confirm).toHaveCount(0);
+  expect((await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.id === search.id)?.status).toBe("live");
+
+  await section.getByRole("button", { name: "Close search" }).click();
+  const patch = page.waitForResponse((r) => r.url().endsWith(`/api/searches/${search.id}`) && r.request().method() === "PATCH");
+  await section.getByRole("group").getByRole("button", { name: "Close search" }).click();
+  const response = await patch;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON()).toEqual({ status: "closed" });
+
+  // The screen reads as closed: the chip and the panel say so, the section is gone, there's no
+  // Pause, Resume, Start or suggestion, and the people card can't be decided on.
+  await expect(page.getByRole("button", { name: new RegExp(`${TITLE}.*Closed`) })).toBeVisible();
+  await expect(panel.getByRole("region", { name: "Role" })).toContainText("Closed");
+  await expect(panel.getByRole("region", { name: "Close this search" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Pause" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Resume" })).toHaveCount(0);
+  await expect(planCard(page, TITLE).first().getByRole("button", { name: "Start search" })).toHaveCount(0);
+  await expect(peopleCard(page).first().getByText("This search is closed, so its people can't change.")).toBeVisible();
+  const composer = page.getByLabel("Message Parley").locator("xpath=ancestor::form[1]/..");
+  await expect(composer.locator(":scope > div button")).toHaveCount(0);
+  expect((await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.id === search.id)?.status).toBe("closed");
+
+  // It stays closed after a reload.
+  await page.reload();
+  await expect(page.getByRole("button", { name: new RegExp(`${TITLE}.*Closed`) })).toBeVisible();
+});
+
+test("a draft search can be closed too", async ({ page, request }) => {
+  const { account, search } = await onDraftSearch(page, request);
+  await page.getByRole("button", { name: new RegExp(TITLE) }).first().click();
+  const section = page.getByRole("complementary", { name: "About this search" }).getByRole("region", { name: "Close this search" });
+  await section.getByRole("button", { name: "Close search" }).click();
+  await section.getByRole("group").getByRole("button", { name: "Close search" }).click();
+  await expect(page.getByRole("button", { name: new RegExp(`${TITLE}.*Closed`) })).toBeVisible();
+  expect((await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.id === search.id)?.status).toBe("closed");
+});
+
+test("a close that doesn't reach the API says so and leaves the search open", async ({ page, request }) => {
+  const { account, search } = await onActiveSearch(page, request);
+  await page.getByRole("button", { name: new RegExp(TITLE) }).first().click();
+  const section = page.getByRole("complementary", { name: "About this search" }).getByRole("region", { name: "Close this search" });
+  await section.getByRole("button", { name: "Close search" }).click();
+  // The real API never refuses to close an open search, so the request fails on the way instead.
+  const patches = (url: URL) => url.pathname === `/api/searches/${search.id}`;
+  await page.route(patches, (route) => (route.request().method() === "PATCH" ? route.abort("connectionrefused") : route.continue()));
+  await section.getByRole("group").getByRole("button", { name: "Close search" }).click();
+  await expect(section.getByRole("alert")).toHaveText("Parley's server can't be reached. Check your connection and try again.");
+  // The question stays, so the recruiter can try again.
+  await expect(section.getByRole("group", { name: "Confirm closing the search" })).toBeVisible();
+  await page.unroute(patches);
+  expect((await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.id === search.id)?.status).toBe("live");
+  await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
+
+  await section.getByRole("group").getByRole("button", { name: "Close search" }).click();
+  await expect(page.getByRole("button", { name: new RegExp(`${TITLE}.*Closed`) })).toBeVisible();
+});
+
+test("with reduced motion a new message appears without fading up", async ({ page, request }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await onDraftSearch(page, request);
+  await send(page, "Set the bar to 85");
+  const mine = thread(page).getByRole("article", { name: /, you$/ }).filter({ hasText: "Set the bar to 85" });
+  await expect(mine).toBeVisible();
+  const reply = thread(page).getByRole("article", { name: "Parley, Planner" }).filter({ hasText: "Done. I updated the line section." });
+  await expect(reply).toBeVisible();
+  // Once the stream ends, the streamed articles are replaced by the stored messages; read those.
+  await expect(page.getByLabel("Message Parley")).toHaveValue("");
+  await expect(thread(page).locator('article[aria-busy="true"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Attach a file" })).toBeEnabled();
+  for (const article of [mine, reply]) {
+    // Polled, so a read that lands on an article being swapped out is simply read again.
+    await expect
+      .poll(() => article.evaluate((el) => ({ name: getComputedStyle(el).animationName, opacity: getComputedStyle(el).opacity })))
+      .toEqual({ name: "none", opacity: "1" });
+  }
+});
+
+test("without reduced motion a new message fades up over 200ms", async ({ page, request }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await onDraftSearch(page, request);
+  await send(page, "Set the bar to 85");
+  const mine = thread(page).getByRole("article", { name: /, you$/ }).filter({ hasText: "Set the bar to 85" });
+  await expect(mine).toBeVisible();
+  await expect
+    .poll(() => mine.evaluate((el) => ({ name: getComputedStyle(el).animationName, duration: getComputedStyle(el).animationDuration })))
+    .toEqual({ name: "rise", duration: "0.2s" });
+});
+
 test("when Dismiss fails the notice says so and stays, and a second Dismiss resolves it", async ({ page, request }) => {
   await onDraftSearch(page, request);
   await send(page, "simulate the daily limit");
@@ -607,6 +712,8 @@ test("a card whose item is gone says it's no longer available", async ({ page, r
     (route) => {
       if (answered) return route.continue();
       answered = true;
+      // e2e-mocks: allow. An empty answer is what the API gives once the row is gone, and the
+      // API has no route that deletes a search to produce it for real.
       return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     },
   );

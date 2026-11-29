@@ -1,6 +1,8 @@
 /* "About this search" (d2's searchCtx): the brief at a glance in the context panel. The plan
    card is where it's edited; this is for reading while the conversation stays in view. */
 
+import { useState } from "react";
+
 import { STATUS_LABELS, ownerLabel, sequenceSummary, toBrief, weightWidth } from "@/cards/plan";
 import type { Author, Search } from "@/lib/api/conversation";
 import { describeError } from "@/lib/api/http";
@@ -36,9 +38,14 @@ type Props = {
   state: { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; search: Search };
   onRetry: () => void;
   onClose: () => void;
+  /** Closes the search (PATCH status closed); resolves true once the API has. */
+  onCloseSearch?: () => Promise<boolean>;
+  closing?: boolean;
+  /** Why the last change of status failed; shown here while the panel covers the page. */
+  closeError?: string | null;
 };
 
-export function AboutSearch({ state, onRetry, onClose }: Props) {
+export function AboutSearch({ state, onRetry, onClose, onCloseSearch, closing = false, closeError = null }: Props) {
   return (
     <ContextPanel title="About this search" onClose={onClose}>
       {state.status === "loading" ? (
@@ -55,7 +62,10 @@ export function AboutSearch({ state, onRetry, onClose }: Props) {
           </Button>
         </div>
       ) : (
-        <Details search={state.search} />
+        <>
+          <Details search={state.search} />
+          {state.search.status !== "closed" && onCloseSearch ? <CloseSearch onConfirm={onCloseSearch} busy={closing} error={closeError} /> : null}
+        </>
       )}
     </ContextPanel>
   );
@@ -137,5 +147,48 @@ function Details({ search }: { search: Search }) {
         </PanelSection>
       ) : null}
     </>
+  );
+}
+
+/** Closing a search asks first: the API never reopens a closed search. */
+function CloseSearch({ onConfirm, busy, error }: { onConfirm: () => Promise<boolean>; busy: boolean; error: string | null }) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <PanelSection title="Close this search">
+      {asking ? (
+        <div role="group" aria-label="Confirm closing the search" className="flex flex-col gap-2.5">
+          <p className="m-0 text-[13px] text-ink">
+            Close this search? Parley stops finding people for it and nothing more is sent from it. A closed search can't be
+            opened again.
+          </p>
+          {error ? (
+            <p role="alert" className="m-0 text-[13px] text-bad">
+              {error}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setAsking(false)}>
+              Keep it open
+            </Button>
+            <Button
+              size="sm"
+              busy={busy}
+              onClick={async () => {
+                if (await onConfirm()) setAsking(false);
+              }}
+            >
+              Close search
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-3">
+          <p className="m-0 text-[13px] text-mute">When the role is filled or called off.</p>
+          <Button size="sm" onClick={() => setAsking(true)}>
+            Close search
+          </Button>
+        </div>
+      )}
+    </PanelSection>
   );
 }

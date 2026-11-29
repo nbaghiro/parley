@@ -36,6 +36,7 @@ function Item({
   collapsed,
   className,
   onNavigate,
+  waiting = 0,
 }: {
   to: string;
   icon?: ReactNode;
@@ -45,11 +46,14 @@ function Item({
   collapsed: boolean;
   className?: string;
   onNavigate?: () => void;
+  /** Collapsed, the count can't show, so an amber dot and the label say something's waiting. */
+  waiting?: number;
 }) {
+  const full = collapsed && waiting > 0 ? `${label}, ${waiting} waiting` : label;
   return (
     <Link
       to={to}
-      title={collapsed ? label : undefined}
+      title={collapsed ? full : undefined}
       aria-current={on ? "page" : undefined}
       onClick={onNavigate}
       className={cx(
@@ -59,8 +63,15 @@ function Item({
         className,
       )}
     >
-      {icon}
-      {collapsed ? <span className="sr-only">{label}</span> : <span className="flex-1 overflow-hidden text-ellipsis">{label}</span>}
+      {collapsed && waiting > 0 ? (
+        <span className="relative inline-flex">
+          {icon}
+          <span aria-hidden="true" data-testid="waiting-dot" className="absolute -top-0.5 -right-1 size-[7px] rounded-full border border-side bg-hl-ink" />
+        </span>
+      ) : (
+        icon
+      )}
+      {collapsed ? <span className="sr-only">{full}</span> : <span className="flex-1 overflow-hidden text-ellipsis">{label}</span>}
       {collapsed ? null : right}
     </Link>
   );
@@ -118,6 +129,7 @@ export function Sidebar({
         icon={<Icon name="inbox" />}
         label="Needs you"
         right={<Count n={needs} hot />}
+        waiting={needs}
         on={at("needs")}
         collapsed={collapsed}
         onNavigate={onNavigate}

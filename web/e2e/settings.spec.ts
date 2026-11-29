@@ -84,3 +84,75 @@ test("the theme switch overrides the system and is remembered", async ({ page, r
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 });
 
+
+test("a save the server fails says so on Settings and keeps the footer edit", async ({ page, request }) => {
+  const account = await signedInAt(page, request, "new", "/settings");
+  // A server error is the one answer the real API won't give on demand, so the first PUT fails
+  // here and the second goes through to the real API.
+  let fail = true;
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() === "PUT" && fail) {
+      fail = false;
+      return route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" });
+    }
+    return route.continue();
+  });
+  await page.getByLabel("Postal address").fill("200 Bay St, Toronto ON");
+  const save = page.getByRole("button", { name: "Save changes" }).first();
+  await save.click();
+  await expect(page.getByRole("alert").filter({ hasText: "couldn't be saved" })).toHaveText("Your rules couldn't be saved. Try again.");
+  await expect(page.getByLabel("Postal address")).toHaveValue("200 Bay St, Toronto ON");
+  await expect(page.getByText("You have unsaved changes.")).toBeVisible();
+  await expect(save).toBeEnabled();
+
+  await save.click();
+  await expect(page.getByRole("status").filter({ hasText: "Your rules are saved." })).toBeVisible();
+  const saved = (await (await request.get(`${API_URL}/api/settings`, { headers: { Authorization: `Bearer ${account.token}` } })).json()) as {
+    footer: { address: string };
+  };
+  expect(saved.footer.address).toBe("200 Bay St, Toronto ON");
+});
+
+test("an API refusal of the summary time is shown under the field", async ({ page, request }) => {
+  await signedInAt(page, request, "new", "/settings");
+  // A time the browser's own check would stop is slipped into the request after it, so the real
+  // API is the one that refuses it.
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const body = route.request().postDataJSON() as { brief_at: string };
+    body.brief_at = "25:00";
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/settings" && r.request().method() === "PUT");
+  await page.getByLabel("Write my summary of the day at").fill("06:30");
+  await page.getByRole("button", { name: "Save changes" }).first().click();
+  expect((await response).status()).toBe(422);
+  const reason = "Use a 24-hour time such as 08:00.";
+  await expect(page.getByRole("alert").filter({ hasText: reason })).toHaveText(reason);
+  const field = page.getByLabel("Write my summary of the day at");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#morning-summary").getByText(reason)).toBeVisible();
+  await expect(field).toHaveValue("06:30");
+
+  await page.unroute("**/api/settings");
+  await page.reload();
+  await expect(page.getByLabel("Write my summary of the day at")).toHaveValue("07:00");
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`Settings follows a ${scheme} system theme`, async ({ page, request }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await signedInAt(page, request, "new", "/settings");
+    await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
+    const tokens = await page.evaluate(() => {
+      const css = getComputedStyle(document.documentElement);
+      return { bg: css.getPropertyValue("--bg").trim(), card: css.getPropertyValue("--card").trim() };
+    });
+    expect(tokens).toEqual(scheme === "dark" ? { bg: "#131416", card: "#1b1c1f" } : { bg: "#ffffff", card: "#ffffff" });
+    const main = await page.locator("main").evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(main).toBe(scheme === "dark" ? "rgb(19, 20, 22)" : "rgb(255, 255, 255)");
+    const footer = page.getByLabel("Postal address").locator("xpath=ancestor::*[contains(@class,'bg-card')][1]");
+    expect(await footer.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(scheme === "dark" ? "rgb(27, 28, 31)" : "rgb(255, 255, 255)");
+  });
+}

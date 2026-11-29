@@ -40,6 +40,8 @@ export type PeopleData = {
   total: number;
   /** The fit line people are proposed at, when the card says. */
   line: number | null;
+  /** The search is closed: its people can be read and opened, but not decided on. */
+  closed: boolean;
   rows: PersonRow[];
 };
 
@@ -219,6 +221,7 @@ export function toPeopleData(data: unknown, ref: string): PeopleData {
     title: str(d.title) || str(d.search_title),
     total: total !== null ? Math.max(total, rows.length) : rows.length,
     line: num(d.line),
+    closed: str(d.search_status) === "closed",
     rows,
   };
 }
@@ -324,6 +327,9 @@ export function peopleTitle(filter: string, total: number): string {
 }
 
 /** What the people card says when it has no rows. */
+/** The footer of a people card on a closed search, in place of Approve and Skip. */
+export const PEOPLE_CLOSED = "This search is closed, so its people can't change.";
+
 export function peopleEmpty(filter: string): string {
   if (filter === "proposed") return "No one is waiting for your approval. New people appear here after the next search run.";
   return "No one here yet.";

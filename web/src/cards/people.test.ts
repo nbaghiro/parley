@@ -52,6 +52,12 @@ describe("toPeopleData", () => {
     expect(filterOf("search:s9")).toBe("");
     expect(toPeopleData({}, "search:s9").filter).toBe("proposed");
   });
+
+  it("reads a closed search as closed, and anything else as open", () => {
+    expect(toPeopleData({ search_status: "closed" }, "search:s1").closed).toBe(true);
+    expect(toPeopleData({ search_status: "live" }, "search:s1").closed).toBe(false);
+    expect(toPeopleData({}, "search:s1").closed).toBe(false);
+  });
 });
 
 describe("toPersonData", () => {

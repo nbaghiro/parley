@@ -292,17 +292,18 @@ test("the live chip shows the proposed people on a card", async ({ page, request
 test("asking for more people without a key says it can only score, and the Sourcer's notice follows", async ({ page, request }) => {
   await onStartedSearch(page, request);
   await send(page, "Can you find more people?");
-  await expect(lastReply(page)).toContainText(
-    "I've asked the Sourcer to run, but no people search is connected, so it can only score people already added.",
-    SOURCER_WAIT,
-  );
+  // The Planner's answer, found by its text: the worker's Sourcer can post after it, so it isn't
+  // always the last message.
+  await expect(thread(page).getByRole("article", { name: "Parley, Planner" }).filter({ hasText: "I've asked the Sourcer to run, but no people search is connected, so it can only score people already added." })).toBeVisible(SOURCER_WAIT);
   await expect(notice(page, "no people search is connected")).toBeVisible(SOURCER_WAIT);
 });
 
 test("asking for more people with a key brings a scored shortlist in through the poll", async ({ page, request }) => {
   const { account, search } = await onStartedSearch(page, request, "e2e-pdl-key-7f2a");
   await send(page, "Find more people for this search");
-  await expect(lastReply(page)).toContainText("I've asked the Sourcer to look now. New people will appear here in a minute or two.", SOURCER_WAIT);
+  // The Planner's answer, found by its text: the worker's Sourcer can post after it, so it isn't
+  // always the last message.
+  await expect(thread(page).getByRole("article", { name: "Parley, Planner" }).filter({ hasText: "I've asked the Sourcer to look now. New people will appear here in a minute or two." })).toBeVisible(SOURCER_WAIT);
 
   await expect(thread(page).getByText(/^I scored \d+ people, and \d+ clears? your bar\./)).toBeVisible(SOURCER_WAIT);
   await expectShortlist(page, request, account, search.id);

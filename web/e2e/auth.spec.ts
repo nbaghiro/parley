@@ -266,6 +266,37 @@ test("the offline page names a database that's down, and says when the API answe
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
 });
 
+test("the offline and sign-in unavailable pages follow a dark system theme", async ({ page, request }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  const account = await newAccount(request, "new");
+  await openAs(page, account, "/signin");
+  await expect(todayHeading(page, account.name)).toBeVisible();
+  const dark = async (heading: string) => {
+    const title = page.getByRole("heading", { name: heading });
+    await expect(title).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    const colors = await title.evaluate((el) => ({
+      text: getComputedStyle(el).color,
+      page: getComputedStyle(el.closest(".bg-bg")!).backgroundColor,
+    }));
+    expect(colors).toEqual({ text: "rgb(236, 236, 238)", page: "rgb(19, 20, 22)" });
+  };
+
+  // The API going away, the one failure the real stack can't produce on demand.
+  const apiDown = (url: URL) => url.pathname.startsWith("/api/");
+  await page.route(apiDown, (route) => route.abort("connectionrefused"));
+  await page.reload();
+  await dark("Parley can't reach its server");
+  await page.unroute(apiDown);
+
+  // Neon's key set out of reach: the API's real 503 body for it.
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify(AUTH_UNAVAILABLE) }),
+  );
+  await page.reload();
+  await dark("Sign-in is unavailable right now");
+});
+
 test("an unexpected 500 from the API shows the offline page, not sign in", async ({ page, request }) => {
   const account = await newAccount(request, "new");
   await openAs(page, account, "/signin");

@@ -559,7 +559,11 @@ parley/
   third on :8035 with the real Neon Auth SDK pointed at an address the specs answer with Better
   Auth shaped responses (`page.route` on that origin, JWTs from the dev issuer; specs in
   `web/e2e/neon-sdk/`), then runs the specs; CI runs the same. A milestone isn't done until the surfaces it adds or changes
-  are covered. Specs live in `web/e2e/<surface>.spec.ts`.
+  are covered. Specs live in `web/e2e/<surface>.spec.ts`. Outside `web/e2e/neon-sdk/`, `page.route` only injects
+  failures, holds a request back to show a loading state, or stubs a third-party page;
+  `npm run lint` runs `web/scripts/check-e2e-mocks.mjs`, which fails on a `route.fulfill` that
+  answers 2xx with a JSON body made up in a spec (a deliberate exception says
+  `e2e-mocks: allow` and why).
 
 ## 13. Milestones
 

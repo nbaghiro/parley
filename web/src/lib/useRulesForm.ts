@@ -6,8 +6,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { getSettings, saveSettings } from "@/lib/api/endpoints";
-import { describeError } from "@/lib/api/http";
-import { cleanRules, rulesEqual, validateRules, type Rules, type RulesErrors } from "@/lib/rules";
+import { ApiError, describeError } from "@/lib/api/http";
+import { cleanRules, rulesEqual, rulesErrorsFrom, validateRules, type Rules, type RulesErrors } from "@/lib/rules";
 import { useMe, useSession } from "@/lib/session";
 
 export type SaveResult = { tone: "good" | "bad"; text: string } | null;
@@ -77,6 +77,11 @@ export function useRulesForm(fields: readonly (keyof RulesErrors)[]) {
       setResult({ tone: "good", text: SAVED_NOTE });
       return true;
     } catch (error) {
+      // A value the API refused is also shown under its field, when it's one this screen shows.
+      if (error instanceof ApiError && error.status === 422) {
+        const refused = rulesErrorsFrom(error.detail);
+        setErrors(Object.fromEntries(fields.flatMap((f) => (refused[f] ? [[f, refused[f]]] : []))));
+      }
       setResult({ tone: "bad", text: describeError(error, "Your rules couldn't be saved. Try again.") });
       return false;
     } finally {

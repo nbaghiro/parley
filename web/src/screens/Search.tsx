@@ -232,7 +232,7 @@ function SearchConversation({
     return () => observer.disconnect();
   }, []);
 
-  async function changeStatus(next: SearchRow["status"]) {
+  async function changeStatus(next: SearchRow["status"]): Promise<boolean> {
     setStatusBusy(true);
     setStatusError(null);
     try {
@@ -240,8 +240,10 @@ function SearchConversation({
       setState({ status: "ready", search: updated });
       cardStore.refresh((key) => cardShowsSearch(key, id));
       void reloadSearches();
+      return true;
     } catch (error) {
       setStatusError(describeError(error, "The search couldn't be changed. Try again."));
+      return false;
     } finally {
       setStatusBusy(false);
     }
@@ -275,7 +277,7 @@ function SearchConversation({
             actions={statusAction}
           />
           <h1 className="sr-only">{title}</h1>
-          {statusError ? (
+          {statusError && !panel ? (
             <p role="alert" className="mx-auto mt-0 mb-2 w-full max-w-[720px] px-6 text-[13px] text-bad">
               {statusError}
             </p>
@@ -366,7 +368,16 @@ function SearchConversation({
             </div>
           </div>
         </div>
-        {panel ? <AboutSearch state={state} onRetry={reloadSearch} onClose={closePanel} /> : null}
+        {panel ? (
+          <AboutSearch
+            state={state}
+            onRetry={reloadSearch}
+            onClose={closePanel}
+            onCloseSearch={() => changeStatus("closed")}
+            closing={statusBusy}
+            closeError={statusError}
+          />
+        ) : null}
       </div>
     </CardEventsContext.Provider>
   );

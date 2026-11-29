@@ -118,6 +118,9 @@ test("the start failing says so and leaves Gmail as it was", async ({ page, requ
 });
 
 test("a grant Google stops honouring asks to reconnect in the thread, and reconnecting sends what was waiting", async ({ page, request }) => {
+  // Two Gmail reconnects and two waits on the worker (the refused send, then the send after
+  // reconnecting) can outlast the default 30s when the whole suite runs in parallel.
+  test.slow();
   const { account, search } = await onOutreachSearch(page, request);
   const daniel = await candidateId(request, account, search.id, "Daniel Reyes");
   const intro = (await messagesOf(request, account, daniel)).find((m) => m.status === "draft")!;

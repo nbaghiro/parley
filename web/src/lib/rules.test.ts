@@ -8,6 +8,7 @@ import {
   isTime,
   quietHoursLength,
   rulesEqual,
+  rulesErrorsFrom,
   validateRules,
 } from "./rules";
 
@@ -89,5 +90,27 @@ describe("helpers", () => {
   it("approvalLine describes each mode", () => {
     expect(approvalLine("every_message")).toBe("You approve every message before it sends");
     expect(approvalLine("intro_only")).toMatch(/follow-ups send on schedule/);
+  });
+});
+
+describe("rulesErrorsFrom", () => {
+  it("puts each refusal from the API under the field it's about", () => {
+    const errors = rulesErrorsFrom([
+      { loc: ["body", "brief_at"], msg: "Value error, Use a 24-hour time such as 08:00" },
+      { loc: ["body", "quiet_hours", "tz"], msg: "Value error, Use a time zone name such as America/Toronto" },
+      { loc: ["body", "handoff", 2], msg: "String should have at most 200 characters" },
+      { loc: ["body", "footer", "name"], msg: "too long." },
+    ]);
+    expect(errors).toEqual({
+      brief_at: "Use a 24-hour time such as 08:00.",
+      tz: "Use a time zone name such as America/Toronto.",
+      handoff: "String should have at most 200 characters.",
+      footer_name: "Too long.",
+    });
+  });
+
+  it("ignores what isn't a list of field errors", () => {
+    expect(rulesErrorsFrom({ code: "action_refused", message: "No" })).toEqual({});
+    expect(rulesErrorsFrom([{ loc: ["body", "unknown"], msg: "Extra inputs are not permitted" }, null, "x"])).toEqual({});
   });
 });

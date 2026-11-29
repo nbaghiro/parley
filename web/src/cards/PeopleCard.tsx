@@ -4,7 +4,10 @@
 
    Keyboard, once a row has focus: J or the down arrow and K or the up arrow move between rows,
    X or Space selects the row, Enter or O opens the person, and A approves or S skips the
-   selected people (the focused person when nobody is selected). */
+   selected people (the focused person when nobody is selected).
+
+   On a closed search the card is for reading: people can still be opened, but there's nothing to
+   select, approve or skip, and it isn't amber. */
 
 import { useContext, useRef, useState, type KeyboardEvent } from "react";
 
@@ -22,6 +25,7 @@ import {
   actedNote,
   canDecide,
   fitLabel,
+  PEOPLE_CLOSED,
   peopleEmpty,
   peopleTitle,
   roleLine,
@@ -56,7 +60,8 @@ export function PeopleCard({ card, act }: CardProps) {
   const approvable = selected.filter((id) => canDecide(stageOf(id), "approve"));
   const skippable = selected.filter((id) => canDecide(stageOf(id), "skip"));
   const allPicked = people.rows.length > 0 && selected.length === people.rows.length;
-  const need = people.filter === "proposed" && people.rows.length > 0;
+  const locked = people.closed;
+  const need = people.filter === "proposed" && people.rows.length > 0 && !locked;
   const title = peopleTitle(people.filter, people.total);
 
   function toggle(id: string, on: boolean) {
@@ -115,13 +120,13 @@ export function PeopleCard({ card, act }: CardProps) {
     } else if (key === "k" || event.key === "ArrowUp") {
       event.preventDefault();
       rows[Math.max(0, index - 1)]?.focus();
-    } else if ((key === "x" || (event.key === " " && onRow)) && !event.shiftKey) {
+    } else if ((key === "x" || (event.key === " " && onRow)) && !event.shiftKey && !locked) {
       event.preventDefault();
       toggle(id, !picked.has(id));
     } else if ((event.key === "Enter" && onRow) || key === "o") {
       event.preventDefault();
       open(id);
-    } else if ((key === "a" || key === "s") && !event.shiftKey && busy === null) {
+    } else if ((key === "a" || key === "s") && !event.shiftKey && busy === null && !locked) {
       const verb = key === "a" ? "approve" : "skip";
       const pool = selected.length > 0 ? selected : [id];
       const targets = pool.filter((t) => canDecide(stageOf(t), verb));
@@ -140,7 +145,7 @@ export function PeopleCard({ card, act }: CardProps) {
         title={title}
         sub={shownLabel(people.rows.length, people.total) || people.title || undefined}
         right={
-          people.rows.length > 1 ? (
+          people.rows.length > 1 && !locked ? (
             <Button variant="ghost" size="sm" onClick={toggleAll} disabled={busy !== null}>
               {allPicked ? "Clear selection" : "Select all"}
             </Button>
@@ -152,7 +157,14 @@ export function PeopleCard({ card, act }: CardProps) {
       ) : (
         <ul ref={list} aria-label={`${title}, list`} className="m-0 list-none p-0" onKeyDown={onKeyDown}>
           {people.rows.map((row) => (
-            <Row key={row.id} row={row} picked={picked.has(row.id)} onPick={(on) => toggle(row.id, on)} onOpen={() => open(row.id)} />
+            <Row
+              key={row.id}
+              row={row}
+              picked={picked.has(row.id)}
+              selectable={!locked}
+              onPick={(on) => toggle(row.id, on)}
+              onOpen={() => open(row.id)}
+            />
           ))}
         </ul>
       )}
@@ -168,7 +180,9 @@ export function PeopleCard({ card, act }: CardProps) {
           ) : null}
         </div>
       ) : null}
-      {people.rows.length > 0 ? (
+      {people.rows.length > 0 && locked ? (
+        <p className="m-0 border-t border-line px-4 py-2.5 text-[13px] text-mute">{PEOPLE_CLOSED}</p>
+      ) : people.rows.length > 0 ? (
         <CardFooter note={selectionNote(selected.length, people.rows.length, people.total)}>
           <Button variant="ghost" size="sm" busy={busy === "skip"} disabled={busy !== null || skippable.length === 0} onClick={() => void run("skip", skippable)}>
             Skip selected
@@ -183,7 +197,19 @@ export function PeopleCard({ card, act }: CardProps) {
   );
 }
 
-function Row({ row, picked, onPick, onOpen }: { row: PersonRow; picked: boolean; onPick: (on: boolean) => void; onOpen: () => void }) {
+function Row({
+  row,
+  picked,
+  selectable,
+  onPick,
+  onOpen,
+}: {
+  row: PersonRow;
+  picked: boolean;
+  selectable: boolean;
+  onPick: (on: boolean) => void;
+  onOpen: () => void;
+}) {
   return (
     <li
       data-row={row.id}
@@ -195,7 +221,7 @@ function Row({ row, picked, onPick, onOpen }: { row: PersonRow; picked: boolean;
         picked && "bg-acc-soft",
       )}
     >
-      <Checkbox checked={picked} onChange={onPick} label={`Select ${row.name}`} />
+      {selectable ? <Checkbox checked={picked} onChange={onPick} label={`Select ${row.name}`} /> : <span aria-hidden="true" />}
       <Avatar name={row.name} seed={row.id} />
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-1.5 text-[14px] font-semibold">

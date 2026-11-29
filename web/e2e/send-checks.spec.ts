@@ -188,6 +188,9 @@ test("the daily limit holds the next email until tomorrow", async ({ page, reque
 });
 
 test("a send Gmail keeps failing is marked failed, and goes once it's approved again", async ({ page, request }) => {
+  // Two waits on the worker (the failed retries, then the send) and two Gmail reconnects can
+  // outlast the default 30s when the whole suite runs in parallel.
+  test.slow();
   const { account, search } = await onOutreachSearch(page, request);
   const daniel = await candidateId(request, account, search.id, "Daniel Reyes");
   const intro = (await messagesOf(request, account, daniel)).find((m) => m.status === "draft")!;
