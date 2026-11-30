@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { matchRoute, navigate, redirectFor, safeNext, signInPath } from "./router";
 
@@ -10,6 +10,16 @@ describe("matchRoute", () => {
     expect(matchRoute("/settings")).toEqual({ name: "settings" });
     expect(matchRoute("/settings/")).toEqual({ name: "settings" });
     expect(matchRoute("/dev/cards")).toEqual({ name: "devCards" });
+    expect(matchRoute("/dev/explorer")).toEqual({ name: "devExplorer" });
+  });
+
+  it("matches the public site's pages", () => {
+    expect(matchRoute("/pricing")).toEqual({ name: "pricing" });
+    expect(matchRoute("/how-it-works")).toEqual({ name: "how" });
+    expect(matchRoute("/security")).toEqual({ name: "security" });
+    expect(matchRoute("/privacy")).toEqual({ name: "privacy" });
+    expect(matchRoute("/terms")).toEqual({ name: "terms" });
+    expect(matchRoute("/contact")).toEqual({ name: "contact" });
   });
 
   it("reads a search id", () => {
@@ -42,6 +52,7 @@ describe("safeNext", () => {
     expect(safeNext("//evil.example")).toBe("/");
     expect(safeNext("/\\evil.example")).toBe("/");
     expect(safeNext("/signin")).toBe("/");
+    expect(safeNext("/pricing")).toBe("/pricing");
     expect(safeNext(null)).toBe("/");
   });
 
@@ -97,5 +108,34 @@ describe("navigate", () => {
     navigate("/rules", { replace: true });
     expect(window.location.pathname).toBe("/rules");
     expect(window.history.length).toBe(before + 1);
+  });
+});
+
+describe("scrolling on navigation", () => {
+  it("starts a new page at the top", async () => {
+    document.documentElement.scrollTop = 900;
+    navigate("/pricing");
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    expect(document.documentElement.scrollTop).toBe(0);
+  });
+
+  it("goes to the anchor when the link has one", async () => {
+    const target = document.createElement("section");
+    target.id = "candidates";
+    target.scrollIntoView = vi.fn();
+    document.body.append(target);
+    navigate("/privacy#candidates");
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    expect(target.scrollIntoView).toHaveBeenCalled();
+    target.remove();
+  });
+
+  it("leaves the scroll alone when only the query changes", async () => {
+    navigate("/searches/a");
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    document.documentElement.scrollTop = 400;
+    navigate("/searches/a?view=people", { replace: true });
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    expect(document.documentElement.scrollTop).toBe(400);
   });
 });

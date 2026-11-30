@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { API_URL, DEV_SESSION_KEY, newAccount, openAs } from "./helpers";
+import { API_URL, DEV_SESSION_KEY, newAccount, openAs, openDemoAccounts } from "./helpers";
 
 /* The session over time, on the real stack. Tokens live 15 minutes (the dev issuer matches Neon
    Auth), so these specs move the browser's clock forward with page.clock instead of waiting:
@@ -62,6 +62,7 @@ test("a token the API stops accepting mid-session sends the recruiter to sign in
   await expect(page).toHaveURL(/\/signin\?next=%2Frules$/);
   await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
 
+  await openDemoAccounts(page);
   await page.getByLabel("Name").fill(account.name);
   await page.getByLabel("Work email").fill(account.email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();

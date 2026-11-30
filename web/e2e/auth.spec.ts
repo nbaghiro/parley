@@ -6,7 +6,9 @@ import {
   demoAccounts,
   newAccount,
   openAs,
+  openDemoAccounts,
   searchesOf,
+  signUpWithCode,
   todayHeading,
   uniqueEmail,
 } from "./helpers";
@@ -31,7 +33,7 @@ test("each demo account signs in and lands on the right screen", async ({ page, 
     // The account's searches as the API sees them, to know exactly which one it should open on.
     const searches = await searchesOf(request, account);
     await page.goto("/signin");
-    await expect(page.getByText("Development sign-in")).toBeVisible();
+    await openDemoAccounts(page);
     await page.getByRole("button", { name: `Sign in as ${account.name}` }).click();
     if (account.lands === "search") {
       expect(searches, `${account.key} lands on its only search`).toHaveLength(1);
@@ -54,6 +56,7 @@ test("each demo account signs in and lands on the right screen", async ({ page, 
 test("the Sign in as list shows each account's stage", async ({ page, request }) => {
   const accounts = await demoAccounts(request);
   await page.goto("/signin");
+  await openDemoAccounts(page);
   const list = page.getByRole("region", { name: "Sign in as" });
   for (const account of accounts) {
     await expect(list.getByRole("button", { name: `Sign in as ${account.name}` })).toContainText(account.stage);
@@ -64,9 +67,7 @@ test("a new address signs up and lands on Today", async ({ page }) => {
   const email = uniqueEmail("signup");
   await page.goto("/signup");
   await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
-  await page.getByLabel("Name").fill("Riley Park");
-  await page.getByLabel("Work email").fill(email);
-  await page.getByRole("button", { name: "Create account" }).click();
+  await signUpWithCode(page, { name: "Riley Park", email });
   await expect(todayHeading(page, "Riley Park")).toBeVisible();
   // A new recruiter has no searches yet.
   await expect(page.getByText("Nothing needs you right now")).toBeVisible();
@@ -77,6 +78,7 @@ test("a new address signs up and lands on Today", async ({ page }) => {
 test("any other address signs in from the sign-in page", async ({ page }) => {
   const email = uniqueEmail("other");
   await page.goto("/signin");
+  await openDemoAccounts(page);
   await page.getByLabel("Name").fill("Morgan Lee");
   await page.getByLabel("Work email").fill(email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -85,12 +87,12 @@ test("any other address signs in from the sign-in page", async ({ page }) => {
 
 test("the forms say what's missing before anything is sent", async ({ page }) => {
   await page.goto("/signup");
-  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("button", { name: "Email me a code" }).click();
   await expect(page.getByText("Enter your name. It signs the emails Parley drafts for you.")).toBeVisible();
   await expect(page.getByText("Enter your email address.")).toBeVisible();
   await page.getByLabel("Name").fill("Riley Park");
   await page.getByLabel("Work email").fill("riley");
-  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("button", { name: "Email me a code" }).click();
   await expect(page.getByText("Enter a valid email address, like avery@company.com.")).toBeVisible();
   await expect(page).toHaveURL(/\/signup$/);
 });
@@ -99,6 +101,7 @@ test("a signed-out visitor is sent to sign in and back to the page they asked fo
   const account = await newAccount(request, "new");
   await page.goto("/settings");
   await expect(page).toHaveURL(/\/signin\?next=%2Fsettings$/);
+  await openDemoAccounts(page);
   await page.getByLabel("Name").fill(account.name);
   await page.getByLabel("Work email").fill(account.email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -112,6 +115,7 @@ function escapeRegExp(text: string): string {
 
 /** Signs in through the dev adapter's "any other address" form on the page already open. */
 async function signInWithForm(page: Page, account: { name: string; email: string }) {
+  await openDemoAccounts(page);
   await page.getByLabel("Name").fill(account.name);
   await page.getByLabel("Work email").fill(account.email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -351,6 +355,7 @@ test("a dev token that can't be minted is explained, and trying again signs in",
   await page.goto("/signin");
   // Only the first POST /api/dev/token fails; the next one reaches the real dev issuer.
   await page.route("**/api/dev/token", (route) => route.abort("connectionrefused"), { times: 1 });
+  await openDemoAccounts(page);
   await page.getByRole("button", { name: `Sign in as ${account.name}` }).click();
   await expect(page.getByText("Parley's server can't be reached. Start the API, then try again.")).toBeVisible();
   await expect(page).toHaveURL(/\/signin$/);
@@ -366,6 +371,7 @@ test("a session the API won't open is explained on the sign-in page", async ({ p
   await page.route("**/api/me", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }), {
     times: 1,
   });
+  await openDemoAccounts(page);
   await page.getByLabel("Name").fill("Drew Fail");
   await page.getByLabel("Work email").fill(email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -383,6 +389,7 @@ test("a session the API refuses outright says so on the sign-in page", async ({ 
   const email = uniqueEmail("me.refused").replace("@", "+unverified@");
   await page.goto("/signin");
   const refused = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/me");
+  await openDemoAccounts(page);
   await page.getByLabel("Name").fill("Rae Fused");
   await page.getByLabel("Work email").fill(email);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -393,6 +400,7 @@ test("a session the API refuses outright says so on the sign-in page", async ({ 
     ),
   ).toBeVisible();
   await expect(page).toHaveURL(/\/signin$/);
+  await page.keyboard.press("Escape");
   await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
   await expect(page.getByRole("complementary", { name: "Sidebar" })).toHaveCount(0);
 

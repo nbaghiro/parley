@@ -739,6 +739,40 @@ and 11 above now describe it. The others change parts of the plan that haven't b
 5. **Repository.** A public repository on Naib's GitHub profile. Before the first push: check that
    no secrets are in the history and add a licence decision.
 
+6. **Pricing.** One plan: $99 per recruiter per month, or $990 a year, in USD with taxes added.
+   A 14-day trial starts at sign-up and includes everything. When it ends without a plan chosen,
+   searches pause and nothing more is sent; data stays until the account is deleted. Cancelling
+   keeps access to the end of the paid period. People Data Labs and Apollo stay on the
+   recruiter's own key and are billed by them. Decided 2026-11-29.
+7. **Company.** Parley is operated by GalleoApp, Inc. (Vancouver, BC). The Privacy Policy and Terms
+   name it, with British Columbia law.
+
+### Launch blockers from the public site
+
+The public pages (home, how it works, pricing, security, privacy, terms, contact) describe
+Parley as it will work at launch. These have to be true before it goes live:
+
+- [ ] Billing with Stripe: the trial clock from sign-up, choosing monthly or annual, pausing
+      searches when a trial ends without a plan, cancelling from Settings, renewal and receipts.
+- [ ] Deleting an account from Settings, removing the Neon Auth user and revoking the Gmail grant
+      with Google (the Privacy Policy promises deletion within 30 days; until then it's done by
+      hand from a request to the privacy address).
+- [ ] The domain, and `VITE_SUPPORT_EMAIL` and `VITE_PRIVACY_EMAIL` pointing at real mailboxes.
+- [ ] A lawyer's review of the Privacy Policy and Terms.
+- [ ] The service providers listed in the Privacy Policy match production (file storage and the
+      sign-in email sender are still open).
+- [ ] Google's verification for the Gmail scopes, which needs the privacy page live on the domain.
+- [ ] LinkedIn as an outreach channel. The site, Privacy Policy and Terms say a recruiter connects
+      their own LinkedIn account in Settings and Parley sends the connection requests and messages
+      they approve from it, then reads the replies. Today Parley only drafts a LinkedIn note to copy
+      and send by hand. What the pages promise: Parley never sees or stores the LinkedIn password;
+      the connection is sealed like the Gmail grant; only conversations Parley started are read;
+      sends respect a daily LinkedIn limit, quiet hours and the never-contact list across both
+      channels; disconnecting stops sending and reading at once. Sending from a personal account
+      through an unofficial integration (Unipile and similar) breaches LinkedIn's User Agreement
+      section 8.2 and puts the recruiter's account at risk (`linkedin-channel.md` in the Sourcewell
+      docs), which the Terms now make the recruiter responsible for. Decided by Naib 2026-11-29.
+
 ### Deferred during the build
 
 Not decisions by Naib: scope the build left for later, written down so it isn't lost.
@@ -760,3 +794,4 @@ Not decisions by Naib: scope the build left for later, written down so it isn't 
 
 - The domain.
 - File storage.
+- The sign-in email sender.

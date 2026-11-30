@@ -14,13 +14,32 @@ export type Route =
   | { name: "search"; id: string }
   | { name: "conversation"; id: string }
   | { name: "devCards" }
+  | { name: "devExplorer" }
   | { name: "gmailCallback" }
+  | { name: "pricing" }
+  | { name: "how" }
+  | { name: "security" }
+  | { name: "privacy" }
+  | { name: "terms" }
+  | { name: "contact" }
+  | { name: "videos" }
   | { name: "notFound" };
 
 export type RouteName = Route["name"];
 
-/** Routes a signed-out visitor can open. Everything else sends them to sign in. */
-export const PUBLIC_ROUTES: ReadonlySet<RouteName> = new Set(["signin", "signup"]);
+/** The public site's pages, open to everyone whether signed in or not. */
+export const SITE_ROUTES: ReadonlySet<RouteName> = new Set([
+  "pricing",
+  "how",
+  "security",
+  "privacy",
+  "terms",
+  "contact",
+]);
+
+/** Routes a signed-out visitor can open. Everything else sends them to sign in. /videos is a
+    hidden page of product videos, not linked from the site. */
+export const PUBLIC_ROUTES: ReadonlySet<RouteName> = new Set(["signin", "signup", "videos", ...SITE_ROUTES]);
 
 const STATIC: Record<string, Route> = {
   "/": { name: "today" },
@@ -31,6 +50,14 @@ const STATIC: Record<string, Route> = {
   "/needs": { name: "needs" },
   "/new": { name: "new" },
   "/dev/cards": { name: "devCards" },
+  "/dev/explorer": { name: "devExplorer" },
+  "/pricing": { name: "pricing" },
+  "/how-it-works": { name: "how" },
+  "/security": { name: "security" },
+  "/privacy": { name: "privacy" },
+  "/terms": { name: "terms" },
+  "/contact": { name: "contact" },
+  "/videos": { name: "videos" },
   // Google's consent screen comes back here (see lib/api/gmail.ts).
   "/connect/gmail": { name: "gmailCallback" },
 };
@@ -63,7 +90,8 @@ export function safeNext(next: string | null | undefined): string {
   const path = url.pathname + url.search + url.hash;
   // A path that still reads as protocol-relative would leave the site if used as a base again.
   if (path.startsWith("//") || path.startsWith("/\\")) return "/";
-  return PUBLIC_ROUTES.has(matchRoute(url.pathname).name) ? "/" : path;
+  const name = matchRoute(url.pathname).name;
+  return name === "signin" || name === "signup" ? "/" : path;
 }
 
 /** Where a signed-out visitor goes: sign in, remembering the page they asked for. */
@@ -72,7 +100,11 @@ export function signInPath(current: string): string {
 }
 
 /** Where the gate sends this visitor, or null to render the route as asked. */
-export function redirectFor(route: Route, status: "loading" | "authed" | "anon" | "offline" | "unavailable", href: string): string | null {
+export function redirectFor(
+  route: Route,
+  status: "loading" | "authed" | "anon" | "offline" | "unavailable",
+  href: string,
+): string | null {
   // "/" is Today when signed in and the marketing page when signed out.
   if (status === "anon" && route.name === "today") return null;
   if (status === "anon" && !PUBLIC_ROUTES.has(route.name)) return signInPath(href);
@@ -105,9 +137,27 @@ function snapshot(): string {
 
 export function navigate(to: string, options: { replace?: boolean } = {}): void {
   if (to === snapshot()) return;
+  const from = window.location.pathname;
   if (options.replace) window.history.replaceState(null, "", to);
   else window.history.pushState(null, "", to);
   emit();
+  const url = new URL(to, window.location.href);
+  if (url.pathname !== from || (url.hash && !options.replace)) scrollForNewPage(url.hash.slice(1));
+}
+
+/** A new page starts at the top, or at its #anchor, the way a full page load would. Runs after
+    the next paint so the new page is there to scroll. Back and forward keep the browser's own
+    scroll restoration. */
+function scrollForNewPage(anchor: string): void {
+  requestAnimationFrame(() => {
+    const target = anchor ? document.getElementById(decodeURIComponent(anchor)) : null;
+    if (target) {
+      target.scrollIntoView?.();
+      return;
+    }
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  });
 }
 
 export function useLocation(): { pathname: string; search: URLSearchParams; href: string } {

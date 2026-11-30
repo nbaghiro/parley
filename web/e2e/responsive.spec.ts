@@ -7,6 +7,7 @@ import {
   newAccount,
   onActiveSearch,
   openAs,
+  openDemoAccounts,
   peopleCard,
   replyWithAnswer,
   reviewItems,
@@ -172,6 +173,8 @@ test("sign-up fits a phone, and creating an account lands on Today", async ({ pa
   await expectNoSideScroll(page);
   await page.getByLabel("Name").fill("Riley Park");
   await page.getByLabel("Work email").fill(uniqueEmail("phone.signup"));
+  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Code").fill("123456");
   const create = page.getByRole("button", { name: "Create account" });
   await expectInsideWidth(create);
   await create.click();
@@ -183,6 +186,7 @@ test("sign-in fits a phone, with the Sign in as list, and the form signs in", as
   await page.goto("/signin");
   await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
   await expectNoSideScroll(page);
+  await openDemoAccounts(page);
   const demo = page.getByRole("region", { name: "Sign in as" });
   await demo.scrollIntoViewIfNeeded();
   await expectInsideWidth(demo);

@@ -18,7 +18,7 @@ export type SeededAccount = components["schemas"]["SeededAccount"];
 /** The key the dev adapter keeps its session under (src/lib/auth/dev.ts). */
 export const DEV_SESSION_KEY = "parley.dev.session";
 
-export const MARKETING_HEADING = "Paste a job description. Approve who Parley finds and what it sends.";
+export const MARKETING_HEADING = "Tell Parley who you're hiring. Approve what it sends.";
 
 /** The demo accounts `make seed` created, as the API lists them. */
 export async function demoAccounts(request: APIRequestContext): Promise<DemoAccount[]> {
@@ -552,3 +552,22 @@ export async function blocksOf(request: APIRequestContext, account: { token: str
 export function reviewItems(page: Page) {
   return page.locator("[data-review-item]");
 }
+
+/** Opens the demo accounts dialog on sign-in or sign-up (local builds only) the way a developer
+    does, by typing "demo" outside a field. It holds the "Sign in as" list and the any-address form. */
+export async function openDemoAccounts(page: Page): Promise<void> {
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+  await page.keyboard.type("demo");
+  await expect(page.getByRole("heading", { name: "Demo accounts" })).toBeVisible();
+}
+
+/** Signs up through the production screens on the dev adapter: name and address, then any code. */
+export async function signUpWithCode(page: Page, account: { name: string; email: string }): Promise<void> {
+  await page.getByLabel("Name").fill(account.name);
+  await page.getByLabel("Work email").fill(account.email);
+  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Code").fill("123456");
+  await page.getByRole("button", { name: "Create account" }).click();
+}
+

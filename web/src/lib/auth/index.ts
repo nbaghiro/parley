@@ -8,6 +8,7 @@ import { createNeonAuth } from "./neon";
 import { AuthFailure, type AuthClient, type AuthProviderKind, type NeonAuthClient } from "./types";
 
 export type { AuthClient, AuthProviderKind, DemoAccount, DevAuthClient, NeonAuthClient } from "./types";
+export { asCodeClient, DEV_GOOGLE_ACCOUNT } from "./dev";
 export { AuthFailure } from "./types";
 
 /** Neon Auth on the `dev` branch of the parley project. A public URL, not a secret. */

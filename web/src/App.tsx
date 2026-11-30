@@ -2,7 +2,7 @@
    pages; everyone else gets the Focus shell (d2-parley-focus.html) around the screen for the
    current path. */
 
-import { useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 
 import { GmailCallback } from "@/app/GmailCallback";
 import { SessionProvider } from "@/app/SessionProvider";
@@ -19,11 +19,19 @@ import { Settings } from "@/screens/Settings";
 import { Today } from "@/screens/Today";
 import { SignIn } from "@/screens/auth/SignIn";
 import { SignUp } from "@/screens/auth/SignUp";
-import { Landing } from "@/screens/marketing/Landing";
-import { PUBLIC_ROUTES, matchRoute, navigate, redirectFor, useLocation, type Route } from "@/lib/router";
+import { Landing, SitePage } from "@/screens/marketing/Landing";
+import { PUBLIC_ROUTES, SITE_ROUTES, matchRoute, navigate, redirectFor, useLocation, type Route } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { Link } from "@/ui/Link";
 import { MarkTile } from "@/ui/Mark";
+
+// Product videos for later use (/videos). Loaded on demand so the app never carries them.
+const Videos = lazy(() => import("@/screens/videos/Videos").then((m) => ({ default: m.Videos })));
+
+// The design explorer (/dev/explorer). Development only, open without signing in, loaded on demand.
+const Explorer = import.meta.env.DEV
+  ? lazy(() => import("@/dev/explorer/Explorer").then((m) => ({ default: m.Explorer })))
+  : null;
 
 export function App() {
   return (
@@ -37,12 +45,27 @@ function Router() {
   const { pathname, href } = useLocation();
   const { status } = useSession();
   const route = matchRoute(pathname);
-  const redirect = redirectFor(route, status, href);
+  const explorer = route.name === "devExplorer" && Explorer !== null;
+  const redirect = explorer ? null : redirectFor(route, status, href);
 
   useEffect(() => {
     if (redirect) navigate(redirect, { replace: true });
   }, [redirect]);
 
+  // The public pages don't depend on the session, so they never wait on it.
+  if (SITE_ROUTES.has(route.name)) return <SitePage name={route.name} />;
+  if (explorer && Explorer)
+    return (
+      <Suspense fallback={null}>
+        <Explorer />
+      </Suspense>
+    );
+  if (route.name === "videos")
+    return (
+      <Suspense fallback={null}>
+        <Videos />
+      </Suspense>
+    );
   if (status === "loading" || redirect) return <Splash />;
   if (status === "anon" && route.name === "today") return <Landing />;
   if (status === "offline" && !PUBLIC_ROUTES.has(route.name)) return <Offline />;

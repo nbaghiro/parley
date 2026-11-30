@@ -41,13 +41,31 @@ describe("the session gate", () => {
     const api = fakeApi({});
     restore = api.restore;
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Paste a job description. Approve who Parley finds and what it sends." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Tell Parley who you're hiring. Approve what it sends." })).toBeTruthy();
     expect(window.location.pathname).toBe("/");
     fireEvent.click(screen.getAllByRole("link", { name: "Sign in" })[0]!);
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Parley home" }));
-    expect(await screen.findByRole("heading", { name: "Paste a job description. Approve who Parley finds and what it sends." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Tell Parley who you're hiring. Approve what it sends." })).toBeTruthy();
     // Without a session nothing asks the API who is signed in.
+    expect(api.calls).toEqual([]);
+  });
+
+  it("opens the public pages without a session, and moves between them from the header and footer", async () => {
+    undo = fakeNeonAuth().restore;
+    const api = fakeApi({});
+    restore = api.restore;
+    at("/pricing");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "One plan with everything in it" })).toBeTruthy();
+    expect(screen.getByText("$99")).toBeTruthy();
+    fireEvent.click(screen.getByRole("navigation", { name: "Main" }).querySelector('a[href="/security"]')!);
+    expect(await screen.findByRole("heading", { name: "How Parley handles your accounts and your candidates" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("navigation", { name: "Company" }).querySelector('a[href="/privacy"]')!);
+    expect(await screen.findByRole("heading", { name: "Privacy Policy", level: 1 })).toBeTruthy();
+    expect(screen.getByText(/Limited Use requirements/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("navigation", { name: "Company" }).querySelector('a[href="/terms"]')!);
+    expect(await screen.findByRole("heading", { name: "Terms of Service", level: 1 })).toBeTruthy();
     expect(api.calls).toEqual([]);
   });
 
@@ -310,7 +328,7 @@ describe("sign-up with a one-time code", () => {
 });
 
 describe("the dev sign-in", () => {
-  it("lists the demo accounts and signs in as one", async () => {
+  it("shows the production screens, with the demo accounts behind a shortcut", async () => {
     const auth = fakeDevAuth();
     undo = auth.restore;
     restore = fakeApi({
@@ -319,7 +337,44 @@ describe("the dev sign-in", () => {
     }).restore;
     at("/signin");
     render(<App />);
-    expect(await screen.findByText("Development sign-in")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Continue with Google/ })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Demo accounts" })).toBeNull();
+    for (const key of "demo") fireEvent.keyDown(window, { key });
+    expect(await screen.findByRole("heading", { name: "Demo accounts" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Demo accounts" })).toBeNull());
+    fireEvent.keyDown(window, { key: "Î", code: "KeyD", altKey: true, shiftKey: true });
+    expect(await screen.findByRole("heading", { name: "Demo accounts" })).toBeTruthy();
+  });
+
+  it("signs in through the code screens on the dev issuer, with any six digits", async () => {
+    const auth = fakeDevAuth();
+    undo = auth.restore;
+    restore = fakeApi({
+      "GET /api/me": () => (auth.log.signedIn ? { body: AVERY } : SIGNED_OUT),
+      "GET /api/searches": { body: [] },
+    }).restore;
+    at("/signin");
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "riley.park@acme.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    expect(await screen.findByText(/no email is sent/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
+    expect(auth.log.calls).toEqual([{ method: "signInAs", args: { email: "riley.park@acme.example", name: "Riley Park" } }]);
+  });
+
+  it("lists the demo accounts and signs in as one", async () => {
+    const auth = fakeDevAuth();
+    undo = auth.restore;
+    restore = fakeApi({
+      "GET /api/me": () => (auth.log.signedIn ? { body: AVERY } : SIGNED_OUT),
+      "GET /api/searches": { body: [] },
+    }).restore;
+    at("/signin?demo");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Demo accounts" })).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Sign in as Avery Chen" }));
     expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
     expect(auth.log.calls).toEqual([{ method: "signInAs", args: TEST_ACCOUNTS[0] }]);
@@ -336,7 +391,7 @@ describe("the dev sign-in", () => {
       },
       "GET /api/messages": { body: { messages: [], before: null } },
     }).restore;
-    at("/signin");
+    at("/signin?demo");
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in as Sam Patel" }));
     expect(await screen.findByRole("heading", { name: "Senior Backend Engineer, Payments" })).toBeTruthy();
@@ -351,7 +406,7 @@ describe("the dev sign-in", () => {
       "GET /api/me": () => (auth.log.signedIn ? { body: AVERY } : SIGNED_OUT),
       "GET /api/searches": { body: [] },
     }).restore;
-    at("/signin");
+    at("/signin?demo");
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     expect(await screen.findByText(/^Enter your name/)).toBeTruthy();
@@ -369,6 +424,8 @@ describe("the dev sign-in", () => {
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Riley Park" } });
     fireEvent.change(screen.getByLabelText("Work email"), { target: { value: "riley@acme.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/dev issuer/);
   });

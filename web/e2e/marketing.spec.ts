@@ -45,28 +45,35 @@ function hero(page: Page) {
   return page.getByRole("region", { name: MARKETING_HEADING });
 }
 
-test("the hero's Create an account and Sign in open the auth pages", async ({ page }) => {
+test("the hero's trial and How it works links open sign-up and the how it works page", async ({ page }) => {
   await page.goto("/");
-  await hero(page).getByRole("link", { name: "Create an account" }).click();
+  await hero(page)
+    .getByRole("link", { name: /Start your \d+-day trial/ })
+    .click();
   await expect(page).toHaveURL(/\/signup$/);
   await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
   await page.goBack();
-  await hero(page).getByRole("link", { name: "Sign in" }).click();
-  await expect(page).toHaveURL(/\/signin$/);
-  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  await hero(page).getByRole("link", { name: "How it works" }).click();
+  await expect(page).toHaveURL(/\/how-it-works$/);
+  await expect(
+    page.getByRole("heading", {
+      level: 1,
+      name: "From the first message to the first reply",
+    }),
+  ).toBeVisible();
 });
 
-test("What you control scrolls to its section, and the footer's Sign in opens sign-in", async ({ page }) => {
+test("the control section lists what stays with the recruiter and links to the security page", async ({ page }) => {
   await page.goto("/");
-  const section = page.getByRole("region", { name: "Parley does the legwork. Decisions stay with you." });
-  await expect(section).not.toBeInViewport();
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "What you control" }).click();
-  await expect(page).toHaveURL(/#control$/);
-  await expect(section).toBeInViewport();
+  const section = page.getByRole("region", {
+    name: "Parley does the legwork. Decisions stay with you.",
+  });
+  for (const title of ["Approval", "Your accounts", "Where people came from", "Hand-offs"]) {
+    await expect(section.getByRole("heading", { level: 3, name: title })).toBeVisible();
+  }
   await expect(section.getByText("Nothing sends until you approve it.", { exact: false })).toBeVisible();
-
-  await page.getByRole("contentinfo").getByRole("link", { name: "Sign in" }).click();
-  await expect(page).toHaveURL(/\/signin$/);
+  await section.getByRole("link", { name: "security page" }).click();
+  await expect(page).toHaveURL(/\/security$/);
 });
 
 test("What the demo shows lists each chapter of the demo", async ({ page }) => {
@@ -78,14 +85,14 @@ test("What the demo shows lists each chapter of the demo", async ({ page }) => {
   for (const item of await items.all()) await expect(item.getByRole("heading", { level: 3 })).not.toBeEmpty();
 });
 
-test("on a phone the page fits, the main nav is hidden and the hero's calls to action show", async ({ page }) => {
+test("on a phone the home page fits, the main nav is hidden and the hero's calls to action show", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
-  await expect(hero(page).getByRole("link", { name: "Create an account" })).toBeInViewport();
-  await expect(hero(page).getByRole("link", { name: "Sign in" })).toBeInViewport();
+  await expect(hero(page).getByRole("link", { name: /Start your \d+-day trial/ })).toBeInViewport();
+  await expect(hero(page).getByRole("link", { name: "How it works" })).toBeInViewport();
   await expect(page.getByRole("banner").getByRole("link", { name: "Create an account" })).toBeVisible();
 });
 
@@ -102,8 +109,11 @@ test("with reduced motion the product demo is still, with no pause control", asy
       .filter((name) => name !== "none"),
   );
   expect(animated).toEqual([]);
-  const hidden = await demo.evaluate((el) =>
-    [...el.querySelectorAll<HTMLElement>(".pd-person, .pd-badge, .pd-ch-t")].filter((node) => getComputedStyle(node).opacity !== "1").length,
+  const hidden = await demo.evaluate(
+    (el) =>
+      [...el.querySelectorAll<HTMLElement>(".pd-person, .pd-badge, .pd-ch-t")].filter(
+        (node) => getComputedStyle(node).opacity !== "1",
+      ).length,
   );
   expect(hidden).toBe(0);
 });
@@ -114,7 +124,31 @@ test("without reduced motion the product demo plays", async ({ page }) => {
   const demo = page.getByRole("region", { name: "Product demo" });
   await expect(page.getByRole("button", { name: "Pause demo" })).toBeVisible();
   const animated = await demo.evaluate(
-    (el) => [...el.querySelectorAll<HTMLElement>(".pd-item, .pd-ch-fill")].filter((node) => getComputedStyle(node).animationName !== "none").length,
+    (el) =>
+      [...el.querySelectorAll<HTMLElement>(".pd-item, .pd-ch-fill")].filter(
+        (node) => getComputedStyle(node).animationName !== "none",
+      ).length,
   );
   expect(animated).toBeGreaterThan(0);
+});
+
+test("the public pages open signed out and link to each other", async ({ page }) => {
+  await page.goto("/pricing");
+  await expect(page.getByRole("heading", { name: "One plan with everything in it" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "How it works" }).click();
+  await expect(page).toHaveURL(/\/how-it-works$/);
+  await expect(
+    page.getByRole("heading", {
+      name: "From the first message to the first reply",
+    }),
+  ).toBeVisible();
+  for (const [name, heading] of [
+    ["Privacy Policy", "Privacy Policy"],
+    ["Terms of Service", "Terms of Service"],
+    ["Contact", "Get in touch"],
+    ["Security and data", "How Parley handles your accounts and your candidates"],
+  ] as const) {
+    await page.getByRole("contentinfo").getByRole("link", { name }).click();
+    await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+  }
 });

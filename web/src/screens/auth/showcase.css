@@ -1,0 +1,94 @@
+/* The sign-in showcase deck (Showcase.tsx). Each card sits in one of four places: front, two
+   behind it, or lifted away; changing place animates the move. */
+
+.sc-card {
+  position: absolute;
+  inset: 0 0 auto;
+  transform-origin: 50% 0;
+  transition:
+    transform 0.9s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.7s ease,
+    filter 0.7s ease;
+  will-change: transform, opacity;
+}
+.sc-front {
+  z-index: 3;
+  transform: none;
+  opacity: 1;
+}
+.sc-back1 {
+  z-index: 2;
+  transform: translateY(30px) scale(0.94);
+  opacity: 0.75;
+  filter: saturate(0.6);
+}
+.sc-back2 {
+  z-index: 1;
+  transform: translateY(56px) scale(0.88);
+  opacity: 0.4;
+  filter: saturate(0.4);
+}
+.sc-gone {
+  z-index: 4;
+  transform: translateY(-28px) scale(1.02);
+  opacity: 0;
+  pointer-events: none;
+}
+.sc-back1 .sc-row,
+.sc-back2 .sc-row,
+.sc-gone .sc-row {
+  animation: none;
+}
+
+/* Behind the front card only the card's edge shows, so the stack reads as clean layers. */
+.sc-chip,
+.sc-body {
+  transition: opacity 0.45s ease;
+}
+.sc-back1 .sc-chip,
+.sc-back2 .sc-chip,
+.sc-gone .sc-chip,
+.sc-back1 .sc-body,
+.sc-back2 .sc-body {
+  opacity: 0;
+}
+
+/* The front card's rows settle in one after another. */
+.sc-row {
+  animation: sc-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes sc-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sc-fill {
+  width: 100%;
+  transform-origin: left;
+  animation: sc-fill linear both;
+}
+@keyframes sc-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.sc-paused .sc-fill {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-card,
+  .sc-row {
+    transition: none;
+    animation: none;
+  }
+}

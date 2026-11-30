@@ -1,18 +1,20 @@
-/* Sign-in with the dev adapter (VITE_AUTH_PROVIDER=dev). The API's dev issuer mints a token for
-   any address, so this page offers the demo accounts from `make seed` and a form for any other
-   address, which the API provisions as a new recruiter on the first request. Playwright drives
-   this page; it never ships to production, where the API refuses to run the dev issuer. */
+/* The demo accounts, for local builds only (VITE_AUTH_PROVIDER=dev). Sign-in and sign-up show the
+   production screens; this dialog sits behind them and opens with Option+Shift+D, by typing
+   "demo" anywhere outside a field, or with ?demo in the address (which the tests use). It lists
+   the accounts from `make seed` and takes any other address, which the API's dev issuer signs in
+   without a code. It never ships to production, where the API refuses to run the dev issuer. */
 
 import { useEffect, useState, type FormEvent } from "react";
+import { Dialog } from "radix-ui";
 
 import { AuthFailure, type DemoAccount, type DevAuthClient } from "@/lib/auth";
+import { useLocation } from "@/lib/router";
 import { checkEmail, checkName, collect, type FieldErrors } from "@/lib/validate";
 import { Avatar } from "@/ui/Avatar";
 import { Button } from "@/ui/Button";
 import { Field, FormNote } from "@/ui/Field";
-import { Link } from "@/ui/Link";
+import { Icon } from "@/ui/Icon";
 
-import { AuthLayout, linkClass } from "./AuthLayout";
 import { useFinishSignIn } from "./finish";
 
 type Fields = "name" | "email";
@@ -42,14 +44,47 @@ function useDevSignIn(auth: DevAuthClient) {
   return { busy, problem, signIn };
 }
 
+function useAccounts(auth: DevAuthClient, open: boolean): readonly DemoAccount[] | null {
+  const [accounts, setAccounts] = useState<readonly DemoAccount[] | null>(null);
+  useEffect(() => {
+    if (!open || accounts) return;
+    let live = true;
+    void auth.loadAccounts().then((list) => live && setAccounts(list));
+    return () => {
+      live = false;
+    };
+  }, [auth, open, accounts]);
+  return accounts;
+}
+
+/** Option+Shift+D, or "demo" typed outside a field. */
+function useSecretShortcut(onTrigger: () => void) {
+  useEffect(() => {
+    let typed = "";
+    function onKey(event: KeyboardEvent) {
+      if (event.altKey && event.shiftKey && event.code === "KeyD") {
+        event.preventDefault();
+        onTrigger();
+        return;
+      }
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return;
+      typed = (typed + event.key.toLowerCase()).slice(-4);
+      if (typed === "demo") {
+        typed = "";
+        onTrigger();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onTrigger]);
+}
+
 function AddressForm({
-  submitLabel,
-  busyLabel,
   busy,
   onSubmit,
 }: {
-  submitLabel: string;
-  busyLabel: string;
   busy: boolean;
   onSubmit: (account: { email: string; name: string }) => void;
 }) {
@@ -66,130 +101,105 @@ function AddressForm({
   }
 
   return (
-    <form noValidate onSubmit={submit} className="flex flex-col gap-4">
-      <Field label="Name" autoComplete="name" value={name} error={errors.name} onChange={(e) => setName(e.target.value)} />
+    <form noValidate onSubmit={submit} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+      <Field
+        label="Name"
+        autoComplete="off"
+        value={name}
+        error={errors.name}
+        onChange={(e) => setName(e.target.value)}
+      />
       <Field
         label="Work email"
         type="email"
-        autoComplete="email"
+        autoComplete="off"
         value={email}
         error={errors.email}
         onChange={(e) => setEmail(e.target.value)}
       />
-      <Button type="submit" variant="primary" size="lg" busy={busy} className="mt-1 w-full">
-        {busy ? busyLabel : submitLabel}
+      <Button type="submit" variant="primary" busy={busy} className="sm:mb-px">
+        {busy ? "Signing in" : "Sign in"}
       </Button>
     </form>
   );
 }
 
-function DevBadge() {
-  return (
-    <p className="m-0 mb-5 inline-flex items-center gap-1.5 rounded-full border border-hl-line bg-hl px-2.5 py-1 text-[12px] font-medium text-hl-ink">
-      Development sign-in
-    </p>
-  );
-}
-
-function useAccounts(auth: DevAuthClient): readonly DemoAccount[] | null {
-  const [accounts, setAccounts] = useState<readonly DemoAccount[] | null>(null);
-  useEffect(() => {
-    let live = true;
-    void auth.loadAccounts().then((list) => live && setAccounts(list));
-    return () => {
-      live = false;
-    };
-  }, [auth]);
-  return accounts;
-}
-
-export function DevSignIn({ auth }: { auth: DevAuthClient }) {
+export function DemoAccounts({ auth }: { auth: DevAuthClient }) {
+  const { search } = useLocation();
+  const [open, setOpen] = useState(() => search.has("demo"));
+  const accounts = useAccounts(auth, open);
   const { busy, problem, signIn } = useDevSignIn(auth);
-  const accounts = useAccounts(auth);
-  return (
-    <AuthLayout
-      title="Sign in"
-      lede="Pick a demo account, or use any address to start as a new recruiter. The API's dev issuer signs you in without a code."
-      footer={
-        <>
-          New to Parley?{" "}
-          <Link to="/signup" className={linkClass}>
-            Create an account
-          </Link>
-        </>
-      }
-    >
-      <DevBadge />
-      {problem ? (
-        <div className="mb-4">
-          <FormNote>{problem}</FormNote>
-        </div>
-      ) : null}
-      <section aria-labelledby="sign-in-as">
-        <h2 id="sign-in-as" className="m-0 mb-2 text-[13px] font-medium text-ink">
-          Sign in as
-        </h2>
-        {accounts === null ? (
-          <p className="m-0 rounded-xl border border-line px-3.5 py-3 text-[13px] text-faint" aria-busy="true">
-            Loading the demo accounts
-          </p>
-        ) : null}
-        <ul className="m-0 flex list-none flex-col overflow-hidden rounded-xl border border-line p-0 empty:hidden">
-          {(accounts ?? []).map((account) => (
-            <li key={account.email} className="border-t border-line first:border-t-0">
-              <button
-                type="button"
-                aria-label={`Sign in as ${account.name}`}
-                disabled={busy !== null}
-                aria-busy={busy === account.email || undefined}
-                onClick={() => void signIn(account)}
-                className="flex w-full cursor-pointer items-center gap-3 border-0 bg-card px-3.5 py-3 text-left hover:bg-soft disabled:cursor-default disabled:opacity-60"
-              >
-                <Avatar name={account.name} seed={account.email} />
-                <span className="min-w-0 flex-1">
-                  <b className="block truncate text-[14px] font-medium text-ink">{account.name}</b>
-                  <span className="block truncate text-[12.5px] text-mute">{account.stage}</span>
-                  <span className="block truncate font-mono text-[11.5px] text-faint">{account.email}</span>
-                </span>
-                <span className="text-[12.5px] text-faint">{busy === account.email ? "Signing in" : ""}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <h2 className="m-0 mt-7 mb-3 text-[13px] font-medium text-ink">Another address</h2>
-      <AddressForm submitLabel="Sign in" busyLabel="Signing in" busy={busy !== null} onSubmit={(a) => void signIn(a)} />
-    </AuthLayout>
-  );
-}
+  useSecretShortcut(() => setOpen(true));
 
-export function DevSignUp({ auth }: { auth: DevAuthClient }) {
-  const { busy, problem, signIn } = useDevSignIn(auth);
   return (
-    <AuthLayout
-      title="Create your account"
-      lede="Parley runs sourcing and outreach for one recruiter, from a single conversation."
-      footer={
-        <>
-          Already have an account?{" "}
-          <Link to="/signin" className={linkClass}>
-            Sign in
-          </Link>
-        </>
-      }
-    >
-      <DevBadge />
-      {problem ? (
-        <div className="mb-4">
-          <FormNote>{problem}</FormNote>
-        </div>
-      ) : null}
-      <AddressForm
-        submitLabel="Create account"
-        busyLabel="Creating your account"
-        busy={busy !== null}
-        onSubmit={(a) => void signIn(a)}
-      />
-    </AuthLayout>
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-[rgba(20,20,18,.32)] backdrop-blur-[2px]" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          data-theme="light"
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-line bg-card text-ink shadow-pop outline-none"
+        >
+          <header className="flex items-start gap-3 border-b border-line px-5 py-4">
+            <div className="min-w-0 flex-1">
+              <Dialog.Title className="m-0 text-[16px] font-semibold">Demo accounts</Dialog.Title>
+              <p className="m-0 mt-0.5 text-[13px] text-mute">
+                Local builds only. Each account is a recruiter at a different stage.
+              </p>
+            </div>
+            <span className="rounded-full border border-hl-line bg-hl px-2 py-0.5 text-[11.5px] font-medium text-hl-ink">
+              Development
+            </span>
+            <Dialog.Close
+              aria-label="Close"
+              className="grid size-7 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-mute hover:bg-soft hover:text-ink"
+            >
+              <Icon name="x" size={15} />
+            </Dialog.Close>
+          </header>
+          <div className="overflow-auto px-5 py-4">
+            {problem ? (
+              <div className="mb-3">
+                <FormNote>{problem}</FormNote>
+              </div>
+            ) : null}
+            <section aria-labelledby="sign-in-as">
+              <h2 id="sign-in-as" className="m-0 mb-2 text-[13px] font-medium text-ink">
+                Sign in as
+              </h2>
+              {accounts === null ? (
+                <p className="m-0 rounded-xl border border-line px-3.5 py-3 text-[13px] text-faint" aria-busy="true">
+                  Loading the demo accounts
+                </p>
+              ) : null}
+              <ul className="m-0 grid list-none gap-1.5 p-0 empty:hidden sm:grid-cols-2">
+                {(accounts ?? []).map((account) => (
+                  <li key={account.email}>
+                    <button
+                      type="button"
+                      aria-label={`Sign in as ${account.name}`}
+                      disabled={busy !== null}
+                      aria-busy={busy === account.email || undefined}
+                      onClick={() => void signIn(account)}
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-card px-3 py-2.5 text-left hover:border-line2 hover:bg-soft disabled:cursor-default disabled:opacity-60"
+                    >
+                      <Avatar name={account.name} seed={account.email} />
+                      <span className="min-w-0 flex-1">
+                        <b className="block truncate text-[13.5px] font-medium text-ink">{account.name}</b>
+                        <span className="block truncate text-[12px] text-mute">
+                          {busy === account.email ? "Signing in" : account.stage}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+            <h2 className="m-0 mt-5 mb-2 text-[13px] font-medium text-ink">Another address</h2>
+            <AddressForm busy={busy !== null} onSubmit={(a) => void signIn(a)} />
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

@@ -113,3 +113,13 @@
     transition: none !important;
   }
 }
+
+/* The composer moving between New search and a search's thread (lib/transition.ts). */
+::view-transition-group(composer) {
+  animation-duration: 0.45s;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.2s;
+}

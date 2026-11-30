@@ -1,0 +1,557 @@
+/* The product videos at /videos. Built on the marketing demo's pd-* styles and sized the same way,
+   in container units (1cqw is 1% of the video's width). Motion here is CSS transitions that follow
+   the clock in clock.ts, so a beat only has to switch a class on. */
+
+.vd-main {
+  position: relative;
+}
+.vd-thread {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  padding: 0 2cqw 11.5cqw;
+  mask-image: linear-gradient(to bottom, transparent 0, black 3cqw);
+}
+.vd-page {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 3cqw 4cqw;
+}
+
+/* Reveal: rises and fades in, and takes its height smoothly so the thread scrolls up. */
+.vd-rv {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(0.8cqw);
+  transition:
+    grid-template-rows 0.5s cubic-bezier(0.2, 0.7, 0.2, 1),
+    opacity 0.35s ease,
+    transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.vd-rv > div {
+  min-height: 0;
+  overflow: hidden;
+}
+.vd-rv.on {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: none;
+}
+
+/* The white veil between loops. */
+.vd-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: var(--bg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s ease;
+}
+.vd-veil.on {
+  opacity: 1;
+}
+
+/* Composer: centred in an empty screen, or docked at the bottom of a thread. */
+.vd-bottom {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  width: min(57cqw, calc(100% - 4cqw));
+  top: calc(100% - 1.4cqw);
+  transform: translate(-50%, -100%);
+  transition:
+    top 0.7s cubic-bezier(0.2, 0.7, 0.2, 1),
+    transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.vd-bottom.center {
+  top: calc(4.2cqw + (100% - 4.2cqw) / 2);
+  transform: translate(-50%, -50%);
+}
+.vd-above,
+.vd-below {
+  position: absolute;
+  left: 0;
+  right: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+.vd-above {
+  bottom: calc(100% + 2.2cqw);
+  text-align: center;
+}
+.vd-below {
+  top: calc(100% + 1.8cqw);
+}
+.vd-above.on,
+.vd-below.on {
+  opacity: 1;
+}
+.vd-chips {
+  display: flex;
+  gap: 0.5cqw;
+  max-height: 0;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    max-height 0.4s ease,
+    margin 0.4s ease,
+    opacity 0.3s ease;
+}
+.vd-chips.on {
+  max-height: 3cqw;
+  margin: 0 0 0.6cqw;
+  opacity: 1;
+}
+.vd-chips span {
+  border: 1px solid var(--line2);
+  border-radius: 99px;
+  padding: 0.25cqw 0.8cqw;
+  font-size: 0.95cqw;
+  color: var(--mute);
+  white-space: nowrap;
+  background: var(--card);
+}
+.vd-comp-line {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vd-ph {
+  color: var(--faint);
+}
+.vd-typed {
+  color: var(--ink);
+}
+.vd-caret {
+  display: inline-block;
+  width: 1px;
+  height: 1.2em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--ink);
+  animation: vd-blink 1s steps(1) infinite;
+}
+@keyframes vd-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.vd-send {
+  transition:
+    background 0.2s ease,
+    transform 0.15s ease;
+}
+.vd-send.armed {
+  background: var(--ink);
+}
+.vd-pressed {
+  transform: scale(0.9);
+}
+.pd-btn {
+  transition: transform 0.15s ease;
+}
+
+/* Sidebar */
+.vd-snav {
+  max-height: 4cqw;
+  overflow: hidden;
+  transition:
+    max-height 0.45s ease,
+    padding 0.45s ease,
+    opacity 0.35s ease,
+    background 0.3s ease;
+}
+.vd-snav.hide {
+  max-height: 0;
+  padding-block: 0;
+  opacity: 0;
+}
+.vd-sdot-paused {
+  background: var(--warn);
+}
+.vd-count {
+  transition: color 0.3s ease;
+}
+.vd-av-sm {
+  width: 2cqw;
+  height: 2cqw;
+  font-size: 0.75cqw;
+}
+
+/* Today's greeting and what needs you, around the centred composer. */
+.vd-date {
+  margin-bottom: 0.6cqw;
+  font-size: 0.95cqw;
+  color: var(--faint);
+}
+.vd-hello {
+  font: 400 2.7cqw/1.1 var(--font-prose);
+  letter-spacing: -0.02em;
+}
+.vd-sum {
+  max-width: 44cqw;
+  margin: 0.9cqw auto 0;
+  color: var(--mute);
+  font-size: 1.1cqw;
+}
+.vd-needs {
+  border: 1px solid var(--hl-line);
+  border-radius: 1cqw;
+  background: var(--card);
+  overflow: hidden;
+}
+.vd-needs-h {
+  display: flex;
+  align-items: center;
+  gap: 0.6cqw;
+  padding: 0.7cqw 1.1cqw;
+  background: var(--hl);
+  color: var(--hl-ink);
+  font-size: 1cqw;
+}
+.vd-needs-row {
+  display: flex;
+  align-items: center;
+  gap: 0.9cqw;
+  padding: 0.75cqw 1.1cqw;
+  border-top: 1px solid var(--line);
+  font-size: 1.02cqw;
+}
+.vd-needs-row small {
+  color: var(--mute);
+  font-size: 0.92cqw;
+}
+.vd-needs-row .vd-n {
+  font: 500 1.4cqw var(--font-prose);
+}
+.vd-open {
+  margin-left: auto;
+  color: var(--mute);
+  font-size: 0.92cqw;
+}
+
+/* Cards */
+.vd-rows {
+  display: grid;
+}
+.vd-row {
+  display: grid;
+  grid-template-columns: 11cqw minmax(0, 1fr);
+  gap: 1.2cqw;
+  align-items: baseline;
+  padding: 0.75cqw 1.4cqw;
+  border-top: 1px solid var(--line);
+  font-size: 1.02cqw;
+  transition: background 0.4s ease;
+}
+.vd-row > b {
+  font-weight: 600;
+}
+.vd-row.changed {
+  background: var(--hl);
+}
+.vd-from {
+  color: var(--faint);
+  text-decoration: line-through;
+  margin-right: 0.6cqw;
+}
+.vd-to {
+  font-weight: 500;
+}
+.vd-mark {
+  background: var(--hl);
+  color: var(--hl-ink);
+  border-radius: 0.3cqw;
+  padding: 0 0.2cqw;
+  transition: background 0.6s ease;
+}
+.vd-quote {
+  margin: 0;
+  padding: 1cqw 1.4cqw;
+  border-top: 1px solid var(--line);
+  font-size: 1.05cqw;
+  line-height: 1.55;
+}
+.vd-quote small {
+  display: block;
+  margin-bottom: 0.4cqw;
+  color: var(--mute);
+  font-size: 0.92cqw;
+}
+.vd-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35cqw;
+  border-radius: 99px;
+  padding: 0.1cqw 0.7cqw;
+  font-size: 0.9cqw;
+  white-space: nowrap;
+  border: 1px solid var(--line2);
+  color: var(--mute);
+  background: var(--card);
+}
+.vd-tag.hl {
+  border-color: var(--hl-line);
+  background: var(--hl);
+  color: var(--hl-ink);
+}
+.vd-tag.good {
+  border-color: color-mix(in srgb, var(--good) 35%, transparent);
+  color: var(--good);
+}
+.vd-tag .pd-i svg {
+  width: 0.95cqw;
+  height: 0.95cqw;
+}
+.vd-sentline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4cqw;
+  color: var(--good);
+}
+.vd-swap {
+  display: inline-grid;
+}
+.vd-swap > * {
+  grid-area: 1 / 1;
+  transition: opacity 0.3s ease;
+}
+.vd-swap > .off {
+  opacity: 0;
+}
+
+/* Stats in the morning brief */
+.vd-stats {
+  display: grid;
+  gap: 0.55cqw;
+  padding: 1cqw 1.4cqw 1.2cqw;
+}
+.vd-stat {
+  display: grid;
+  grid-template-columns: 8cqw minmax(0, 1fr) 3cqw;
+  gap: 1cqw;
+  align-items: center;
+  font-size: 0.98cqw;
+  color: var(--mute);
+}
+.vd-stat b {
+  font: 500 0.98cqw var(--font-mono);
+  color: var(--ink);
+  text-align: right;
+}
+.vd-stat-bar {
+  height: 0.55cqw;
+  border-radius: 99px;
+  background: var(--soft2);
+  overflow: hidden;
+}
+.vd-stat-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--acc);
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform 0.8s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.vd-rv.on .vd-stat-bar i {
+  transform: scaleX(1);
+}
+
+/* People and the candidate sheet */
+.vd-person {
+  display: grid;
+  grid-template-columns: 1.3cqw 2.5cqw minmax(0, 1fr) auto 9cqw;
+  gap: 0.9cqw;
+  align-items: center;
+  padding: 0.65cqw 1.2cqw;
+  border-top: 1px solid var(--line);
+  transition:
+    background 0.3s ease,
+    opacity 0.3s ease;
+}
+.vd-person.focus {
+  background: var(--soft);
+}
+.vd-person.skipped {
+  opacity: 0.45;
+}
+.vd-person.skipped .pd-person-t b {
+  text-decoration: line-through;
+}
+.vd-cb {
+  width: 1.3cqw;
+  height: 1.3cqw;
+  border-radius: 0.35cqw;
+  border: 1px solid var(--line2);
+  display: grid;
+  place-items: center;
+  color: var(--pri-ink);
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease;
+}
+.vd-cb .pd-i {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.vd-cb .pd-i svg {
+  width: 0.9cqw;
+  height: 0.9cqw;
+}
+.vd-cb.on {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.vd-cb.on .pd-i {
+  opacity: 1;
+}
+/* Like the app's candidate sheet (ui/Sheet.tsx): a rounded panel over the whole window, inset a
+   little from the edges, with a scrim behind it. */
+.vd-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: rgba(20, 20, 18, 0.22);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+}
+.vd-scrim.on {
+  opacity: 1;
+}
+.vd-sheet {
+  position: absolute;
+  z-index: 5;
+  top: 0.8cqw;
+  right: 0.8cqw;
+  bottom: 0.8cqw;
+  width: 29cqw;
+  border: 1px solid var(--line);
+  border-radius: 1.2cqw;
+  background: var(--card);
+  box-shadow: 0 2cqw 5cqw -2cqw rgba(0, 0, 0, 0.3);
+  transform: translateX(calc(100% + 1.6cqw));
+  transition: transform 0.55s cubic-bezier(0.2, 0.7, 0.2, 1);
+  padding: 1.8cqw 1.8cqw;
+  display: flex;
+  flex-direction: column;
+  gap: 1.2cqw;
+}
+.vd-sheet.on {
+  transform: none;
+}
+.vd-sheet-h {
+  display: flex;
+  align-items: center;
+  gap: 1cqw;
+}
+.vd-sheet-h b {
+  display: block;
+  font-size: 1.3cqw;
+}
+.vd-sheet-h small {
+  color: var(--mute);
+  font-size: 0.95cqw;
+}
+.vd-score {
+  margin-left: auto;
+  font: 500 2.2cqw var(--font-prose);
+}
+.vd-reasons {
+  display: grid;
+  gap: 0.7cqw;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 1cqw;
+}
+.vd-reasons li {
+  display: grid;
+  grid-template-columns: 1.4cqw minmax(0, 1fr);
+  gap: 0.6cqw;
+  align-items: start;
+}
+.vd-reasons .ok {
+  color: var(--good);
+}
+.vd-reasons .miss {
+  color: var(--warn);
+}
+.vd-reasons small {
+  display: block;
+  color: var(--mute);
+  font-size: 0.9cqw;
+}
+.vd-sheet-k {
+  font-size: 0.9cqw;
+  color: var(--faint);
+}
+.vd-sheet-foot {
+  display: flex;
+  gap: 0.6cqw;
+  margin-top: auto;
+}
+
+/* The Ground rules page */
+.vd-rules h2 {
+  margin: 0 0 0.4cqw;
+  font: 400 2.4cqw/1.1 var(--font-prose);
+  letter-spacing: -0.02em;
+}
+.vd-rules > p {
+  margin: 0 0 1.8cqw;
+  color: var(--mute);
+  font-size: 1.05cqw;
+}
+.vd-rules .pd-card {
+  max-width: 52cqw;
+}
+.vd-toast {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 2cqw;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6cqw;
+  padding: 0.7cqw 1.2cqw;
+  border-radius: 99px;
+  background: var(--ink);
+  color: var(--pri-ink);
+  font-size: 1cqw;
+  opacity: 0;
+  transform: translate(-50%, 1cqw);
+  transition:
+    opacity 0.3s ease,
+    transform 0.4s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.vd-toast.on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vd-rv,
+  .vd-bottom,
+  .vd-sheet,
+  .vd-scrim,
+  .vd-snav,
+  .vd-stat-bar i,
+  .vd-veil,
+  .vd-toast {
+    transition: none;
+  }
+  .vd-caret {
+    animation: none;
+  }
+}

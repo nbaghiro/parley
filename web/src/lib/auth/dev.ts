@@ -11,7 +11,7 @@
 import { send } from "@/lib/api/http";
 
 import { TokenKeeper, isFresh } from "./token";
-import { AuthFailure, type DemoAccount, type DevAuthClient } from "./types";
+import { AuthFailure, type DemoAccount, type DevAuthClient, type NeonAuthClient } from "./types";
 
 export const DEV_SESSION_KEY = "parley.dev.session";
 
@@ -19,12 +19,48 @@ export const DEV_SESSION_KEY = "parley.dev.session";
     The list comes from GET /api/dev/accounts; this copy is shown only when that call fails, so
     the page still renders and a click explains what's wrong. */
 export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
-  { key: "new", email: "demo.new@example.com", name: "Avery Chen", stage: "First sign-in, nothing set up", lands: "today" },
-  { key: "drafting", email: "demo.drafting@example.com", name: "Jordan Reyes", stage: "First search drafted, plan not started", lands: "search" },
-  { key: "started", email: "demo.started@example.com", name: "Riley Morgan", stage: "First search live, nothing sourced yet", lands: "search" },
-  { key: "active", email: "demo.active@example.com", name: "Sam Patel", stage: "A few weeks in, searches running", lands: "today" },
-  { key: "outreach", email: "demo.outreach@example.com", name: "Casey Brooks", stage: "Writing to people, drafts waiting", lands: "today" },
-  { key: "wrapped", email: "demo.wrapped@example.com", name: "Noor Haddad", stage: "Between roles, nothing waiting", lands: "today" },
+  {
+    key: "new",
+    email: "demo.new@example.com",
+    name: "Avery Chen",
+    stage: "First sign-in, nothing set up",
+    lands: "today",
+  },
+  {
+    key: "drafting",
+    email: "demo.drafting@example.com",
+    name: "Jordan Reyes",
+    stage: "First search drafted, plan not started",
+    lands: "search",
+  },
+  {
+    key: "started",
+    email: "demo.started@example.com",
+    name: "Riley Morgan",
+    stage: "First search live, nothing sourced yet",
+    lands: "search",
+  },
+  {
+    key: "active",
+    email: "demo.active@example.com",
+    name: "Sam Patel",
+    stage: "A few weeks in, searches running",
+    lands: "today",
+  },
+  {
+    key: "outreach",
+    email: "demo.outreach@example.com",
+    name: "Casey Brooks",
+    stage: "Writing to people, drafts waiting",
+    lands: "today",
+  },
+  {
+    key: "wrapped",
+    email: "demo.wrapped@example.com",
+    name: "Noor Haddad",
+    stage: "Between roles, nothing waiting",
+    lands: "today",
+  },
 ];
 
 function isAccount(value: unknown): value is DemoAccount {
@@ -34,7 +70,9 @@ function isAccount(value: unknown): value is DemoAccount {
 }
 
 /** The demo accounts the API knows, or the built-in copy when it can't say. */
-export async function fetchDemoAccounts(fallback: readonly DemoAccount[] = DEMO_ACCOUNTS): Promise<readonly DemoAccount[]> {
+export async function fetchDemoAccounts(
+  fallback: readonly DemoAccount[] = DEMO_ACCOUNTS,
+): Promise<readonly DemoAccount[]> {
   try {
     const response = await send(new Request(new URL("/api/dev/accounts", window.location.origin)));
     if (!response.ok) return fallback;
@@ -102,7 +140,8 @@ export async function mintDevToken(email: string, name: string, verified = true)
   }
   const body = (await response.json().catch(() => null)) as { token?: unknown; access_token?: unknown } | null;
   const token = body?.token ?? body?.access_token;
-  if (typeof token !== "string" || !token) throw new AuthFailure("The dev issuer didn't return a token. Check the API's log.");
+  if (typeof token !== "string" || !token)
+    throw new AuthFailure("The dev issuer didn't return a token. Check the API's log.");
   return token;
 }
 
@@ -132,6 +171,37 @@ export function createDevAuth(): DevAuthClient {
       const token = await mintDevToken(email, name, !isUnverifiedAddress(email));
       writeStored({ email, name, token });
       keeper.set(token);
+    },
+  };
+}
+
+/** The address Google signs in as when the app runs locally. */
+export const DEV_GOOGLE_ACCOUNT = { email: "casey.google@example.com", name: "Casey Brooks" } as const;
+
+function nameFromEmail(email: string): string {
+  const local = email.split("@")[0] ?? email;
+  const words = local.split(/[._+-]+/).filter(Boolean);
+  return words.length ? words.map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") : email;
+}
+
+/** The production sign-in screens (Google, or an email and a one-time code) on top of the dev
+    issuer, so a local build looks and behaves like the real thing. No email is sent: any six
+    digits sign in as the address entered, and Google signs in as DEV_GOOGLE_ACCOUNT. */
+export function asCodeClient(dev: DevAuthClient): NeonAuthClient {
+  return {
+    kind: "neon",
+    getToken: () => dev.getToken(),
+    signOut: () => dev.signOut(),
+    async sendCode() {
+      // Nothing to send locally; the code screen says any six digits will do.
+    },
+    async verifyCode({ email, code, name }) {
+      if (!/^\d{6}$/.test(code)) throw new AuthFailure("That code isn't right. Check it and try again.");
+      await dev.signInAs({ email, name: name?.trim() || nameFromEmail(email) });
+    },
+    async google(returnTo) {
+      await dev.signInAs(DEV_GOOGLE_ACCOUNT);
+      window.location.assign(returnTo);
     },
   };
 }

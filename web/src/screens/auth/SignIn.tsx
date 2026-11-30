@@ -1,12 +1,18 @@
-/* /signin: Neon Auth (Google, or email and a one-time code), or the demo-account list when the
-   app runs with the dev adapter. */
+/* /signin: Neon Auth (Google, or email and a one-time code). Local builds with the dev adapter
+   show the same screens on top of the dev issuer, with the demo accounts behind a shortcut. */
 
-import { getAuth } from "@/lib/auth";
+import { asCodeClient, getAuth } from "@/lib/auth";
 
 import { CodeAuth } from "./CodeAuth";
-import { DevSignIn } from "./DevAuth";
+import { DemoAccounts } from "./DevAuth";
 
 export function SignIn() {
   const auth = getAuth();
-  return auth.kind === "dev" ? <DevSignIn auth={auth} /> : <CodeAuth mode="signin" auth={auth} />;
+  if (auth.kind !== "dev") return <CodeAuth mode="signin" auth={auth} />;
+  return (
+    <>
+      <CodeAuth mode="signin" auth={asCodeClient(auth)} local />
+      <DemoAccounts auth={auth} />
+    </>
+  );
 }

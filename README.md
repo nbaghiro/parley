@@ -87,6 +87,19 @@ development issuer on.
 If `~/.cache/uv` isn't writable on your machine, prefix uv commands with
 `UV_CACHE_DIR=/tmp/uv-cache`.
 
+## The public site
+
+Signed-out visitors get the home page at `/`, and anyone can open `/how-it-works`, `/pricing`,
+`/security`, `/privacy`, `/terms` and `/contact` (`web/src/screens/marketing/`). They render
+without waiting on the session and stay in the light theme. The company, the plan's price and
+trial, and the date the legal pages last changed live in `web/src/lib/site.ts`; the contact
+addresses come from `VITE_SUPPORT_EMAIL` and `VITE_PRIVACY_EMAIL` at build time.
+
+The pricing page and the Terms describe billing as it works at launch ($99 per recruiter per
+month or $990 a year, a 14-day trial from sign-up). Billing isn't built yet; plan section 15
+lists it with the other launch blockers. The Privacy Policy and Terms were drafted from what the
+product does and should be reviewed by a lawyer before launch.
+
 ## The assistant
 
 Parley's agents run on our own loop over the Claude Messages API (`api/app/agents/`), with

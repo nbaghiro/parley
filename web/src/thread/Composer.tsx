@@ -103,6 +103,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       {big ? null : chipRow}
       <form
         onSubmit={submit}
+        // Lets a page change move the composer instead of swapping it (lib/transition.ts).
+        style={{ viewTransitionName: "composer" }}
         className={cx(
           "border border-line2 bg-card shadow-comp",
           big ? "rounded-[18px] pt-4 pr-3.5 pb-2.5 pl-[18px]" : "rounded-2xl pt-3 pr-3 pb-2 pl-4",

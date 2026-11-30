@@ -7,7 +7,7 @@ import { FileChip } from "@/cards/FileCard";
 import { ThreadCard } from "@/cards/registry";
 import type { CardRef, Message, Upload } from "@/lib/api/conversation";
 import { Button } from "@/ui/Button";
-import { MarkTile } from "@/ui/Mark";
+import { Mark } from "@/ui/Mark";
 
 import { groupByDay, timeLabel } from "./days";
 import { Prose } from "./Prose";
@@ -42,7 +42,7 @@ export function ParleyMessage({
   return (
     <article aria-label={`Parley${role ? `, ${role}` : ""}`} aria-busy={busy || undefined} className="mb-7 animate-rise" data-speaker={speaker}>
       <div className="mb-1.5 flex items-center gap-2 text-[13px]">
-        <MarkTile size={22} markSize={14} />
+        <Mark size={20} fg="var(--ink)" />
         <b className="font-semibold">Parley</b>
         {role ? <span className="text-mute">{role}</span> : null}
         {time ? <time className="ml-auto font-mono text-xs text-faint">{time}</time> : null}

@@ -1,0 +1,129 @@
+/* "For any role you hire for" on the home page: a drifting strip of sample candidate cards and a
+   small flow from sources to a shortlist. Uses the app's tokens; the marketing page pins them light. */
+
+/* The strip: one row of slim pills inside the page width, faded at both ends. */
+.rs-strip {
+  max-width: 1080px;
+  margin: 0 auto;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+}
+.rs-track {
+  display: flex;
+  width: max-content;
+  animation: rs-drift 80s linear infinite;
+}
+.rs-strip:hover .rs-track {
+  animation-play-state: paused;
+}
+@keyframes rs-drift {
+  to {
+    transform: translateX(-50%);
+  }
+}
+.rs-list {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 0 4px;
+  list-style: none;
+}
+.rs-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 5px 5px;
+  border: 1px solid var(--line2);
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 14px;
+  color: var(--mute);
+  white-space: nowrap;
+}
+.rs-ico {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: linear-gradient(145deg, hsl(var(--h) 75% 96%), hsl(var(--h) 60% 89%));
+  box-shadow: inset 0 0 0 1px hsl(var(--h) 45% 84% / 0.7);
+  color: hsl(var(--h) 45% 34%);
+  transition: transform 0.25s ease;
+}
+.rs-ico svg {
+  width: 16px;
+  height: 16px;
+}
+.rs-card:hover .rs-ico {
+  transform: rotate(-6deg) scale(1.06);
+}
+.rs-card .rs-num {
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  color: var(--faint);
+  font-size: 12px;
+}
+.rs-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--soft2);
+  overflow: hidden;
+}
+.rs-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--ink);
+}
+.rs-num {
+  font: 500 12.5px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* Reduced motion: the strip stops and wraps into a grid of cards, and the dots go away. */
+@media (prefers-reduced-motion: reduce) {
+  .rs-strip {
+    mask-image: none;
+    padding: 0 16px;
+    overflow: visible;
+  }
+  .rs-track {
+    width: auto;
+    justify-content: center;
+    animation: none;
+  }
+  .rs-list {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .rs-list[aria-hidden="true"] {
+    display: none;
+  }
+}
+
+/* The "Decisions stay with you" cards: the snippet rises a little when the card is hovered. */
+.ca-lift {
+  transition:
+    transform 0.25s ease,
+    box-shadow 0.25s ease;
+}
+.ca-card:hover .ca-lift {
+  transform: translateY(-3px);
+  box-shadow: var(--comp);
+}
+.ca-meter {
+  transition: width 0.6s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.ca-card:hover .ca-meter {
+  width: 63%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ca-lift,
+  .ca-meter {
+    transition: none;
+  }
+}

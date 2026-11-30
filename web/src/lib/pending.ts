@@ -6,6 +6,7 @@
 import { createSearch, type Upload } from "@/lib/api/conversation";
 import { navigate } from "@/lib/router";
 import { reloadSearches } from "@/lib/searches";
+import { withViewTransition } from "@/lib/transition";
 
 export type PendingMessage = { body: string; files: Upload[] };
 
@@ -28,6 +29,7 @@ export async function startSearch(message: PendingMessage, create: typeof create
   const search = await create();
   setPendingMessage(search.id, message);
   void reloadSearches();
-  navigate(`/searches/${encodeURIComponent(search.id)}`);
+  // The composer glides from the middle of New search to the bottom of the new thread.
+  withViewTransition(() => navigate(`/searches/${encodeURIComponent(search.id)}`));
   return search.id;
 }
