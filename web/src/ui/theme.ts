@@ -1,4 +1,6 @@
-/* Theme preference: the recruiter picks light, dark or system; system follows the OS.
+/* Theme preference: the recruiter picks light, dark or system; system follows the OS. With no
+   choice made the app is light, like the public site and sign-in, so arriving from them doesn't
+   switch themes.
    The resolved theme is written to <html data-theme>, which the tokens in tokens.css key on.
    index.html runs the same resolution inline before first paint. */
 
@@ -20,13 +22,16 @@ export function resolveTheme(preference: ThemePreference, systemPrefersDark: boo
   return preference;
 }
 
-/** Storage can be missing or throw (private windows, blocked site data); fall back to system. */
+/** The theme before the recruiter picks one, matching the public site. */
+export const DEFAULT_PREFERENCE: ThemePreference = "light";
+
+/** Storage can be missing or throw (private windows, blocked site data); fall back to the default. */
 export function readPreference(storage: Pick<Storage, "getItem"> | undefined): ThemePreference {
   try {
     const stored = storage?.getItem(THEME_STORAGE_KEY);
-    return isThemePreference(stored) ? stored : "system";
+    return isThemePreference(stored) ? stored : DEFAULT_PREFERENCE;
   } catch {
-    return "system";
+    return DEFAULT_PREFERENCE;
   }
 }
 
@@ -88,7 +93,7 @@ export function useTheme(): {
   theme: Theme;
   setPreference: (preference: ThemePreference) => void;
 } {
-  const preference = useSyncExternalStore(subscribe, getPreference, () => "system" as const);
+  const preference = useSyncExternalStore(subscribe, getPreference, () => DEFAULT_PREFERENCE);
   const dark = useSyncExternalStore(
     (onChange) => {
       if (typeof window.matchMedia !== "function") return () => {};

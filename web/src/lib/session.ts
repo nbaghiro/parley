@@ -18,6 +18,8 @@ export type Session = {
   refresh: () => Promise<{ me: Me | null; error: unknown }>;
   /** Keep the shell in step after Settings saves the rules. */
   setRules: (rules: Rules) => void;
+  /** Keep the shell in step after Pause everything or Resume. */
+  setPaused: (pausedAt: string | null) => void;
   signOut: () => Promise<void>;
 };
 

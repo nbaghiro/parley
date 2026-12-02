@@ -87,8 +87,8 @@ dropdown, tooltip).
 | `Card` + parts | Header, rows, footer, `need` variant with amber edge |
 | `Avatar`, `FitScore` (bar + number), `Pill`, `Button` (primary, default, ghost; sm), `Checkbox`, `Kbd`, `Spark` (inline trend) |
 
-A development-only route, `/dev/cards`, renders every card from fixtures in both themes. It is
-the visual test bed and the reference for review.
+Card fixtures (`web/src/cards/fixtures.ts`) cover every card type in the states worth showing,
+and the component tests render them.
 
 ## 4. Data model
 
@@ -516,7 +516,6 @@ parley/
       thread/      Thread, ParleyMessage, Composer, stream.ts
       screens/     Today, NewSearch, Search, Conversation, NeedsYou, GroundRules, Settings, auth
       lib/api/     schema.d.ts (generated), client.ts
-      dev/         CardsGallery
     e2e/           Playwright against the real stack; neon/ for the production sign-in screens
     package.json
   scripts/e2e.sh       the e2e stack (make e2e, make e2e-stack)
@@ -635,7 +634,7 @@ real dev branch, a new address signs up with a one-time code and lands on Today.
 
 - [ ] Agent runtime, `FakeLLM`, prompts base and Planner.
 - [ ] `POST /api/messages` with streaming; Thread and Composer on the web.
-- [ ] Card registry, `GET /api/cards`, `POST /api/act`, `/dev/cards`.
+- [ ] Card registry, `GET /api/cards`, `POST /api/act`.
 - [ ] File upload with PDF and text extraction; `file` card.
 - [ ] Brief parsing (structured output) and the `plan` card with section editing and Start.
 - [ ] New search screen; search thread screen; "About this search" context panel.

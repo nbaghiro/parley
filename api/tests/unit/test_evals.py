@@ -45,7 +45,7 @@ def test_brief_checks_on_a_good_brief() -> None:
         },
     )
     checks = evals.brief_checks(job, brief)
-    assert checks["title"] and checks["location"] and checks["salary"] and checks["sequence"]
+    assert checks["title"] and checks["location"] and checks["salary"]
 
 
 def test_draft_checks() -> None:

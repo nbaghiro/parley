@@ -76,10 +76,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // remembering the page.
     const unsetHandler = setUnauthorizedHandler(() => {
       if (statusRef.current !== "authed") return;
-      void end(signInPath(window.location.pathname + window.location.search));
+      end(signInPath(window.location.pathname + window.location.search)).catch(() => undefined);
     });
     let live = true;
-    void load().then((outcome) => live && apply(outcome));
+    load().then((outcome) => live && apply(outcome)).catch(() => undefined);
     return () => {
       live = false;
       unsetHandler();
@@ -91,11 +91,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setMe((current) => (current ? { ...current, rules } : current));
   }, []);
 
+  const setPaused = useCallback((pausedAt: string | null) => {
+    setMe((current) => (current ? { ...current, user: { ...current.user, paused_at: pausedAt } } : current));
+  }, []);
+
   const signOut = useCallback(() => end("/signin"), [end]);
 
   const value = useMemo<Session>(
-    () => ({ status, me, refresh, setRules, signOut }),
-    [status, me, refresh, setRules, signOut],
+    () => ({ status, me, refresh, setRules, setPaused, signOut }),
+    [status, me, refresh, setRules, setPaused, signOut],
   );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

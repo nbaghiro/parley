@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import auth
 from app.auth import mint_dev_token
-from app.tables import Log, User
+from app.tables import Activity, User
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
@@ -30,14 +30,15 @@ async def test_the_first_request_creates_the_recruiter(
     me = r.json()
     assert me["user"]["email"] == "riley@example.com"
     assert me["user"]["name"] == "Riley Morgan"
-    assert me["rules"]["approval"] == "every_message"
+    assert me["rules"]["autonomy"] == "intros"
+    assert me["user"]["plan"] == "trial" and me["user"]["paused_at"] is None
     assert me["rules"]["footer"]["name"] == "Riley Morgan"
     assert me["connections"] == []
 
     user = await session.scalar(select(User))
     assert user is not None and user.auth_id == "dev:riley@example.com"
-    [created] = await session.scalars(select(Log).where(Log.verb == "user.created"))
-    assert created.user_id == user.id
+    # Signing up isn't something the Activity screen shows.
+    assert await session.scalar(select(func.count()).select_from(Activity)) == 0
 
 
 async def test_later_requests_find_the_same_row(client: AsyncClient, session: AsyncSession) -> None:
@@ -47,7 +48,7 @@ async def test_later_requests_find_the_same_row(client: AsyncClient, session: As
     third = (await client.get("/api/me", headers=bearer("riley@example.com"))).json()
     assert first["user"]["id"] == third["user"]["id"]
     assert await session.scalar(select(func.count()).select_from(User)) == 1
-    assert await session.scalar(select(func.count()).select_from(Log)) == 1
+    assert await session.scalar(select(func.count()).select_from(Activity)) == 0
 
 
 async def test_parallel_first_requests_create_one_row(
@@ -76,8 +77,6 @@ async def test_the_email_follows_the_token(
     assert r.json()["user"]["email"] == "sam.patel@example.com"
     stored = await session.get(User, user.id)
     assert stored is not None and stored.email == "sam.patel@example.com"
-    [changed] = await session.scalars(select(Log).where(Log.verb == "user.email_changed"))
-    assert changed.data == {"from": "sam@example.com", "to": "sam.patel@example.com"}
 
 
 async def test_the_name_is_kept_once_the_row_exists(
@@ -123,3 +122,49 @@ async def test_an_unreachable_neon_key_set_answers_503(client: AsyncClient) -> N
         r = await client.get("/api/me", headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 503
     assert r.json()["detail"]["code"] == "auth_unavailable"
+
+
+async def test_deleting_the_account_removes_everything_and_stops_its_workflows(
+    client: AsyncClient, session: AsyncSession, make_user: MakeUser
+) -> None:
+    from app import signals
+    from app.providers import storage
+    from app.signals import RecordingClient
+    from app.tables import Candidate, Connection, Person, Search
+    from tests import outreach
+
+    recorder = RecordingClient()
+    signals.use_client(recorder)
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    other = await make_user(email="other@example.com")
+    stored = storage.put(
+        setup.user.id,
+        name="jd.txt",
+        content_type="text/plain",
+        data=b"The role",
+        pages=None,
+        text="",
+        search_id=setup.search.id,
+    )
+    await session.commit()
+    user_id, search_id, candidate_id, other_id = setup.user.id, setup.search.id, c.id, other.id
+    assert setup.connection is not None
+    connection_id = setup.connection.id
+    sign_in(client, setup.user)
+
+    r = await client.delete("/api/me")
+    assert r.status_code == 204, r.text
+    session.expire_all()
+    assert await session.get(User, user_id) is None
+    owned = (Search.user_id, Candidate.user_id, Person.user_id, Connection.user_id)
+    for column in (*owned, Activity.user_id):
+        left = await session.scalar(select(func.count()).where(column == user_id))
+        assert left == 0, column
+    assert await session.get(User, other_id) is not None
+    assert storage.read(user_id, stored.key) is None
+    stopped = {(s.kind, s.workflow_id) for s in recorder.sent}
+    assert ("terminate", signals.search_workflow(search_id)) in stopped
+    assert ("terminate", signals.candidate_workflow(candidate_id)) in stopped
+    assert ("terminate", signals.mailbox_workflow(connection_id)) in stopped
+    assert ("unschedule", signals.day_workflow(user_id)) in stopped

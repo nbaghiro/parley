@@ -10,11 +10,11 @@ export type Route =
   | { name: "settings" }
   | { name: "rules" }
   | { name: "needs" }
+  | { name: "people" }
+  | { name: "activity" }
   | { name: "new" }
   | { name: "search"; id: string }
   | { name: "conversation"; id: string }
-  | { name: "devCards" }
-  | { name: "devExplorer" }
   | { name: "gmailCallback" }
   | { name: "pricing" }
   | { name: "how" }
@@ -48,9 +48,9 @@ const STATIC: Record<string, Route> = {
   "/settings": { name: "settings" },
   "/rules": { name: "rules" },
   "/needs": { name: "needs" },
+  "/people": { name: "people" },
+  "/activity": { name: "activity" },
   "/new": { name: "new" },
-  "/dev/cards": { name: "devCards" },
-  "/dev/explorer": { name: "devExplorer" },
   "/pricing": { name: "pricing" },
   "/how-it-works": { name: "how" },
   "/security": { name: "security" },

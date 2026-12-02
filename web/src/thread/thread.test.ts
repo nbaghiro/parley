@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { Message } from "@/lib/api/conversation";
+import type { Turn } from "@/lib/api/conversation";
 
-import { dayLabel, groupByDay, roleLabel, timeLabel } from "./days";
+import { dayLabel, groupByDay, timeLabel } from "./days";
 import { parseInline, parseProse } from "./markup";
 import { applyEvent, arrivals, mergeLatest, prependPage, STREAM_FAILED, withoutOutgoing, type StreamingReply } from "./useConversation";
 
@@ -36,12 +36,9 @@ describe("thread labels", () => {
     expect(dayLabel(new Date(2025, 0, 2, 9, 0), now)).toBe("Thursday, January 2, 2025");
   });
 
-  it("formats times and roles", () => {
+  it("formats times", () => {
     expect(timeLabel(new Date(2026, 10, 28, 9, 42))).toBe("9:42 AM");
     expect(timeLabel(new Date("nope"))).toBe("");
-    expect(roleLabel("planner")).toBe("Planner");
-    expect(roleLabel("writer")).toBe("Writer");
-    expect(roleLabel("user")).toBe("");
   });
 
   it("groups messages under their day, oldest first", () => {
@@ -55,10 +52,11 @@ describe("thread labels", () => {
 });
 
 describe("the streaming reply", () => {
-  const empty: StreamingReply = { speaker: "planner", text: "", cards: [], status: null, error: null, noticed: false };
+  const empty: StreamingReply = { id: null, speaker: "parley", text: "", cards: [], status: null, error: null };
 
   it("folds text, cards and status into the reply", () => {
-    let reply = applyEvent(empty, { event: "message", id: "m1", speaker: "planner" });
+    let reply = applyEvent(empty, { event: "message", id: "m1", speaker: "parley" });
+    expect(reply.id).toBe("m1");
     reply = applyEvent(reply, { event: "status", text: "Reading the description" });
     expect(reply.status).toBe("Reading the description");
     reply = applyEvent(reply, { event: "text", delta: "Here's " });
@@ -69,23 +67,19 @@ describe("the streaming reply", () => {
     expect(applyEvent(reply, { event: "done", id: "m1" }).error).toBeNull();
   });
 
-  it("says what failed, leaving the explanation to a notice card when there is one", () => {
+  it("says what failed", () => {
     expect(applyEvent(empty, { event: "error", text: "" }).error).toBe(STREAM_FAILED);
     expect(applyEvent(empty, { event: "error", text: "The model timed out." }).error).toBe(`${STREAM_FAILED} The model timed out.`);
-    expect(applyEvent(empty, { event: "error", text: "Limit reached.", notice: "notice:log:n1" })).toMatchObject({
-      error: "Limit reached.",
-      noticed: true,
-    });
   });
 
   it("puts an older page in front without repeating messages", () => {
-    const m = (id: string) => ({ id }) as Message;
+    const m = (id: string) => ({ id }) as Turn;
     expect(prependPage([m("a"), m("b")], [m("b"), m("c")]).map((x) => x.id)).toEqual(["a", "b", "c"]);
   });
 
   it("holds back a stored copy of the message still on its way, and anything after it", () => {
-    const m = (id: string, speaker: string, body: string) => ({ id, speaker, body }) as Message;
-    const stored = [m("1", "user", "Hi"), m("2", "planner", "Hello"), m("3", "user", "New req"), m("4", "planner", "Here's")];
+    const m = (id: string, speaker: Turn["speaker"], body: string) => ({ id, speaker, body }) as Turn;
+    const stored = [m("1", "you", "Hi"), m("2", "parley", "Hello"), m("3", "you", "New req"), m("4", "parley", "Here's")];
     const outgoing = { body: "New req", files: [], at: "2026-11-28T10:00:00Z" };
     expect(withoutOutgoing(stored, outgoing).map((x) => x.id)).toEqual(["1", "2"]);
     // Not stored yet, or nothing on its way: the page is shown as it is.
@@ -94,7 +88,7 @@ describe("the streaming reply", () => {
   });
 
   it("folds a polled latest page in behind older pages and finds what arrived", () => {
-    const m = (id: string, at: string) => ({ id, created_at: `2026-11-28T10:0${at}:00Z` }) as Message;
+    const m = (id: string, at: string) => ({ id, created_at: `2026-11-28T10:0${at}:00Z` }) as Turn;
     const shown = [m("a", "0"), m("b", "1"), m("c", "2")];
     const page = [m("b", "1"), m("c", "2"), m("d", "3")];
     expect(mergeLatest(shown, page).map((x) => x.id)).toEqual(["a", "b", "c", "d"]);

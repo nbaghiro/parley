@@ -1,5 +1,5 @@
-/* The needs card (plan 5, M6): what's waiting on the recruiter, as a count and one line each for
-   replies, people, drafts, hand-offs and checks. Its ref is the recruiter (`needs:user:<id>`, or
+/* The needs card: what's waiting on the recruiter, as a count and one line each for hand-offs,
+   replies, messages, people, suggestions and connections. Its ref is the recruiter (`needs:user:<id>`, or
    `needs:user:<id>:<search id>` for one search).
 
    The data is the API's `NeedsCard` (api/app/cards/needs.py), typed from the generated OpenAPI
@@ -29,23 +29,16 @@ export type NeedLine = {
 
 export type NeedsData = { total: number; lines: NeedLine[] };
 
-/** The order lines show in: people and drafts first, as in the design. */
-export const LINE_ORDER: readonly NeedGroup[] = ["people", "drafts", "replies", "handoffs", "notices"];
+/** The order lines show in, most urgent first, as on Needs you. */
+export const LINE_ORDER: readonly NeedGroup[] = ["handoffs", "replies", "drafts", "people", "proposals", "connections"];
 
 const LABELS: Record<NeedGroup, [string, string]> = {
-  people: ["person to approve", "people to approve"],
-  drafts: ["message to approve", "messages to approve"],
-  replies: ["reply to answer", "replies to answer"],
   handoffs: ["person handed to you", "people handed to you"],
-  notices: ["quick check", "quick checks"],
-};
-
-const TABS: Record<NeedGroup, Tab> = {
-  people: "people",
-  drafts: "messages",
-  replies: "replies",
-  handoffs: "handoffs",
-  notices: "checks",
+  replies: ["reply to answer", "replies to answer"],
+  drafts: ["message to approve", "messages to approve"],
+  people: ["person to review", "people to review"],
+  proposals: ["suggestion", "suggestions"],
+  connections: ["connection to fix", "connections to fix"],
 };
 
 export function lineLabel(key: NeedGroup, count: number): string {
@@ -82,7 +75,7 @@ export function toNeedsData(card: NeedsCardData): NeedsData {
   const lines = LINE_ORDER.flatMap((key): NeedLine[] => {
     const group = byKey.get(key);
     if (!group || group.count <= 0) return [];
-    return [{ key, count: group.count, label: lineLabel(key, group.count), detail: group.line, tab: TABS[key] }];
+    return [{ key, count: group.count, label: lineLabel(key, group.count), detail: group.line, tab: key }];
   });
   return { total: card.total, lines };
 }

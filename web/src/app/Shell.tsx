@@ -10,7 +10,7 @@ import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { readFlag, writeFlag } from "@/lib/prefs";
 import { navigate, type Route } from "@/lib/router";
 import { needsOf, useSearches } from "@/lib/searches";
-import { useMe, useSession } from "@/lib/session";
+import { useMe } from "@/lib/session";
 import { ShellContext } from "@/lib/shell";
 import { Sidebar } from "@/ui/Sidebar";
 import { cx } from "@/ui/cx";
@@ -19,7 +19,6 @@ const COLLAPSED_KEY = "parley.sidebar.collapsed";
 
 export function Shell({ route, children }: { route: Route; children: ReactNode }) {
   const me = useMe();
-  const { signOut } = useSession();
   const searches = useSearches();
   const [collapsed, setCollapsed] = useState(() => readFlag(COLLAPSED_KEY));
   const [drawer, setDrawer] = useState(false);
@@ -57,7 +56,6 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       searchesStatus={searches.status}
       needs={needsOf(searches)}
       user={{ name: me.user.name, email: me.user.email }}
-      onSignOut={() => void signOut()}
       onNavigate={mobile ? () => setDrawer(false) : undefined}
     />
   );

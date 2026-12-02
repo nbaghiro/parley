@@ -1,0 +1,611 @@
+# Parley: data model
+
+The data model for the final product, written 2026-12-01. It assumes the product described in
+our discussion of the same date: Parley runs each search end to end, the recruiter chooses how
+much it does alone, and everything that needs the recruiter collects in Needs you. Agents run on
+Temporal, in Python.
+
+This replaces section 4 of `plan.md` once it's built. The schema in the code today is the one in
+`plan.md`; section 8 below lists what changes.
+
+## 1. Where things live
+
+Three stores, each with one job:
+
+- **Postgres** holds what the product shows: searches, people, messages, the conversation with
+  Parley, decisions and activity. The web app reads only Postgres.
+- **Temporal** holds what's in motion: timers, the position in a sequence, retries, waits for a
+  decision, and the schedules for sourcing, the morning brief and the digest. No table of ours
+  repeats it.
+- **Cloudflare R2** holds uploaded files: job descriptions, LinkedIn profile PDFs and Recruiter
+  exports. Rows keep the object key, never the bytes.
+
+Workflows change Postgres only through activities, and each activity's write is idempotent, so
+a retried activity leaves the same rows behind. Workflow ids are derived from row ids, so no
+column stores them:
+
+| Workflow | Id | Runs |
+|---|---|---|
+| Search | `search:{search_id}` | From Start to Close: keeps the pipeline at its target, rescores when the rubric changes, pauses and closes |
+| Candidate | `candidate:{candidate_id}` | From approval to a final stage: the sequence, replies, answers and the hand-off |
+| Day | `user:{user_id}:day` | On a schedule: the morning brief, the digest, checks for searches that have gone quiet |
+
+## 2. Tables
+
+Nine tables. Every row belongs to one recruiter, through `user_id` directly or through its
+search. Postgres 18 with `citext`; ids are `uuidv7()`.
+
+| # | Table | Holds |
+|---|---|---|
+| 1 | `user` | The recruiter, their rules and billing |
+| 2 | `connection` | Gmail, LinkedIn, calendar and provider keys |
+| 3 | `search` | A role being filled |
+| 4 | `person` | Someone the recruiter might contact, once per recruiter |
+| 5 | `candidate` | A person in a search |
+| 6 | `message` | Email and LinkedIn with a person |
+| 7 | `turn` | The conversation with Parley |
+| 8 | `decision` | Needs you, and the record of what the recruiter decided |
+| 9 | `activity` | What happened, in a form a person reads |
+
+```mermaid
+erDiagram
+  user ||--o{ connection : has
+  user ||--o{ search : runs
+  user ||--o{ person : knows
+  search ||--o{ candidate : contains
+  person ||--o{ candidate : "appears as"
+  candidate ||--o{ message : "corresponds through"
+  search ||--o{ turn : "talked about in"
+  user ||--o{ decision : "is asked"
+  user ||--o{ activity : "sees"
+```
+
+### 2.1 `user`
+
+```sql
+create table "user" (
+  id                 uuid primary key default uuidv7(),
+  auth_id            text not null unique,      -- the Neon Auth user id
+  email              citext not null,
+  name               text not null,
+  rules              jsonb not null default '{}',
+  paused_at          timestamptz,               -- "Pause everything": no sends, no new work
+  plan               text not null default 'trial' check (plan in ('trial','monthly','annual','ended')),
+  trial_ends_at      timestamptz not null,
+  paid_until         timestamptz,
+  stripe_customer_id text unique,
+  created_at         timestamptz not null default now()
+);
+```
+
+`rules` holds the recruiter's defaults for every search, and a few settings that only make sense
+for the whole account (section 3.1). Billing is four columns because there is one plan; Stripe
+holds invoices and payment methods.
+
+### 2.2 `connection`
+
+```sql
+create table connection (
+  id          uuid primary key default uuidv7(),
+  user_id     uuid not null references "user" on delete cascade,
+  provider    text not null check (provider in
+              ('gmail','linkedin','calendar','pdl','apollo','findymail','millionverifier')),
+  handle      text not null,                    -- the address, profile or key label shown in Settings
+  secret      bytea not null,                   -- sealed token or key
+  status      text not null default 'ok' check (status in ('ok','failed')),
+  failure     text,                             -- why it failed, in words for the recruiter
+  checked_at  timestamptz,
+  created_at  timestamptz not null default now(),
+  unique (user_id, provider)
+);
+```
+
+A failed connection shows in Needs you directly from this table, with its fix (reconnect). It
+needs no decision row. `calendar` arrives with call booking, after launch.
+
+### 2.3 `search`
+
+```sql
+create table search (
+  id            uuid primary key default uuidv7(),
+  user_id       uuid not null references "user" on delete cascade,
+  title         text not null,
+  status        text not null default 'draft' check (status in ('draft','running','paused','closed')),
+  brief         jsonb not null default '{}',     -- what the role is
+  rules         jsonb not null default '{}',     -- how Parley runs it; overrides user.rules
+  closed_reason text check (closed_reason in ('filled','cancelled')),
+  started_at    timestamptz,
+  closed_at     timestamptz,
+  created_at    timestamptz not null default now(),
+  check ((status = 'closed') = (closed_reason is not null))
+);
+create index on search (user_id, status);
+```
+
+`brief` describes the role: the job, the criteria, the rubric and the fit line. `rules` describes
+how Parley works on it: autonomy, the pipeline target, the sequence and the hand-off triggers.
+Splitting them keeps "edit the role" and "change how Parley works" as separate actions.
+
+### 2.4 `person`
+
+```sql
+create table person (
+  id                 uuid primary key default uuidv7(),
+  user_id            uuid not null references "user" on delete cascade,
+  name               text not null,
+  email              citext,
+  email_status       text not null default 'unknown' check (email_status in
+                     ('unknown','verified','risky','invalid')),
+  email_checked_at   timestamptz,
+  linkedin           text,                      -- normalised profile URL
+  profile            jsonb not null default '{}',
+  origin             jsonb not null,            -- where we first learned of them
+  do_not_contact     text check (do_not_contact in ('opted_out','bounced','complained','by_you')),
+  do_not_contact_at  timestamptz,
+  last_contacted_at  timestamptz,
+  delete_after       timestamptz,               -- the retention clock; null once they engage
+  created_at         timestamptz not null default now(),
+  unique (user_id, email),
+  unique (user_id, linkedin),
+  check ((do_not_contact is null) = (do_not_contact_at is null))
+);
+create index on person (delete_after) where delete_after is not null;
+```
+
+One row per human per recruiter. Nothing is shared between recruiters, which People Data Labs'
+terms require.
+
+Finding someone again, by email or LinkedIn, matches the existing row through the unique keys.
+So an opt-out holds in every search, and a verified email is checked once.
+
+### 2.5 `candidate`
+
+```sql
+create table candidate (
+  id          uuid primary key default uuidv7(),
+  user_id     uuid not null references "user" on delete cascade,
+  search_id   uuid not null references search on delete cascade,
+  person_id   uuid not null references person on delete cascade,
+  verdicts    jsonb not null default '[]',
+  fit         smallint check (fit between 0 and 100),   -- null until scored
+  stage       text not null default 'new' check (stage in
+              ('new','approved','skipped','contacted','replied','interested','declined','handed_off')),
+  next_step   jsonb,                            -- mirror of the candidate workflow's current wait
+  paused_at   timestamptz,
+  created_at  timestamptz not null default now(),
+  unique (search_id, person_id)
+);
+create index on candidate (search_id, stage, fit desc);
+create index on candidate (person_id);
+```
+
+`user_id` repeats the search's owner so every query can scope by it without a join.
+
+`fit` is stored so the pipeline sorts and filters on an index. It's computed from `verdicts` and
+the rubric, and the search workflow recomputes it when the rubric changes.
+
+`next_step` is written by the candidate workflow at each transition, for the "what happens next"
+line (section 3.5). It's a display copy: when it and Temporal disagree, Temporal is right and
+the next transition corrects it.
+
+### 2.6 `message`
+
+```sql
+create table message (
+  id            uuid primary key default uuidv7(),
+  user_id       uuid not null references "user" on delete cascade,
+  candidate_id  uuid not null references candidate on delete cascade,
+  channel       text not null check (channel in ('email','linkedin')),
+  direction     text not null check (direction in ('out','in')),
+  key           text,                           -- the message's place in the conversation
+  author        text check (author in ('parley','you')),   -- outbound only
+  status        text not null check (status in
+                ('draft','approved','sending','sent','failed','cancelled','received')),
+  intent        text check (intent in ('interested','question','not_now','decline','opt_out')),
+  subject       text,
+  body          text not null default '',
+  external_id   text,                           -- our Message-ID before sending; Gmail's id after
+  thread_id     text,
+  due_at        timestamptz,
+  sent_at       timestamptz,                    -- or received
+  created_at    timestamptz not null default now(),
+  unique (candidate_id, key),
+  check ((direction = 'in') = (status = 'received')),
+  check (direction = 'in' or intent is null)
+);
+create unique index on message (user_id, external_id) where external_id is not null;
+create index on message (user_id, thread_id) where thread_id is not null;
+create index on message (candidate_id, created_at);
+create index on message (user_id, sent_at) where direction = 'out' and status = 'sent';
+```
+
+`key` makes every outbound message exactly-once, whatever retries happen:
+`step:0` is the intro, `step:2` the second follow-up, and `answer:{inbound id}` the answer to a
+reply. A retried activity that drafts `step:2` finds the existing row. Two fixed notes have keys
+of their own: `confirm:{inbound id}` confirms an opt-out, and `closing` is the note sent when the
+recruiter accepts a closed search's closing-note suggestion.
+
+Sending is two-phase:
+
+1. Set `status = 'sending'` and store our own Message-ID in `external_id`.
+2. Call Gmail.
+3. Mark the row `sent`, and replace `external_id` with Gmail's id.
+
+If the activity dies between steps 1 and 3, its retry searches the Sent folder for our
+Message-ID before sending again. If that search fails, nothing is sent: the row stays `sending`
+and the retry looks again later. A row left `sending` is checked again before each retry, so an
+opt-out, a pause or a closed search that lands in between turns the retry into a lookup only
+(found: `sent`; not found: cancelled or held). Step 1 also stamps `due_at` with the attempt's
+time, so an attempt Gmail never confirmed counts against that day's limit only.
+
+The person's full timeline across searches is their candidates' messages, joined through
+`candidate.person_id`.
+
+### 2.7 `turn`
+
+```sql
+create table turn (
+  id           uuid primary key default uuidv7(),
+  user_id      uuid not null references "user" on delete cascade,
+  search_id    uuid references search on delete cascade,   -- null: the Today conversation
+  speaker      text not null check (speaker in ('you','parley')),
+  kind         text not null default 'message' check (kind in ('message','update','summary')),
+  body         text not null default '',
+  cards        jsonb not null default '[]',
+  attachments  jsonb not null default '[]',     -- R2 objects (section 5)
+  run_id       uuid,                            -- the agent run that wrote it, for tracing
+  key          text,                            -- idempotency key for updates
+  created_at   timestamptz not null default now()
+);
+create index on turn (user_id, search_id, created_at);
+create unique index on turn (user_id, key) where key is not null;
+```
+
+A `summary` turn folds the older turns of a long conversation into a few paragraphs for the
+model's context (`agent-runtime.md` section 3.2). The web app doesn't show it.
+
+An `update` turn is something Parley posts on its own, such as "Found 14 people overnight, 5
+above your line" or a hand-off card. Every turn, whatever its kind, is written through one
+function that takes the thread's lock, and background workflows reach it through the
+`post_update` activity (`agent-runtime.md` section 3.4). Each update has an idempotency key, kept
+in `key`, unique per recruiter.
+
+The web app styles updates apart from replies to the recruiter, and the model's context marks
+them as automated events.
+
+### 2.8 `decision`
+
+```sql
+create table decision (
+  id            uuid primary key default uuidv7(),
+  user_id       uuid not null references "user" on delete cascade,
+  search_id     uuid references search on delete cascade,
+  candidate_id  uuid references candidate on delete cascade,
+  message_id    uuid references message on delete cascade,
+  kind          text not null check (kind in ('person','message','reply','handoff','proposal')),
+  status        text not null default 'open' check (status in ('open','resolved','withdrawn')),
+  payload       jsonb not null default '{}',    -- what's being decided (section 3.6)
+  answer        jsonb,                          -- what was decided
+  workflow_id   text not null,                  -- who is waiting
+  key           text not null,                  -- unique per workflow, so a retry can't ask twice
+  created_at    timestamptz not null default now(),
+  resolved_at   timestamptz,
+  unique (workflow_id, key),
+  check ((status = 'open') = (resolved_at is null))
+);
+create index on decision (user_id, created_at) where status = 'open';
+create index on decision (user_id, resolved_at) where status = 'resolved';
+```
+
+The kinds:
+
+| Kind | Asked by | Points at | The recruiter can |
+|---|---|---|---|
+| `person` | Search workflow | `candidate_id` | Approve or skip |
+| `message` | Candidate workflow | `message_id` (the draft) | Approve, edit or discard |
+| `reply` | Candidate workflow | `message_id` (the drafted answer); the reply is in `payload` | Send the answer, edit it, or take over |
+| `handoff` | Candidate workflow | `candidate_id` | Mark it handled, or reply themselves |
+| `proposal` | Search or day workflow | `search_id`; the change is in `payload` | Accept or dismiss |
+
+Needs you is the open rows. The Ground rules page's "recent decisions" is the resolved rows. A
+row is `withdrawn` when the workflow moved on without it, for example when a candidate replies
+while their follow-up is waiting for approval.
+
+Approving several people at once resolves several `person` rows in one request.
+
+### 2.9 `activity`
+
+```sql
+create table activity (
+  id            uuid primary key default uuidv7(),
+  user_id       uuid not null references "user" on delete cascade,
+  search_id     uuid references search on delete cascade,
+  candidate_id  uuid references candidate on delete cascade,
+  actor         text not null check (actor in ('you','parley','system')),
+  verb          text not null,                  -- e.g. 'message.sent', 'candidate.skipped', 'rubric.changed'
+  data          jsonb not null default '{}',    -- details, including tokens and provider credits spent
+  run_id        uuid,
+  created_at    timestamptz not null default now()
+);
+create index on activity (user_id, created_at);
+create index on activity (search_id, created_at) where search_id is not null;
+create index on activity (candidate_id, created_at) where candidate_id is not null;
+```
+
+Rows are things a person reads on the Activity screen: "Sent the intro to Priya", "Skipped 4
+agency profiles", "Changed the rubric". The agent's individual steps don't go here. They're in
+Temporal's event history and the traces, linked by `run_id`.
+
+An agent run ends with one row describing its outcome, and that row carries the run's tokens and
+provider credits in `data`. Budgets are sums over those rows.
+
+A few rows double as idempotency records for side effects outside Postgres, keyed in `data`:
+`message.guarded` (the Guard passed or held a message, with a digest of the text it checked),
+`recruiter.emailing` and `recruiter.emailed` (the two phases of a note to the recruiter, so a
+retry looks in Sent before sending again), and `search.files_removed`. Those without wording
+(`recruiter.emailing`, `search.files_removed`) don't show on the Activity screen.
+
+## 3. JSON shapes
+
+Pydantic models in `api/app/shapes.py`, validated on write. Unknown keys are refused.
+
+### 3.1 `user.rules`
+
+The recruiter's defaults, plus settings that only exist at account level:
+
+```json
+{
+  "autonomy": "intros",
+  "target": 20,
+  "sequence": [
+    {"day": 0, "channel": "email", "label": "Intro"},
+    {"day": 3, "channel": "email", "label": "Follow-up"},
+    {"day": 7, "channel": "linkedin", "label": "Note"}
+  ],
+  "answers": ["not_now", "question", "opt_out"],
+  "handoff": ["asks about pay", "asks about visas or terms", "asks to speak to a person"],
+  "daily_limit": 40,
+  "quiet_hours": {"from": "19:00", "to": "08:00", "tz": "America/Toronto"},
+  "exclude": {"companies": ["Acme"], "domains": ["acme.com"]},
+  "footer": {"name": "Avery Chen", "address": "100 King St W, Toronto ON"},
+  "brief_at": "07:00"
+}
+```
+
+- `autonomy`:
+  - `everything`: the recruiter approves every person, message and answer;
+  - `intros`: they approve each person and the first message;
+  - `autopilot`: they approve only exceptions.
+- `target` is how many people Parley keeps in outreach for a search.
+- `answers` lists the reply intents Parley may answer alone under `intros` and `autopilot`.
+  Interest always becomes a hand-off, and so does anything that matches `handoff`.
+- Account-level only: `daily_limit`, `quiet_hours`, `exclude`, `footer` and `brief_at`. The daily
+  limit and quiet hours belong to the mailbox, so a search can't raise them.
+
+### 3.2 `search.rules`
+
+Any of `autonomy`, `target`, `sequence`, `answers` and `handoff`. A key that's absent uses the
+recruiter's default. The effective rules are `user.rules` merged with `search.rules`, computed
+in one function.
+
+### 3.3 `search.brief`
+
+As today, without `sequence` and `handoff`, which move to `rules`, and with a new `guidance`
+section: standing instructions from the recruiter ("never mention the salary range", "lead with
+the remote policy") that the Writer and the Guard read. Each section records who
+last changed it:
+
+```json
+{
+  "role":      {"value": {"title": "", "company": "", "location": "", "level": "", "salary": ""}, "by": "you", "at": "..."},
+  "objective": {"value": "Hire one senior engineer who has built payments systems."},
+  "criteria":  {"value": {"must": [], "nice": [], "titles": [], "companies": [], "locations": [], "exclude": []}},
+  "rubric":    {"value": [{"line": "Payments domain", "detail": "", "weight": 30}]},
+  "line":      {"value": 80},
+  "guidance":  {"value": ["Never mention the salary range."]},
+  "source":    {"value": {"kind": "file", "text": "", "file": {"key": "u/.../jd.pdf", "name": "Staff ML Engineer.pdf"}}}
+}
+```
+
+### 3.4 `person.profile` and `person.origin`
+
+`profile`: `{title, company, location, years, summary, skills[], career: [{from, to, title,
+company, detail}]}`.
+
+`origin` records where the person first came from:
+
+```json
+{
+  "kind": "pdl",
+  "provider_id": "...",
+  "key_owner": "recruiter",
+  "fetched_at": "...",
+  "file": null,
+  "basis": "legitimate_interest"
+}
+```
+
+- `kind` is one of `paste`, `pdf`, `export`, `pdl` or `apollo`.
+- `file` holds the R2 object for `pdf` and `export`.
+
+### 3.5 `candidate.next_step`
+
+```json
+{"kind": "send", "label": "Follow-up 2", "at": "2026-12-04T14:00:00Z", "message_id": "..."}
+```
+
+The kinds:
+
+| Kind | Meaning |
+|---|---|
+| `send` | A message is scheduled |
+| `wait_reply` | Waiting for a reply until `at` |
+| `wait_you` | Waiting on a decision, with its `decision_id` |
+| `check_in` | A "not now" reply asked to be contacted again on `at` |
+| `none` | Nothing is planned |
+
+The interface turns it into a line such as "Follow-up 2 sends Thu 9:00 unless Priya replies".
+
+### 3.6 `decision.payload` and `decision.answer`
+
+| Kind | `payload` | `answer` |
+|---|---|---|
+| `person` | `{}` | `{"approve": true}` |
+| `message` | `{}`, or `{"guard": "Says the role is remote; the brief says hybrid"}` when the Guard stopped an automatic send | `{"approve": true}`; edits are saved on the message itself |
+| `reply` | `{"reply_id": "...", "intent": "question", "summary": "..."}` | `{"send": true}` or `{"take_over": true}` |
+| `handoff` | `{"why": "Interested, asked for a call next week"}` | `{"handled": true}` |
+| `proposal` | `{"change": {"rubric": [...]}, "why": "You skipped 9 of 12 agency profiles"}` | `{"accept": true}` |
+
+### 3.7 Other shapes
+
+- `candidate.verdicts`: `[{line, result: "met" | "partial" | "missed", evidence}]`.
+- `turn.cards`: `[{type, ref}]`.
+- `turn.attachments`: `[{key, name, type, pages}]`.
+
+## 4. How state moves
+
+### 4.1 Candidate stages
+
+`stage` changes only through `set_stage(candidate, new, actor, why)`, which writes the activity
+row in the same transaction. The allowed moves are unchanged from today:
+
+| From | To |
+|---|---|
+| new | approved, skipped, declined |
+| approved | new, skipped, contacted, declined |
+| skipped | new, approved, declined |
+| contacted | replied, interested, handed_off, declined |
+| replied | contacted, interested, handed_off, declined |
+| interested | handed_off, declined |
+| handed_off | declined |
+| declined | none (final) |
+
+Pause is never a stage. It's `candidate.paused_at`, `search.status = 'paused'` or
+`user.paused_at`, and a workflow checks all three before it sends anything.
+
+### 4.2 A decision, end to end
+
+1. A workflow reaches a gate. An activity inserts the decision row, keyed by
+   `(workflow_id, key)`, and sets `candidate.next_step` to `wait_you`. The workflow waits for the
+   `decided` signal.
+2. The recruiter acts. The API runs one transaction:
+   - resolve the row;
+   - apply the change (for example, mark the message `approved`);
+   - write the activity row.
+3. After the commit, the API signals the workflow with the decision id. Signal delivery is
+   retried.
+4. On the signal, the workflow reads the decision from Postgres and continues. The database is
+   the truth: if a signal arrives twice, the second one finds nothing new.
+
+If the workflow moves on first (a reply arrives while a follow-up waits for approval), it marks
+the open decision `withdrawn` and cancels the draft.
+
+### 4.3 Sending
+
+The candidate workflow sends only when all of these hold:
+
+- the message is `approved`;
+- the recruiter, search and candidate are not paused;
+- the person has no `do_not_contact`;
+- their company and domain aren't in `exclude`;
+- the email is `verified`, or was checked within 30 days;
+- the mailbox is under its daily limit;
+- it's outside quiet hours.
+
+When a check fails because of time (the daily limit or quiet hours), the workflow sleeps until
+the next allowed moment and tries again. When it fails because of the person, the workflow
+cancels the message and stops.
+
+The opt-out confirmation (`confirm:{inbound id}`) skips the stage, `do_not_contact` and
+`exclude` checks: it's the one message that goes to someone on the never-contact list. The
+closing note skips only the closed-search check.
+
+The daily limit counts `message` rows sent today in the recruiter's time zone. Two candidate
+workflows could pass the check at the same moment, so the count and the move to `sending` happen
+in one transaction that locks the recruiter's `user` row.
+
+## 5. Files in R2
+
+Files are private: CVs and job descriptions are personal data. They're served through short-lived
+signed URLs, not cached on a public CDN.
+
+Keys follow the owner, so deleting an account is one prefix delete:
+
+```
+u/{user_id}/s/{search_id}/{uuid}-{name}     job descriptions, exports and chat attachments for a search
+u/{user_id}/p/{person_id}/{uuid}-{name}     a person's LinkedIn profile PDF
+u/{user_id}/t/{uuid}-{name}                 attachments in the Today conversation
+```
+
+A row holds the key and the name: `search.brief.source.file`, `person.origin.file` and
+`turn.attachments`. No table lists files, because no screen does.
+
+The day job's retention sweep removes a search's prefix 30 days after the search closed (once,
+recorded as a `search.files_removed` activity row), instead of an R2 lifecycle rule, so the
+rule lives in code with the rest of retention. It deletes a person's prefix when it deletes the
+person. Production refuses to start unless `STORAGE_URL` is `r2://{bucket}` with its R2
+credentials set.
+
+## 6. Retention and deletion
+
+The numbers are the ones proposed in `backend-core-research.md` section 1.3, still to be
+confirmed (decision 4 in its section 6).
+
+- **Unengaged people.** A person sourced from a provider gets `delete_after` set to 90 days
+  ahead. The day job deletes them, and their R2 prefix, when it passes. Approving them in any
+  search clears it.
+- **Closed searches.** Closing a search sets `delete_after` to 30 days ahead on its people who
+  were never contacted, unless they're in another open search.
+- **Opt-outs.** A person with `do_not_contact` is never deleted outright. The retention job
+  reduces them to name, email and LinkedIn, so finding them again still matches and stays
+  blocked.
+- **Account deletion.** `DELETE /api/me` deletes an account:
+  - deletes the `user` row, which cascades to everything else;
+  - deletes the `u/{user_id}/` prefix in R2;
+  - terminates the recruiter's search, candidate and mailbox workflows and deletes their daily
+    schedule;
+  - revokes the Gmail grant with Google.
+
+  Signing in again with the same Neon Auth account starts a new, empty account.
+
+## 7. Derived, not stored
+
+| Value | From |
+|---|---|
+| Effective rules for a search | `user.rules` merged with `search.rules` |
+| Proposed | `stage = 'new'` and `fit` at or above `brief.line` |
+| Needs you | Open decisions, plus connections with `status = 'failed'` |
+| The search status line | Counts of candidates by stage, and the earliest `next_step.at` |
+| Funnel, reply rate, trends | Counts over `candidate` and `message` |
+| Sends today | Sent outbound emails for the recruiter since local midnight, plus attempts under way that started today |
+| The morning brief's facts | Activity since the last brief, and open decisions |
+| Spend against budget | Sums over `activity.data` |
+| A person's timeline | Their candidates' messages across searches |
+
+## 8. Changes from today's schema
+
+| Today | Final |
+|---|---|
+| `candidate` is the human and their place in a search | Split into `person` and `candidate` |
+| `message` holds chat and correspondence | Chat moves to `turn`; `message` is correspondence only, with `direction` and `key` |
+| Needs you is derived from five tables | `decision` rows |
+| `log` holds everything, including agent steps | `activity` holds readable events; steps go to Temporal history and traces |
+| `block` table, including a global list | `person.do_not_contact` and `user.rules.exclude`; the global list goes |
+| Uploads referenced by key in JSON, stored locally | The same keys, in R2 |
+| `search.status` live | `running` |
+| `search.next_source_at` | The search workflow's schedule |
+| `user.rules.approval` | `autonomy`, with the new `autopilot` level |
+| `brief.sequence`, `brief.handoff` | Move to `rules` |
+| Email status from the latest log row | `person.email_status` and `email_checked_at` |
+| Fit derived on read | `candidate.fit`, stored and recomputed |
+
+There's no production data yet, so this lands as a fresh baseline migration rather than a chain
+of changes.
+
+## 9. Open points
+
+- **Retention periods.** 30 and 90 days, as proposed in the research doc, until confirmed.
+- **Calendar connection.** The `calendar` provider is reserved for call booking, which follows
+  launch.
+- **Teams.** Everything is scoped by `user_id`. Teams would add an organisation to `user` and
+  change the scoping, which this model doesn't do yet.

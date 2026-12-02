@@ -1,13 +1,10 @@
-"""Unsubscribe (plan sections 6, 8 and 10): `GET /u/{token}`, public, linked from every email.
+"""Unsubscribe: `GET /u/{token}`, public, linked from every email.
 
 The token is signed (`app.outreach.unsubscribe_token`) and names the recruiter, the candidate
 and the address. Following it:
 
-- adds the address, and the candidate's LinkedIn URL, to the recruiter's block list with reason
-  `opt_out` (a row the recruiter can't remove);
-- moves every candidate of this recruiter with that address or profile to `declined`;
-- stops anything still waiting to go to them: drafts and approved messages are marked `failed`
-  with the reason;
+- marks the person `opted_out` (`person.do_not_contact`), which the recruiter can't lift;
+- declines them in every search and cancels anything still waiting to go to them;
 - answers a short page saying it's done. Following it again changes nothing and says the same.
 
 `POST /u/{token}` does the same for mail clients' one-click unsubscribe (RFC 8058, the
@@ -25,11 +22,10 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.blocking import stop_contact
 from app.db import Session
-from app.log import subject, write_log
 from app.outreach import Unsubscribe, parse_unsubscribe
-from app.tables import Candidate, Search, User
+from app.people import by_address, stop_contact
+from app.tables import Candidate, Person, User
 
 router = APIRouter(tags=["unsubscribe"])
 
@@ -37,34 +33,20 @@ Token = Annotated[str, Path(max_length=1000)]
 
 
 async def unsubscribe(session: AsyncSession, request: Unsubscribe) -> User | None:
-    """Block the address and decline the person. Returns the recruiter, or None when the link
-    names one who no longer exists."""
+    """Mark the person opted out. Returns the recruiter, or None when the link names one who
+    no longer exists."""
     user = await session.get(User, request.user_id)
     if user is None:
         return None
-    candidate = await session.scalar(
-        select(Candidate)
-        .join(Search, Search.id == Candidate.search_id)
-        .where(Candidate.id == request.candidate_id, Search.user_id == user.id)
+    person = await session.scalar(
+        select(Person)
+        .join(Candidate, Candidate.person_id == Person.id)
+        .where(Candidate.id == request.candidate_id, Candidate.user_id == user.id)
     )
-    stopped = await stop_contact(
-        session,
-        user,
-        values=[request.email, candidate.linkedin if candidate is not None else None],
-        reason="opt_out",
-        actor="candidate",
-        stage_why="Unsubscribed",
-        failed_why=lambda person: f"{person.name} unsubscribed, so nothing more goes to them.",
-    )
-    if stopped.blocked:
-        await write_log(
-            session,
-            user_id=user.id,
-            actor="candidate",
-            verb="candidate.unsubscribed",
-            subject=subject("candidate", request.candidate_id),
-            data={"email": request.email, "blocked": stopped.blocked},
-        )
+    if person is None:
+        person = await by_address(session, user.id, email=request.email, linkedin=None)
+    if person is not None:
+        await stop_contact(session, person, "opted_out", actor="system", why="Unsubscribed")
     return user
 
 

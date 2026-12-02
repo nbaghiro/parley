@@ -19,7 +19,7 @@ from app.shapes import Rules
 from app.tables import Search, User
 
 TYPE = "stats"
-SearchStatus = Literal["draft", "live", "paused", "closed"]
+SearchStatus = Literal["draft", "running", "paused", "closed"]
 
 
 class FunnelOut(BaseModel):

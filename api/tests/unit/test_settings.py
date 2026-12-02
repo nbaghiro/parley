@@ -17,11 +17,18 @@ def production(**overrides: str) -> Settings:
         # The test run switches these on through the environment (conftest.py).
         "auth_dev_issuer": "false",
         "llm": "anthropic",
+        "anthropic_api_key": "anthropic-key",
         "fake_providers": "false",
         "millionverifier_api_key": "mv-key",
         "findymail_api_key": "fm-key",
         "google_client_id": "client-id",
         "google_client_secret": "client-secret",
+        "temporal_address": "parley.a1b2c.tmprl.cloud:7233",
+        "temporal_api_key": "temporal-key",
+        "storage_url": "r2://parley-files",
+        "r2_endpoint": "https://account.r2.cloudflarestorage.com",
+        "r2_access_key_id": "r2-id",
+        "r2_secret_access_key": "r2-secret",
     }
     values.update(overrides)
     return Settings.model_validate(values)
@@ -118,3 +125,19 @@ def test_production_without_findymail_starts_with_a_warning(
 def test_refuse_unsafe_raises_for_the_worker_too() -> None:
     with pytest.raises(RuntimeError, match="worker"):
         production(millionverifier_api_key="").refuse_unsafe("worker")
+
+
+def test_production_refuses_a_time_scale_and_a_local_temporal() -> None:
+    errors = production(time_scale="8640").production_errors()
+    assert any("TIME_SCALE" in e for e in errors)
+    errors = production(temporal_address="localhost:8036").production_errors()
+    assert any("TEMPORAL_ADDRESS" in e for e in errors)
+    errors = production(temporal_api_key="").production_errors()
+    assert any("TEMPORAL_API_KEY" in e for e in errors)
+
+
+def test_production_needs_r2_storage() -> None:
+    assert any("STORAGE_URL" in e for e in production(storage_url=".storage").production_errors())
+    missing = production(r2_secret_access_key="").production_errors()
+    assert any("R2_SECRET_ACCESS_KEY" in e for e in missing)
+    assert production().production_errors() == []

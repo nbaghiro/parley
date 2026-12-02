@@ -7,7 +7,7 @@ beforeEach(resetSearches);
 
 describe("searches store", () => {
   it("loads once and shares the list", async () => {
-    const load = vi.fn(() => Promise.resolve([{ id: "s1", title: "Backend", status: "live" as const, needs: 2 }]));
+    const load = vi.fn(() => Promise.resolve([{ id: "s1", title: "Backend", status: "running" as const, needs: 2, status_line: "" }]));
     await act(() => reloadSearches(load));
     const { result } = renderHook(() => useSearches());
     expect(result.current.status).toBe("ready");
@@ -16,7 +16,7 @@ describe("searches store", () => {
   });
 
   it("keeps the last list when a reload fails", async () => {
-    await act(() => reloadSearches(() => Promise.resolve([{ id: "s1", title: "A", status: "draft" as const, needs: 0 }])));
+    await act(() => reloadSearches(() => Promise.resolve([{ id: "s1", title: "A", status: "draft" as const, needs: 0, status_line: "" }])));
     await act(() => reloadSearches(() => Promise.reject(new Error("down"))));
     const { result } = renderHook(() => useSearches());
     await waitFor(() => expect(result.current.status).toBe("failed"));
@@ -24,7 +24,7 @@ describe("searches store", () => {
   });
 
   it("takes the Needs you total from the API, which counts what has no search", async () => {
-    const searches = [{ id: "s1", title: "A", status: "live" as const, needs: 2 }];
+    const searches = [{ id: "s1", title: "A", status: "running" as const, needs: 2, status_line: "" }];
     await act(() => reloadSearches(() => Promise.resolve(searches), () => Promise.resolve(3)));
     const { result } = renderHook(() => useSearches());
     expect(result.current.needs).toBe(3);
@@ -32,7 +32,7 @@ describe("searches store", () => {
   });
 
   it("falls back to the searches' counts when the total can't be loaded", async () => {
-    const searches = [{ id: "s1", title: "A", status: "live" as const, needs: 2 }];
+    const searches = [{ id: "s1", title: "A", status: "running" as const, needs: 2, status_line: "" }];
     await act(() => reloadSearches(() => Promise.resolve(searches), () => Promise.reject(new Error("down"))));
     const { result } = renderHook(() => useSearches());
     expect(result.current.status).toBe("ready");

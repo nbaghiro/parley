@@ -30,7 +30,7 @@ from app import candidates, outreach, scoring
 from app.cards.base import Args, BadKey, CardData, CardNotFound, Ref, key_of
 from app.outreach import EmailStatus
 from app.shapes import Brief, Profile
-from app.tables import Candidate, Search, User
+from app.tables import Candidate, Person, Search, User
 
 TYPE = "people"
 Filter = Literal["proposed", "new", "approved", "skipped", "contacted", "declined", "all"]
@@ -41,29 +41,22 @@ IN_CONVERSATION = frozenset({"contacted", "replied", "interested", "handed_off"}
 Stage = Literal[
     "new", "approved", "skipped", "contacted", "replied", "interested", "declined", "handed_off"
 ]
-SearchStatus = Literal["draft", "live", "paused", "closed"]
+SearchStatus = Literal["draft", "running", "paused", "closed"]
 
 
 class Reach(BaseModel):
     """How the person can be reached. Email is a work address only.
 
-    `email_status` is derived, not stored (plan section 4.3): `missing` without an address and
-    `found` with one. From M4, `verify_email` writes an `email.verified` log row on the
-    candidate with MillionVerifier's result, and the status becomes that row's `verified`,
-    `risky` or `invalid` while it's for the address the candidate still has
-    (`app.outreach.email_statuses`)."""
+    `email_status` is the person's: `missing` without an address, `found` for one that hasn't
+    been checked, then MillionVerifier's `verified`, `risky` or `invalid`."""
 
     email: str | None
     email_status: EmailStatus
     linkedin: str | None
 
 
-def reach_of(c: Candidate, status: EmailStatus | None = None) -> Reach:
-    return Reach(
-        email=c.email,
-        email_status=status or ("found" if c.email else "missing"),
-        linkedin=c.linkedin,
-    )
+def reach_of(p: Person) -> Reach:
+    return Reach(email=p.email, email_status=outreach.email_status(p), linkedin=p.linkedin)
 
 
 class PersonRow(BaseModel):
@@ -152,21 +145,21 @@ def matches(filter: str, stage: str, proposed: bool) -> bool:
     return stage == filter
 
 
-def row(c: Candidate, brief: Brief, status: EmailStatus | None = None) -> PersonRow:
+def row(c: Candidate, p: Person, brief: Brief) -> PersonRow:
     scored = scoring.score(c.stage, c.verdicts, brief)
-    profile = Profile.model_validate(c.profile)
+    profile = Profile.model_validate(p.profile)
     return PersonRow(
         candidate_id=str(c.id),
-        name=c.name,
+        name=p.name,
         title=profile.title,
         company=profile.company,
         years=profile.years,
         location=profile.location,
-        fit=scored.fit,
-        proposed=scored.proposed,
+        fit=c.fit,
+        proposed=scoring.proposed(c.stage, c.fit, brief.line.value),
         reason=scored.reason,
         stage=c.stage,
-        reach=reach_of(c, status),
+        reach=reach_of(p),
         created_at=c.created_at,
     )
 
@@ -175,14 +168,14 @@ async def rows_for(session: AsyncSession, search: Search) -> list[PersonRow]:
     """Every candidate in the search as a row, best fit first, people not scored yet last."""
     brief = Brief.model_validate(search.brief)
     found = (
-        await session.scalars(
-            select(Candidate)
+        await session.execute(
+            select(Candidate, Person)
+            .join(Person, Person.id == Candidate.person_id)
             .where(Candidate.search_id == search.id)
             .order_by(Candidate.created_at, Candidate.id)
         )
     ).all()
-    statuses = await outreach.email_statuses(session, search.user_id, found)
-    rows = [row(c, brief, statuses[c.id]) for c in found]
+    rows = [row(c, p, brief) for c, p in found]
     rows.sort(key=lambda r: (r.fit is None, -(r.fit or 0)))
     return rows
 
@@ -218,7 +211,7 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> PeopleCard:
 
 
 async def _decide(
-    session: AsyncSession, user: User, ref: Ref, args: Args, decision: candidates.Decision
+    session: AsyncSession, user: User, ref: Ref, args: Args, decision: candidates.Choice
 ) -> None:
     search_id, _, _ = parse(ref)
     search = await _search(session, user, search_id)
@@ -228,7 +221,7 @@ async def _decide(
         "skip": "Skipped from the shortlist",
         "undo": "Moved back from the shortlist",
     }[decision]
-    await candidates.decide(session, search, chosen, decision, actor="user", why=why)
+    await candidates.decide(session, search, chosen, decision, actor="you", why=why)
 
 
 async def approve(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:

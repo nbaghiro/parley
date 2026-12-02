@@ -9,8 +9,6 @@ describe("matchRoute", () => {
     expect(matchRoute("/")).toEqual({ name: "today" });
     expect(matchRoute("/settings")).toEqual({ name: "settings" });
     expect(matchRoute("/settings/")).toEqual({ name: "settings" });
-    expect(matchRoute("/dev/cards")).toEqual({ name: "devCards" });
-    expect(matchRoute("/dev/explorer")).toEqual({ name: "devExplorer" });
   });
 
   it("matches the public site's pages", () => {

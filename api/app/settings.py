@@ -17,6 +17,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEV_SECRET_KEY = "dev-only-secret-key-do-not-use-in-production"
 
+LLMProvider = Literal["anthropic", "gemini", "fake"]
+LLMRole = Literal["chat", "source", "write", "calls"]
+LLM_ROLES: tuple[LLMRole, ...] = ("chat", "source", "write", "calls")
+
 NEON_DEV_AUTH_URL = (
     "https://ep-lingering-pine-bewzbzg8.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
 )
@@ -49,10 +53,15 @@ class Settings(BaseSettings):
     app_url: str = "http://localhost:8030"
     api_url: str = "http://localhost:8031"
 
-    # A local folder in development (relative to api/), an s3:// bucket URL in production.
+    # Uploaded files: a local folder in development (relative to api/), or `r2://{bucket}` for
+    # Cloudflare R2 in production, reached through its S3-compatible endpoint.
     storage_url: str = ".storage"
+    r2_endpoint: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
 
     anthropic_api_key: str = ""
+    gemini_api_key: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
     findymail_api_key: str = ""
@@ -67,27 +76,70 @@ class Settings(BaseSettings):
     # backend tests, Playwright and local demos only; production refuses to start with it on.
     auth_dev_issuer: bool = False
 
-    # `fake` swaps the Claude Messages API for the scripted FakeLLM, and `fake_providers` swaps
-    # Gmail, People Data Labs, Apollo, Findymail and MillionVerifier for in-process fakes. The
-    # end-to-end stack (`make e2e`) runs with both; production refuses either.
-    llm: Literal["anthropic", "fake"] = "anthropic"
+    # The model provider. `fake` swaps both for the scripted FakeLLM, and `fake_providers`
+    # swaps Gmail, People Data Labs, Apollo, Findymail and MillionVerifier for in-process fakes.
+    # The end-to-end stack (`make e2e`) runs with both; production refuses either.
+    llm: LLMProvider = "anthropic"
     fake_providers: bool = False
+    # Per-role overrides of `llm`: chat (the Planner), source (the Sourcer), write (the Writer)
+    # and calls (single structured calls: brief parsing, scoring, classification, summaries).
+    llm_chat: LLMProvider | None = None
+    llm_source: LLMProvider | None = None
+    llm_write: LLMProvider | None = None
+    llm_calls: LLMProvider | None = None
 
-    # The model behind every role (plan section 7.2).
     anthropic_model: str = "claude-opus-5-5"
-    # Tokens one search (or a recruiter's Today conversation) may spend on agent runs per day,
-    # in the recruiter's time zone. Past it, agent work pauses until tomorrow and a notice
-    # says so (plan section 7.1).
-    search_daily_tokens: int = Field(2_000_000, ge=1)
+    gemini_model: str = "gemini-3.5-flash-lite"
 
-    # How often the worker looks for due work. `make e2e` shortens it so specs don't wait.
-    worker_tick_seconds: float = Field(5.0, gt=0, le=300)
+    @field_validator("llm_chat", "llm_source", "llm_write", "llm_calls", mode="before")
+    @classmethod
+    def _blank_role_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
+
+    def provider_for(self, role: LLMRole) -> LLMProvider:
+        """The provider a role uses: its override, else `llm`. `LLM=fake` makes every role fake,
+        so tests and the end-to-end stack never reach a real model whatever `.env` says."""
+        if self.llm == "fake":
+            return "fake"
+        override: LLMProvider | None = getattr(self, f"llm_{role}")
+        return override or self.llm
+
+    def providers(self) -> set[LLMProvider]:
+        return {self.provider_for(role) for role in LLM_ROLES}
+
+    # Tokens one recruiter's agent runs may spend per day, in their time zone, summed from the
+    # `run.finished` activity rows. Past it, agent work pauses until tomorrow and the chat says
+    # so (`.docs/agent-runtime.md` section 4.5).
+    daily_tokens: int = Field(2_000_000, ge=1)
+    # A chat thread's context is folded into a summary turn once its turns pass this many
+    # tokens (estimated), keeping the newest `fold_keep` turns as they are.
+    fold_tokens: int = Field(12_000, ge=200)
+    fold_keep: int = Field(6, ge=2, le=40)
+
+    # Temporal (`.docs/agent-runtime.md`): the dev server from docker compose locally, Temporal
+    # Cloud in production, where TEMPORAL_API_KEY turns on TLS and API-key auth.
+    temporal_address: str = "localhost:8036"
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "parley"
+    temporal_api_key: str = ""
+
+    # Speeds up every wait a workflow makes: a sequence day lasts 86400 / TIME_SCALE seconds,
+    # and grace periods, sourcing rounds and mailbox polls shrink the same way. `make e2e` uses
+    # it so a sequence runs in seconds; production refuses anything but 1.
+    time_scale: float = Field(1.0, ge=1.0)
+    # How long an approved message waits before it goes, while Cancel still stops it.
+    send_grace_seconds: float = Field(120.0, ge=0, le=86400)
     # How long a send waits before trying Gmail again after a failure worth retrying (rate
-    # limit, Google down). `make e2e` shortens it so a spec sees the retries run out.
+    # limit, Google down).
     send_retry_seconds: float = Field(300.0, gt=0, le=3600)
-    # How often the mail job reads each connected Gmail for replies and bounces (plan section
-    # 8: every two minutes). `make e2e` shortens it so a spec sees a reply arrive quickly.
+    # How often the mailbox workflow reads each connected Gmail for replies and bounces.
     mail_poll_seconds: float = Field(120.0, gt=0, le=3600)
+    # How often a running search tops up its pipeline when nothing asks sooner.
+    source_every_hours: float = Field(24.0, gt=0, le=24 * 7)
+    # The worker starts any workflow that should be running and isn't (a start the API couldn't
+    # deliver), as it starts and hourly. `make e2e` turns it off, so the seeded demo accounts
+    # stay still for the specs that read them.
+    reconcile_workflows: bool = True
 
     # Logs (app.observability): one JSON object per line with `json`, plain text with `text`.
     # Unset means JSON in production and text elsewhere.
@@ -121,10 +173,24 @@ class Settings(BaseSettings):
             )
         if self.auth_dev_issuer:
             errors.append("AUTH_DEV_ISSUER must be off: it lets anyone mint a sign-in token")
-        if self.llm != "anthropic":
-            errors.append("LLM must be anthropic, not the scripted fake")
+        providers = self.providers()
+        if "fake" in providers:
+            errors.append(
+                "LLM and LLM_CHAT, LLM_SOURCE, LLM_WRITE, LLM_CALLS must be anthropic or gemini, "
+                "not the scripted fake"
+            )
+        if "anthropic" in providers and not self.anthropic_api_key:
+            errors.append("ANTHROPIC_API_KEY must be set: a role runs on Claude")
+        if "gemini" in providers and not self.gemini_api_key:
+            errors.append("GEMINI_API_KEY must be set: a role runs on Gemini")
         if self.fake_providers:
             errors.append("FAKE_PROVIDERS must be off")
+        if self.time_scale != 1:
+            errors.append("TIME_SCALE must be 1: it shortens every wait, sequence days included")
+        if self.temporal_address.startswith(("localhost", "127.0.0.1")):
+            errors.append("TEMPORAL_ADDRESS must point at Temporal Cloud, not a local dev server")
+        elif not self.temporal_api_key:
+            errors.append("TEMPORAL_API_KEY must be set to reach Temporal Cloud")
         if not self.millionverifier_api_key:
             errors.append(
                 "MILLIONVERIFIER_API_KEY must be set: every email is verified before it's sent"
@@ -134,6 +200,13 @@ class Settings(BaseSettings):
                 "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set: approved email is sent "
                 "from the recruiter's Gmail"
             )
+        if not self.storage_url.startswith(("r2://", "s3://")):
+            errors.append(
+                "STORAGE_URL must be r2://{bucket}: CVs and job descriptions don't belong on the "
+                "server's disk"
+            )
+        elif not (self.r2_endpoint and self.r2_access_key_id and self.r2_secret_access_key):
+            errors.append("R2_ENDPOINT, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY must be set")
         return errors
 
     def production_warnings(self) -> list[str]:

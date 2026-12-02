@@ -1,0 +1,197 @@
+/* Polish trials on the real app (development only). Each block applies while its attribute is set
+   on <html> by the switcher in Polish.tsx, so the current design stays the default and every
+   change can be compared on the actual screens. Once chosen, a block moves into tokens.css and the
+   components it targets. */
+
+/* --- Colour: one brand colour, in a few precise places --------------------------------------- */
+
+html[data-colour="ink"] {
+  --brand: #34518a;
+  --brand-soft: #e7ecf5;
+}
+html[data-colour="clay"] {
+  --brand: #a9553a;
+  --brand-soft: #f6e9e2;
+}
+html[data-colour="plum"] {
+  --brand: #74488a;
+  --brand-soft: #f0e8f3;
+}
+html[data-colour="ink"] [data-theme="dark"],
+html[data-colour="ink"][data-theme="dark"] {
+  --brand: #a7b9de;
+  --brand-soft: #202a3b;
+}
+html[data-colour="clay"] [data-theme="dark"],
+html[data-colour="clay"][data-theme="dark"] {
+  --brand: #e2a48a;
+  --brand-soft: #35251f;
+}
+html[data-colour="plum"] [data-theme="dark"],
+html[data-colour="plum"][data-theme="dark"] {
+  --brand: #cfaee0;
+  --brand-soft: #2e2236;
+}
+
+/* Fit bars, stats bars and anything else on the accent follow the brand. */
+html[data-colour] :where(body *) {
+  --acc: var(--brand);
+  --acc-soft: var(--brand-soft);
+}
+/* The send button, ticked checkboxes and the selected sidebar item carry it. */
+html[data-colour] [aria-label="Send"]:enabled {
+  background: var(--brand);
+  color: #fff;
+}
+html[data-colour] [data-theme="dark"] [aria-label="Send"]:enabled,
+html[data-colour][data-theme="dark"] [aria-label="Send"]:enabled {
+  color: var(--bg);
+}
+html[data-colour] [role="checkbox"][aria-checked="true"] {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+html[data-colour] aside[aria-label="Sidebar"] [aria-current="page"] {
+  box-shadow: inset 2px 0 0 var(--brand);
+}
+html[data-colour] :focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+html[data-colour] ::selection {
+  background: var(--brand-soft);
+}
+
+/* --- Craft: finish on what's already there -------------------------------------------------- */
+
+html[data-craft] h1.font-prose,
+html[data-craft] h2.font-prose {
+  text-wrap: balance;
+  letter-spacing: -0.022em;
+}
+html[data-craft] .font-prose {
+  text-wrap: pretty;
+  font-optical-sizing: auto;
+}
+html[data-craft] :is(.font-mono, td, [aria-label^="Fit"]) {
+  font-variant-numeric: tabular-nums;
+}
+/* Cards sit on the page with a soft, layered edge instead of a flat line. */
+html[data-craft] section.bg-card.rounded-\[14px\] {
+  border-color: color-mix(in oklab, var(--line) 70%, var(--line2));
+  box-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.02),
+    0 1px 3px rgba(0, 0, 0, 0.04),
+    0 10px 28px -18px rgba(0, 0, 0, 0.14);
+}
+html[data-craft] [data-theme="dark"] section.bg-card.rounded-\[14px\],
+html[data-craft][data-theme="dark"] section.bg-card.rounded-\[14px\] {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.03) inset,
+    0 10px 28px -18px rgba(0, 0, 0, 0.6);
+}
+/* The composer lifts a little, and shows focus with a soft ring. */
+html[data-craft] form:has(textarea) {
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 14px 36px -22px rgba(0, 0, 0, 0.22);
+}
+html[data-craft] form:has(textarea:focus-visible) {
+  border-color: var(--line2);
+  box-shadow:
+    0 0 0 4px color-mix(in oklab, var(--brand, var(--ink)) 10%, transparent),
+    0 14px 36px -22px rgba(0, 0, 0, 0.22);
+}
+html[data-craft] form:has(textarea) textarea:focus-visible {
+  outline: none;
+}
+/* Buttons get a hairline of light and depth. */
+html[data-craft] button.bg-pri,
+html[data-craft] a.bg-pri {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 1px 2px rgba(0, 0, 0, 0.18);
+}
+html[data-craft] button.bg-card.border-line2 {
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+}
+/* Quieter scrollbars. */
+html[data-craft] * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line2) transparent;
+}
+
+/* --- Motion: small and quiet ------------------------------------------------------------------ */
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion] section.bg-card.rounded-\[14px\] {
+    animation: polish-in 360ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  html[data-motion] :is(button, a) {
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease,
+      color 150ms ease,
+      box-shadow 150ms ease,
+      transform 120ms ease;
+  }
+  html[data-motion] button:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  html[data-motion] [role="checkbox"][aria-checked="true"] svg {
+    animation: polish-pop 220ms cubic-bezier(0.3, 1.4, 0.5, 1) both;
+  }
+  html[data-motion] [role="dialog"][data-state="open"] {
+    animation: polish-slide 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  html[data-motion] [data-testid="sheet-scrim"][data-state="open"] {
+    animation: polish-fade 220ms ease both;
+  }
+  html[data-motion] form:has(textarea) {
+    transition:
+      box-shadow 200ms ease,
+      border-color 200ms ease;
+  }
+}
+
+@keyframes polish-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes polish-pop {
+  from {
+    transform: scale(0.4);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes polish-slide {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes polish-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The logo's overlap takes the brand: the one place it shows on every screen. */
+html[data-colour] svg path[fill="var(--pri)"] {
+  fill: var(--brand);
+}

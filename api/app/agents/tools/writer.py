@@ -1,16 +1,14 @@
-"""The Writer's tools (plan section 7.3): find and verify a work email, draft the next message,
-and show it.
+"""The Writer's tools (`.docs/agent-runtime.md` section 4.3): read the thread, find and verify a
+work email, draft the next message, answer a reply, and read a reply's intent.
 
-Each is a thin wrapper over the functions the draft card and the send job use
-(`app.outreach`, `app.cards.draft`), so an address found by the Writer and one checked before a
-send are logged the same way. There is no send tool: a draft waits for the recruiter's approval
-on its card, and the worker sends it once the send checks pass.
+Each is a thin wrapper over the domain functions (`app.outreach`, `app.drafts`,
+`app.replies`). There is no send tool: sending happens only in the candidate's workflow, after
+the gate and the send checks.
 
-Replies (M5): `classify_reply` returns what Parley read in a candidate's reply (the reply job
-reads it before the Writer runs, so the intent and hand-off are already applied), `draft_answer`
-saves the answer as a draft on the reply card, `hand_off` hands the conversation to the
-recruiter, and `show_reply` shows the reply card. None of them sends: the recruiter sends the
-answer from the card.
+A Writer run is about one candidate (`ctx.candidate_id`), and the runtime refuses ids of anyone
+else. Run inline from the Planner to rewrite a draft (`ctx.inputs["rewrite"]` holds its id),
+`draft_message` and `draft_answer` replace that draft's text in place, and the decision on it
+stays open.
 """
 
 import uuid
@@ -19,14 +17,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app import candidates, outreach, replies
-from app.agents.runtime import JsonObject, RunContext, Tool, ToolFailed
-from app.cards import draft
+from app import candidates, drafts, outreach, replies, signals
+from app.activity import record
+from app.agents.runtime import Effect, JsonObject, RunContext, Tool, ToolFailed
 from app.cards.base import ActionRefused, BadArgs, CardNotFound
 from app.providers.findymail import email_finder
 from app.providers.millionverifier import email_verifier
 from app.providers.people import ProviderError
-from app.tables import Candidate, Message, Search
+from app.replies import Thread
+from app.tables import Candidate, Message, Person, Search
 
 
 class Input(BaseModel):
@@ -54,10 +53,6 @@ class DraftInput(Input):
     )
 
 
-class ShowDraftInput(Input):
-    message_id: str = Field(description="The id draft_message returned")
-
-
 class ReplyInput(Input):
     reply_id: str = Field(description="The id of the candidate's reply")
 
@@ -71,14 +66,16 @@ class AnswerInput(Input):
     subject: str = Field(
         "", description="Leave empty to answer in the same thread with the reply's subject"
     )
-
-
-class HandOffInput(Input):
-    reply_id: str = Field(description="The id of the candidate's reply")
-    reason: str = Field(
-        description="Why the recruiter should take it from here, as the hand-off rule reads or "
-        "in a few plain words"
+    confident: bool = Field(
+        False,
+        description="True only when the brief answers the question fully and nothing in the "
+        "reply needs the recruiter's judgement",
     )
+
+
+class ThreadInput(Input):
+    candidate_id: str = Field(description="The candidate's id")
+    limit: int = Field(20, description="How many recent messages, up to 50")
 
 
 def _search(ctx: RunContext) -> Search:
@@ -87,15 +84,15 @@ def _search(ctx: RunContext) -> Search:
     return ctx.search
 
 
-async def _candidate(ctx: RunContext, raw: str) -> Candidate:
+async def _candidate(ctx: RunContext, raw: str) -> tuple[Candidate, Person]:
     search = _search(ctx)
     try:
-        candidate, owner = await candidates.owned(ctx.session, ctx.user, raw)
+        candidate, person, owner = await candidates.owned(ctx.session, ctx.user, raw)
     except CardNotFound:
         raise ToolFailed(f"There's no candidate {raw} in this search.") from None
     if owner.id != search.id:
         raise ToolFailed(f"There's no candidate {raw} in this search.")
-    return candidate
+    return candidate, person
 
 
 def _first(name: str) -> str:
@@ -103,58 +100,98 @@ def _first(name: str) -> str:
 
 
 async def find_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
-    c = await _candidate(ctx, args.candidate_id)
-    if c.email:
-        status = await outreach.email_status(ctx.session, ctx.user.id, c)
-        return {"found": True, "email": c.email, "already_known": True, "email_status": status}
+    _, p = await _candidate(ctx, args.candidate_id)
+    if p.email:
+        status = outreach.email_status(p)
+        return {"found": True, "email": p.email, "already_known": True, "email_status": status}
     finder = email_finder()
     if finder is None:
         raise ToolFailed(
             "Email finding isn't set up, so Parley can't look for an address. Write on LinkedIn "
             "if there's a profile."
         )
-    ctx.status(f"Looking for {_first(c.name)}'s work email")
+    ctx.status(f"Looking for {_first(p.name)}'s work email")
+    ctx.charge(1)
     try:
-        email = await outreach.find_email(
-            ctx.session, ctx.user, c, finder, actor=ctx.role, run_id=ctx.run_id
-        )
+        email = await outreach.find_email(ctx.session, p, finder)
     except ProviderError as e:
         raise ToolFailed(f"{e}. Try again later, or write on LinkedIn.") from None
     return {"found": email is not None, "email": email}
 
 
 async def verify_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
-    c = await _candidate(ctx, args.candidate_id)
-    if not c.email:
-        raise ToolFailed(f"There's no address for {_first(c.name)} to verify. Call find_email.")
+    _, p = await _candidate(ctx, args.candidate_id)
+    if not p.email:
+        raise ToolFailed(f"There's no address for {_first(p.name)} to verify. Call find_email.")
     verifier = email_verifier()
     if verifier is None:
         raise ToolFailed("Email verification isn't set up, so the address can't be checked.")
-    ctx.status(f"Checking {c.email}")
+    ctx.status(f"Checking {p.email}")
+    ctx.charge(1)
     try:
-        verification = await outreach.verify_email(
-            ctx.session, ctx.user, c, verifier, actor=ctx.role, run_id=ctx.run_id
-        )
+        verification = await outreach.verify_email(p, verifier)
     except ProviderError as e:
         raise ToolFailed(f"{e}. The address couldn't be checked right now.") from None
-    return {"email": c.email, "result": verification.result}
+    return {"email": p.email, "result": verification.result}
+
+
+async def _rewritten(
+    ctx: RunContext, c: Candidate, p: Person, subject: str, body: str
+) -> Message | None:
+    """In a rewrite run, replace the text of the draft being rewritten. None otherwise."""
+    raw = ctx.inputs.get("rewrite")
+    if not raw:
+        return None
+    m = await ctx.session.get(Message, uuid.UUID(str(raw)), with_for_update=True)
+    if m is None or m.candidate_id != c.id:
+        raise ToolFailed("The draft being rewritten is for someone else.")
+    if m.status not in outreach.PENDING:
+        raise ToolFailed("That message has already gone, so it can't be rewritten.")
+    try:
+        m.subject, m.body = replies.check_text(
+            m.channel,
+            subject or m.subject or "",
+            body,
+            note=not outreach.is_answer(m),
+        )
+    except BadArgs as e:
+        raise ToolFailed(str(e)) from None
+    m.author = "parley"
+    if m.status == "failed":
+        m.status = "draft"
+    await record(
+        ctx.session,
+        user_id=ctx.user.id,
+        actor="parley",
+        verb="message.rewritten",
+        search_id=c.search_id,
+        candidate_id=c.id,
+        run_id=ctx.run_id,
+        data={"message_id": str(m.id), "name": p.name},
+    )
+    signals.queue(ctx.session, signals.candidate_workflow(c.id), "edit", {"message_id": str(m.id)})
+    return m
 
 
 async def draft_message(ctx: RunContext, args: DraftInput) -> JsonObject:
     search = _search(ctx)
-    c = await _candidate(ctx, args.candidate_id)
+    c, p = await _candidate(ctx, args.candidate_id)
+    rewritten = await _rewritten(ctx, c, p, args.subject, args.body)
+    if rewritten is not None:
+        return {"message_id": str(rewritten.id), "status": rewritten.status, "rewritten": True}
     try:
-        message = await draft.create(
+        message = await drafts.draft_step(
             ctx.session,
             ctx.user,
             search,
             c,
+            p,
             channel=args.channel,
             subject_line=args.subject,
             body=args.body,
-            actor=ctx.role,
             run_id=ctx.run_id,
         )
+        await drafts.gate(ctx.session, ctx.user, search, c, p, message)
     except (ActionRefused, BadArgs) as e:
         raise ToolFailed(str(e)) from None
     return {
@@ -164,145 +201,160 @@ async def draft_message(ctx: RunContext, args: DraftInput) -> JsonObject:
     }
 
 
-async def show_draft(ctx: RunContext, args: ShowDraftInput) -> JsonObject:
-    search = _search(ctx)
-    try:
-        message_id = uuid.UUID(args.message_id)
-    except ValueError:
-        raise ToolFailed(f"{args.message_id} isn't a message id.") from None
-    found = await ctx.session.scalar(
-        select(Message.id).where(
-            Message.id == message_id,
-            Message.user_id == ctx.user.id,
-            Message.search_id == search.id,
-            Message.channel.in_(outreach.OUTBOUND_CHANNELS),
-        )
-    )
-    if found is None:
-        raise ToolFailed(f"There's no draft {args.message_id} in this search.")
-    ctx.show(draft.TYPE, draft.ref_of(message_id))
-    return {"shown": f"{draft.TYPE}:{draft.ref_of(message_id)}"}
-
-
-async def _reply(ctx: RunContext, raw: str) -> tuple[Message, Candidate, Search]:
+async def _reply(ctx: RunContext, raw: str) -> Thread:
     search = _search(ctx)
     try:
         reply_id = uuid.UUID(raw)
     except ValueError:
         raise ToolFailed(f"{raw} isn't a reply id.") from None
     found = await replies.owned_reply(ctx.session, ctx.user, reply_id)
-    if found is None or found[2].id != search.id:
+    if found is None or found.search.id != search.id:
         raise ToolFailed(f"There's no reply {raw} in this search.")
     return found
 
 
 async def classify_reply(ctx: RunContext, args: ReplyInput) -> JsonObject:
-    reply, c, _ = await _reply(ctx, args.reply_id)
-    row = await replies.classification(ctx.session, reply)
-    if row is None:
-        raise ToolFailed("This reply hasn't been read yet.")
+    from app.agents.classify import classify
+    from app.agents.work import role_text, thread_of
+    from app.shapes import Brief, effective_rules
+
+    t = await _reply(ctx, args.reply_id)
+    rules = effective_rules(ctx.user.rules, t.search.rules)
+    reading, usage = await classify(
+        ctx.llm,
+        role=role_text(Brief.model_validate(t.search.brief)),
+        candidate=t.person.name,
+        thread=await thread_of(ctx.session, t.candidate, until=t.reply),
+        reply=t.reply.body,
+        rules=list(rules.handoff),
+    )
+    await ctx.spend("classify", usage)
     return {
-        "intent": row.data.get("intent"),
-        "summary": row.data.get("summary"),
-        "handoff": row.data.get("handoff"),
-        "stage": c.stage,
+        "intent": reading.intent,
+        "summary": reading.summary,
+        "handoff": reading.handoff,
+        "stage": t.candidate.stage,
+    }
+
+
+async def read_thread(ctx: RunContext, args: ThreadInput) -> JsonObject:
+    c, p = await _candidate(ctx, args.candidate_id)
+    limit = max(1, min(50, args.limit))
+    rows = (
+        await ctx.session.scalars(
+            select(Message)
+            .join(Candidate, Candidate.id == Message.candidate_id)
+            .where(Candidate.person_id == p.id, Message.user_id == ctx.user.id)
+            .order_by(Message.created_at.desc())
+            .limit(limit)
+        )
+    ).all()
+    return {
+        "candidate": p.name,
+        "messages": [
+            {
+                "message_id": str(m.id),
+                "this_search": m.candidate_id == c.id,
+                "from": "candidate" if m.direction == "in" else "recruiter",
+                "channel": m.channel,
+                "status": m.status,
+                "subject": m.subject or "",
+                "body": m.body[:2000],
+                "at": (m.sent_at or m.created_at).isoformat(),
+            }
+            for m in reversed(rows)
+        ],
     }
 
 
 async def draft_answer(ctx: RunContext, args: AnswerInput) -> JsonObject:
-    reply, c, s = await _reply(ctx, args.reply_id)
-    answer = await replies.answer_for(ctx.session, reply)
-    if c.stage in ("declined", "handed_off"):
-        words = "declined" if c.stage == "declined" else "handed to the recruiter"
-        raise ToolFailed(f"{c.name} is {words}, so Parley doesn't answer them.")
+    t = await _reply(ctx, args.reply_id)
+    answer = await replies.answer_for(ctx.session, t.reply)
+    rewriting = ctx.inputs.get("rewrite")
+    if rewriting and (answer is None or str(answer.id) != str(rewriting)):
+        raise ToolFailed("The draft being rewritten isn't the answer to this reply.")
+    if t.candidate.stage in ("declined", "handed_off"):
+        words = "declined" if t.candidate.stage == "declined" else "handed to the recruiter"
+        raise ToolFailed(f"{t.person.name} is {words}, so Parley doesn't answer them.")
     try:
         message = await replies.save_answer(
             ctx.session,
-            ctx.user,
-            reply,
-            c,
-            s,
+            t,
             subject_line=args.subject or (answer.subject if answer else None),
             body=args.body,
-            actor=ctx.role,
-            run_id=ctx.run_id,
+            author="parley",
         )
     except (ActionRefused, BadArgs) as e:
         raise ToolFailed(str(e)) from None
+    ctx.inputs["confident"] = args.confident
+    if rewriting:
+        await record(
+            ctx.session,
+            user_id=ctx.user.id,
+            actor="parley",
+            verb="message.rewritten",
+            search_id=t.search.id,
+            candidate_id=t.candidate.id,
+            run_id=ctx.run_id,
+            data={"message_id": str(message.id), "name": t.person.name},
+        )
     return {"answer_id": str(message.id), "status": message.status}
 
 
-async def hand_off(ctx: RunContext, args: HandOffInput) -> JsonObject:
-    reply, c, s = await _reply(ctx, args.reply_id)
-    reason = " ".join(args.reason.split())[:200] or "Needs you"
-    moved = await replies.hand_off(
-        ctx.session, ctx.user, c, s, reason=reason, actor=ctx.role, reply=reply, run_id=ctx.run_id
-    )
-    if not moved and c.stage != "handed_off":
-        raise ToolFailed(f"{c.name} is {c.stage}, so they can't be handed over.")
-    return {"handed_off": True, "stage": c.stage}
-
-
-async def show_reply(ctx: RunContext, args: ReplyInput) -> JsonObject:
-    reply, _, _ = await _reply(ctx, args.reply_id)
-    ref = f"message:{reply.id}"
-    ctx.show("reply", ref)
-    return {"shown": f"reply:{ref}"}
-
+SPEND: frozenset[Effect] = frozenset({"write", "external", "spend"})
 
 TOOLS = [
     Tool(
+        "read_thread",
+        "Read everything sent to and received from this person, across searches, oldest first.",
+        ThreadInput,
+        read_thread,
+        frozenset({"read"}),
+        "candidate",
+    ),
+    Tool(
         "find_email",
-        "Find the candidate's work email with Findymail and save it on the candidate. Returns "
-        "the address already known, if there is one.",
+        "Find the candidate's work email with Findymail and save it. Returns the address already "
+        "known, if there is one. A lookup uses a provider credit.",
         CandidateInput,
         find_email,
+        SPEND,
+        "search",
     ),
     Tool(
         "verify_email",
         "Check the candidate's work email with MillionVerifier: verified, risky (the domain "
-        "accepts everything) or invalid (don't use it).",
+        "accepts everything) or invalid (don't use it). Uses a provider credit.",
         CandidateInput,
         verify_email,
+        SPEND,
+        "search",
     ),
     Tool(
         "draft_message",
-        "Save the next message in the candidate's sequence as a draft for the recruiter to "
-        "approve. Parley adds the footer with the recruiter's address and an unsubscribe link.",
+        "Save the next message in the candidate's sequence as a draft. Whether the recruiter "
+        "approves it first depends on their autonomy level. Parley adds the footer with the "
+        "recruiter's address and an unsubscribe link.",
         DraftInput,
         draft_message,
-    ),
-    Tool(
-        "show_draft",
-        "Show the draft card for a message in your reply.",
-        ShowDraftInput,
-        show_draft,
-    ),
-    Tool(
-        "classify_reply",
-        "What Parley read in a candidate's reply: the intent, a one-line summary and the "
-        "hand-off rule it matched, if any.",
-        ReplyInput,
-        classify_reply,
+        frozenset({"write"}),
+        "candidate",
     ),
     Tool(
         "draft_answer",
-        "Save an answer to a candidate's reply as a draft for the recruiter to send from the "
-        "reply card. Calling it again replaces the draft's text.",
+        "Save an answer to the candidate's reply, with how confident you are that it can go "
+        "without the recruiter. Calling it again replaces the answer's text.",
         AnswerInput,
         draft_answer,
+        frozenset({"write"}),
+        "candidate",
     ),
     Tool(
-        "hand_off",
-        "Hand the conversation to the recruiter: Parley stops answering this person and the "
-        "recruiter replies themselves.",
-        HandOffInput,
-        hand_off,
-    ),
-    Tool(
-        "show_reply",
-        "Show the reply card (the candidate's reply and the answer drafted for it) in your reply.",
+        "classify_reply",
+        "Read a reply: its intent, a one-line summary and the hand-off trigger it matches, if any.",
         ReplyInput,
-        show_reply,
+        classify_reply,
+        frozenset(),
+        "candidate",
     ),
 ]

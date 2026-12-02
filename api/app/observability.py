@@ -13,6 +13,7 @@ a sensible value, otherwise a new one), returns it in the `X-Request-ID` header,
 the recruiter. The health check logs at debug level so polling doesn't fill the logs. A path that
 carries a secret is never logged as it came in: the unsubscribe link `/u/<token>` holds a working
 token and, base64 encoded, the candidate's address, so it's written as `/u/{token}` (`safe_path`),
+and a signed file link `/api/files/raw/<token>` as `/api/files/raw/{token}`,
 in the request line and the error line. Both log formatters and Sentry's `before_send` and
 `before_breadcrumb` also replace any `/u/<token>` found in a message, an extra or a URL, so a
 line from another library (httpx, uvicorn) can't carry one out either.
@@ -49,9 +50,10 @@ log = logging.getLogger("parley.request")
 INTERNAL_ERROR = "Parley couldn't finish that request. Try again in a minute."
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,100}$")
 # Attributes every LogRecord has; anything else on a record came from `extra=`.
-# Paths whose tail is a secret: the unsubscribe token (app.outreach.unsubscribe_token).
-_SECRET_PATH = re.compile(r"^(/u)/[^/?#]+")
-_ANY_SECRET_PATH = re.compile(r"/u/[^/?#\s\"'<>]+")
+# Paths whose tail is a secret: the unsubscribe token (app.outreach.unsubscribe_token) and a
+# signed link to a stored file (app.providers.storage, served by /api/files/raw).
+_SECRET_PATH = re.compile(r"^(/u|/api/files/raw)/[^/?#]+")
+_ANY_SECRET_PATH = re.compile(r"(/u|/api/files/raw)/[^/?#\s\"'<>]+")
 _STANDARD = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime"}
 # Ours, written under their own names above, and uvicorn's terminal-colour copy of the message.
 _SKIP = {"process_name", "request_id", "user_id", "color_message"}
@@ -78,7 +80,7 @@ def _scrub(text: Any) -> Any:
         return text
     # Anywhere, not only at the start: a URL has its host in front. Redacting a `/u/` segment of
     # some other path too costs nothing.
-    return _ANY_SECRET_PATH.sub("/u/{token}", text)
+    return _ANY_SECRET_PATH.sub(r"\1/{token}", text)
 
 
 def current() -> RequestContext | None:

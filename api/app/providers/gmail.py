@@ -178,6 +178,11 @@ class Gmail(Protocol):
         self, refresh_token: str, *, mailbox: str, message_id: str
     ) -> Fetched | None: ...
 
+    async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
+        """The sent message carrying this Message-ID header, if Gmail has one: how a send that
+        stopped half way finds out whether it went."""
+        ...
+
 
 def redirect_uri() -> str:
     """Where Google sends the browser back to: the web app, which posts the code and state to
@@ -527,6 +532,9 @@ class GoogleGmail:
         ids.reverse()
         return ids
 
+    async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
+        return await _google_find_sent(self, refresh_token, rfc_id)
+
     async def fetch(self, refresh_token: str, *, mailbox: str, message_id: str) -> Fetched | None:
         resp = await self._read(refresh_token, f"/messages/{message_id}", {"format": "raw"})
         if resp.status_code == 404:
@@ -553,6 +561,23 @@ class GoogleGmail:
             if isinstance(internal, str | int) and str(internal).isdigit()
             else None,
         )
+
+
+async def _google_find_sent(gmail: "GoogleGmail", refresh_token: str, rfc_id: str) -> Sent | None:
+    resp = await gmail._read(
+        refresh_token, "/messages", {"q": _find_sent_query(rfc_id), "maxResults": "1"}
+    )
+    if resp.status_code >= 400:
+        raise _classify(resp)
+    for item in gmail._json(resp).get("messages") or []:
+        listed = _listed(item) if isinstance(item, dict) else None
+        if listed is not None:
+            return Sent(id=listed.id, thread_id=listed.thread_id)
+    return None
+
+
+def _find_sent_query(rfc_id: str) -> str:
+    return f"in:sent rfc822msgid:{rfc_id.strip('<>')}"
 
 
 def gmail_client() -> Gmail | None:

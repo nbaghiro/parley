@@ -2,8 +2,8 @@
 
 import type { IconName } from "@/ui/Icon";
 
-export const HEADLINE = "Tell Parley who you're hiring. Approve what it sends.";
-export const LEDE = "Parley finds and scores candidates, then drafts email and LinkedIn outreach.";
+export const HEADLINE = "Agentic recruiting, with you approving every step.";
+export const LEDE = "Parley's agents find and score candidates, then draft email and LinkedIn outreach for you to approve.";
 export const AUDIENCE = "For recruiters and hiring managers";
 
 export const CHAPTERS = [

@@ -1,52 +1,69 @@
-"""Activity in words: who did something and what, for the log route (plan sections 6 and 13).
+"""Activity (`.docs/data-model.md` section 2.9): what happened, in a form a person reads.
 
-Ground rules shows "Recent decisions": every approval, send, skip and change, with who made it
-and why. `GET /api/log?decisions=true` returns the log rows in `DECISION_VERBS`, and every log
-entry carries `who` and `text` from `describe`, written for the recruiter. Names and search
-titles are looked up once per page, so a page costs two queries however long it is.
+`record(...)` adds one row in the caller's transaction, so it lands or disappears with the change
+it describes. Rows are things the Activity screen shows ("Sent the intro to Priya", "Skipped 4
+agency profiles"); an agent's individual steps don't go here. An agent run ends with one
+`run.finished` row carrying its tokens and provider credits in `data`, and budgets are sums over
+those rows.
+
+Conventions:
+
+- `actor` is `you` (the recruiter), `parley` (an agent or a workflow acting for them) or
+  `system` (the mailbox, an unsubscribe link, retention).
+- `verb` is `noun.past_tense`: `message.sent`, `candidate.skipped`, `brief.changed`.
+- `search_id` and `candidate_id` place the row, so a search's and a person's activity are one
+  indexed query each.
+
+`describe(...)` turns rows into the recruiter's words for the Activity screen and Ground rules'
+recent decisions.
 """
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any
+from datetime import UTC, datetime
+from datetime import time as clock
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import Integer, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.tables import Candidate, Log, Message, Search
+from app.tables import Activity, Candidate, Person, Search
 
+Actor = Literal["you", "parley", "system"]
+RUN_FINISHED = "run.finished"
+
+# What Ground rules lists under "Recent decisions": what the recruiter or Parley decided.
 DECISION_VERBS = (
-    "stage.changed",
-    "draft.approved",
-    "draft.discarded",
+    "candidate.approved",
+    "candidate.skipped",
+    "candidate.new",
+    "candidate.declined",
+    "candidate.handed_off",
+    "message.approved",
+    "message.discarded",
     "message.sent",
-    "send.failed",
-    "send.deferred",
+    "message.failed",
     "search.started",
-    "search.status_changed",
-    "brief.section_set",
+    "search.paused",
+    "search.resumed",
+    "search.closed",
+    "brief.changed",
     "rules.changed",
-    "block.added",
-    "block.removed",
-    "connection.saved",
+    "person.do_not_contact",
+    "person.contactable",
+    "connection.connected",
     "connection.removed",
     "reply.taken_over",
-    "handoff.resolved",
-    "candidate.opted_out",
-    "candidate.unsubscribed",
-    "email.bounced",
+    "handoff.handled",
+    "proposal.accepted",
+    "proposal.dismissed",
 )
-
-WHO = {
-    "user": "You",
-    "planner": "Planner",
-    "sourcer": "Sourcer",
-    "writer": "Writer",
-}
 
 PROVIDERS = {
     "gmail": "Gmail",
+    "linkedin": "LinkedIn",
+    "calendar": "your calendar",
     "pdl": "People Data Labs",
     "apollo": "Apollo",
     "findymail": "Findymail",
@@ -54,25 +71,97 @@ PROVIDERS = {
 }
 
 RULE_FIELDS = {
-    "approval": "approval",
+    "autonomy": "autonomy level",
+    "target": "pipeline target",
+    "sequence": "sequence",
+    "answers": "replies Parley answers",
+    "handoff": "hand-off triggers",
     "daily_limit": "daily limit",
     "quiet_hours": "quiet hours",
-    "handoff": "hand-off rules",
+    "exclude": "exclusions",
     "footer": "email footer",
-    "brief_at": "morning summary time",
+    "brief_at": "morning brief time",
+    "credits": "provider credit allowance",
 }
 
-SECTIONS = {"line": "bar", "handoff": "hand-off rules", "role": "role"}
+SECTIONS = {
+    "line": "fit line",
+    "role": "role",
+    "rubric": "rubric",
+    "criteria": "criteria",
+    "objective": "objective",
+    "guidance": "standing guidance",
+}
+
+DNC_WORDS = {
+    "opted_out": "asked not to be contacted again",
+    "bounced": "has an address that bounced",
+    "complained": "reported an email as spam",
+    "by_you": "is on your never-contact list",
+}
 
 
-@dataclass(frozen=True)
-class Described:
-    who: str
-    text: str | None
+async def record(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    actor: Actor,
+    verb: str,
+    search_id: uuid.UUID | None = None,
+    candidate_id: uuid.UUID | None = None,
+    data: dict[str, Any] | None = None,
+    run_id: uuid.UUID | None = None,
+) -> Activity:
+    row = Activity(
+        user_id=user_id,
+        actor=actor,
+        verb=verb,
+        search_id=search_id,
+        candidate_id=candidate_id,
+        data=data or {},
+        run_id=run_id,
+    )
+    session.add(row)
+    await session.flush()
+    return row
 
 
-def who(actor: str) -> str:
-    return WHO.get(actor, "Parley")
+# --- spend -----------------------------------------------------------------------------------
+
+
+def day_start(tz: str, now: datetime | None = None) -> datetime:
+    """Midnight today in `tz`, as an aware datetime."""
+    zone = ZoneInfo(tz)
+    local = (now or datetime.now(UTC)).astimezone(zone)
+    return datetime.combine(local.date(), clock(0), tzinfo=zone)
+
+
+async def tokens_today(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    tz: str,
+    *,
+    search_id: uuid.UUID | None = None,
+    today_thread: bool = False,
+    now: datetime | None = None,
+) -> int:
+    """Tokens spent today (recruiter's time zone), summed from `run.finished` rows: on one
+    search, on the Today conversation, or across the account."""
+    query = select(func.coalesce(func.sum(Activity.data["tokens"].astext.cast(Integer)), 0)).where(
+        Activity.user_id == user_id,
+        Activity.verb == RUN_FINISHED,
+        Activity.created_at >= day_start(tz, now),
+    )
+    if search_id is not None:
+        query = query.where(Activity.search_id == search_id)
+    elif today_thread:
+        query = query.where(Activity.search_id.is_(None))
+    return int(await session.scalar(query) or 0)
+
+
+# --- in words --------------------------------------------------------------------------------
+
+WHO = {"you": "You", "parley": "Parley", "system": "Parley"}
 
 
 def _join(parts: list[str]) -> str:
@@ -81,130 +170,129 @@ def _join(parts: list[str]) -> str:
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
-def _uuid(value: Any) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(str(value))
-    except ValueError:
-        return None
+def _people(n: int) -> str:
+    return "1 person" if n == 1 else f"{n} people"
 
 
-def _subject_id(row: Log, kind: str) -> uuid.UUID | None:
-    k, _, ident = row.subject.partition(":")
-    return _uuid(ident) if k == kind else None
-
-
-async def describe(session: AsyncSession, rows: Sequence[Log]) -> dict[uuid.UUID, Described]:
-    """`who` and `text` for each row, by row id. `text` is None for a verb with no wording."""
-    message_ids = {m for r in rows if (m := _subject_id(r, "message"))}
-    candidate_of: dict[uuid.UUID, uuid.UUID] = {}
-    if message_ids:
-        for m_id, c_id in (
-            await session.execute(
-                select(Message.id, Message.candidate_id).where(Message.id.in_(message_ids))
-            )
-        ).all():
-            if c_id is not None:
-                candidate_of[m_id] = c_id
-
-    def candidate_id(row: Log) -> uuid.UUID | None:
-        return (
-            _uuid(row.data.get("candidate_id") or "")
-            or _subject_id(row, "candidate")
-            or candidate_of.get(_subject_id(row, "message") or uuid.UUID(int=0))
-        )
-
-    def search_id(row: Log) -> uuid.UUID | None:
-        return _subject_id(row, "search") or _uuid(row.data.get("search_id") or "")
-
-    c_ids = {c for r in rows if (c := candidate_id(r))}
-    s_ids = {s for r in rows if (s := search_id(r))}
+async def describe(session: AsyncSession, rows: Sequence[Activity]) -> dict[uuid.UUID, str | None]:
+    """The recruiter's words for each row, by row id; None for a row with no wording. Names
+    and titles are looked up once per page."""
+    c_ids = {r.candidate_id for r in rows if r.candidate_id}
+    s_ids = {r.search_id for r in rows if r.search_id}
     names: dict[uuid.UUID, str] = {}
     if c_ids:
         found = await session.execute(
-            select(Candidate.id, Candidate.name).where(Candidate.id.in_(c_ids))
+            select(Candidate.id, Person.name)
+            .join(Person, Person.id == Candidate.person_id)
+            .where(Candidate.id.in_(c_ids))
         )
         names = {c_id: name for c_id, name in found.all()}
     titles: dict[uuid.UUID, str] = {}
     if s_ids:
         found = await session.execute(select(Search.id, Search.title).where(Search.id.in_(s_ids)))
         titles = {s_id: title for s_id, title in found.all()}
-
-    out: dict[uuid.UUID, Described] = {}
+    out: dict[uuid.UUID, str | None] = {}
     for row in rows:
-        c = candidate_id(row)
-        s = search_id(row)
-        name = str(row.data.get("name") or "") or (names.get(c, "") if c else "") or "a candidate"
-        title = titles.get(s, "") if s else ""
-        out[row.id] = Described(who(row.actor), text_for(row, name, title or "a search"))
+        name = str(row.data.get("name") or "") or (
+            names.get(row.candidate_id, "") if row.candidate_id else ""
+        )
+        title = titles.get(row.search_id, "") if row.search_id else ""
+        out[row.id] = text_for(row, name or "a candidate", title or "a search")
     return out
 
 
-def _stage_text(row: Log, name: str) -> str | None:
-    to = row.data.get("to")
-    by_user = row.actor == "user"
-    if to == "approved":
-        return f"Approved {name}"
-    if to == "skipped":
-        return f"Skipped {name}"
-    if to == "new":
-        return f"Moved {name} back to review"
-    if to == "contacted":
-        return f"{name} was contacted"
-    if to == "replied":
-        return f"{name} replied"
-    if to == "interested":
-        return f"{name} is interested"
-    if to == "handed_off":
-        return f"Took over the conversation with {name}" if by_user else f"Handed {name} to you"
-    if to == "declined":
-        return f"Declined {name}" if by_user else f"{name} declined"
-    return None
+def _stage_text(row: Activity, name: str, to: str) -> str | None:
+    you = row.actor == "you"
+    words = {
+        "approved": f"Approved {name}",
+        "paused": f"Paused {name}",
+        "resumed": f"Resumed {name}",
+        "skipped": f"Skipped {name}",
+        "new": f"Moved {name} back to review",
+        "contacted": f"{name} was contacted",
+        "replied": f"{name} replied",
+        "interested": f"{name} is interested",
+        "handed_off": f"Took over the conversation with {name}" if you else f"Handed {name} to you",
+        "declined": f"Declined {name}" if you else f"{name} declined",
+    }
+    return words.get(to)
 
 
-def text_for(row: Log, name: str, title: str) -> str | None:
+def _message_label(data: dict[str, Any]) -> str:
+    label = str(data.get("label") or "").strip().lower()
+    return label or "message"
+
+
+def text_for(row: Activity, name: str, title: str) -> str | None:
     verb, data = row.verb, row.data
-    if verb == "stage.changed":
-        return _stage_text(row, name)
-    if verb == "draft.approved":
-        return f"Approved the message to {name}"
-    if verb == "draft.discarded":
-        return f"Discarded the message to {name}"
-    if verb == "message.sent":
-        if data.get("channel") == "linkedin":
-            return f"Marked the LinkedIn message to {name} as sent"
-        return f"Sent an email to {name}"
-    if verb == "send.failed":
-        return f"Held back the message to {name}"
-    if verb == "send.deferred":
-        return f"Moved the message to {name} to later"
-    if verb == "search.started":
-        return f"Started {title}"
-    if verb == "search.status_changed":
-        to = data.get("to")
-        word = {"paused": "Paused", "closed": "Closed", "live": "Resumed"}.get(str(to))
-        return f"{word} {title}" if word else None
-    if verb == "brief.section_set":
-        section = str(data.get("section") or "plan")
-        return f"Changed the {SECTIONS.get(section, section)} on {title}"
-    if verb == "rules.changed":
-        fields = [RULE_FIELDS.get(str(f), str(f)) for f in data.get("fields") or []]
-        return f"Changed the {_join(fields)}" if fields else "Changed the ground rules"
-    if verb == "block.added":
-        return f"Added {data.get('value', '')} to never contact"
-    if verb == "block.removed":
-        return f"Removed {data.get('value', '')} from never contact"
-    if verb == "connection.saved":
-        return f"Connected {PROVIDERS.get(str(data.get('provider')), 'a service')}"
-    if verb == "connection.removed":
-        return f"Disconnected {PROVIDERS.get(str(data.get('provider')), 'a service')}"
-    if verb == "reply.taken_over":
-        return f"Took over the conversation with {name}"
-    if verb == "handoff.resolved":
-        return f"Marked the hand-off of {name} done"
-    if verb == "candidate.opted_out":
-        return f"{name} asked not to be contacted again"
-    if verb == "candidate.unsubscribed":
-        return f"{name} unsubscribed"
-    if verb == "email.bounced":
-        return f"An email to {name} bounced"
-    return None
+    noun, _, done = verb.partition(".")
+    if noun == "candidate" and verb != "candidate.matched":
+        return _stage_text(row, name, done)
+    label = _message_label(data)
+    provider = PROVIDERS.get(str(data.get("provider")), "a service")
+    texts: dict[str, str | None] = {
+        "people.added": f"Added {_people(int(data.get('count') or 0))} to {title}",
+        "candidate.matched": f"Found {name} again and filled in what was missing",
+        "message.drafted": f"Drafted the {label} to {name}",
+        "message.approved": f"Approved the {label} to {name}",
+        "message.edited": f"Edited the {label} to {name}",
+        "message.discarded": f"Discarded the {label} to {name}",
+        "message.cancelled": f"Cancelled the {label} to {name} before it went",
+        "message.rewritten": f"Rewrote the draft to {name}",
+        "message.sent": (
+            f"Marked the LinkedIn {label} to {name} as sent"
+            if data.get("channel") == "linkedin"
+            else f"Sent the {label} to {name}"
+        ),
+        "message.failed": f"Held back the {label} to {name}",
+        "message.received": f"{name} replied",
+        "reply.read": f"Read {name}'s reply",
+        "reply.taken_over": f"Took over the conversation with {name}",
+        "handoff.handled": f"Marked the hand-off of {name} handled",
+        "search.created": f"Created {title}",
+        "search.started": f"Started {title}",
+        "search.paused": f"Paused {title}",
+        "search.resumed": f"Resumed {title}",
+        "search.closed": f"Closed {title}",
+        "brief.drafted": f"Drafted the plan for {title}",
+        "brief.changed": (
+            f"Changed the {SECTIONS.get(str(data.get('section')), str(data.get('section')))} "
+            f"on {title}"
+        ),
+        "rules.changed": _rules_text(data, title if row.search_id else None),
+        "person.do_not_contact": (
+            f"{name} {DNC_WORDS.get(str(data.get('reason')), 'is on the never-contact list')}"
+        ),
+        "person.contactable": f"Removed {name} from never contact",
+        "connection.connected": f"Connected {provider}",
+        "connection.removed": f"Disconnected {provider}",
+        "connection.failed": (
+            f"{PROVIDERS.get(str(data.get('provider')), 'A service')} stopped working"
+        ),
+        "proposal.accepted": "Accepted a suggestion",
+        "proposal.dismissed": "Dismissed a suggestion",
+        "account.paused": "Paused everything",
+        "account.resumed": "Resumed everything",
+        "file.uploaded": f"Uploaded {data.get('name') or 'a file'}",
+        "brief.sent": "Wrote the morning brief",
+        "search.find_more": f"Asked for more people for {title}",
+        "proposal.made": f"Suggested a change to {title}" if row.search_id else "Made a suggestion",
+        "message.guarded": (
+            f"Checked the {label} to {name} before sending it"
+            if data.get("passed")
+            else f"Held the {label} to {name} for you: {data.get('reason')}"
+        ),
+        "recruiter.emailed": (
+            "Emailed you the daily digest"
+            if str(data.get("key", "")).startswith("digest:")
+            else "Emailed you about a hand-off"
+        ),
+        RUN_FINISHED: str(data["summary"]) if data.get("summary") else None,
+    }
+    return texts.get(verb)
+
+
+def _rules_text(data: dict[str, Any], title: str | None) -> str:
+    fields = [RULE_FIELDS.get(str(f), str(f)) for f in data.get("fields") or []]
+    what = f"the {_join(fields)}" if fields else "the ground rules"
+    return f"Changed {what} on {title}" if title else f"Changed {what}"

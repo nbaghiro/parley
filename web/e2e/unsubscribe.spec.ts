@@ -1,14 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { apiGet, candidateId, eventually, messagesOf, newAccount, openAs, stageOf, thread, type SearchSummary } from "./helpers";
+import { apiGet, candidateRow, contactedCandidate, eventually, messagesOf, openAs, sentTo } from "./helpers";
 
-/* The M4 demo on the real stack: an approved candidate gets an intro from the recruiter's Gmail
-   with the footer and an unsubscribe link, and following the link blocks the address. The fake
+/* Unsubscribing on the real stack: an approved person gets an intro from the recruiter's Gmail
+   with the footer and an unsubscribe link, and following the link puts them on never contact. The fake
    Gmail keeps what it was given; GET /api/dev/outbox (dev issuer only) shows each sent email as
    rendered, so the spec can follow the link a candidate would click. */
 
-type Outbox = { message_id: string; candidate_id: string; to: string; sender: string; subject: string; text: string; unsubscribe_url: string }[];
-type BlockRow = { value: string; reason: string };
+type NeverContact = { person_id: string; reason: string };
 
 /* The page's own colours (api/app/routes/unsubscribe.py), light and dark, as computed styles. */
 const SCHEMES = {
@@ -33,58 +32,45 @@ async function expectFitsAPhone(page: Page): Promise<void> {
 
 const INVALID = "This unsubscribe link isn't valid. To stop hearing from the recruiter, reply to their email and ask them to stop.";
 
-test("an intro goes out with the footer and an unsubscribe link, and following it blocks the address", async ({ page, request }) => {
-  const account = await newAccount(request, "outreach");
-  const search = (await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.status === "live")!;
-  const daniel = await candidateId(request, account, search.id, "Daniel Reyes");
-  await openAs(page, account, `/searches/${search.id}`);
-
-  const card = thread(page).getByRole("region", { name: "Intro email to Daniel Reyes" });
-  await card.getByRole("button", { name: "Approve and send" }).click();
-  await expect(card.getByTestId("draft-status")).toHaveText(/^Approved\./);
-
-  const outbox = await eventually(
-    () => apiGet<Outbox>(request, account, "/api/dev/outbox"),
-    (rows) => rows.some((r) => r.candidate_id === daniel),
-  );
-  const email = outbox.find((r) => r.candidate_id === daniel)!;
-  expect(email).toMatchObject({ to: "daniel.reyes@brightledger.example", sender: account.email, subject: "Senior Backend Engineer, Payments at Northwind" });
+test("an intro goes out with the footer and an unsubscribe link, and following it puts the person on never contact", async ({ page, request }) => {
+  test.slow();
+  const { account, search, candidateId, personId } = await contactedCandidate(request);
+  const [email] = await sentTo(request, account, candidateId);
+  expect(email!.sender).toBe(account.email);
   // The footer from Settings (CAN-SPAM and CASL) and the link are in the body.
-  expect(email.text).toContain("Brooks Talent");
-  expect(email.text).toContain("80 Spadina Ave, Toronto ON");
-  expect(email.text).toContain(email.unsubscribe_url);
+  expect(email!.text).toContain("Jordan Reyes, Talent at Northwind");
+  expect(email!.text).toContain("200 King St W, Toronto ON");
+  expect(email!.text).toContain(email!.unsubscribe_url);
 
   // The candidate follows the link, signed out, in their own browser: once in a light scheme and
   // again in a dark one. Following it again says the same and changes nothing.
   const candidate = await page.context().browser()!.newPage();
   for (const scheme of ["light", "dark"] as const) {
     await candidate.emulateMedia({ colorScheme: scheme });
-    const response = await candidate.goto(email.unsubscribe_url);
+    const response = await candidate.goto(email!.unsubscribe_url);
     expect(response?.status()).toBe(200);
     await expect(candidate.getByRole("heading", { name: "You're unsubscribed" })).toBeVisible();
-    await expect(candidate.getByText("won't email daniel.reyes@brightledger.example again.")).toBeVisible();
+    await expect(candidate.getByText(`won't email ${email!.to} again.`)).toBeVisible();
     await expectScheme(candidate, scheme);
   }
   await expectFitsAPhone(candidate);
-  await expect(candidate.getByRole("heading", { name: "You're unsubscribed" })).toBeVisible();
   await candidate.close();
 
-  const blocks = await apiGet<BlockRow[]>(request, account, "/api/blocks");
-  expect(blocks.filter((b) => b.value === "daniel.reyes@brightledger.example")).toEqual([expect.objectContaining({ reason: "opt_out" })]);
-  expect(await stageOf(request, account, daniel)).toBe("declined");
-  // Nothing more waits to go to him.
+  const list = await apiGet<NeverContact[]>(request, account, "/api/never-contact");
+  expect(list.filter((n) => n.person_id === personId)).toEqual([expect.objectContaining({ reason: "opted_out" })]);
+  expect((await candidateRow(request, account, search.id, candidateId)).do_not_contact).toBe("opted_out");
+  // Nothing more waits to go to them.
   await eventually(
-    () => messagesOf(request, account, daniel),
+    () => messagesOf(request, account, candidateId),
     (rows) => !rows.some((m) => m.status === "draft" || m.status === "approved"),
   );
 
   // The recruiter sees the address on Never contact, where it stays.
-  await page.goto("/rules");
-  const list = page.getByRole("region", { name: "Never contact" });
-  const row = list.getByRole("listitem").filter({ hasText: "daniel.reyes@brightledger.example" });
+  await openAs(page, account, "/rules");
+  const never = page.getByRole("region", { name: "Never contact" });
+  const row = never.getByRole("listitem").filter({ hasText: email!.to });
   await expect(row).toContainText("Unsubscribed");
-  await expect(row).toContainText("Stays on the list");
-  await expect(list.getByRole("button", { name: "Remove daniel.reyes@brightledger.example" })).toHaveCount(0);
+  await expect(never.getByRole("button", { name: `Remove ${email!.to}` })).toHaveCount(0);
 });
 
 for (const scheme of ["light", "dark"] as const) {

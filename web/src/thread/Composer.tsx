@@ -188,7 +188,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           ) : null}
           {autonomy ? (
             <span className="flex min-w-0 items-center gap-1.5 truncate text-xs text-faint">
-              <i aria-hidden="true" className="size-1.5 flex-none rounded-full bg-good" />
+              <Icon name="shield" size={12} />
               {autonomy}
             </span>
           ) : null}

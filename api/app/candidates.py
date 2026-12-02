@@ -1,34 +1,41 @@
-"""Candidates: finding one that belongs to the recruiter, adding new ones, and the recruiter's
-approve, skip and undo decisions.
+"""Candidates: a person in a search, and the recruiter's approve, skip and undo decisions.
 
-The `people` and `person` cards, the Planner's and the Sourcer's tools all come through here, so
-a decision made on a card and one made in chat are checked and logged the same way. Stages only
-change through `app.stage.set_stage`, which writes the `stage.changed` log row.
+The person and people cards, the Planner's tools and the search workflow all come through here,
+so a decision made on a card and one made in chat are checked and recorded the same way. Stages
+change only through `app.stage.set_stage`.
+
+- `score(...)` stores a candidate's verdicts and the fit they give against the rubric, so the
+  pipeline sorts on an index; `rescore(...)` recomputes every fit when the rubric changes.
+- `propose(...)` is what happens to a new candidate at or above the fit line: a `person`
+  decision under Review everything and Approve intros, or approval under Autopilot.
+- `decide(...)` approves, skips or undoes. Approving resolves the person decision and starts
+  the candidate's workflow; moving someone back from approved cancels what hadn't gone and
+  stops their workflow.
 """
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cards.base import ActionRefused, BadArgs, CardNotFound
-from app.imports import Imported, Kind, person_key
-from app.log import subject, write_log
-from app.shapes import Origin, Profile, dump
+from app import decisions, scoring, signals
+from app.activity import Actor
+from app.people import engaged
+from app.refusals import ActionRefused, BadArgs, CardNotFound
+from app.shapes import Brief, Verdict, dump, effective_rules
 from app.stage import set_stage
-from app.tables import Candidate, Log, Message, Search, User
+from app.tables import Candidate, Decision, Message, Person, Search, User
 
-Decision = Literal["approve", "skip", "undo"]
-TARGET: dict[Decision, Literal["approved", "skipped", "new"]] = {
+Choice = Literal["approve", "skip", "undo"]
+TARGET: dict[Choice, Literal["approved", "skipped", "new"]] = {
     "approve": "approved",
     "skip": "skipped",
     "undo": "new",
 }
-FROM: dict[Decision, frozenset[str]] = {
+FROM: dict[Choice, frozenset[str]] = {
     "approve": frozenset({"new", "skipped"}),
     "skip": frozenset({"new", "approved"}),
     "undo": frozenset({"approved", "skipped"}),
@@ -44,6 +51,7 @@ STAGE_WORDS = {
     "handed_off": "handed to you",
 }
 VERB_WORDS = {"approve": "approved", "skip": "skipped", "undo": "moved back"}
+CANDIDATE_WORKFLOW = "CandidateWorkflow"
 
 
 def parse_id(raw: object) -> uuid.UUID:
@@ -55,18 +63,20 @@ def parse_id(raw: object) -> uuid.UUID:
 
 async def owned(
     session: AsyncSession, user: User, candidate_id: object
-) -> tuple[Candidate, Search]:
-    """The candidate and its search, when both belong to `user`. Raises `CardNotFound`."""
+) -> tuple[Candidate, Person, Search]:
+    """The candidate, their person row and the search, when they belong to `user`. Raises
+    `CardNotFound`."""
     found = (
         await session.execute(
-            select(Candidate, Search)
+            select(Candidate, Person, Search)
+            .join(Person, Person.id == Candidate.person_id)
             .join(Search, Search.id == Candidate.search_id)
-            .where(Candidate.id == parse_id(candidate_id), Search.user_id == user.id)
+            .where(Candidate.id == parse_id(candidate_id), Candidate.user_id == user.id)
         )
     ).first()
     if found is None:
         raise CardNotFound
-    return found[0], found[1]
+    return found[0], found[1], found[2]
 
 
 def ids_from(args: dict[str, object]) -> list[uuid.UUID]:
@@ -91,25 +101,138 @@ def ids_from(args: dict[str, object]) -> list[uuid.UUID]:
 
 async def in_search(
     session: AsyncSession, search: Search, ids: Sequence[uuid.UUID]
-) -> list[Candidate]:
+) -> list[tuple[Candidate, Person]]:
     rows = (
-        await session.scalars(
-            select(Candidate).where(Candidate.search_id == search.id, Candidate.id.in_(ids))
+        await session.execute(
+            select(Candidate, Person)
+            .join(Person, Person.id == Candidate.person_id)
+            .where(Candidate.search_id == search.id, Candidate.id.in_(ids))
         )
     ).all()
     if len(rows) != len(set(ids)):
         raise CardNotFound
     order = {cid: i for i, cid in enumerate(ids)}
-    return sorted(rows, key=lambda c: order[c.id])
+    return sorted(((c, p) for c, p in rows), key=lambda x: order[x[0].id])
+
+
+# --- scoring ---------------------------------------------------------------------------------
+
+
+def score(candidate: Candidate, verdicts: Sequence[Verdict], brief: Brief) -> int | None:
+    """Store the verdicts and the fit they give."""
+    candidate.verdicts = dump(list(verdicts))
+    candidate.fit = scoring.fit(list(verdicts), brief.rubric.value)
+    return candidate.fit
+
+
+async def rescore(session: AsyncSession, search: Search) -> int:
+    """Recompute every candidate's fit from their verdicts (the rubric changed). Returns how
+    many fits changed."""
+    brief = Brief.model_validate(search.brief)
+    changed = 0
+    rows = (await session.scalars(select(Candidate).where(Candidate.search_id == search.id))).all()
+    for c in rows:
+        value = scoring.fit(scoring.verdicts_of(c.verdicts), brief.rubric.value)
+        if value != c.fit:
+            c.fit = value
+            changed += 1
+    await session.flush()
+    return changed
+
+
+IN_OUTREACH = ("approved", "contacted", "replied", "interested")
+
+
+async def in_outreach(session: AsyncSession, search_id: uuid.UUID) -> int:
+    """People in outreach in this search, plus those waiting for the recruiter's approval."""
+    await session.flush()
+    working = await session.scalar(
+        select(func.count())
+        .select_from(Candidate)
+        .where(Candidate.search_id == search_id, Candidate.stage.in_(IN_OUTREACH))
+    )
+    awaiting = await session.scalar(
+        select(func.count())
+        .select_from(Decision)
+        .where(
+            Decision.search_id == search_id, Decision.kind == "person", Decision.status == "open"
+        )
+    )
+    return int(working or 0) + int(awaiting or 0)
+
+
+def is_proposed(candidate: Candidate, brief: Brief) -> bool:
+    return scoring.proposed(candidate.stage, candidate.fit, brief.line.value)
+
+
+async def propose(
+    session: AsyncSession,
+    user: User,
+    search: Search,
+    candidate: Candidate,
+    person: Person,
+    *,
+    run_id: uuid.UUID | None = None,
+) -> Literal["asked", "approved", "waiting", "below"]:
+    """A new candidate at or above the fit line: ask the recruiter, or approve them under
+    Autopilot. Autopilot keeps about `target` people in outreach: past it, the person stays
+    `new` ("waiting") and the search workflow approves them when the pipeline has room."""
+    brief = Brief.model_validate(search.brief)
+    if not is_proposed(candidate, brief):
+        return "below"
+    rules = effective_rules(user.rules, search.rules)
+    if rules.autonomy == "autopilot" and person.do_not_contact is None:
+        if await in_outreach(session, search.id) >= rules.target:
+            return "waiting"
+        await approve(session, search, candidate, person, actor="parley", why="Autopilot")
+        return "approved"
+    await decisions.ask(
+        session,
+        user_id=user.id,
+        kind="person",
+        workflow_id=signals.search_workflow(search.id),
+        key=f"person:{candidate.id}",
+        search_id=search.id,
+        candidate_id=candidate.id,
+    )
+    return "asked"
+
+
+# --- decisions -------------------------------------------------------------------------------
+
+
+async def approve(
+    session: AsyncSession,
+    search: Search,
+    candidate: Candidate,
+    person: Person,
+    *,
+    actor: Actor,
+    why: str,
+    run_id: uuid.UUID | None = None,
+) -> bool:
+    """Approve one candidate and start their workflow."""
+    changed = await set_stage(
+        session, candidate, "approved", actor=actor, why=why, name=person.name, run_id=run_id
+    )
+    if changed:
+        engaged(person)
+        signals.start(
+            session,
+            CANDIDATE_WORKFLOW,
+            signals.candidate_workflow(candidate.id),
+            {"candidate_id": str(candidate.id)},
+        )
+    return changed
 
 
 async def decide(
     session: AsyncSession,
     search: Search,
-    candidates: Sequence[Candidate],
-    decision: Decision,
+    people: Sequence[tuple[Candidate, Person]],
+    choice: Choice,
     *,
-    actor: str,
+    actor: Actor,
     why: str,
     run_id: uuid.UUID | None = None,
 ) -> int:
@@ -117,335 +240,86 @@ async def decide(
     `ActionRefused`, naming the person, when one of them can't make the move."""
     if search.status == "closed":
         raise ActionRefused("This search is closed, so its people can't change.")
-    target = TARGET[decision]
-    for c in candidates:
-        if c.stage != target and c.stage not in FROM[decision]:
+    target = TARGET[choice]
+    for c, p in people:
+        if c.stage != target and c.stage not in FROM[choice]:
             raise ActionRefused(
-                f"{c.name} is {STAGE_WORDS[c.stage]}, so they can't be {VERB_WORDS[decision]}."
+                f"{p.name} is {STAGE_WORDS[c.stage]}, so they can't be {VERB_WORDS[choice]}."
             )
+        if choice == "approve" and p.do_not_contact is not None:
+            raise ActionRefused(f"{p.name} is on your never-contact list.")
     changed = 0
-    for c in candidates:
+    for c, p in people:
         was = c.stage
-        if await set_stage(session, c, target, actor=actor, why=why, run_id=run_id):
-            changed += 1
-            if was == "approved":
-                await _drop_unsent(session, search, c, actor=actor, why=why)
+        open_ = await decisions.open_one(
+            session, user_id=search.user_id, kind="person", candidate_id=c.id
+        )
+        if open_ is not None and choice != "undo":
+            await decisions.resolve(session, open_, {"approve": choice == "approve"})
+        if choice == "approve":
+            moved = await approve(session, search, c, p, actor=actor, why=why, run_id=run_id)
+        else:
+            moved = await set_stage(
+                session, c, target, actor=actor, why=why, name=p.name, run_id=run_id
+            )
+        if not moved:
+            continue
+        changed += 1
+        if was == "approved":
+            await drop_unsent(session, c, why=why)
+        if choice == "undo":
+            await _ask_again(session, search, c)
+    if changed:
+        signals.queue(session, signals.search_workflow(search.id), "pipeline_changed")
     return changed
 
 
-async def _drop_unsent(
-    session: AsyncSession, search: Search, c: Candidate, *, actor: str, why: str
-) -> None:
-    """A candidate moved back from approved keeps no intro waiting to go: it's discarded, with
-    what it said kept in the log (`draft.discarded`)."""
-    from app.cards import draft
-    from app.outreach import PENDING, outbound
-
-    user = await session.get(User, search.user_id)
-    if user is None:
+async def _ask_again(session: AsyncSession, search: Search, c: Candidate) -> None:
+    """Moved back to review: a fresh person decision, so it's in Needs you again."""
+    brief = Brief.model_validate(search.brief)
+    if not is_proposed(c, brief):
         return
-    pending = (
-        await session.scalars(select(Message).where(*outbound(c.id), Message.status.in_(PENDING)))
-    ).all()
-    for m in pending:
-        await draft.discard_message(session, user, m, c, search, actor=actor, why=why)
-
-
-# --- adding people ---------------------------------------------------------------------------
-
-
-@dataclass
-class Seen:
-    """Someone already in the search: a stored row (by id) or one added earlier in the same
-    call (the object itself, not flushed yet)."""
-
-    ref: uuid.UUID | Candidate
-    linkedin: str | None
-    email: str | None
-
-
-@dataclass
-class Known:
-    """Who is already in a search, for telling whether a person is new.
-
-    A person is the same as someone in the search when their LinkedIn URL, email or provider id
-    matches, or when their name and current company match someone whose URL and email don't
-    contradict theirs. The second rule works in both directions: a profile pasted without a URL
-    matches a search hit that has one, and a search hit matches a pasted profile that had none.
-    Two different LinkedIn URLs, or two different emails, are kept apart.
-    """
-
-    linkedins: set[str] = field(default_factory=set)
-    emails: set[str] = field(default_factory=set)
-    provider_ids: set[str] = field(default_factory=set)
-    people: dict[str, list[Seen]] = field(default_factory=dict)
-
-    def has(self, linkedin: str | None, email: str | None, provider_id: str | None) -> bool:
-        return bool(
-            (linkedin and linkedin in self.linkedins)
-            or (email and email.lower() in self.emails)
-            or (provider_id and provider_id in self.provider_ids)
-        )
-
-    def same_person(
-        self,
-        name: str,
-        company: str,
-        linkedin: str | None,
-        email: str | None,
-        *,
-        besides: uuid.UUID | None = None,
-    ) -> Seen | None:
-        key = person_key(name, company)
-        if key is None:
-            return None
-        email = email.lower() if email else None
-        for seen in self.people.get(key, []):
-            if besides is not None and _id_of(seen) == besides:
-                continue
-            if linkedin and seen.linkedin and linkedin != seen.linkedin:
-                continue
-            if email and seen.email and email != seen.email:
-                continue
-            return seen
-        return None
-
-    def remember(
-        self,
-        ref: uuid.UUID | Candidate,
-        *,
-        name: str,
-        company: str,
-        linkedin: str | None,
-        email: str | None,
-        provider_id: str | None,
-    ) -> None:
-        email = email.lower() if email else None
-        if linkedin:
-            self.linkedins.add(linkedin)
-        if email:
-            self.emails.add(email)
-        if provider_id:
-            self.provider_ids.add(provider_id)
-        if key := person_key(name, company):
-            self.people.setdefault(key, []).append(Seen(ref, linkedin, email))
-
-
-def _id_of(seen: Seen) -> uuid.UUID | None:
-    return seen.ref.id if isinstance(seen.ref, Candidate) else seen.ref
-
-
-async def known(session: AsyncSession, search: Search) -> Known:
-    """Everyone already in this search, by URL, email, provider id and name and company."""
-    rows = (
-        await session.execute(
-            select(
-                Candidate.id,
-                Candidate.name,
-                Candidate.linkedin,
-                Candidate.email,
-                Candidate.profile["company"].astext,
-                Candidate.origin["provider_id"].astext,
-            ).where(Candidate.search_id == search.id)
-        )
-    ).all()
-    found = Known()
-    for cid, name, linkedin, email, company, provider_id in rows:
-        found.remember(
-            cid,
-            name=name,
-            company=company or "",
-            linkedin=linkedin,
-            email=email,
-            provider_id=provider_id,
-        )
-    return found
-
-
-async def _fill_in(
-    session: AsyncSession, known_: Known, seen: Seen, linkedin: str | None, email: str | None
-) -> tuple[Candidate, list[str]]:
-    """Give the row someone already in the search the URL and email it lacks. Returns the row
-    and the fields filled."""
-    row = seen.ref if isinstance(seen.ref, Candidate) else await session.get(Candidate, seen.ref)
-    assert row is not None
-    filled: list[str] = []
-    if linkedin and not row.linkedin and linkedin not in known_.linkedins:
-        row.linkedin = seen.linkedin = linkedin
-        known_.linkedins.add(linkedin)
-        filled.append("linkedin")
-    if email and not row.email and email not in known_.emails:
-        row.email = seen.email = email
-        known_.emails.add(email)
-        filled.append("email")
-    return row, filled
-
-
-async def add(
-    session: AsyncSession,
-    user: User,
-    search: Search,
-    people: Sequence[Imported],
-    *,
-    actor: str,
-    run_id: uuid.UUID | None = None,
-    provider_ids: Sequence[str | None] | None = None,
-    kinds: Sequence[Kind | Literal["pdl", "apollo"]] | None = None,
-) -> tuple[list[Candidate], int]:
-    """Add people to the search as `new` candidates, skipping anyone already in it (see
-    `Known`). When someone is matched by name and company and brings a LinkedIn URL or email the
-    stored row lacks, the row gets them, so the person stays one candidate with the most ways to
-    reach them. Returns the new rows and how many were already there."""
-    seen_before = await known(session, search)
-    added: list[Candidate] = []
-    matched: list[tuple[Candidate, list[str], str]] = []
-    already = 0
-    now = datetime.now(UTC)
-    for i, person in enumerate(people):
-        provider_id = provider_ids[i] if provider_ids else None
-        kind = kinds[i] if kinds else person.kind
-        email = person.email.lower() if person.email else None
-        if seen_before.has(person.linkedin, email, provider_id):
-            already += 1
-            continue
-        same = seen_before.same_person(person.name, person.profile.company, person.linkedin, email)
-        if same is not None:
-            already += 1
-            row, filled = await _fill_in(session, seen_before, same, person.linkedin, email)
-            if filled and row not in added:
-                matched.append((row, filled, kind))
-            continue
-        candidate = Candidate(
-            search_id=search.id,
-            name=person.name,
-            email=email,
-            linkedin=person.linkedin,
-            profile=dump(person.profile),
-            origin=dump(Origin(kind=kind, fetched_at=now, provider_id=provider_id)),
-            verdicts=[],
-        )
-        session.add(candidate)
-        added.append(candidate)
-        seen_before.remember(
-            candidate,
-            name=person.name,
-            company=person.profile.company,
-            linkedin=person.linkedin,
-            email=email,
-            provider_id=provider_id,
-        )
-    await session.flush()
-    for c in added:
-        await write_log(
-            session,
-            user_id=user.id,
-            actor=actor,
-            verb="candidate.added",
-            subject=subject("candidate", c.id),
-            run_id=run_id,
-            data={"search_id": str(search.id), "origin": c.origin.get("kind"), "name": c.name},
-        )
-    for row, filled, origin in matched:
-        await write_log(
-            session,
-            user_id=user.id,
-            actor=actor,
-            verb="candidate.matched",
-            subject=subject("candidate", row.id),
-            run_id=run_id,
-            data={"search_id": str(search.id), "origin": origin, "filled": filled},
-        )
-    return added, already
-
-
-async def fold_into_match(
-    session: AsyncSession,
-    user: User,
-    search: Search,
-    c: Candidate,
-    *,
-    actor: str,
-    run_id: uuid.UUID | None = None,
-) -> Candidate | None:
-    """When a candidate added moments ago turns out, once enriched, to be someone already in the
-    search by name and company (a pasted profile URL for a person first added from text with no
-    URL), move its URL and email onto that person and remove it. Only for a row added in the
-    current import: it has no decisions, scores or messages yet, so its `candidate.*` log rows
-    go with it. Returns the person kept, or None when there was no match."""
-    others = await known(session, search)
-    same = others.same_person(
-        c.name, str(c.profile.get("company", "")), c.linkedin, c.email, besides=c.id
-    )
-    if same is None:
-        return None
-    linkedin, email = c.linkedin, c.email
-    await session.execute(
-        delete(Log).where(Log.user_id == user.id, Log.subject == subject("candidate", c.id))
-    )
-    await session.delete(c)
-    await session.flush()
-    others.linkedins.discard(linkedin or "")
-    others.emails.discard(email or "")
-    row, filled = await _fill_in(session, others, same, linkedin, email)
-    await session.flush()
-    await write_log(
+    stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S%f")
+    await decisions.ask(
         session,
-        user_id=user.id,
-        actor=actor,
-        verb="candidate.matched",
-        subject=subject("candidate", row.id),
-        run_id=run_id,
-        data={"search_id": str(search.id), "origin": c.origin.get("kind"), "filled": filled},
+        user_id=search.user_id,
+        kind="person",
+        workflow_id=signals.search_workflow(search.id),
+        key=f"person:{c.id}:{stamp}",
+        search_id=search.id,
+        candidate_id=c.id,
     )
-    return row
 
 
-def merge_profile(current: Profile, found: Profile) -> Profile:
-    """Fill the empty fields of `current` from `found`; what's already there is kept."""
-    data = current.model_dump(by_alias=True)
-    for key, value in found.model_dump(by_alias=True).items():
-        if data.get(key) in ("", None, []) and value not in ("", None, []):
-            data[key] = value
-    return Profile.model_validate(data)
-
-
-async def unscored(session: AsyncSession, search: Search, limit: int) -> list[Candidate]:
-    """New candidates in the search with no verdicts yet, oldest first."""
-    rows = await session.scalars(
-        select(Candidate)
-        .where(
-            Candidate.search_id == search.id,
-            Candidate.stage == "new",
-            func.jsonb_array_length(Candidate.verdicts) == 0,
+async def drop_unsent(session: AsyncSession, c: Candidate, *, why: str) -> int:
+    """A candidate moved back from approved keeps nothing waiting to go: drafts and approved
+    messages are cancelled, their decisions withdrawn and the workflow stopped."""
+    waiting = (
+        await session.scalars(
+            select(Message).where(
+                Message.candidate_id == c.id,
+                Message.direction == "out",
+                Message.status.in_(("draft", "approved", "failed")),
+            )
         )
-        .order_by(Candidate.created_at, Candidate.id)
-        .limit(limit)
+    ).all()
+    for m in waiting:
+        m.status = "cancelled"
+    await decisions.withdraw_for(
+        session, user_id=c.user_id, candidate_id=c.id, kinds=("message", "reply")
     )
-    return list(rows.all())
+    c.next_step = None
+    signals.queue(session, signals.candidate_workflow(c.id), "stop", {"why": why})
+    return len(waiting)
 
 
-async def count_unscored(session: AsyncSession, search: Search) -> int:
-    """How many new candidates in the search have no verdicts yet."""
-    found = await session.scalar(
-        select(func.count())
-        .select_from(Candidate)
-        .where(
-            Candidate.search_id == search.id,
-            Candidate.stage == "new",
-            func.jsonb_array_length(Candidate.verdicts) == 0,
-        )
-    )
-    return int(found or 0)
-
-
-async def count_scored(session: AsyncSession, search: Search) -> int:
-    """How many candidates in the search have verdicts."""
-    found = await session.scalar(
-        select(func.count())
-        .select_from(Candidate)
-        .where(
-            Candidate.search_id == search.id,
-            func.jsonb_array_length(Candidate.verdicts) > 0,
-        )
-    )
-    return int(found or 0)
+def view(c: Candidate, p: Person) -> dict[str, Any]:
+    """A short description for tools and logs."""
+    return {
+        "candidate_id": str(c.id),
+        "name": p.name,
+        "stage": c.stage,
+        "fit": c.fit,
+        "title": str(p.profile.get("title", "")),
+        "company": str(p.profile.get("company", "")),
+    }

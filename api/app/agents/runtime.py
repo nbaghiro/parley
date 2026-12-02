@@ -1,4 +1,4 @@
-"""The agent runtime (plan section 7.1), ported from Sourcewell's `core/runtime.py`.
+"""The agent runtime (`.docs/agent-runtime.md` section 4).
 
 A *run* is one role (Planner, Sourcer or Writer) working on one trigger: the model gets the
 role's tools, the runtime executes each tool it asks for, sends the results back in one user
@@ -6,14 +6,17 @@ message, and loops until the model stops or a limit trips.
 
 - **Limits per run:** `MAX_STEPS` model turns, `RUN_TOKEN_BUDGET` tokens and `RUN_SECONDS` of
   wall time. A run that hits one stops before the next turn's tools run.
-- **Daily cap:** each search (or a recruiter's Today thread) may spend
-  `settings.search_daily_tokens` per day in the recruiter's time zone (`daily_tokens`). Callers
-  check it before a run and raise a `notice` when it's spent.
-- **Trace:** every model turn is a `run.step` log row under one `run_id`, with the tools it
-  called, a summary of their inputs and results, and the token usage. The run ends with a
-  `run.finished` row. A tool's own structured-output request (brief parsing) is a
-  `run.structured` row with its usage, and counts against the run's budget and the daily cap
-  like a step does (`RunContext.spend`).
+- **Daily cap:** each recruiter may spend `settings.daily_tokens` per day in their time zone
+  (`daily_tokens`), summed from the `run.finished` activity rows. Callers check it before a run.
+- **Tools** declare their effects (`read`, `write`, `signal`, `external`, `spend`) and what they
+  need in scope (a recruiter, a search or a candidate). Before a tool runs, the runtime checks
+  the scope, checks that every id in its input belongs to the run's recruiter (`check_owner`),
+  and for a `spend` tool that the search has provider credits left (`app.agents.credits`).
+- **Trace:** every model turn is logged (the `parley.agents` logger) under one `run_id`, with
+  the tools it called, a summary of their inputs and results, and the token usage. The run ends
+  with one `run.finished` activity row carrying its tokens. A tool's own structured-output
+  request (brief parsing) counts against the run's budget like a step does
+  (`RunContext.spend`).
 - **Tools** take a Pydantic model as input. Its JSON schema is what the model sees (sent with
   `strict: true`), and every input is validated against it before the tool runs, because
   streamed tool input can arrive truncated. Each tool runs in a savepoint, so a failed write
@@ -32,26 +35,32 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from datetime import time as clock
+from datetime import datetime
 from typing import Any, Literal, Protocol
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import Integer, func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.log import write_log
-from app.tables import Log, Search, User
+from app.activity import RUN_FINISHED, record, tokens_today
+from app.tables import Candidate, Decision, Message, Person, Search, User
 
 log = logging.getLogger("parley.agents")
 
 MAX_STEPS = 12
 RUN_TOKEN_BUDGET = 50_000
 RUN_SECONDS = 90.0
+# A chat turn retries a model call that failed before it streamed anything this many times.
+RETRY_DELAY = 1.0
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 JsonObject = dict[str, Any]
+# What a tool does beyond computing its result. A tool with none only shows a card or makes a
+# structured call whose result the caller writes.
+Effect = Literal["read", "write", "signal", "external", "spend"]
+EFFECTS: tuple[Effect, ...] = ("read", "write", "signal", "external", "spend")
+# What a tool needs the run to be about: any run of the recruiter's, a search, or one candidate.
+Scope = Literal["recruiter", "search", "candidate"]
 
 
 # --- the neutral conversation model ----------------------------------------------------------
@@ -119,6 +128,17 @@ class Usage:
             + self.output_tokens
             + self.cache_read_input_tokens
             + self.cache_creation_input_tokens
+        )
+
+    @property
+    def weighted(self) -> int:
+        """What a run's budget counts: cache reads at a tenth, as they're billed, so a turn
+        that rereads a cached context each step isn't stopped for it."""
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_creation_input_tokens
+            + self.cache_read_input_tokens // 10
         )
 
     def as_dict(self) -> dict[str, int]:
@@ -229,6 +249,28 @@ class RunContext:
     # Commit after each step, so a tool's writes (and the row locks it took) don't wait for the
     # whole run. The chat reply sets it; tests that inspect one transaction leave it off.
     commit_steps: bool = False
+    # Tokens spent outside the run's budget (bulk scoring), still counted against the day.
+    side_tokens: int = 0
+    # Tokens of runs started inside this one (a Writer sub-run). They count against this run's
+    # budget, but the sub-run's own `run.finished` row carries them for the day.
+    child_tokens: int = 0
+    # A Writer run is about one candidate; tools scoped to a candidate only touch this one.
+    candidate_id: uuid.UUID | None = None
+    # The run that started this one (a Writer sub-run inside a Planner turn).
+    parent_run_id: uuid.UUID | None = None
+    # Provider credits the run's tools spent (`charge`), recorded on its `run.finished` row.
+    credits: int = 0
+    # Searches a chat turn changed, with a short line each, so a turn on Today can tell each
+    # search's own thread what changed there.
+    changed: dict[uuid.UUID, list[str]] = field(default_factory=dict)
+
+    def note_change(self, search: Search, line: str) -> None:
+        lines = self.changed.setdefault(search.id, [])
+        if line not in lines:
+            lines.append(line)
+
+    def charge(self, credits: int) -> None:
+        self.credits += max(0, credits)
 
     def show(self, card_type: str, ref: str) -> None:
         entry = {"type": card_type, "ref": ref}
@@ -242,27 +284,21 @@ class RunContext:
         self.woken.set()
 
     async def spend(self, task: str, usage: Usage, *, counts_toward_run: bool = True) -> None:
-        """Count a tool's own model request (structured output) against the run's budget and,
-        through a `run.structured` log row, against the daily allowance.
+        """Count a tool's own model request (structured output) against the run's budget and
+        the day's allowance (through the run's `run.finished` row).
 
         Bulk scoring passes `counts_toward_run=False`: one import can score up to
         `scorer.BATCH` people, which would trip the per-run budget meant to stop a runaway
         loop. Those requests are bounded by the batch size and still count against the day."""
         if counts_toward_run:
             self.spent += usage.total
-        await write_log(
-            self.session,
-            user_id=self.user.id,
-            actor=self.role,
-            verb="run.structured",
-            subject=self.subject,
-            run_id=self.run_id,
-            data={"task": task, "usage": usage.as_dict(), "tokens": usage.total},
+        else:
+            self.side_tokens += usage.total
+        log.info(
+            "structured %s",
+            task,
+            extra={"run_id": str(self.run_id), "role": self.role, "tokens": usage.total},
         )
-
-    @property
-    def subject(self) -> str:
-        return run_subject(self.user, self.search)
 
 
 @dataclass(frozen=True)
@@ -271,6 +307,8 @@ class Tool:
     description: str
     input_model: type[BaseModel]
     run: Callable[[RunContext, Any], Awaitable[JsonObject]]
+    effects: frozenset[Effect] = frozenset()
+    scope: Scope = "recruiter"
 
     def schema(self) -> JsonObject:
         return self.input_model.model_json_schema()
@@ -298,10 +336,6 @@ class RunFinished:
 RunEvent = TextDelta | CardAdded | StatusLine | RunFinished
 
 
-def run_subject(user: User, search: Search | None) -> str:
-    return f"search:{search.id}" if search is not None else f"user:{user.id}"
-
-
 def _summary(value: Any, limit: int = 300) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str, sort_keys=True)
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -325,6 +359,56 @@ async def _next(stream: AsyncIterator[StreamItem], deadline: _Deadline) -> Strea
         return None
 
 
+# Input fields that name a row, and the table each must be found in for the run's recruiter.
+OWNED_IDS: dict[str, tuple[type[Any], str]] = {
+    "search_id": (Search, "search"),
+    "candidate_id": (Candidate, "candidate"),
+    "person_id": (Person, "person"),
+    "message_id": (Message, "message"),
+    "reply_id": (Message, "reply"),
+    "decision_id": (Decision, "decision"),
+    "candidate_ids": (Candidate, "candidate"),
+    "decision_ids": (Decision, "decision"),
+}
+
+
+async def check_owner(ctx: RunContext, args: BaseModel) -> None:
+    """Every id in a tool's input names a row of the run's recruiter. Raises `ToolFailed`."""
+    for name, (table, noun) in OWNED_IDS.items():
+        raw = getattr(args, name, None)
+        values = raw if isinstance(raw, list) else [raw]
+        for value in values:
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+            try:
+                row_id = uuid.UUID(str(value).strip())
+            except ValueError:
+                raise ToolFailed(f"{value} isn't a {noun} id.") from None
+            found = await ctx.session.scalar(
+                select(table.id).where(table.id == row_id, table.user_id == ctx.user.id)
+            )
+            if found is None:
+                raise ToolFailed(f"There's no {noun} {value}.")
+
+
+async def check_scope(ctx: RunContext, tool: Tool, args: BaseModel) -> None:
+    """The run has what the tool needs, and it belongs to the run's recruiter."""
+    if ctx.search is not None and ctx.search.user_id != ctx.user.id:
+        raise ToolFailed("This run's search belongs to someone else.")
+    if tool.scope in ("search", "candidate") and ctx.search is None:
+        raise ToolFailed(
+            "This needs a search, and this conversation has none. Open the search it's about, "
+            "or paste a job description first."
+        )
+    if tool.scope == "candidate":
+        if ctx.candidate_id is None:
+            raise ToolFailed("This needs a candidate, and this run isn't about one.")
+        named = getattr(args, "candidate_id", None)
+        if named and str(named).strip() != str(ctx.candidate_id):
+            raise ToolFailed("This run is about another candidate.")
+    await check_owner(ctx, args)
+
+
 async def _run_tool(ctx: RunContext, by_name: dict[str, Tool], call: ToolCall) -> ToolResult:
     tool = by_name.get(call.name)
     if tool is None:
@@ -337,6 +421,12 @@ async def _run_tool(ctx: RunContext, by_name: dict[str, Tool], call: ToolCall) -
         )
         return ToolResult(call.id, {"error": f"The input didn't match the schema: {errors}"}, True)
     try:
+        await check_scope(ctx, tool, parsed)
+        if "spend" in tool.effects:
+            from app.agents import credits
+
+            # Outside the tool's savepoint: the proposal it may write stays when it refuses.
+            await credits.ensure(ctx)
         async with ctx.session.begin_nested():
             result = await tool.run(ctx, parsed)
     except ToolFailed as e:
@@ -386,33 +476,34 @@ async def run_agent(
     max_steps: int = MAX_STEPS,
     token_budget: int = RUN_TOKEN_BUDGET,
     seconds: float = RUN_SECONDS,
+    retries: int = 0,
 ) -> AsyncIterator[RunEvent]:
     """Run one role to completion, yielding text deltas, cards and status lines as they happen
     and a `RunFinished` last. Writes the trace to `log` in `ctx.session`. Commits only after a
-    step's tools have run, and only when `ctx.commit_steps` is set."""
+    step's tools have run, and only when `ctx.commit_steps` is set. A model call that fails
+    before it streams anything is tried again, up to `retries` times in the run."""
     by_name = {t.name: t for t in tools}
     history = list(history)
     deadline = _Deadline(seconds)
     tokens = 0
+    # What the budget counts (`Usage.weighted`); `tokens` is the full count for the day.
+    budget_used = 0
+    retried = 0
     steps = 0
     status: RunStatus = "max_steps"
     final_text = ""
     error: str | None = None
 
     async def step_log(turn: LLMTurn, calls: list[dict[str, Any]]) -> None:
-        await write_log(
-            ctx.session,
-            user_id=ctx.user.id,
-            actor=ctx.role,
-            verb="run.step",
-            subject=ctx.subject,
-            run_id=ctx.run_id,
-            data={
+        log.info(
+            "run step",
+            extra={
+                "run_id": str(ctx.run_id),
+                "role": ctx.role,
                 "step": steps,
                 "stop_reason": turn.stop_reason,
                 "text": _summary(turn.text),
                 "tools": calls,
-                "usage": turn.usage.as_dict(),
                 "tokens": turn.usage.total,
             },
         )
@@ -423,22 +514,39 @@ async def run_agent(
                 status = "timeout"
                 break
             turn: LLMTurn | None = None
-            stream = ctx.llm.stream(system=system, history=history, tools=tools, effort=effort)
-            try:
-                while (item := await _next(stream, deadline)) is not None:
-                    if isinstance(item, TextDelta):
-                        if item.text:
-                            yield item
-                    else:
-                        turn = item.turn
-            finally:
-                close = getattr(stream, "aclose", None)
-                if close is not None:
-                    await close()
+            while True:
+                streamed = False
+                stream = ctx.llm.stream(system=system, history=history, tools=tools, effort=effort)
+                try:
+                    try:
+                        while (item := await _next(stream, deadline)) is not None:
+                            if isinstance(item, TextDelta):
+                                if item.text:
+                                    streamed = True
+                                    yield item
+                            else:
+                                turn = item.turn
+                    finally:
+                        close = getattr(stream, "aclose", None)
+                        if close is not None:
+                            await close()
+                except LLMError as e:
+                    if streamed or retried >= retries or deadline.left() <= RETRY_DELAY:
+                        raise
+                    retried += 1
+                    log.warning(
+                        "model call failed, trying again: %s",
+                        e,
+                        extra={"run_id": str(ctx.run_id), "role": ctx.role},
+                    )
+                    await asyncio.sleep(RETRY_DELAY)
+                    continue
+                break
             if turn is None:
                 raise LLMError("The model's reply ended before it finished.")
             steps += 1
             tokens += turn.usage.total
+            budget_used += turn.usage.weighted
 
             if turn.stop_reason == "refusal":
                 await step_log(turn, [])
@@ -453,7 +561,7 @@ async def run_agent(
                 await step_log(turn, [])
                 status, error = "error", "The reply was cut off before it finished."
                 break
-            if tokens > token_budget:
+            if budget_used > token_budget:
                 await step_log(turn, [])
                 status = "over_budget"
                 break
@@ -482,6 +590,7 @@ async def run_agent(
                 while ctx.pending:
                     yield ctx.pending.pop(0)
             tokens += ctx.spent
+            budget_used += ctx.spent
             ctx.spent = 0
             await step_log(turn, calls)
             history.append(ToolResults(results))
@@ -499,14 +608,22 @@ async def run_agent(
         else:
             log.exception("agent run failed", extra=extra)
 
-    await write_log(
+    await record(
         ctx.session,
         user_id=ctx.user.id,
-        actor=ctx.role,
-        verb="run.finished",
-        subject=ctx.subject,
+        actor="parley",
+        verb=RUN_FINISHED,
+        search_id=ctx.search.id if ctx.search is not None else None,
         run_id=ctx.run_id,
-        data={"status": status, "steps": steps, "tokens": tokens, "error": error},
+        data={
+            "role": ctx.role,
+            "status": status,
+            "steps": steps,
+            "tokens": max(0, tokens + ctx.side_tokens - ctx.child_tokens),
+            "credits": ctx.credits,
+            "error": error,
+            **({"parent_run_id": str(ctx.parent_run_id)} if ctx.parent_run_id else {}),
+        },
     )
     yield RunFinished(ctx.run_id, status, final_text, tokens, steps, error)
 
@@ -514,28 +631,8 @@ async def run_agent(
 # --- the daily cap ---------------------------------------------------------------------------
 
 
-# Log rows that carry a `tokens` count: the model turns and tools' structured requests.
-SPENDING_VERBS = ("run.step", "run.structured")
-
-
-def day_start(tz: str, now: datetime | None = None) -> datetime:
-    """Midnight today in `tz`, as an aware datetime."""
-    zone = ZoneInfo(tz)
-    local = (now or datetime.now(UTC)).astimezone(zone)
-    return datetime.combine(local.date(), clock(0), tzinfo=zone)
-
-
 async def daily_tokens(
-    session: AsyncSession, user: User, search: Search | None, tz: str, now: datetime | None = None
+    session: AsyncSession, user: User, tz: str, now: datetime | None = None
 ) -> int:
-    """Tokens spent today (recruiter's time zone) by runs on this search, or on the recruiter's
-    Today thread when `search` is None."""
-    spent = await session.scalar(
-        select(func.coalesce(func.sum(Log.data["tokens"].astext.cast(Integer)), 0)).where(
-            Log.user_id == user.id,
-            Log.verb.in_(SPENDING_VERBS),
-            Log.subject == run_subject(user, search),
-            Log.created_at >= day_start(tz, now),
-        )
-    )
-    return int(spent or 0)
+    """Tokens the recruiter's runs spent today, in their time zone."""
+    return await tokens_today(session, user.id, tz, now=now)

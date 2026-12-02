@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  approvalLine,
+  autonomyLine,
   cleanRules,
   defaultRules,
   defaultTimeZone,
@@ -9,20 +9,31 @@ import {
   quietHoursLength,
   rulesEqual,
   rulesErrorsFrom,
+  sendingNote,
+  sequenceSummary,
   validateRules,
 } from "./rules";
 
 const base = () => defaultRules("Avery Chen", "America/Toronto");
 
 describe("defaults and normalizing", () => {
-  it("matches the plan's example rules", () => {
+  it("matches the data model's example rules", () => {
     expect(base()).toEqual({
-      approval: "every_message",
+      autonomy: "intros",
+      target: 20,
+      sequence: [
+        { day: 0, channel: "email", label: "Intro" },
+        { day: 3, channel: "email", label: "Follow-up" },
+        { day: 7, channel: "linkedin", label: "Note" },
+      ],
+      answers: ["not_now", "question", "opt_out"],
+      handoff: ["asks about pay", "asks about visas or terms", "asks to speak to a person"],
       daily_limit: 40,
       quiet_hours: { from: "19:00", to: "08:00", tz: "America/Toronto" },
-      handoff: ["asks about pay", "asks to speak to a person", "wants to reschedule"],
+      exclude: { companies: [], domains: [] },
       footer: { name: "Avery Chen", address: "" },
       brief_at: "07:00",
+      credits: 500,
     });
   });
 
@@ -35,6 +46,15 @@ describe("defaults and normalizing", () => {
 describe("validateRules", () => {
   it("passes the defaults", () => {
     expect(validateRules(base())).toEqual({});
+  });
+
+  it("bounds the target, checks the sequence and the domains to leave out", () => {
+    expect(validateRules({ ...base(), target: 0 }).target).toBeDefined();
+    expect(validateRules({ ...base(), target: 201 }).target).toBeDefined();
+    expect(validateRules({ ...base(), sequence: [] }).sequence).toBe("Add at least one step.");
+    expect(validateRules({ ...base(), sequence: [{ day: 61, channel: "email", label: "" }] }).sequence).toBeDefined();
+    expect(validateRules({ ...base(), exclude: { companies: [], domains: ["acme"] } }).exclude).toMatch(/isn't a domain/);
+    expect(validateRules({ ...base(), exclude: { companies: ["Acme"], domains: ["acme.com"] } }).exclude).toBeUndefined();
   });
 
   it("bounds the daily limit", () => {
@@ -67,13 +87,23 @@ describe("helpers", () => {
     expect(isTime("7:00")).toBe(false);
   });
 
-  it("cleanRules trims and drops duplicate hand-off rules", () => {
+  it("cleanRules trims, drops duplicates and puts the sequence in day order", () => {
     const cleaned = cleanRules({
       ...base(),
       handoff: [" asks about pay ", "Asks about pay", "", "wants to reschedule"],
+      sequence: [
+        { day: 4, channel: "email", label: " Follow-up " },
+        { day: 0, channel: "email", label: "Intro" },
+      ],
+      exclude: { companies: [" Acme ", "acme", ""], domains: ["Acme.com", "acme.com "] },
       footer: { name: " Avery ", address: " 1 Main St " },
     });
     expect(cleaned.handoff).toEqual(["asks about pay", "wants to reschedule"]);
+    expect(cleaned.sequence.map((s) => [s.day, s.label])).toEqual([
+      [0, "Intro"],
+      [4, "Follow-up"],
+    ]);
+    expect(cleaned.exclude).toEqual({ companies: ["Acme"], domains: ["acme.com"] });
     expect(cleaned.footer).toEqual({ name: "Avery", address: "1 Main St" });
   });
 
@@ -87,9 +117,18 @@ describe("helpers", () => {
     expect(quietHoursLength("12:00", "13:30")).toBe(1.5);
   });
 
-  it("approvalLine describes each mode", () => {
-    expect(approvalLine("every_message")).toBe("You approve every message before it sends");
-    expect(approvalLine("intro_only")).toMatch(/follow-ups send on schedule/);
+  it("describes each autonomy level under the composer", () => {
+    expect(autonomyLine("everything")).toBe("You approve every person, message and answer");
+    expect(autonomyLine("intros")).toMatch(/Follow-ups send on schedule/);
+    expect(autonomyLine("autopilot")).toMatch(/only exceptions/);
+    expect(sendingNote("everything")).toMatch(/until you approve it/);
+    expect(sendingNote("autopilot")).toMatch(/grace period/);
+  });
+
+  it("summarises a sequence", () => {
+    expect(sequenceSummary(base().sequence)).toBe("3 steps over 7 days");
+    expect(sequenceSummary([{ day: 0, channel: "email", label: "" }])).toBe("1 step on day 0");
+    expect(sequenceSummary([])).toBe("No steps yet");
   });
 });
 

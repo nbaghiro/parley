@@ -18,6 +18,10 @@ dependencies = [
     "pypdf>=7.2.0",
     "python-multipart>=0.0.34",
     "sentry-sdk>=2.20",
+    "google-genai>=3.6.1",
+    "httpx2>=2.16",
+    "boto3>=1.35",
+    "temporalio>=1.9",
 ]
 
 [dependency-groups]
@@ -50,7 +54,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["asyncpg.*"]
+module = ["asyncpg.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

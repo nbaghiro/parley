@@ -88,21 +88,22 @@ describe("toDraftData", () => {
 
 describe("draftCan", () => {
   it("lets an email draft be approved, edited and discarded", () => {
-    expect(draftCan(draft())).toEqual({ approve: true, edit: true, discard: true, copyOpen: false, markSent: false });
+    expect(draftCan(draft())).toEqual({ approve: true, edit: true, discard: true, copyOpen: false, markSent: false, cancel: false });
   });
 
   it("holds approval while Gmail isn't connected", () => {
     expect(draftCan(draft({ from: null })).approve).toBe(false);
   });
 
-  it("keeps an approved email editable until it sends, and a sent one fixed", () => {
-    expect(draftCan(draft({ status: "approved" }))).toEqual({ approve: false, edit: true, discard: true, copyOpen: false, markSent: false });
-    expect(draftCan(draft({ status: "sent" }))).toEqual({ approve: false, edit: false, discard: false, copyOpen: false, markSent: false });
+  it("lets an approved email be cancelled until it sends, and keeps a sent one fixed", () => {
+    expect(draftCan(draft({ status: "approved" }))).toEqual({ approve: false, edit: false, discard: false, copyOpen: false, markSent: false, cancel: true });
+    expect(draftCan(draft({ status: "sending" })).cancel).toBe(false);
+    expect(draftCan(draft({ status: "sent" }))).toEqual({ approve: false, edit: false, discard: false, copyOpen: false, markSent: false, cancel: false });
   });
 
   it("never approves a LinkedIn note, and needs a safe profile URL to open it", () => {
     const note = draft({ channel: "linkedin" });
-    expect(draftCan(note)).toEqual({ approve: false, edit: true, discard: true, copyOpen: true, markSent: true });
+    expect(draftCan(note)).toEqual({ approve: false, edit: true, discard: true, copyOpen: true, markSent: true, cancel: false });
     expect(draftCan({ ...note, candidate: { ...note.candidate, linkedin: "javascript:alert(1)" } }).copyOpen).toBe(false);
     expect(draftCan({ ...note, status: "sent" }).markSent).toBe(false);
   });
@@ -153,17 +154,22 @@ describe("labels", () => {
 
   it("states where the draft is", () => {
     expect(draftStatusLine(draft(), NOW)).toEqual({ text: "Waiting for your approval", tone: "need" });
+    expect(draftStatusLine(draft({ guard: "It mentions the salary range, which your guidance rules out." }), NOW)).toEqual({
+      text: "Parley held this back for you to read. It mentions the salary range, which your guidance rules out.",
+      tone: "need",
+    });
     expect(draftStatusLine(draft({ from: null }), NOW)).toEqual({ text: "Connect Gmail in Settings to send this.", tone: "bad" });
     expect(draftStatusLine(draft({ problem: "Sam has sent 30 emails today, the daily limit." }), NOW).tone).toBe("bad");
-    expect(draftStatusLine(draft({ status: "approved", dueAt: new Date(2026, 10, 28, 14, 30).toISOString() }), NOW).text).toBe("Approved. Sends at 2:30 PM.");
-    expect(draftStatusLine(draft({ status: "approved", dueAt: new Date(2026, 10, 29, 8, 30).toISOString() }), NOW).text).toBe("Approved. Sends tomorrow at 8:30 AM.");
-    expect(draftStatusLine(draft({ status: "approved", dueAt: new Date(2026, 10, 28, 9, 0).toISOString() }), NOW).text).toBe("Approved. Sending shortly.");
+    expect(draftStatusLine(draft({ status: "approved", dueAt: new Date(2026, 10, 28, 14, 30).toISOString() }), NOW).text).toBe("Approved. Sends at 2:30 PM. Cancel stops it.");
+    expect(draftStatusLine(draft({ status: "approved", dueAt: new Date(2026, 10, 29, 8, 30).toISOString() }), NOW).text).toBe("Approved. Sends tomorrow at 8:30 AM. Cancel stops it.");
+    expect(draftStatusLine(draft({ status: "approved", dueAt: new Date(2026, 10, 28, 9, 0).toISOString() }), NOW).text).toBe("Approved. Sending after a short grace period. Cancel stops it.");
     expect(draftStatusLine(draft({ status: "sent", sentAt: new Date(2026, 10, 28, 9, 5).toISOString() }), NOW)).toEqual({ text: "Sent at 9:05 AM", tone: "good" });
     expect(draftStatusLine(draft({ status: "sent", sentAt: new Date(2026, 10, 24, 9, 5).toISOString() }), NOW).text).toBe("Sent Nov 24 at 9:05 AM");
     expect(draftStatusLine(draft({ channel: "linkedin", status: "sent", sentAt: null }), NOW).text).toBe("Marked sent");
     expect(draftStatusLine(draft({ channel: "linkedin" }), NOW).text).toBe("You send this one on LinkedIn.");
     expect(draftStatusLine(draft({ channel: "linkedin", openedAt: new Date(2026, 10, 28, 9, 40).toISOString() }), NOW).text).toBe("Opened at 9:40 AM. Mark it sent once it's gone.");
-    expect(draftStatusLine(draft({ status: "discarded" }), NOW).text).toBe("Discarded. Nothing was sent.");
+    expect(draftStatusLine(draft({ status: "cancelled" }), NOW).text).toBe("Discarded. Nothing was sent.");
+    expect(draftStatusLine(draft({ status: "sending" }), NOW).text).toBe("Sending now.");
     expect(draftStatusLine(draft({ status: "failed" }), NOW).tone).toBe("bad");
     expect(draftStatusLine(draft({ status: "failed" }), NOW).text).toBe("This didn't send. Check it and approve it again.");
     expect(draftStatusLine(draft({ status: "failed", problem: "Gmail didn't take it: Gmail answered 503." }), NOW)).toEqual({
@@ -174,13 +180,13 @@ describe("labels", () => {
 
   it("says what an approved email is waiting on", () => {
     const later = new Date(2026, 10, 28, 18, 30).toISOString();
-    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "quiet_hours" }), NOW).text).toBe("Approved. It's within your quiet hours. Sends at 6:30 PM.");
+    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "quiet_hours" }), NOW).text).toBe("Approved. It's within your quiet hours. Sends at 6:30 PM. Cancel stops it.");
     expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "gmail_limit" }), NOW).text).toBe(
-      "Approved. Gmail's sending limit for your account is reached, so Parley will try again later. Sends at 6:30 PM.",
+      "Approved. Gmail's sending limit for your account is reached, so Parley will try again later. Sends at 6:30 PM. Cancel stops it.",
     );
-    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "daily_limit" }), NOW).text).toBe("Approved. Today's sending limit is reached. Sends at 6:30 PM.");
-    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "address" }), NOW).text).toBe("Approved. Parley couldn't check the address yet. Sends at 6:30 PM.");
-    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "something new" }), NOW).text).toBe("Approved. Sends at 6:30 PM.");
+    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "daily_limit" }), NOW).text).toBe("Approved. Today's sending limit is reached. Sends at 6:30 PM. Cancel stops it.");
+    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "address" }), NOW).text).toBe("Approved. Parley couldn't check the address yet. Sends at 6:30 PM. Cancel stops it.");
+    expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "something new" }), NOW).text).toBe("Approved. Sends at 6:30 PM. Cancel stops it.");
     // Something that would stop it now comes before when it's due.
     expect(draftStatusLine(draft({ status: "approved", dueAt: later, held: "gmail", problem: "Gmail needs reconnecting in Settings before this can send." }), NOW)).toEqual({
       text: "Approved. Gmail needs reconnecting in Settings before this can send.",

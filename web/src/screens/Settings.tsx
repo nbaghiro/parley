@@ -29,7 +29,9 @@ export function Settings() {
   const briefId = useId();
 
   const saveButton = (
-    <Button variant="primary" size="sm" onClick={() => void rules.save()} busy={rules.saving} disabled={!rules.dirty}>
+    <Button variant="primary" size="sm" onClick={() => {
+rules.save().catch(() => undefined);
+}} busy={rules.saving} disabled={!rules.dirty}>
       {rules.saving ? "Saving" : "Save changes"}
     </Button>
   );
@@ -131,7 +133,9 @@ export function Settings() {
                 password to change here.
               </p>
               <div className="flex justify-end border-t border-line px-4 py-2.5">
-                <Button size="sm" onClick={() => void signOut()}>
+                <Button size="sm" onClick={() => {
+signOut().catch(() => undefined);
+}}>
                   <Icon name="logout" size={14} /> Sign out
                 </Button>
               </div>

@@ -1,0 +1,79 @@
+"""The "what happens next" lines: a search's status line and a candidate's next step, in the
+recruiter's time zone ("Running · 18 in outreach · next send tomorrow 9:00", "Follow-up sends
+Thu 9:00 unless Priya replies")."""
+
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+from app.shapes import NextStep
+
+# Stages that count as "in outreach" on the status line: approved and not yet finished.
+IN_OUTREACH = ("approved", "contacted", "replied", "interested")
+
+
+def when(at: datetime, tz: str, now: datetime | None = None) -> str:
+    """`today 9:00`, `tomorrow 9:00`, `Thu 9:00` within the week, `Dec 14 9:00` after it.
+    A moment already past reads as `now`."""
+    zone = ZoneInfo(tz)
+    current = (now or datetime.now(UTC)).astimezone(zone)
+    local = at.astimezone(zone)
+    if local <= current:
+        return "now"
+    clock = f"{local.hour}:{local.minute:02d}"
+    days = (local.date() - current.date()).days
+    if days == 0:
+        return f"today {clock}"
+    if days == 1:
+        return f"tomorrow {clock}"
+    if days < 7:
+        return f"{local.strftime('%a')} {clock}"
+    return f"{local.strftime('%b')} {local.day} {clock}"
+
+
+def first_name(name: str) -> str:
+    parts = name.split()
+    return parts[0] if parts else name
+
+
+def step_line(step: NextStep | None, name: str, tz: str, now: datetime | None = None) -> str:
+    """One candidate's next step, for the person sheet and the People list."""
+    first = first_name(name)
+    if step is None or step.kind == "none":
+        return "Nothing planned"
+    if step.kind == "wait_you":
+        return step.label or "Waiting for you"
+    at = when(step.at, tz, now) if step.at else ""
+    label = step.label or "Next message"
+    if step.kind == "send":
+        line = f"{label} sends {at}" if at else f"{label} is ready to send"
+        return line if label == "Answer" else f"{line} unless {first} replies"
+    if step.kind == "wait_reply":
+        return f"Waiting for {first}'s reply until {at}" if at else f"Waiting for {first}'s reply"
+    return f"Checking in with {first} {at}" if at else f"Checking in with {first} later"
+
+
+def search_line(
+    *,
+    status: str,
+    closed_reason: str | None,
+    in_outreach: int,
+    next_send: datetime | None,
+    needs: int,
+    tz: str,
+    now: datetime | None = None,
+) -> str:
+    if status == "closed":
+        return f"Closed, {closed_reason or 'cancelled'}"
+    if status == "draft":
+        return "Draft · press Start when the plan is ready"
+    parts = ["Running" if status == "running" else "Paused", f"{in_outreach} in outreach"]
+    if status == "running" and next_send is not None:
+        parts.append(f"next send {when(next_send, tz, now)}")
+    if needs:
+        parts.append(f"{needs} waiting for you")
+    return " · ".join(parts)
+
+
+def soonest(steps: list[NextStep], kind: str = "send") -> datetime | None:
+    times = [s.at for s in steps if s.kind == kind and s.at is not None]
+    return min(times) if times else None

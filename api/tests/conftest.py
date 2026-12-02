@@ -1,11 +1,14 @@
 """Shared fixtures.
 
-The suite runs against a real Postgres: the `parley_test` database on the compose server
-(`TEST_DATABASE_URL`), which is created on first use and rebuilt from the migrations at the start
-of every run. The app under test is pointed at it by setting `DATABASE_URL` before anything
-imports the settings. Provider and LLM keys are blanked so a developer's `.env` can never make a
-test call a live service, the LLM and providers are switched to their fakes, and the development
-issuer is on, so tests sign in with locally minted tokens and nothing calls Neon Auth.
+The suite runs against a real Postgres on the compose server (`TEST_DATABASE_URL`). Each run
+gets a database of its own next to the one named there (`parley_run{pid}_test` for
+`parley_test`), built from the migrations at the start and dropped at the end, so two runs at
+once (parallel sessions, `make check` while another pytest runs) never share tables. Databases
+left by runs that died are dropped by the next run. The app under test is pointed at it by
+setting `DATABASE_URL` before anything imports the settings. Provider and LLM keys are blanked
+so a developer's `.env` can never make a test call a live service, the LLM and providers are
+switched to their fakes, and the development issuer is on, so tests sign in with locally minted
+tokens and nothing calls Neon Auth.
 
 Tests that touch the database use the `db` fixture (directly or through `client` or `session`),
 which empties every table first.
@@ -36,7 +39,19 @@ os.environ.update(
 
 from app.settings import Settings
 
-TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or Settings().test_database_url
+BASE_TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or Settings().test_database_url
+RUN_PREFIX = "parley_run"
+
+
+def run_database_url(base: str, pid: int) -> str:
+    """This run's own database, on the same server as `base`."""
+    from sqlalchemy import make_url
+
+    url = make_url(base).set(database=f"{RUN_PREFIX}{pid}_test")
+    return url.render_as_string(hide_password=False)
+
+
+TEST_DATABASE_URL = run_database_url(BASE_TEST_DATABASE_URL, os.getpid())
 
 
 def check_test_database(url: str, app_url: str) -> None:
@@ -52,7 +67,9 @@ def check_test_database(url: str, app_url: str) -> None:
         raise SystemExit("TEST_DATABASE_URL points at the same database as DATABASE_URL.")
 
 
-check_test_database(TEST_DATABASE_URL, os.environ.get("DATABASE_URL") or Settings().database_url)
+check_test_database(
+    BASE_TEST_DATABASE_URL, os.environ.get("DATABASE_URL") or Settings().database_url
+)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 import pytest  # noqa: E402
@@ -61,21 +78,58 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
-from app import auth  # noqa: E402
+from app import auth, signals  # noqa: E402
 from app.agents.fake import FakeLLM  # noqa: E402
 from app.agents.llm import get_llm  # noqa: E402
 from app.db import Base, get_sessionmaker  # noqa: E402
 from app.e2e import ensure_database, rebuild_schema  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.shapes import Rules, dump  # noqa: E402
+from app.signals import RecordingClient  # noqa: E402
 from app.tables import User  # noqa: E402
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def _drop_databases(url: str) -> None:
+    """Drop this run's database at the end, and any left by runs whose process is gone."""
+    from sqlalchemy import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    target = make_url(url)
+    admin = create_async_engine(target.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        async with admin.connect() as conn:
+            names = await conn.scalars(
+                text("select datname from pg_database where datname like :p"),
+                {"p": f"{RUN_PREFIX}%_test"},
+            )
+            for name in list(names):
+                pid = name.removeprefix(RUN_PREFIX).removesuffix("_test")
+                if name != target.database and (not pid.isdigit() or _alive(int(pid))):
+                    continue
+                await conn.execute(text(f'drop database if exists "{name}" with (force)'))
+    finally:
+        await admin.dispose()
+
+
 @pytest.fixture(scope="session")
-async def database() -> str:
+async def database() -> AsyncIterator[str]:
+    from app.db import dispose_engine
+
     await ensure_database(TEST_DATABASE_URL)
     await rebuild_schema(TEST_DATABASE_URL)
-    return TEST_DATABASE_URL
+    yield TEST_DATABASE_URL
+    await dispose_engine()
+    await _drop_databases(TEST_DATABASE_URL)
 
 
 @pytest.fixture
@@ -102,8 +156,16 @@ def fresh_mailboxes() -> Iterator[None]:
 
     from app.providers import storage
 
-    shutil.rmtree(storage.root() / "fake-gmail", ignore_errors=True)
+    shutil.rmtree(storage.local_root() / "fake-gmail", ignore_errors=True)
     yield
+
+
+@pytest.fixture(autouse=True)
+def sent() -> Iterator[RecordingClient]:
+    """The signals to workflows each test sends, kept by a fresh recording client."""
+    client = RecordingClient()
+    signals.use_client(client)
+    yield client
 
 
 @pytest.fixture(autouse=True)

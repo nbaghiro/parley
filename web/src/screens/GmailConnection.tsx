@@ -121,7 +121,9 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
             </div>
             <div className="flex items-center gap-1.5">
               {!connection || failed ? (
-                <Button variant="primary" size="sm" busy={busy === "connect"} disabled={busy !== null} onClick={() => void connect()}>
+                <Button variant="primary" size="sm" busy={busy === "connect"} disabled={busy !== null} onClick={() => {
+connect().catch(() => undefined);
+}}>
                   {failed ? "Reconnect Gmail" : busy === "connect" ? "Opening Google" : "Connect Gmail"}
                 </Button>
               ) : null}
@@ -138,7 +140,9 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
               <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => setConfirm(false)}>
                 Keep it
               </Button>
-              <Button size="sm" busy={busy === "disconnect"} onClick={() => void disconnect()}>
+              <Button size="sm" busy={busy === "disconnect"} onClick={() => {
+disconnect().catch(() => undefined);
+}}>
                 Disconnect
               </Button>
             </div>

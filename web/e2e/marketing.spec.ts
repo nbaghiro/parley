@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { MARKETING_HEADING } from "./helpers";
+import { followSystemTheme, MARKETING_HEADING } from "./helpers";
 
 /* The marketing page at "/" for signed-out visitors, on the real stack. */
 
@@ -27,6 +27,8 @@ test("the marketing page links to sign-up and sign-in, and back home", async ({ 
 for (const scheme of ["light", "dark"] as const) {
   test(`the marketing page and sign-in stay light under a ${scheme} system theme`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
+    // Even for someone who set the app to follow the system, the public pages stay light.
+    await followSystemTheme(page);
     await page.goto("/");
     const heading = page.getByRole("heading", { name: MARKETING_HEADING });
     await expect(heading).toBeVisible();

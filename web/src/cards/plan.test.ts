@@ -4,16 +4,18 @@ import { PLAN_BRIEF } from "./fixtures";
 import {
   cleanSection,
   linesToList,
+  overrides,
   ownerLabel,
+  partOwner,
   planSubtitle,
   rubricTotal,
   sectionProblem,
-  sequenceSummary,
   toBrief,
   toPlanData,
   weightWidth,
 } from "./plan";
-import { fixLabel, pagesLabel, toFileData, toNoticeData, unknownCardHref } from "./shapes";
+import { changeLines, proposalOutcome } from "./proposal";
+import { pagesLabel, toFileData, unknownCardHref } from "./shapes";
 
 describe("the plan card's data", () => {
   it("reads the API's plan card", () => {
@@ -24,6 +26,21 @@ describe("the plan card's data", () => {
     expect(plan).toMatchObject({ id: "s1", title: "Payments", status: "draft", canStart: true, missing: [] });
     expect(plan.brief.line.value).toBe(80);
     expect(planSubtitle(plan)).toBe("Northwind · Toronto or remote in Canada · Draft");
+    expect(plan.brief.guidance.value).toEqual(["Never mention the salary range."]);
+  });
+
+  it("reads the search's own rules over the recruiter's defaults", () => {
+    const plan = toPlanData(
+      { search_id: "s1", status: "running", brief: PLAN_BRIEF, rules: { autonomy: "autopilot", target: null }, effective: { autonomy: "autopilot", target: 20 } },
+      "search:s1",
+    );
+    expect(plan.effective.autonomy).toBe("autopilot");
+    expect(overrides(plan, "autonomy")).toBe(true);
+    expect(overrides(plan, "target")).toBe(false);
+    expect(partOwner(plan, "autonomy")).toEqual({ label: "This search", mine: true });
+    expect(partOwner(plan, "target")).toEqual({ label: "Your default", mine: true });
+    // Rules the API didn't send fall back to the defaults, so the card always renders.
+    expect(plan.effective.sequence.length).toBeGreaterThan(0);
   });
 
   it("fills in every missing section, so an empty brief still renders", () => {
@@ -35,14 +52,14 @@ describe("the plan card's data", () => {
     const plan = toPlanData({ status: "weird" }, "search:s9");
     expect(plan).toMatchObject({ id: "s9", title: "New search", status: "draft", canStart: true });
     expect(toPlanData({ status: "draft", missing: ["Add the job title."] }, "search:s9").canStart).toBe(false);
-    expect(toPlanData({ status: "live" }, "search:s9").canStart).toBe(false);
+    expect(toPlanData({ status: "running" }, "search:s9").canStart).toBe(false);
   });
 
   it("says who set a section", () => {
     const now = new Date("2026-11-28T12:00:00Z");
-    expect(ownerLabel("user", "2026-11-27T15:00:00Z", now)).toBe("You, Nov 27");
-    expect(ownerLabel("planner", null, now)).toBe("Parley");
-    expect(ownerLabel("planner", "2025-03-02T15:00:00Z", now)).toBe("Parley, Mar 2, 2025");
+    expect(ownerLabel("you", "2026-11-27T15:00:00Z", now)).toBe("You, Nov 27");
+    expect(ownerLabel("parley", null, now)).toBe("Parley");
+    expect(ownerLabel("parley", "2025-03-02T15:00:00Z", now)).toBe("Parley, Mar 2, 2025");
     expect(ownerLabel(null, "2026-11-27T15:00:00Z", now)).toBe("");
   });
 });
@@ -69,6 +86,8 @@ describe("section editing", () => {
     expect(sectionProblem("sequence", [])).toBe("Add at least one step.");
     expect(sectionProblem("sequence", [{ day: 61, channel: "email", label: "" }])).toBe("Days are whole numbers from 0 to 60.");
     expect(sectionProblem("handoff", [])).toBeNull();
+    expect(sectionProblem("target", 0)).toBe("Use a whole number from 1 to 200.");
+    expect(sectionProblem("guidance", ["x".repeat(501)])).toBe("Keep each instruction under 500 characters.");
   });
 
   it("trims what it sends and puts steps in day order", () => {
@@ -86,39 +105,31 @@ describe("section editing", () => {
     expect(cleanSection("rubric", [{ line: " Go ", detail: " ", weight: 5 }])).toEqual([{ line: "Go", detail: "", weight: 5 }]);
   });
 
-  it("summarises the rubric and sequence", () => {
+  it("summarises the rubric", () => {
     const lines = [{ weight: 35 }, { weight: 25 }, { weight: 0 }];
     expect(rubricTotal(lines)).toBe(60);
     expect(weightWidth(35, lines)).toBe(100);
     expect(weightWidth(25, lines)).toBe(71);
     expect(weightWidth(5, [{ weight: 0 }])).toBe(0);
-    expect(sequenceSummary([])).toBe("No touches yet");
-    expect(sequenceSummary([{ day: 0, channel: "email", label: "" }])).toBe("1 touch on day 0");
-    expect(
-      sequenceSummary([
-        { day: 0, channel: "email", label: "" },
-        { day: 12, channel: "email", label: "" },
-      ]),
-    ).toBe("2 touches over 12 days");
   });
 });
 
-describe("notice and file cards", () => {
-  it("reads a notice and its fix", () => {
-    expect(toNoticeData({ level: "warning", text: "Limit reached.", fix: { verb: "retry", label: "Try again" }, resolved: false })).toEqual({
-      level: "warning",
-      title: "",
-      text: "Limit reached.",
-      fix: { verb: "retry", label: "Try again" },
-      resolved: false,
-    });
-    expect(toNoticeData({ level: "error", fix: "reconnect_gmail", resolved: true })).toMatchObject({
-      level: "error",
-      fix: { verb: "reconnect_gmail", label: "Reconnect Gmail" },
-      resolved: true,
-    });
-    expect(toNoticeData(null)).toMatchObject({ level: "warning", fix: null, resolved: false });
-    expect(fixLabel("open_the_door")).toBe("Open the door");
+describe("proposal and file cards", () => {
+  it("words what a suggestion would change", () => {
+    expect(
+      changeLines({
+        rubric: [
+          { line: "Payments", weight: 40 },
+          { line: "Go", weight: 20 },
+        ],
+        line: 75,
+        autonomy: "autopilot",
+      }),
+    ).toEqual(["Rubric: Payments 40%, Go 20%", "Fit line: 75", "Autonomy: Autopilot"]);
+    expect(changeLines({})).toEqual([]);
+    expect(proposalOutcome({ status: "resolved", accepted: true })).toBe("Accepted.");
+    expect(proposalOutcome({ status: "resolved", accepted: false })).toBe("Dismissed.");
+    expect(proposalOutcome({ status: "withdrawn", accepted: null })).toBe("Parley withdrew this suggestion.");
   });
 
   it("reads a file's preview and, once opened, its whole text", () => {

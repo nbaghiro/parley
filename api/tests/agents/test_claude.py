@@ -8,11 +8,14 @@ from pydantic import BaseModel
 
 from app.agents.brief import BriefDraft
 from app.agents.claude import (
+    MAX_STRICT_OPTIONAL,
+    MAX_STRICT_TOOLS,
     MODEL,
     ClaudeLLM,
     build_request,
     build_structured_request,
     messages_param,
+    optional_params,
     turn_from_message,
 )
 from app.agents.roles import PLANNER
@@ -48,28 +51,19 @@ def test_streamed_requests_follow_plan_7_2() -> None:
     assert request["cache_control"] == {"type": "ephemeral"}
     assert "temperature" not in request and "budget_tokens" not in str(request)
     for tool in request["tools"]:
-        assert tool["strict"] is True and tool["eager_input_streaming"] is True
+        assert tool["eager_input_streaming"] is True
         assert tool["input_schema"]["type"] == "object"
         assert tool["input_schema"]["additionalProperties"] is False
+    # Within the API's limits for strict tools, the ones that change something go strict first.
+    strict = [t for t in request["tools"] if t["strict"]]
+    assert len(strict) <= MAX_STRICT_TOOLS
+    assert sum(optional_params(t["input_schema"]) for t in strict) <= MAX_STRICT_OPTIONAL
+    acting = [t.name for t in PLANNER.tools if t.effects & {"write", "signal", "spend"}]
+    assert set(acting) <= {t["name"] for t in strict}
     names = [t["name"] for t in request["tools"]]
-    assert names == [
-        "write_brief",
-        "read_brief",
-        "set_brief_section",
-        "start_search",
-        "read_thread",
-        "read_candidates",
-        "show_plan",
-        "import_candidates",
-        "find_people",
-        "show_people",
-        "rewrite_draft",
-        "read_replies",
-        "rewrite_answer",
-        "read_stats",
-        "show_stats",
-        "show_needs",
-    ]
+    # The Planner's allow-list, sorted, so the cached prefix is the same on every request.
+    assert names == sorted(PLANNER.allowed)
+    assert "read_search" in names and "decide" in names and "send" not in " ".join(names)
 
 
 def test_the_prefix_is_byte_stable_between_requests() -> None:

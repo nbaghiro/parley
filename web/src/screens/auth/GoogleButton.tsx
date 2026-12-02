@@ -45,7 +45,9 @@ export function GoogleButton({ auth, onProblem }: { auth: NeonAuthClient; onProb
   }
 
   return (
-    <Button size="lg" busy={busy} onClick={() => void go()} className="w-full">
+    <Button size="lg" busy={busy} onClick={() => {
+go().catch(() => undefined);
+}} className="w-full">
       <GoogleMark /> Continue with Google
     </Button>
   );

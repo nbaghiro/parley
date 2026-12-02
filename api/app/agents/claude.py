@@ -6,8 +6,10 @@ Every request:
 
 - uses `claude-opus-5-5` with adaptive thinking and an `effort` chosen per task;
 - streams, with `eager_input_streaming` on each tool, and `strict: true` tool schemas with
-  `tool_choice: auto` (Opus 5.5 rejects forced tool choice). Streamed tool input isn't checked
-  by the API, so the runtime validates every input against its model before the tool runs;
+  `tool_choice: auto` (Opus 5.5 rejects forced tool choice). The API takes at most 20 strict
+  tools and 24 optional parameters between them per request, so the tools that change
+  something go strict first (`strict_names`). Streamed tool input isn't checked by the API,
+  so the runtime validates every input against its model before the tool runs;
 - caches the prefix: a breakpoint after the role prompt (which follows the tools), one after
   the brief and context block, and the top-level automatic breakpoint on the thread;
 - opts into server-side refusal fallbacks (`fallbacks: "default"`), and reports `stop_reason`
@@ -50,12 +52,54 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 EPHEMERAL = {"type": "ephemeral"}
 
 
-def tool_param(tool: Tool) -> JsonObject:
+# The Messages API compiles strict tools into a grammar and caps a request at this many strict
+# tools, with this many optional parameters between them.
+MAX_STRICT_TOOLS = 20
+MAX_STRICT_OPTIONAL = 24
+
+
+def optional_params(schema: JsonObject) -> int:
+    """Optional properties in a schema, nested objects and `$defs` included."""
+    count = 0
+    if isinstance(schema.get("properties"), dict):
+        required = set(schema.get("required") or [])
+        count += sum(1 for name in schema["properties"] if name not in required)
+        for value in schema["properties"].values():
+            if isinstance(value, dict):
+                count += optional_params(value)
+    for key in ("$defs", "items"):
+        value = schema.get(key)
+        if isinstance(value, dict):
+            nested = value.values() if key == "$defs" else [value]
+            count += sum(optional_params(v) for v in nested if isinstance(v, dict))
+    for key in ("anyOf", "allOf", "oneOf"):
+        for value in schema.get(key) or []:
+            if isinstance(value, dict):
+                count += optional_params(value)
+    return count
+
+
+def strict_names(tools: list[Tool]) -> set[str]:
+    """Which tools go strict within the API's limits: tools that change something first, then
+    the rest by name. The runtime validates every tool's input either way."""
+    acting = ("write", "signal", "spend")
+    ranked = sorted(tools, key=lambda t: (not (t.effects & set(acting)), t.name))
+    chosen: set[str] = set()
+    optional = 0
+    for tool in ranked:
+        cost = optional_params(transform_schema(tool.schema()))
+        if len(chosen) < MAX_STRICT_TOOLS and optional + cost <= MAX_STRICT_OPTIONAL:
+            chosen.add(tool.name)
+            optional += cost
+    return chosen
+
+
+def tool_param(tool: Tool, *, strict: bool = True) -> JsonObject:
     return {
         "name": tool.name,
         "description": tool.description,
         "input_schema": transform_schema(tool.schema()),
-        "strict": True,
+        "strict": strict,
         "eager_input_streaming": True,
     }
 
@@ -134,7 +178,8 @@ def build_request(
         "fallbacks": "default",
     }
     if tools:
-        request["tools"] = [tool_param(t) for t in tools]
+        strict = strict_names(tools)
+        request["tools"] = [tool_param(t, strict=t.name in strict) for t in tools]
         request["tool_choice"] = {"type": "auto"}
     return request
 

@@ -1,14 +1,13 @@
-import uuid
 from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.log import subject, write_log
+from app.activity import record
 from app.shapes import Origin, dump
 from app.stage import MOVES, StageError, set_stage
-from app.tables import Candidate, Log, Search
+from app.tables import Activity, Candidate, Person, Search
 from tests.conftest import MakeUser
 
 
@@ -17,86 +16,80 @@ async def candidate(session: AsyncSession, make_user: MakeUser) -> Candidate:
     search = Search(user_id=user.id, title="Role")
     session.add(search)
     await session.flush()
-    row = Candidate(
-        search_id=search.id,
+    person = Person(
+        user_id=user.id,
         name="Sam Rivera",
         origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
     )
+    session.add(person)
+    await session.flush()
+    row = Candidate(user_id=user.id, search_id=search.id, person_id=person.id)
     session.add(row)
     await session.flush()
     await session.refresh(row)
     return row
 
 
-async def logs(session: AsyncSession, who: str) -> list[Log]:
-    return list(await session.scalars(select(Log).where(Log.subject == who)))
+async def rows(session: AsyncSession, c: Candidate) -> list[Activity]:
+    return list(await session.scalars(select(Activity).where(Activity.candidate_id == c.id)))
 
 
-async def test_set_stage_moves_and_logs_in_one_transaction(
+async def test_set_stage_moves_and_records_in_one_transaction(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
-    row = await candidate(session, make_user)
-    assert await set_stage(session, row, "approved", actor="user", why="Strong payments work")
+    c = await candidate(session, make_user)
+    assert await set_stage(session, c, "approved", actor="you", why="Strong fit", name="Sam")
     await session.commit()
-
-    assert row.stage == "approved"
-    [entry] = await logs(session, subject("candidate", row.id))
-    assert entry.verb == "stage.changed"
-    assert entry.actor == "user"
-    assert entry.data == {
-        "from": "new",
-        "to": "approved",
-        "why": "Strong payments work",
-        "search_id": str(row.search_id),
-        "name": row.name,
-    }
+    [row] = await rows(session, c)
+    assert (row.actor, row.verb) == ("you", "candidate.approved")
+    assert row.search_id == c.search_id
+    assert row.data == {"from": "new", "why": "Strong fit", "name": "Sam"}
 
 
-async def test_a_rolled_back_change_leaves_no_log_row(
+async def test_a_rolled_back_change_leaves_no_activity(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
-    row = await candidate(session, make_user)
+    c = await candidate(session, make_user)
     await session.commit()
-    await set_stage(session, row, "skipped", actor="user", why="Not a fit")
+    c_id = c.id
+    await set_stage(session, c, "skipped", actor="you", why="No")
     await session.rollback()
-    await session.refresh(row)
-    assert row.stage == "new"
-    assert await logs(session, subject("candidate", row.id)) == []
+    found = await session.scalars(select(Activity).where(Activity.candidate_id == c_id))
+    assert found.all() == []
+    again = await session.get(Candidate, c_id)
+    assert again is not None and again.stage == "new"
 
 
 async def test_same_stage_is_a_no_op(session: AsyncSession, make_user: MakeUser) -> None:
-    row = await candidate(session, make_user)
-    assert not await set_stage(session, row, "new", actor="user", why="")
-    assert await logs(session, subject("candidate", row.id)) == []
+    c = await candidate(session, make_user)
+    assert not await set_stage(session, c, "new", actor="you", why="")
+    assert await rows(session, c) == []
 
 
 async def test_disallowed_moves_raise(session: AsyncSession, make_user: MakeUser) -> None:
-    row = await candidate(session, make_user)
+    c = await candidate(session, make_user)
     with pytest.raises(StageError):
-        await set_stage(session, row, "replied", actor="worker", why="")
-    await set_stage(session, row, "declined", actor="worker", why="Opted out")
+        await set_stage(session, c, "contacted", actor="parley", why="")
+    await set_stage(session, c, "declined", actor="parley", why="Opted out")
     with pytest.raises(StageError):
-        await set_stage(session, row, "new", actor="user", why="")
+        await set_stage(session, c, "new", actor="you", why="")
 
 
 def test_declined_is_reachable_from_every_other_stage_and_final() -> None:
-    assert MOVES["declined"] == frozenset()
     assert all("declined" in moves for stage, moves in MOVES.items() if stage != "declined")
+    assert MOVES["declined"] == frozenset()
 
 
-async def test_write_log_keeps_run_id_and_data(session: AsyncSession, make_user: MakeUser) -> None:
-    user = await make_user()
-    run = uuid.uuid4()
-    row = await write_log(
+async def test_record_keeps_run_id_and_data(session: AsyncSession, make_user: MakeUser) -> None:
+    c = await candidate(session, make_user)
+    run = c.id
+    row = await record(
         session,
-        user_id=user.id,
-        actor="planner",
-        verb="run.step",
-        subject=subject("user", user.id),
-        data={"tool": "read_brief"},
+        user_id=c.user_id,
+        actor="parley",
+        verb="run.finished",
+        search_id=c.search_id,
+        data={"tokens": 12},
         run_id=run,
     )
-    await session.commit()
-    assert row.id.version == 7
-    assert row.run_id == run
-    assert row.data == {"tool": "read_brief"}
+    assert (row.run_id, row.data) == (run, {"tokens": 12})

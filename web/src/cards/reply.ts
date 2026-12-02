@@ -63,7 +63,7 @@ export type ReplyData = {
 
 const INTENTS: readonly Intent[] = ["interested", "question", "not_now", "decline", "opt_out"];
 const STATES: readonly ReplyState[] = ["open", "answered", "taken_over", "not_now", "closed"];
-const DRAFT_STATUSES: readonly DraftStatus[] = ["draft", "approved", "sent", "failed", "discarded"];
+const DRAFT_STATUSES: readonly DraftStatus[] = ["draft", "approved", "sending", "sent", "failed", "cancelled"];
 const STAGES: readonly Stage[] = ["new", "approved", "skipped", "contacted", "replied", "interested", "declined", "handed_off"];
 
 function obj(value: unknown): Record<string, unknown> {

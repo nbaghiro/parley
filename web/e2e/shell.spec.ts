@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { API_URL, MARKETING_HEADING, newAccount, openAs, searchesOf, signedInAt, todayHeading } from "./helpers";
+import { API_URL, followSystemTheme, MARKETING_HEADING, newAccount, openAs, searchesOf, signedInAt, todayHeading } from "./helpers";
 
 /* The signed-in shell on the real stack: Today, the sidebar and its counts, keyboard shortcuts,
    the screens that arrive in later milestones, not found, the search list failing or still
@@ -17,7 +17,7 @@ test("Today greets a new recruiter with nothing waiting", async ({ page, request
   const needs = page.getByRole("region", { name: "Needs you" });
   await expect(needs.getByText("Nothing waiting", { exact: true })).toBeVisible();
   await expect(needs.getByText(/^Nothing needs you right now\./)).toBeVisible();
-  await expect(page.getByText("You approve every message before it sends")).toBeVisible();
+  await expect(page.getByText("You approve each person and their intro. Follow-ups send on schedule")).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Searches" })).toHaveText("No searches yet. Start one with New search.");
 });
 
@@ -179,11 +179,6 @@ test("a search page shows the conversation loading until it arrives", async ({ p
   await expect(page.getByText("Loading the conversation.")).toHaveCount(0);
 });
 
-test("the card gallery route is reachable", async ({ page, request }) => {
-  await signedInAt(page, request, "new", "/dev/cards");
-  await expect(page.getByRole("heading", { name: "Cards", level: 1 })).toBeVisible();
-});
-
 test("the sidebar collapses and stays collapsed after a reload", async ({ page, request }) => {
   await signedInAt(page, request, "new");
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
@@ -212,6 +207,7 @@ test("on a phone the sidebar opens as a drawer and closes with Escape", async ({
 for (const scheme of ["light", "dark"] as const) {
   test(`the shell follows a ${scheme} system theme`, async ({ page, request }) => {
     await page.emulateMedia({ colorScheme: scheme });
+    await followSystemTheme(page);
     const account = await signedInAt(page, request, "active");
     await expect(todayHeading(page, account.name)).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);

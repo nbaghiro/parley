@@ -1,107 +1,142 @@
-"""Outreach shared by the Writer, the draft card and the send job (plan sections 4.3 and 8).
+"""Outreach shared by the Writer, the draft card and sending (`.docs/data-model.md` sections
+2.6 and 4.3).
 
-- **Where a candidate is in the sequence**, derived, never stored: the step is the number of
-  outbound messages already sent to them, and the brief's `sequence` says what that step is.
-- **Answers** (M5): a message that answers a candidate's reply is an outbound email like any
-  other, marked by an `answer.drafted` log row (subject `message:<answer id>`, `reply_id` in its
-  data) written in the same transaction that creates it. Answers aren't steps of the sequence,
-  so `outbound` leaves them out of everything that counts steps.
-- **Email status** (`reach.email_status`): `missing` without an address, `found` with one, and
-  from M4 the result of the latest `email.verified` log row on the candidate (`verified`,
-  `risky` or `invalid`) while it's for the address the candidate still has.
-- **Finding and verifying** a work address, through Findymail and MillionVerifier, logged as
-  `email.found` / `email.not_found` and `email.verified`.
+- **The sequence** is the effective rules' `sequence`. Each outbound message has a `key` that
+  makes it exactly-once: `step:0` is the intro, `step:2` the second follow-up, and
+  `answer:{inbound id}` the answer to a reply. A retried draft finds the existing row.
+- **Email status** lives on the person (`email_status`, `email_checked_at`). Cards show
+  `missing` without an address and `found` for one that hasn't been checked.
+- **Finding and verifying** a work address, through Findymail and MillionVerifier.
 - **The email as sent**: the body, then the recruiter's footer with their postal address
   (CAN-SPAM) and an unsubscribe link, with `List-Unsubscribe` headers for one-click
-  unsubscribe (RFC 8058). The unsubscribe link is signed (`app.crypto.sign`), so it can't be
-  forged for someone else's address.
+  unsubscribe (RFC 8058). The unsubscribe link is signed, so it can't be forged.
 """
 
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr
-from typing import Any, Literal
+from typing import Literal
 
-from sqlalchemy import ColumnElement, exists, func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto
-from app.log import subject, write_log
 from app.providers.findymail import EmailFinder
 from app.providers.millionverifier import EmailVerifier, Verification
 from app.settings import get_settings
-from app.shapes import Brief, Rules, Step
-from app.tables import Candidate, Log, Message, User
+from app.shapes import Rules, Step
+from app.tables import Candidate, Message, Person, User
 
 EmailStatus = Literal["missing", "found", "verified", "risky", "invalid"]
-OUTBOUND_CHANNELS = ("email", "linkedin")
-# Messages that haven't gone and are still the recruiter's to act on. A failed one counts: it
-# waits to be approved again or discarded, so the Writer doesn't draft the same step twice.
+# Messages that haven't gone and are still the recruiter's (or the workflow's) to act on.
 PENDING = ("draft", "approved", "failed")
-VERIFIED = "email.verified"
-# The log row that marks an outbound message as the answer to a candidate's reply.
-ANSWER = "answer.drafted"
 # A verification older than this is done again before a send.
 VERIFY_MAX_AGE = timedelta(days=30)
+STEP_PREFIX = "step:"
+ANSWER_PREFIX = "answer:"
 
 
-# --- the sequence ----------------------------------------------------------------------------
+def step_key(number: int) -> str:
+    return f"{STEP_PREFIX}{number}"
 
 
-def not_answer(message: Any = Message) -> ColumnElement[bool]:
-    """The message (or an alias of `Message`) isn't an answer to a reply."""
-    return ~exists().where(Log.verb == ANSWER, Log.subject == func.concat("message:", message.id))
+def answer_key(reply_id: uuid.UUID) -> str:
+    return f"{ANSWER_PREFIX}{reply_id}"
 
 
-def outbound(candidate_id: uuid.UUID) -> list[ColumnElement[bool]]:
-    """Conditions for the sequence messages Parley or the recruiter sent (or will send) to the
-    candidate. Answers to their replies aren't part of the sequence and are left out."""
-    return [
-        Message.candidate_id == candidate_id,
-        Message.channel.in_(OUTBOUND_CHANNELS),
-        Message.speaker != "candidate",
-        not_answer(),
-    ]
+def step_number(key: str | None) -> int | None:
+    if key and key.startswith(STEP_PREFIX):
+        try:
+            return int(key[len(STEP_PREFIX) :])
+        except ValueError:
+            return None
+    return None
 
 
-async def answer_marker(session: AsyncSession, message_id: uuid.UUID) -> Log | None:
-    """The `answer.drafted` row when the message answers a reply, else None."""
-    return await session.scalar(
-        select(Log)
-        .where(Log.verb == ANSWER, Log.subject == subject("message", message_id))
-        .order_by(Log.created_at.desc())
-        .limit(1)
-    )
+# The short note confirming an opt-out, keyed by the reply that asked for it.
+CONFIRM_PREFIX = "confirm:"
 
 
-async def is_answer(session: AsyncSession, message_id: uuid.UUID) -> bool:
-    return await answer_marker(session, message_id) is not None
+def confirm_key(reply_id: uuid.UUID) -> str:
+    return f"{CONFIRM_PREFIX}{reply_id}"
 
 
-async def sent_count(session: AsyncSession, candidate_id: uuid.UUID) -> int:
+def answer_reply_id(key: str | None) -> uuid.UUID | None:
+    """The reply an answer or an opt-out confirmation responds to, so it threads under it."""
+    for prefix in (ANSWER_PREFIX, CONFIRM_PREFIX):
+        if key and key.startswith(prefix):
+            try:
+                return uuid.UUID(key[len(prefix) :])
+            except ValueError:
+                return None
+    return None
+
+
+def is_answer(message: Message) -> bool:
+    return bool(message.key and message.key.startswith(ANSWER_PREFIX))
+
+
+def is_confirmation(message: Message) -> bool:
+    return bool(message.key and message.key.startswith(CONFIRM_PREFIX))
+
+
+# The note telling someone mid-conversation that the search closed, sent when the recruiter
+# accepts the closing-note suggestion.
+CLOSING_KEY = "closing"
+
+
+def is_closing(message: Message) -> bool:
+    return message.key == CLOSING_KEY
+
+
+def is_final_note(message: Message) -> bool:
+    """A fixed note that goes after Parley stopped working with the person."""
+    return is_confirmation(message) or is_closing(message)
+
+
+def steps_only() -> ColumnElement[bool]:
+    return Message.key.like(f"{STEP_PREFIX}%")
+
+
+async def sent_steps(session: AsyncSession, candidate_id: uuid.UUID) -> int:
+    """How many sequence steps have gone to the candidate."""
     found = await session.scalar(
         select(func.count())
         .select_from(Message)
-        .where(*outbound(candidate_id), Message.status == "sent")
+        .where(
+            Message.candidate_id == candidate_id,
+            Message.direction == "out",
+            steps_only(),
+            Message.status == "sent",
+        )
     )
     return int(found or 0)
 
 
 async def first_sent_at(session: AsyncSession, candidate_id: uuid.UUID) -> datetime | None:
     return await session.scalar(
-        select(func.min(Message.sent_at)).where(*outbound(candidate_id), Message.status == "sent")
+        select(func.min(Message.sent_at)).where(
+            Message.candidate_id == candidate_id,
+            Message.direction == "out",
+            steps_only(),
+            Message.status == "sent",
+        )
     )
 
 
 async def pending_for(session: AsyncSession, candidate_id: uuid.UUID) -> Message | None:
-    """A draft, approved or failed message to the candidate that hasn't gone yet."""
+    """A sequence message to the candidate that hasn't gone yet."""
     return await session.scalar(
         select(Message)
-        .where(*outbound(candidate_id), Message.status.in_(PENDING))
+        .where(
+            Message.candidate_id == candidate_id,
+            Message.direction == "out",
+            steps_only(),
+            Message.status.in_((*PENDING, "sending")),
+        )
         .order_by(Message.created_at)
         .limit(1)
     )
@@ -116,175 +151,98 @@ class StepInfo:
     label: str
 
 
-def step_info(brief: Brief, number: int) -> StepInfo | None:
+def sequence_day(days: int) -> timedelta:
+    """A sequence's day offset on the product's clock: `TIME_SCALE` shortens it."""
+    return timedelta(days=days) / get_settings().time_scale
+
+
+def step_info(sequence: list[Step], number: int) -> StepInfo | None:
     """The sequence step `number` (0 is the intro), or None past the end of the sequence."""
-    steps: list[Step] = brief.sequence.value
-    if number >= len(steps):
+    if number < 0 or number >= len(sequence):
         return None
-    step = steps[number]
+    step = sequence[number]
     label = step.label.strip() or ("Intro" if number == 0 else "Follow-up")
-    return StepInfo(number, len(steps), step.day, step.channel, label)
+    return StepInfo(number, len(sequence), step.day, step.channel, label)
 
 
-async def step_of(session: AsyncSession, message: Message) -> int:
-    """Which step a message is: its place among the candidate's sent messages, or the next
-    step for one that hasn't gone yet."""
-    assert message.candidate_id is not None
-    query = (
-        select(func.count())
-        .select_from(Message)
-        .where(*outbound(message.candidate_id), Message.status == "sent", Message.id != message.id)
-    )
-    if message.status == "sent" and message.sent_at is not None:
-        query = query.where(Message.sent_at < message.sent_at)
-    return int(await session.scalar(query) or 0)
+def label_of(message: Message, sequence: list[Step]) -> str:
+    if is_answer(message):
+        return "Answer"
+    if is_confirmation(message):
+        return "Opt-out confirmation"
+    if is_closing(message):
+        return "Closing note"
+    number = step_number(message.key)
+    info = step_info(sequence, number) if number is not None else None
+    if info is not None:
+        return info.label
+    return "Intro" if number == 0 else "Follow-up"
 
 
-async def due_for(session: AsyncSession, candidate_id: uuid.UUID, step: StepInfo) -> datetime:
+async def due_for(
+    session: AsyncSession, candidate_id: uuid.UUID, step: StepInfo, now: datetime | None = None
+) -> datetime:
     """When a step should go: now for the intro, and the step's day counted from the intro
     for a follow-up (or now, when that's already passed)."""
-    now = datetime.now(UTC)
+    at = now or datetime.now(UTC)
     if step.number == 0:
-        return now
+        return at
     first = await first_sent_at(session, candidate_id)
     if first is None:
-        return now
-    return max(now, first + timedelta(days=step.day))
+        return at
+    return max(at, first + sequence_day(step.day))
 
 
 # --- email status ----------------------------------------------------------------------------
 
 
-async def email_statuses(
-    session: AsyncSession, user_id: uuid.UUID, candidates: Sequence[Candidate]
-) -> dict[uuid.UUID, EmailStatus]:
-    """Each candidate's email status, in one query for the lot."""
-    out: dict[uuid.UUID, EmailStatus] = {
-        c.id: ("found" if c.email else "missing") for c in candidates
-    }
-    with_email = {subject("candidate", c.id): c for c in candidates if c.email}
-    if not with_email:
-        return out
-    rows = await session.execute(
-        select(Log.subject, Log.data)
-        .where(Log.user_id == user_id, Log.verb == VERIFIED, Log.subject.in_(list(with_email)))
-        .order_by(Log.created_at.desc(), Log.id.desc())
-    )
-    seen: set[str] = set()
-    for subj, data in rows.all():
-        if subj in seen:
-            continue
-        seen.add(subj)
-        c = with_email[subj]
-        result = data.get("result")
-        if str(data.get("email", "")).lower() == (c.email or "").lower() and result in (
-            "verified",
-            "risky",
-            "invalid",
-        ):
-            out[c.id] = result
-    return out
+def email_status(person: Person) -> EmailStatus:
+    if not person.email:
+        return "missing"
+    if person.email_status == "unknown":
+        return "found"
+    status: EmailStatus = person.email_status  # type: ignore[assignment]
+    return status
 
 
-async def email_status(session: AsyncSession, user_id: uuid.UUID, c: Candidate) -> EmailStatus:
-    return (await email_statuses(session, user_id, [c]))[c.id]
+def needs_verifying(person: Person, now: datetime) -> bool:
+    """The address hasn't been checked, or the last check is older than 30 days."""
+    return person.email_checked_at is None or now - person.email_checked_at > VERIFY_MAX_AGE
 
 
-async def last_verified_at(
-    session: AsyncSession, user_id: uuid.UUID, c: Candidate
-) -> datetime | None:
-    row = await session.scalar(
-        select(Log)
-        .where(
-            Log.user_id == user_id,
-            Log.verb == VERIFIED,
-            Log.subject == subject("candidate", c.id),
-        )
-        .order_by(Log.created_at.desc(), Log.id.desc())
-        .limit(1)
-    )
-    if row is None or str(row.data.get("email", "")).lower() != (c.email or "").lower():
-        return None
-    return row.created_at
-
-
-async def find_email(
-    session: AsyncSession,
-    user: User,
-    c: Candidate,
-    finder: EmailFinder,
-    *,
-    actor: str,
-    run_id: uuid.UUID | None = None,
-) -> str | None:
-    """Look for the candidate's work address and store it. Returns it, or None when nobody was
-    found or the address already belongs to someone else in the search. Raises
+async def find_email(session: AsyncSession, person: Person, finder: EmailFinder) -> str | None:
+    """Look for the person's work address and store it. Returns it, or None when nobody was
+    found or the address already belongs to another of the recruiter's people. Raises
     `ProviderError` when the finder fails."""
-    profile_company = str(c.profile.get("company", "")) if isinstance(c.profile, dict) else ""
-    found = await finder.find(name=c.name, company=profile_company, linkedin=c.linkedin)
-    taken = False
-    if found is not None:
-        taken = (
-            await session.scalar(
-                select(Candidate.id).where(
-                    Candidate.search_id == c.search_id,
-                    Candidate.id != c.id,
-                    Candidate.email == found.email,
-                )
-            )
-            is not None
-        )
-    if found is None or taken:
-        await write_log(
-            session,
-            user_id=user.id,
-            actor=actor,
-            verb="email.not_found",
-            subject=subject("candidate", c.id),
-            run_id=run_id,
-            data={"provider": finder.name, "taken": taken},
-        )
+    company = str(person.profile.get("company", ""))
+    found = await finder.find(name=person.name, company=company, linkedin=person.linkedin)
+    if found is None:
         return None
-    c.email = found.email
-    await write_log(
-        session,
-        user_id=user.id,
-        actor=actor,
-        verb="email.found",
-        subject=subject("candidate", c.id),
-        run_id=run_id,
-        data={"email": found.email, "provider": found.provider},
+    taken = await session.scalar(
+        select(Person.id).where(
+            Person.user_id == person.user_id,
+            Person.id != person.id,
+            Person.email == found.email,
+        )
     )
+    if taken is not None:
+        return None
+    person.email = found.email
+    person.email_status = "unknown"
+    person.email_checked_at = None
+    await session.flush()
     return found.email
 
 
 async def verify_email(
-    session: AsyncSession,
-    user: User,
-    c: Candidate,
-    verifier: EmailVerifier,
-    *,
-    actor: str,
-    run_id: uuid.UUID | None = None,
+    person: Person, verifier: EmailVerifier, now: datetime | None = None
 ) -> Verification:
-    """Check the candidate's address and log the result. Raises `ProviderError` when the
+    """Check the person's address and store the result. Raises `ProviderError` when the
     verifier fails."""
-    assert c.email
-    verification = await verifier.verify(c.email)
-    await write_log(
-        session,
-        user_id=user.id,
-        actor=actor,
-        verb=VERIFIED,
-        subject=subject("candidate", c.id),
-        run_id=run_id,
-        data={
-            "email": c.email,
-            "result": verification.result,
-            "detail": verification.detail,
-            "provider": verification.provider,
-        },
-    )
+    assert person.email
+    verification = await verifier.verify(person.email)
+    person.email_status = verification.result
+    person.email_checked_at = now or datetime.now(UTC)
     return verification
 
 
@@ -335,7 +293,8 @@ def footer_text(user: User, rules: Rules, unsubscribe: str) -> str:
 
 
 def header_id(message_id: uuid.UUID, sender: str) -> str:
-    """The RFC 2822 Message-ID Parley gives a message, so a follow-up can reply to it."""
+    """The RFC 2822 Message-ID Parley gives a message, so a follow-up can reply to it, and a
+    send that stopped half way can be found in the Sent folder."""
     domain = sender.rsplit("@", 1)[-1] if "@" in sender else "parley.local"
     return f"<parley-{message_id}@{domain}>"
 
@@ -345,8 +304,7 @@ SEND_POLICY = policy.SMTP.clone(max_line_length=998)
 
 def one_line(value: str) -> str:
     """A header value on one line: any run of whitespace, line breaks included, becomes a
-    single space. A name imported with a line break in it, or an old draft's subject, can't
-    then break the email apart."""
+    single space."""
     return " ".join(value.split())
 
 
@@ -366,21 +324,20 @@ def render(
     rules: Rules,
     sender: str,
     candidate: Candidate,
+    person: Person,
     message: Message,
     replying_to: Message | None = None,
     at: datetime | None = None,
     in_reply_to: str | None = None,
 ) -> Rendered:
     """The email exactly as Gmail is given it. `in_reply_to` is the Message-ID of the
-    candidate's email an answer replies to; without it a follow-up replies to `replying_to`."""
-    assert candidate.email
-    unsubscribe = unsubscribe_url(user.id, candidate.id, candidate.email)
+    person's email an answer replies to; without it a follow-up replies to `replying_to`."""
+    assert person.email
+    unsubscribe = unsubscribe_url(user.id, candidate.id, person.email)
     text = f"{message.body.strip()}\n\n{footer_text(user, rules, unsubscribe)}\n"
-    # Headers aren't folded or encoded below the 998-character limit, so the unsubscribe link
-    # stays readable to mail clients.
     email = EmailMessage(policy=SEND_POLICY)
     email["From"] = formataddr((one_line(rules.footer.name) or one_line(user.name), sender))
-    email["To"] = formataddr((one_line(candidate.name), candidate.email))
+    email["To"] = formataddr((one_line(person.name), person.email))
     email["Subject"] = one_line(message.subject or "")
     email["Date"] = format_datetime(at or datetime.now(UTC))
     email["Message-ID"] = header_id(message.id, sender)
@@ -400,13 +357,12 @@ def render(
 
 async def thread_parent(session: AsyncSession, message: Message) -> Message | None:
     """The latest email already sent to the same candidate, which a follow-up threads under."""
-    assert message.candidate_id is not None
     return await session.scalar(
         select(Message)
         .where(
             Message.candidate_id == message.candidate_id,
             Message.channel == "email",
-            Message.speaker != "candidate",
+            Message.direction == "out",
             Message.status == "sent",
             Message.id != message.id,
         )

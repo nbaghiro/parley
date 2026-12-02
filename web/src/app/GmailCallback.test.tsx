@@ -29,7 +29,7 @@ function start(answer: { status?: number; body: unknown }) {
     "GET /api/searches": { body: [] },
     "GET /api/settings": { body: AVERY.rules },
     "GET /api/connections": { body: [{ provider: "gmail", status: "ok", handle: "avery@northwind.example" }] },
-    "GET /api/blocks": { body: [] },
+    "GET /api/never-contact": { body: [] },
     "POST /api/connections/gmail/callback": answer,
   });
   restore = api.restore;

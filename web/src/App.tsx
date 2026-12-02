@@ -8,11 +8,11 @@ import { GmailCallback } from "@/app/GmailCallback";
 import { SessionProvider } from "@/app/SessionProvider";
 import { Shell } from "@/app/Shell";
 import { Offline, SignInUnavailable } from "@/screens/Offline";
-import { CardsGallery } from "@/dev/CardsGallery";
-import { Conversation } from "@/screens/Conversation";
+import { Activity } from "@/screens/Activity";
 import { GroundRules } from "@/screens/GroundRules";
 import { NeedsYou } from "@/screens/NeedsYou";
 import { NewSearch } from "@/screens/NewSearch";
+import { People } from "@/screens/People";
 import { Search } from "@/screens/Search";
 import { NotYet } from "@/screens/NotYet";
 import { Settings } from "@/screens/Settings";
@@ -20,18 +20,14 @@ import { Today } from "@/screens/Today";
 import { SignIn } from "@/screens/auth/SignIn";
 import { SignUp } from "@/screens/auth/SignUp";
 import { Landing, SitePage } from "@/screens/marketing/Landing";
+import { personPath } from "@/lib/candidate";
 import { PUBLIC_ROUTES, SITE_ROUTES, matchRoute, navigate, redirectFor, useLocation, type Route } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { Link } from "@/ui/Link";
-import { MarkTile } from "@/ui/Mark";
+import { Splash } from "@/ui/Splash";
 
 // Product videos for later use (/videos). Loaded on demand so the app never carries them.
 const Videos = lazy(() => import("@/screens/videos/Videos").then((m) => ({ default: m.Videos })));
-
-// The design explorer (/dev/explorer). Development only, open without signing in, loaded on demand.
-const Explorer = import.meta.env.DEV
-  ? lazy(() => import("@/dev/explorer/Explorer").then((m) => ({ default: m.Explorer })))
-  : null;
 
 export function App() {
   return (
@@ -45,8 +41,7 @@ function Router() {
   const { pathname, href } = useLocation();
   const { status } = useSession();
   const route = matchRoute(pathname);
-  const explorer = route.name === "devExplorer" && Explorer !== null;
-  const redirect = explorer ? null : redirectFor(route, status, href);
+  const redirect = redirectFor(route, status, href);
 
   useEffect(() => {
     if (redirect) navigate(redirect, { replace: true });
@@ -54,12 +49,6 @@ function Router() {
 
   // The public pages don't depend on the session, so they never wait on it.
   if (SITE_ROUTES.has(route.name)) return <SitePage name={route.name} />;
-  if (explorer && Explorer)
-    return (
-      <Suspense fallback={null}>
-        <Explorer />
-      </Suspense>
-    );
   if (route.name === "videos")
     return (
       <Suspense fallback={null}>
@@ -94,17 +83,24 @@ function screenFor(route: Route): ReactNode {
     case "needs":
       return <NeedsYou />;
     case "conversation":
-      return <Conversation key={route.id} id={route.id} />;
+      // An older link to one person's conversation: their sheet on People now holds it.
+      return <Redirect to={personPath(route.id)} />;
+    case "people":
+      return <People />;
+    case "activity":
+      return <Activity />;
     case "new":
       return <NewSearch />;
     case "search":
       return <Search key={route.id} id={route.id} />;
-    case "devCards":
-      // The card gallery is a development tool (plan 3.3); production builds leave it out.
-      return import.meta.env.DEV ? <CardsGallery /> : notFound();
     default:
       return notFound();
   }
+}
+
+function Redirect({ to }: { to: string }) {
+  useEffect(() => navigate(to, { replace: true }), [to]);
+  return null;
 }
 
 function notFound(): ReactNode {
@@ -120,12 +116,3 @@ function notFound(): ReactNode {
   );
 }
 
-function Splash() {
-  return (
-    <div className="grid h-full place-items-center bg-bg" aria-busy="true" aria-label="Loading">
-      <span className="opacity-40">
-        <MarkTile size={32} markSize={20} />
-      </span>
-    </div>
-  );
-}

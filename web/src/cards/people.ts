@@ -50,8 +50,12 @@ export type Verdict = { line: string; result: VerdictResult | null; evidence: st
 export type CareerItem = { from: string; to: string | null; title: string; company: string; detail: string };
 export type Origin = { kind: string; fetchedAt: string | null };
 
+export type NextStepKind = "send" | "wait_reply" | "wait_you" | "check_in" | "none";
+
 export type PersonData = {
   id: string;
+  /** The human behind this candidate, the same across searches. */
+  personId: string;
   searchId: string;
   searchTitle: string;
   name: string;
@@ -70,7 +74,28 @@ export type PersonData = {
   /** Which decisions the API allows right now (none on a closed search). `resolve` marks a
       handed-off person done, which takes them off Needs you. */
   /** `logReply`: they've been written to, so a reply they sent on LinkedIn can be added. */
-  can: { approve: boolean; skip: boolean; undo: boolean; resolve: boolean; logReply: boolean };
+  can: {
+    approve: boolean;
+    skip: boolean;
+    undo: boolean;
+    resolve: boolean;
+    logReply: boolean;
+    pause: boolean;
+    resume: boolean;
+    sendNow: boolean;
+    cancel: boolean;
+    takeOver: boolean;
+  };
+  /** "Follow-up 2 sends Thu 9:00 unless Priya replies", or empty when nothing is planned. */
+  nextStepLine: string;
+  nextStepKind: NextStepKind;
+  /** The approved message waiting to send, which Edit and Cancel act on. */
+  waitingMessageId: string | null;
+  paused: boolean;
+  doNotContact: string | null;
+  /** Why Parley handed them over, while the hand-off is open. */
+  handoffWhy: string;
+  searchClosed: boolean;
   verdicts: Verdict[];
   career: CareerItem[];
   reach: Reach;
@@ -111,7 +136,14 @@ export const STAGE_LABELS: Record<Stage, string> = {
   replied: "Replied",
   interested: "Interested",
   declined: "Declined",
-  handed_off: "Handed to you",
+  handed_off: "Handed off",
+};
+
+export const DO_NOT_CONTACT_LABELS: Record<string, string> = {
+  opted_out: "Unsubscribed. Parley won't contact them again.",
+  bounced: "Their address bounced. Parley won't email them again.",
+  complained: "Marked an email as spam. Parley won't contact them again.",
+  by_you: "On your never-contact list.",
 };
 
 /* ---------- reading ---------- */
@@ -262,8 +294,12 @@ export function toPersonData(data: unknown, ref: string): PersonData {
   const career = (Array.isArray(c.career) ? c.career : Array.isArray(profile.career) ? profile.career : [])
     .map(toCareer)
     .filter((x): x is CareerItem => x !== null);
+  const next = obj(c.next_step);
+  const kind = str(next.kind);
+  const bool = (key: string) => c[key] === true;
   return {
     id: str(c.id) || str(c.candidate_id) || ref.split(":")[1] || "",
+    personId: str(c.person_id),
     searchId: str(c.search_id),
     searchTitle: str(c.search_title),
     name: str(c.name) || "Unnamed candidate",
@@ -283,8 +319,20 @@ export function toPersonData(data: unknown, ref: string): PersonData {
       skip: typeof c.can_skip === "boolean" ? c.can_skip : canDecide(stage, "skip"),
       undo: typeof c.can_undo === "boolean" ? c.can_undo : canDecide(stage, "undo"),
       resolve: typeof c.can_resolve === "boolean" ? c.can_resolve : false,
-      logReply: typeof c.can_log_reply === "boolean" ? c.can_log_reply : false,
+      logReply: bool("can_log_reply"),
+      pause: bool("can_pause"),
+      resume: bool("can_resume"),
+      sendNow: bool("can_send_now"),
+      cancel: bool("can_cancel"),
+      takeOver: bool("can_take_over"),
     },
+    nextStepLine: str(c.next_step_line),
+    nextStepKind: kind === "send" || kind === "wait_reply" || kind === "wait_you" || kind === "check_in" ? kind : "none",
+    waitingMessageId: str(c.waiting_message_id) || null,
+    paused: c.paused === true,
+    doNotContact: str(c.do_not_contact) || null,
+    handoffWhy: str(c.handoff_why),
+    searchClosed: str(c.search_status) === "closed",
     verdicts: (Array.isArray(c.verdicts) ? c.verdicts : []).map(toVerdict).filter((v): v is Verdict => v !== null),
     career,
     reach: toReach(c.reach, c),
@@ -397,9 +445,16 @@ export function careerRange(item: Pick<CareerItem, "from" | "to">): string {
 /** The stage line on the person card, amber only while the person waits on the recruiter. */
 /** The stage line on a person. A handed-off person waits on the recruiter (amber) until they
     mark it done; without `can` it's read as still waiting. */
-export function stageNote(p: Pick<PersonData, "stage" | "proposed"> & { can?: Pick<PersonData["can"], "resolve"> }): { text: string; need: boolean } {
+export function stageNote(
+  p: Pick<PersonData, "stage" | "proposed"> & { can?: Pick<PersonData["can"], "resolve">; handoffWhy?: string },
+): { text: string; need: boolean } {
+  // An open hand-off waits on the recruiter whatever stage the person is at.
+  if (p.handoffWhy) return { text: "Handed to you", need: true };
   if (p.stage === "new") return p.proposed ? { text: "Waiting for your approval", need: true } : { text: "Below the fit line", need: false };
-  if (p.stage === "handed_off") return { text: STAGE_LABELS.handed_off, need: p.can ? p.can.resolve : true };
+  if (p.stage === "handed_off") {
+    const waiting = p.can ? p.can.resolve : true;
+    return { text: waiting ? "Handed to you" : STAGE_LABELS.handed_off, need: waiting };
+  }
   return { text: STAGE_LABELS[p.stage], need: false };
 }
 

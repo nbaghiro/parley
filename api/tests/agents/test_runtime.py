@@ -6,10 +6,12 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.activity import day_start
 from app.agents.fake import FakeLLM, text_turn, tool_turn
 from app.agents.runtime import (
     CardAdded,
@@ -28,10 +30,9 @@ from app.agents.runtime import (
     Usage,
     UserText,
     daily_tokens,
-    day_start,
     run_agent,
 )
-from app.tables import Log, Search, User
+from app.tables import Activity, Search, User
 from tests.conftest import MakeUser
 
 
@@ -106,12 +107,18 @@ async def test_a_tool_runs_and_its_result_goes_back(
     assert isinstance(results, ToolResults) and not results.results[0].is_error
     assert results.results[0].content["id"]
 
-    rows = (await session.scalars(select(Log).order_by(Log.created_at))).all()
-    assert [r.verb for r in rows] == ["run.step", "run.step", "run.finished"]
-    assert {r.run_id for r in rows} == {finished.run_id}
-    assert rows[0].data["tools"][0]["name"] == "add_search"
-    assert rows[0].data["usage"]["input_tokens"] == 10
-    assert rows[2].data == {"status": "done", "steps": 2, "tokens": 60, "error": None}
+    # The steps are traces, not activity: the run ends with one row carrying its tokens.
+    rows = (await session.scalars(select(Activity).order_by(Activity.created_at))).all()
+    assert [r.verb for r in rows] == ["run.finished"]
+    assert rows[0].run_id == finished.run_id and rows[0].actor == "parley"
+    assert rows[0].data == {
+        "role": "planner",
+        "status": "done",
+        "steps": 2,
+        "tokens": 60,
+        "credits": 0,
+        "error": None,
+    }
 
 
 async def test_a_tools_status_lines_stream_while_it_is_still_working(
@@ -245,6 +252,42 @@ async def test_limits_stop_the_run(session: AsyncSession, make_user: MakeUser) -
     assert (await session.scalars(select(Search))).all() == []
 
 
+async def test_cached_reads_count_a_tenth_toward_the_run_budget(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    user = await make_user()
+    cached = Usage(input_tokens=1_000, output_tokens=100, cache_read_input_tokens=200_000)
+    llm = FakeLLM([tool_turn("add_search", {"title": "x"}, usage=cached), text_turn("Done.")])
+    _, finished = await run(session, user, llm)
+    assert finished.status == "done"
+    # The day still counts every token.
+    assert finished.tokens == cached.total + 30
+
+
+class FailsOnce(FakeLLM):
+    def __init__(self) -> None:
+        super().__init__([text_turn("Back.")])
+        self.failed = False
+
+    async def stream(self, **kwargs: Any) -> AsyncIterator[StreamItem]:
+        if not self.failed:
+            self.failed = True
+            raise LLMError("The model is rate limited; try again shortly.")
+        async for item in super().stream(**kwargs):
+            yield item
+
+
+async def test_a_failed_model_call_is_retried_when_the_run_allows(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.agents.runtime.RETRY_DELAY", 0.0)
+    user = await make_user()
+    _, finished = await run(session, user, FailsOnce(), retries=1)
+    assert finished.status == "done" and finished.text == "Back."
+    _, finished = await run(session, user, FailsOnce())
+    assert finished.status == "error" and "rate limited" in (finished.error or "")
+
+
 async def test_refusals_and_cut_off_turns_never_run_tools(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
@@ -285,11 +328,11 @@ async def test_timeouts_errors_and_truncated_streams(
     assert finished.status == "error" and "unreachable" in (finished.error or "")
     _, finished = await run(session, user, Silent())
     assert finished.status == "error"
-    rows = (await session.scalars(select(Log).where(Log.verb == "run.finished"))).all()
+    rows = (await session.scalars(select(Activity).where(Activity.verb == "run.finished"))).all()
     assert [r.data["status"] for r in rows] == ["timeout", "error", "error"]
 
 
-async def test_daily_tokens_count_today_per_thread(
+async def test_daily_tokens_count_today_per_recruiter(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     user = await make_user()
@@ -299,27 +342,27 @@ async def test_daily_tokens_count_today_per_thread(
     tz = "America/Toronto"
     today = day_start(tz)
 
-    def step(subject: str, tokens: int, at: datetime) -> Log:
-        return Log(
+    def run_row(search_id: object, tokens: int, at: datetime) -> Activity:
+        return Activity(
             user_id=user.id,
-            actor="planner",
-            verb="run.step",
-            subject=subject,
+            actor="parley",
+            verb="run.finished",
+            search_id=search_id,
             data={"tokens": tokens},
             created_at=at,
         )
 
     session.add_all(
         [
-            step(f"search:{search.id}", 100, today + timedelta(hours=1)),
-            step(f"search:{search.id}", 50, today + timedelta(hours=2)),
-            step(f"search:{search.id}", 999, today - timedelta(minutes=1)),
-            step(f"user:{user.id}", 7, today + timedelta(hours=1)),
+            run_row(search.id, 100, today + timedelta(hours=1)),
+            run_row(search.id, 50, today + timedelta(hours=2)),
+            run_row(search.id, 999, today - timedelta(minutes=1)),
+            run_row(None, 7, today + timedelta(hours=1)),
         ]
     )
     await session.flush()
-    assert await daily_tokens(session, user, search, tz) == 150
-    assert await daily_tokens(session, user, None, tz) == 7
+    # The allowance is per recruiter: every run today, in any thread.
+    assert await daily_tokens(session, user, tz) == 157
 
 
 def test_day_start_follows_the_recruiters_time_zone() -> None:

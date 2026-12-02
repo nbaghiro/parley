@@ -16,16 +16,19 @@ from app.errors import DATABASE_DOWN, database_unavailable
 from app.observability import RequestLog, configure_errors, configure_logging, internal_error
 from app.routes import (
     act,
+    activity,
     auth,
-    blocks,
     cards,
+    chat,
     connections,
+    decisions,
     dev,
     files,
     health,
-    log,
     messages,
     needs,
+    never_contact,
+    people,
     searches,
     today,
     unsubscribe,
@@ -74,6 +77,14 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # Signals to workflows go to Temporal; the client connects on first use, so the API
+        # starts even while Temporal is down (signals are then logged and dropped, and the
+        # workflows' own re-reads of Postgres catch up).
+        if settings.environment != "test":
+            from app import signals
+            from app.temporal import TemporalClient
+
+            signals.use_client(TemporalClient(settings=settings))
         yield
         await dispose_engine()
 
@@ -109,19 +120,22 @@ def create_app() -> FastAPI:
         dev.router,
         settings_routes.router,
         searches.router,
+        chat.router,
         messages.router,
         cards.router,
         act.router,
         needs.router,
+        decisions.router,
+        people.router,
         today.router,
         files.router,
         connections.router,
-        blocks.router,
-        log.router,
+        never_contact.router,
+        activity.router,
         unsubscribe.router,
     ):
         app.include_router(router)
-    with_schemas(app, messages.STREAM_SCHEMAS)
+    with_schemas(app, chat.STREAM_SCHEMAS)
     return app
 
 

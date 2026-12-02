@@ -10,15 +10,13 @@
 
 import { useContext, useId, useRef, useState, type KeyboardEvent } from "react";
 
-import { conversationPath } from "@/lib/candidate";
+import { openCandidate } from "@/lib/candidate";
 import { describeError } from "@/lib/api/http";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
-import { useLocation } from "@/lib/router";
 import { Avatar } from "@/ui/Avatar";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
 import { Icon } from "@/ui/Icon";
-import { Link } from "@/ui/Link";
 import { Pill } from "@/ui/Pill";
 import { cx } from "@/ui/cx";
 
@@ -55,13 +53,9 @@ export function ReplyCard({ card, act }: CardProps) {
   const can = replyCan(reply);
   const need = replyNeedsYou(reply);
   const status = replyStatusLine(reply);
-  const { pathname } = useLocation();
   const placement = useContext(CardPlacementContext);
-  // The candidate sheet has its own link to the conversation, and the conversation is this page.
-  const own = reply.candidate.id ? conversationPath(reply.candidate.id) : null;
-  // On the person's conversation page the reply is already there as a letter above the card.
-  const onConversation = own !== null && pathname === own;
-  const conversation = own && placement.place !== "sheet" && !onConversation ? own : null;
+  // In the person sheet the whole timeline is already there.
+  const openable = reply.candidate.id && placement.place !== "sheet" ? reply.candidate.id : null;
   const ids = { subject: useId(), body: useId() };
 
   const [busy, setBusy] = useState<Verb | null>(null);
@@ -128,7 +122,7 @@ export function ReplyCard({ card, act }: CardProps) {
         stopEditing();
       } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
-        void save();
+        save().catch(() => undefined);
       }
       return;
     }
@@ -136,7 +130,7 @@ export function ReplyCard({ card, act }: CardProps) {
     if (isPlainKey(event.nativeEvent, "a") && can.send) {
       event.preventDefault();
       event.stopPropagation();
-      void run("send_answer");
+      run("send_answer").catch(() => undefined);
     } else if (isPlainKey(event.nativeEvent, "e") && can.edit) {
       event.preventDefault();
       event.stopPropagation();
@@ -185,10 +179,7 @@ export function ReplyCard({ card, act }: CardProps) {
         </span>
       </header>
 
-      {onConversation ? (
-        reply.summary ? <p className="m-0 px-4 pt-1 pb-3.5 text-[13.5px] text-mute">{reply.summary}</p> : null
-      ) : (
-        <div className="grid grid-cols-[30px_minmax(0,1fr)] gap-3 px-4 pt-1 pb-3.5">
+      <div className="grid grid-cols-[30px_minmax(0,1fr)] gap-3 px-4 pt-1 pb-3.5">
           <Avatar name={reply.candidate.name} seed={reply.candidate.id || reply.candidate.name} />
           <div className="min-w-0">
             {reply.subject ? <div className="mb-1 text-[12.5px] text-faint">{reply.subject}</div> : null}
@@ -198,7 +189,6 @@ export function ReplyCard({ card, act }: CardProps) {
             {reply.summary ? <p className="m-0 mt-2.5 text-[13.5px] text-mute">{reply.summary}</p> : null}
           </div>
         </div>
-      )}
 
       {reply.answer || editing ? (
         <div className="border-t border-line px-4 pt-3 pb-4" aria-label="Parley's answer" role="group">
@@ -216,7 +206,7 @@ export function ReplyCard({ card, act }: CardProps) {
               className="flex flex-col gap-2.5"
               onSubmit={(e) => {
                 e.preventDefault();
-                void save();
+                save().catch(() => undefined);
               }}
             >
               {reply.channel === "email" ? (
@@ -302,7 +292,9 @@ export function ReplyCard({ card, act }: CardProps) {
           <Button variant="ghost" size="sm" disabled={busy !== null} onClick={stopEditing}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" busy={busy === "edit_answer"} onClick={() => void save()}>
+          <Button variant="primary" size="sm" busy={busy === "edit_answer"} onClick={() => {
+save().catch(() => undefined);
+}}>
             {busy === "edit_answer" ? "Saving" : "Save"}
           </Button>
         </footer>
@@ -317,14 +309,15 @@ export function ReplyCard({ card, act }: CardProps) {
           >
             {status.text}
           </span>
-          <span className="ml-auto flex flex-none flex-wrap items-center justify-end gap-2">
-            {conversation ? (
-              <Link
-                to={conversation}
-                className="inline-flex h-7 items-center rounded-lg px-2.5 text-[12.5px] font-medium text-acc no-underline hover:bg-soft"
+          <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+            {openable ? (
+              <button
+                type="button"
+                onClick={() => openCandidate(openable)}
+                className="inline-flex h-7 cursor-pointer items-center rounded-lg border-0 bg-transparent px-2.5 text-[12.5px] font-medium text-acc hover:bg-soft"
               >
-                Open conversation
-              </Link>
+                Open timeline
+              </button>
             ) : null}
             {can.notNow ? (
               <Button
@@ -332,7 +325,9 @@ export function ReplyCard({ card, act }: CardProps) {
                 size="sm"
                 busy={busy === "not_now"}
                 disabled={busy !== null}
-                onClick={() => void run("not_now", {}, `Marked not now. Parley won't follow up with ${first}.`)}
+                onClick={() => {
+run("not_now", {}, `Marked not now. Parley won't follow up with ${first}.`).catch(() => undefined);
+}}
               >
                 Not now
               </Button>
@@ -351,7 +346,9 @@ export function ReplyCard({ card, act }: CardProps) {
             ) : null}
             {reply.state === "open" && reply.answer && linkedin ? (
               <>
-                <Button size="sm" disabled={busy !== null} onClick={() => void copyAnswer()}>
+                <Button size="sm" disabled={busy !== null} onClick={() => {
+copyAnswer().catch(() => undefined);
+}}>
                   <Icon name="linkedin" size={13} />
                   Copy
                 </Button>
@@ -362,7 +359,9 @@ export function ReplyCard({ card, act }: CardProps) {
                   disabled={busy !== null || !can.send}
                   aria-keyshortcuts="A"
                   title="Mark sent (A)"
-                  onClick={() => void run("send_answer", {}, "Marked sent.")}
+                  onClick={() => {
+run("send_answer", {}, "Marked sent.").catch(() => undefined);
+}}
                 >
                   <Icon name="check" size={14} />
                   {busy === "send_answer" ? "Saving" : "Mark sent"}
@@ -376,7 +375,9 @@ export function ReplyCard({ card, act }: CardProps) {
                 disabled={busy !== null || !can.send}
                 aria-keyshortcuts="A"
                 title="Send answer (A)"
-                onClick={() => void run("send_answer")}
+                onClick={() => {
+run("send_answer").catch(() => undefined);
+}}
               >
                 <Icon name="send" size={14} />
                 {busy === "send_answer" ? "Sending" : "Send answer"}

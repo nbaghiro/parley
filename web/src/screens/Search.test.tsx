@@ -24,15 +24,52 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-const SEARCH = { id: "s1", title: "Senior Backend Engineer, Payments", status: "draft", brief: PLAN_BRIEF, next_source_at: null, created_at: "2026-11-27T10:00:00Z" };
+const EFFECTIVE = {
+  autonomy: "intros",
+  target: 20,
+  sequence: [
+    { day: 0, channel: "email", label: "Intro" },
+    { day: 3, channel: "email", label: "Follow-up" },
+  ],
+  answers: ["not_now"],
+  handoff: ["asks about pay"],
+  daily_limit: 40,
+  quiet_hours: { from: "19:00", to: "08:00", tz: "America/Toronto" },
+  exclude: { companies: [], domains: [] },
+  footer: { name: "Avery Chen", address: "" },
+  brief_at: "07:00",
+  credits: 500,
+};
+const SEARCH = {
+  id: "s1",
+  title: "Senior Backend Engineer, Payments",
+  status: "draft",
+  closed_reason: null,
+  brief: PLAN_BRIEF,
+  rules: { autonomy: null, target: null, sequence: null, answers: null, handoff: null, credits: null },
+  effective: EFFECTIVE,
+  pipeline: { found: 0, approved: 0, contacted: 0, replied: 0, interested: 0, handed_off: 0, skipped: 0, declined: 0, in_outreach: 0 },
+  next_step: null,
+  status_line: "Draft · not started",
+  needs: 1,
+  started_at: null,
+  closed_at: null,
+  created_at: "2026-11-27T10:00:00Z",
+};
+const RUNNING = {
+  ...SEARCH,
+  status: "running",
+  status_line: "Running · 18 in outreach · next send tomorrow 9:00",
+  pipeline: { found: 64, approved: 4, contacted: 12, replied: 3, interested: 2, handed_off: 1, skipped: 40, declined: 2, in_outreach: 18 },
+};
 const today = (h: number, m = 0) => {
   const d = new Date();
   d.setHours(h, m, 0, 0);
   return d.toISOString();
 };
-const USER_MSG = { id: "m1", search_id: "s1", candidate_id: null, channel: "chat", speaker: "user", subject: null, body: "Here's the payments role.", cards: [{ type: "file", ref: "file:k1" }], status: null, created_at: today(9, 0) };
-const PLAN_MSG = { ...USER_MSG, id: "m2", speaker: "planner", body: "Here's the plan. **Change anything** before I start.", cards: [{ type: "plan", ref: "search:s1" }], created_at: today(9, 1) };
-const PLAN_CARD = { type: "plan", ref: "search:s1", key: "plan:search:s1", search_id: "s1", title: SEARCH.title, status: "draft", brief: PLAN_BRIEF, missing: [], can_start: true };
+const USER_MSG = { id: "m1", search_id: "s1", speaker: "you", kind: "message", body: "Here's the payments role.", cards: [{ type: "file", ref: "file:k1" }], attachments: [], created_at: today(9, 0) };
+const PLAN_MSG = { ...USER_MSG, id: "m2", speaker: "parley", body: "Here's the plan. **Change anything** before I start.", cards: [{ type: "plan", ref: "search:s1" }], created_at: today(9, 1) };
+const PLAN_CARD = { type: "plan", ref: "search:s1", key: "plan:search:s1", search_id: "s1", title: SEARCH.title, status: "draft", brief: PLAN_BRIEF, rules: SEARCH.rules, effective: EFFECTIVE, missing: [], can_start: true };
 const FILE_CARD = { type: "file", ref: "file:k1", key: "file:file:k1", file_key: "k1", name: "jd.pdf", pages: 2, lines: ["Senior Backend Engineer"], text: null };
 
 function sse(events: [string, object][]): string {
@@ -42,9 +79,9 @@ function sse(events: [string, object][]): string {
 function setup(routes: Record<string, FakeHandler | FakeReply> = {}, messages: object[] = [USER_MSG, PLAN_MSG]) {
   const api = fakeApi({
     "GET /api/me": { body: AVERY },
-    "GET /api/searches": { body: [{ id: "s1", title: SEARCH.title, status: "draft", needs: 1 }] },
+    "GET /api/searches": { body: [{ id: "s1", title: SEARCH.title, status: "draft", needs: 1, status_line: SEARCH.status_line }] },
     "GET /api/searches/s1": { body: SEARCH },
-    "GET /api/messages": { body: { messages, before: null } },
+    "GET /api/turns": { body: { turns: messages, before: null } },
     "GET /api/cards": (_b, url) => ({
       body: url.searchParams.getAll("ref").map((k) => (k.startsWith("plan:") ? PLAN_CARD : k.startsWith("file:") ? FILE_CARD : { type: "unavailable", key: k, ref: k, reason: "not_found", card_type: "x", message: "Gone." })),
     }),
@@ -66,7 +103,7 @@ describe("the search conversation", () => {
     const log = await screen.findByRole("log", { name: "Conversation" });
     expect(within(log).getByRole("separator", { name: "Today" })).toBeTruthy();
     expect(await within(log).findByText("Here's the payments role.")).toBeTruthy();
-    const parley = within(log).getByRole("article", { name: "Parley, Planner" });
+    const parley = within(log).getByRole("article", { name: "Parley" });
     expect(within(parley).getByText("Change anything").tagName).toBe("B");
     expect(await within(parley).findByRole("region", { name: `Plan: ${SEARCH.title}` })).toBeTruthy();
     expect(await within(log).findByRole("region", { name: "File: jd.pdf" })).toBeTruthy();
@@ -76,7 +113,7 @@ describe("the search conversation", () => {
   it("streams a reply in, then shows what the API stored", async () => {
     let page = 0;
     const api = setup({
-      "GET /api/messages": () => {
+      "GET /api/turns": () => {
         page++;
         const extra =
           page > 1
@@ -85,11 +122,11 @@ describe("the search conversation", () => {
                 { ...PLAN_MSG, id: "m4", body: "Done. I updated the line section.", created_at: today(9, 6) },
               ]
             : [];
-        return { body: { messages: [USER_MSG, PLAN_MSG, ...extra], before: null } };
+        return { body: { turns: [USER_MSG, PLAN_MSG, ...extra], before: null } };
       },
-      "POST /api/messages": {
+      "POST /api/chat": {
         raw: sse([
-          ["message", { id: "m4", speaker: "planner" }],
+          ["message", { id: "m4", speaker: "parley" }],
           ["status", { text: "Updating the plan" }],
           ["text", { delta: "Done. I updated " }],
           ["text", { delta: "the line section." }],
@@ -104,8 +141,8 @@ describe("the search conversation", () => {
     fireEvent.change(box, { target: { value: "Set the bar to 85" } });
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByText("Done. I updated the line section.")).toBeTruthy();
-    await waitFor(() => expect(screen.getAllByRole("article", { name: "Parley, Planner" })).toHaveLength(2));
-    const sent = api.calls.find((c) => c.method === "POST" && c.path === "/api/messages");
+    await waitFor(() => expect(screen.getAllByRole("article", { name: "Parley" })).toHaveLength(2));
+    const sent = api.calls.find((c) => c.method === "POST" && c.path === "/api/chat");
     expect(sent?.body).toEqual({ search_id: "s1", body: "Set the bar to 85" });
     expect((box as HTMLTextAreaElement).value).toBe("");
     // The plan card was read again after the reply, since chat can change the brief.
@@ -113,7 +150,7 @@ describe("the search conversation", () => {
   });
 
   it("gives the message back when the API refuses it", async () => {
-    setup({ "POST /api/messages": { status: 404, body: { detail: { code: "not_found", message: "That file wasn't found." } } } });
+    setup({ "POST /api/chat": { status: 404, body: { detail: { code: "not_found", message: "That file wasn't found." } } } });
     open();
     const box = await screen.findByLabelText("Message Parley");
     fireEvent.change(box, { target: { value: "Try this" } });
@@ -122,50 +159,123 @@ describe("the search conversation", () => {
     expect((box as HTMLTextAreaElement).value).toBe("Try this");
   });
 
-  it("resends the recruiter's message when a notice is retried", async () => {
-    const notice = { type: "notice", ref: "log:n1", key: "notice:log:n1", level: "warning", text: "The model didn't answer.", fix: { verb: "retry", label: "Try again" }, resolved: false, search_id: "s1", message_id: "m1" };
-    const failed = { ...PLAN_MSG, body: "", cards: [{ type: "notice", ref: "log:n1" }] };
-    const api = setup(
-      {
-        "GET /api/cards": { body: [notice] },
-        "POST /api/act": { body: { ...notice, resolved: true } },
-        "POST /api/messages": { raw: sse([["message", { id: "m5", speaker: "planner" }], ["text", { delta: "Here it is." }], ["done", { id: "m5" }]]) },
-      },
-      [USER_MSG, failed],
-    );
+  it("sets Parley's own updates apart from its replies", async () => {
+    const update = { ...PLAN_MSG, id: "m3", kind: "update", body: "Found 14 people overnight, 5 above your line.", cards: [], created_at: today(9, 30) };
+    setup({ "GET /api/searches/s1": { body: RUNNING } }, [USER_MSG, PLAN_MSG, update]);
     open();
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(api.calls.some((c) => c.method === "POST" && c.path === "/api/messages")).toBe(true));
-    expect(api.calls.find((c) => c.path === "/api/act")?.body).toEqual({ verb: "retry", ref: "notice:log:n1", args: {} });
-    expect(api.calls.find((c) => c.method === "POST" && c.path === "/api/messages")?.body).toEqual({ search_id: "s1", body: "Here's the payments role.", files: ["k1"] });
+    const log = await screen.findByRole("log", { name: "Conversation" });
+    const posted = await within(log).findByRole("article", { name: "Parley, update" });
+    expect(posted.textContent).toContain("Found 14 people overnight, 5 above your line.");
+    expect(posted.textContent).toContain("Update");
+    expect(within(log).getAllByRole("article", { name: "Parley" })).toHaveLength(1);
   });
 
-  it("opens About this search from the chip and closes it with Escape", async () => {
-    setup();
-    open();
-    const chip = await screen.findByRole("button", { name: /Senior Backend Engineer, Payments/, expanded: false });
-    fireEvent.click(chip);
-    const panel = await screen.findByRole("complementary", { name: "About this search" });
-    expect(within(panel).getByText("Hire one engineer to own the ledger and payouts services this quarter.")).toBeTruthy();
-    expect(within(panel).getByText("Payments or ledger systems")).toBeTruthy();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("complementary", { name: "About this search" })).toBeNull();
-  });
-
-  it("pauses a live search and resumes it", async () => {
-    let status = "live";
-    setup({
-      "GET /api/searches/s1": () => ({ body: { ...SEARCH, status } }),
+  it("shows the status line and pipeline, and changes the search's autonomy", async () => {
+    let rules: Record<string, unknown> = {};
+    const api = setup({
+      "GET /api/searches/s1": () => ({ body: { ...RUNNING, rules: { ...RUNNING.rules, ...rules }, effective: { ...EFFECTIVE, ...rules } } }),
       "PATCH /api/searches/s1": (body) => {
-        status = (body as { status: string }).status;
-        return { body: { ...SEARCH, status } };
+        rules = (body as { rules: Record<string, unknown> }).rules;
+        return { body: { ...RUNNING, rules: { ...RUNNING.rules, ...rules }, effective: { ...EFFECTIVE, ...rules } } };
+      },
+    });
+    open();
+    await waitFor(() => expect(screen.getByTestId("status-line").textContent).toBe("Running · 18 in outreach · next send tomorrow 9:00"));
+    const strip = screen.getByRole("list", { name: "Pipeline" });
+    expect(within(strip).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "64Found",
+      "4Approved",
+      "12Contacted",
+      "3Replied",
+      "2Interested",
+      "1Handed off",
+    ]);
+    const autonomy = screen.getByLabelText("Autonomy for this search") as HTMLSelectElement;
+    expect(autonomy.value).toBe("intros");
+    fireEvent.change(autonomy, { target: { value: "autopilot" } });
+    await waitFor(() => expect(api.calls.find((c) => c.method === "PATCH")?.body).toEqual({ rules: { autonomy: "autopilot" } }));
+    await waitFor(() => expect((screen.getByLabelText("Autonomy for this search") as HTMLSelectElement).value).toBe("autopilot"));
+  });
+
+  it("opens the pipeline at a stage from the strip, and the plan from the switch", async () => {
+    const people = {
+      people: [
+        {
+          candidate_id: "c1",
+          person_id: "p1",
+          name: "Priya Raman",
+          title: "Staff Engineer",
+          company: "Lumen Pay",
+          location: "Toronto",
+          search_id: "s1",
+          search_title: SEARCH.title,
+          search_status: "running",
+          stage: "contacted",
+          fit: 91,
+          next_step: null,
+          next_step_line: "Follow-up sends Thu 9:00 unless Priya replies",
+          paused: false,
+          do_not_contact: null,
+          card_key: "person:candidate:c1",
+          created_at: today(8),
+        },
+      ],
+      counts: { new: 0, approved: 4, contacted: 12, replied: 3, interested: 2, handed_off: 1, skipped: 40, declined: 2 },
+      total: 12,
+      before: null,
+    };
+    const api = setup({ "GET /api/searches/s1": { body: RUNNING }, "GET /api/people": { body: people } });
+    open();
+    const strip = await screen.findByRole("list", { name: "Pipeline" });
+    fireEvent.click(within(strip).getByRole("button", { name: /Contacted/ }));
+    await waitFor(() => expect(window.location.search).toBe("?view=pipeline&stage=contacted"));
+    const list = await screen.findByRole("list", { name: "People" });
+    expect(within(list).getByText("Priya Raman")).toBeTruthy();
+    expect(within(list).getByText("Follow-up sends Thu 9:00 unless Priya replies")).toBeTruthy();
+    const call = api.calls.find((c) => c.path === "/api/people");
+    expect(call?.url).toContain("search=s1");
+    expect(call?.url).toContain("stage=contacted");
+    expect(screen.getByRole("tab", { name: /Contacted/, selected: true })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
+    expect(await screen.findByRole("region", { name: `Plan: ${SEARCH.title}` })).toBeTruthy();
+    expect(window.location.search).toBe("?view=plan");
+    fireEvent.click(screen.getByRole("tab", { name: "Thread" }));
+    expect(await screen.findByRole("log", { name: "Conversation" })).toBeTruthy();
+  });
+
+  it("pauses a running search and resumes it", async () => {
+    let status = "running";
+    const api = setup({
+      "GET /api/searches/s1": () => ({ body: { ...RUNNING, status } }),
+      "POST /api/searches/s1/pause": () => {
+        status = "paused";
+        return { body: { ...RUNNING, status } };
+      },
+      "POST /api/searches/s1/resume": () => {
+        status = "running";
+        return { body: { ...RUNNING, status } };
       },
     });
     open();
     fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
     fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
     await screen.findByRole("button", { name: "Pause" });
-    expect(status).toBe("live");
+    expect(status).toBe("running");
+    expect(api.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/searches/s1/pause", "/api/searches/s1/resume"]);
+  });
+
+  it("closes a search as filled", async () => {
+    const api = setup({
+      "GET /api/searches/s1": { body: RUNNING },
+      "POST /api/searches/s1/close": (body) => ({ body: { ...RUNNING, status: "closed", closed_reason: (body as { reason: string }).reason } }),
+    });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "The role is filled" }));
+    await waitFor(() => expect(api.calls.find((c) => c.path === "/api/searches/s1/close")?.body).toEqual({ reason: "filled" }));
+    expect(await screen.findByText(/Closed as filled\. Every sequence has stopped\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   });
 
   it("says when a search isn't there or the thread fails to load", async () => {
@@ -173,7 +283,7 @@ describe("the search conversation", () => {
     open();
     expect(await screen.findByRole("heading", { name: "Search not found" })).toBeTruthy();
     cleanup();
-    setup({ "GET /api/messages": { status: 500, body: "boom" } });
+    setup({ "GET /api/turns": { status: 500, body: "boom" } });
     open();
     expect(await screen.findByText("The conversation couldn't be loaded.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
@@ -195,8 +305,8 @@ describe("New search", () => {
         created = true;
         return { status: 201, body: { ...SEARCH, title: "New search", brief: {} } };
       },
-      "GET /api/messages": () => ({ body: { messages: created ? [] : [], before: null } }),
-      "POST /api/messages": { raw: sse([["message", { id: "m9", speaker: "planner" }], ["text", { delta: "Here's a plan." }], ["done", { id: "m9" }]]) },
+      "GET /api/turns": () => ({ body: { turns: created ? [] : [], before: null } }),
+      "POST /api/chat": { raw: sse([["message", { id: "m9", speaker: "parley" }], ["text", { delta: "Here's a plan." }], ["done", { id: "m9" }]]) },
     });
     open("/new");
     expect(await screen.findByRole("heading", { name: "New search", level: 1 })).toBeTruthy();
@@ -204,8 +314,8 @@ describe("New search", () => {
     fireEvent.change(box, { target: { value: "Senior Backend Engineer at Northwind, Toronto." } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(window.location.pathname).toBe("/searches/s1"));
-    await waitFor(() => expect(api.calls.some((c) => c.method === "POST" && c.path === "/api/messages")).toBe(true));
-    expect(api.calls.find((c) => c.method === "POST" && c.path === "/api/messages")?.body).toEqual({
+    await waitFor(() => expect(api.calls.some((c) => c.method === "POST" && c.path === "/api/chat")).toBe(true));
+    expect(api.calls.find((c) => c.method === "POST" && c.path === "/api/chat")?.body).toEqual({
       search_id: "s1",
       body: "Senior Backend Engineer at Northwind, Toronto.",
     });
@@ -215,7 +325,7 @@ describe("New search", () => {
     const api = setup({
       "POST /api/files": { status: 201, body: { key: "k7", name: "jd.txt", content_type: "text/plain", size: 9, pages: 1, text: "Job text" } },
       "POST /api/searches": { status: 201, body: { ...SEARCH, brief: {} } },
-      "POST /api/messages": { raw: sse([["message", { id: "m9", speaker: "planner" }], ["done", { id: "m9" }]]) },
+      "POST /api/chat": { raw: sse([["message", { id: "m9", speaker: "parley" }], ["done", { id: "m9" }]]) },
     });
     open("/new");
     const input = await screen.findByTestId("attach-input");
@@ -225,8 +335,8 @@ describe("New search", () => {
     const list = await screen.findByRole("list", { name: "Attached files" });
     await waitFor(() => expect(within(list).getByText("1 page")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(api.calls.some((c) => c.method === "POST" && c.path === "/api/messages")).toBe(true));
-    expect(api.calls.find((c) => c.method === "POST" && c.path === "/api/messages")?.body).toEqual({ search_id: "s1", body: "", files: ["k7"] });
+    await waitFor(() => expect(api.calls.some((c) => c.method === "POST" && c.path === "/api/chat")).toBe(true));
+    expect(api.calls.find((c) => c.method === "POST" && c.path === "/api/chat")?.body).toEqual({ search_id: "s1", body: "", files: ["k7"] });
   });
 
   it("refuses a file it can't read before uploading it", async () => {

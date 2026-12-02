@@ -5,6 +5,9 @@ seeds the demo accounts, so every Playwright run starts from the same rows. It r
 `DATABASE_URL` like the app does and refuses any database whose name doesn't end in `_e2e_test`,
 because it drops the schema.
 
+It also clears Temporal's `e2e` namespace: workflows still running from an earlier run, and the
+daily schedules of recruiters that no longer exist, would otherwise wake against the new rows.
+
 `ensure_database` and `rebuild_schema` are shared with the backend tests' fixtures.
 """
 
@@ -68,8 +71,37 @@ async def prepare() -> list[demo.Account]:
         await dispose_engine()
 
 
+E2E_NAMESPACE = "e2e"
+
+
+async def reset_temporal() -> int:
+    """Terminate every running workflow and delete every schedule in the e2e namespace."""
+    from temporalio.service import RPCError
+
+    from app import temporal
+
+    settings = get_settings()
+    if settings.temporal_namespace != E2E_NAMESPACE:
+        raise SystemExit(f"TEMPORAL_NAMESPACE must be {E2E_NAMESPACE!r} to reset it.")
+    client = await temporal.connect(settings)
+    async for schedule in await client.list_schedules():
+        await client.get_schedule_handle(schedule.id).delete()
+    stopped = 0
+    async for run in client.list_workflows('ExecutionStatus="Running"'):
+        handle = client.get_workflow_handle(run.id, run_id=run.run_id)
+        try:
+            await handle.terminate(reason="a new e2e run")
+            stopped += 1
+        except RPCError:
+            continue  # it finished between listing and terminating
+    return stopped
+
+
 def main() -> None:
     accounts = asyncio.run(prepare())
+    stopped = asyncio.run(reset_temporal())
+    if stopped:
+        print(f"stopped {stopped} workflows left from an earlier run")
     print(f"e2e database ready with {len(accounts)} demo accounts")
 
 

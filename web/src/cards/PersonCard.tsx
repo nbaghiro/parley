@@ -1,7 +1,9 @@
-/* The person card (plan 5, d2's candidate sheet): one candidate's fit, the evidence for each
+/* The person card (d2's candidate sheet): one person in one search, with the next-step line
+   ("Follow-up 2 sends Thu 9:00 unless Priya replies") and its controls (Pause or Resume, Send
+   now, Cancel during the grace period, Edit, Take over), their fit and the evidence for each
    rubric line, their career, how to reach them and where they came from, with Approve and Skip
-   while the stage allows it. In the thread it sits in a card frame; in the candidate sheet the
-   same component fills the sheet (CardPlacementContext).
+   while the stage allows it. In the thread it sits in a card frame; in the person sheet the same
+   component fills the sheet (CardPlacementContext).
 
    A person handed to the recruiter shows Mark done until they've dealt with it, which takes them
    off Needs you; the stage stays "Handed to you".
@@ -11,6 +13,8 @@
    focus, and O or Enter opens the candidate sheet. */
 
 import { useContext, useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+
+import { ThreadCard } from "./registry";
 
 import { openCandidate } from "@/lib/candidate";
 import { describeError } from "@/lib/api/http";
@@ -24,6 +28,7 @@ import { Pill } from "@/ui/Pill";
 import { cx } from "@/ui/cx";
 
 import {
+  DO_NOT_CONTACT_LABELS,
   EMAIL_LABELS,
   STAGE_LABELS,
   careerRange,
@@ -37,20 +42,30 @@ import {
 } from "./people";
 import { CardEventsContext, CardPlacementContext, type CardProps } from "./types";
 
-type Verb = "approve" | "skip" | "undo" | "resolve";
+type Verb = "approve" | "skip" | "undo" | "resolve" | "pause" | "resume" | "send_now" | "cancel" | "take_over";
 
 const DONE: Record<Verb, (name: string) => string> = {
   approve: (name) => `Approved ${name}.`,
   skip: (name) => `Skipped ${name}.`,
   undo: (name) => `Moved ${name} back to waiting.`,
-  resolve: (name) => `Marked done. ${name} stays handed to you and is off Needs you.`,
+  resolve: (name) => `Marked handled. ${name} is off Needs you.`,
+  pause: (name) => `Paused. Nothing goes to ${name} until you resume.`,
+  resume: (name) => `Resumed. ${name}'s next step runs on schedule.`,
+  send_now: () => "Sending now.",
+  cancel: () => "Cancelled. The message is back to a draft for you to approve or discard.",
+  take_over: (name) => `You've taken over. Parley won't write to ${name} again in this search.`,
 };
 
 const FAILED: Record<Verb, string> = {
   approve: "This person couldn't be approved. Try again.",
   skip: "This person couldn't be skipped. Try again.",
   undo: "This person couldn't be moved back. Try again.",
-  resolve: "This couldn't be marked done. Try again.",
+  resolve: "This couldn't be marked handled. Try again.",
+  pause: "This person couldn't be paused. Try again.",
+  resume: "This person couldn't be resumed. Try again.",
+  send_now: "The message couldn't be sent now. Try again.",
+  cancel: "The send couldn't be cancelled. Try again.",
+  take_over: "This conversation couldn't be handed to you. Try again.",
 };
 
 export function PersonCard({ card, act }: CardProps) {
@@ -88,13 +103,13 @@ export function PersonCard({ card, act }: CardProps) {
       if (event.target instanceof Element && event.target.closest('[data-card="draft"]')) return;
       if (isPlainKey(event, "a") && canApprove) {
         event.preventDefault();
-        void run("approve");
+        run("approve").catch(() => undefined);
       } else if (isPlainKey(event, "a") && canResolve) {
         event.preventDefault();
-        void run("resolve");
+        run("resolve").catch(() => undefined);
       } else if (isPlainKey(event, "s") && canSkip) {
         event.preventDefault();
-        void run("skip");
+        run("skip").catch(() => undefined);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -111,26 +126,34 @@ export function PersonCard({ card, act }: CardProps) {
             busy={busy === "resolve"}
             disabled={busy !== null}
             aria-keyshortcuts="A"
-            title="Mark done (A)"
-            onClick={() => void run("resolve")}
+            title="Mark handled (A)"
+            onClick={() => {
+run("resolve").catch(() => undefined);
+}}
           >
             <Icon name="check" size={14} stroke={2.2} />
-            {busy === "resolve" ? "Marking done" : "Mark done"}
+            {busy === "resolve" ? "Marking handled" : "Mark handled"}
           </Button>
         ) : null}
         {canApprove ? (
-          <Button variant="primary" size={inSheet ? "md" : "sm"} busy={busy === "approve"} disabled={busy !== null} onClick={() => void run("approve")}>
+          <Button variant="primary" size={inSheet ? "md" : "sm"} busy={busy === "approve"} disabled={busy !== null} onClick={() => {
+run("approve").catch(() => undefined);
+}}>
             <Icon name="check" size={14} stroke={2.2} />
             {busy === "approve" ? "Approving" : "Approve"}
           </Button>
         ) : null}
         {canSkip ? (
-          <Button size={inSheet ? "md" : "sm"} busy={busy === "skip"} disabled={busy !== null} onClick={() => void run("skip")}>
+          <Button size={inSheet ? "md" : "sm"} busy={busy === "skip"} disabled={busy !== null} onClick={() => {
+run("skip").catch(() => undefined);
+}}>
             Skip
           </Button>
         ) : null}
         {canUndo ? (
-          <Button variant="ghost" size={inSheet ? "md" : "sm"} busy={busy === "undo"} disabled={busy !== null} onClick={() => void run("undo")}>
+          <Button variant="ghost" size={inSheet ? "md" : "sm"} busy={busy === "undo"} disabled={busy !== null} onClick={() => {
+run("undo").catch(() => undefined);
+}}>
             Move back to waiting
           </Button>
         ) : null}
@@ -159,11 +182,12 @@ export function PersonCard({ card, act }: CardProps) {
           </div>
           <FitRing fit={person.fit} />
           {placement.onClose ? (
-            <IconButton label="Close candidate" onClick={placement.onClose}>
+            <IconButton label="Close the sheet" onClick={placement.onClose}>
               <Icon name="x" size={16} />
             </IconButton>
           ) : null}
         </header>
+        <NextStepBar person={person} busy={busy} run={run} sheet />
         <div className="min-h-0 flex-1 overflow-auto px-6 pt-1 pb-3 max-sm:px-4">
           <Details person={person} />
           {placement.extra}
@@ -177,7 +201,7 @@ export function PersonCard({ card, act }: CardProps) {
               </>
             ) : canResolve ? (
               <>
-                <Key>A</Key> mark done <Key>Esc</Key> close
+                <Key>A</Key> mark handled <Key>Esc</Key> close
               </>
             ) : (
               STAGE_LABELS[person.stage]
@@ -196,15 +220,15 @@ export function PersonCard({ card, act }: CardProps) {
     if (isPlainKey(event.nativeEvent, "a") && canApprove) {
       event.preventDefault();
       event.stopPropagation();
-      void run("approve");
+      run("approve").catch(() => undefined);
     } else if (isPlainKey(event.nativeEvent, "a") && canResolve) {
       event.preventDefault();
       event.stopPropagation();
-      void run("resolve");
+      run("resolve").catch(() => undefined);
     } else if (isPlainKey(event.nativeEvent, "s") && canSkip) {
       event.preventDefault();
       event.stopPropagation();
-      void run("skip");
+      run("skip").catch(() => undefined);
     } else if ((isPlainKey(event.nativeEvent, "o") || event.key === "Enter") && person.id) {
       event.preventDefault();
       (events.onOpenCandidate ?? openCandidate)(person.id);
@@ -232,6 +256,7 @@ export function PersonCard({ card, act }: CardProps) {
         <Pill tone={status.need ? "need" : "neutral"}>{status.text}</Pill>
         <FitScore score={person.fit} />
       </header>
+      <NextStepBar person={person} busy={busy} run={run} />
       <div className="border-t border-line px-4 pb-1">
         <Details person={person} compact />
       </div>
@@ -241,6 +266,82 @@ export function PersonCard({ card, act }: CardProps) {
         {noteLine ? <div className="basis-full">{noteLine}</div> : null}
       </footer>
     </Card>
+  );
+}
+
+/** "Follow-up 2 sends Thu 9:00 unless Priya replies", with what the recruiter can do about it. */
+function NextStepBar({
+  person,
+  busy,
+  run,
+  sheet = false,
+}: {
+  person: PersonData;
+  busy: Verb | null;
+  run: (verb: Verb) => Promise<void>;
+  sheet?: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const can = person.can;
+  const blocked = person.doNotContact ? DO_NOT_CONTACT_LABELS[person.doNotContact] ?? "Parley won't contact them." : "";
+  const line = blocked || (person.paused ? `Paused. ${person.nextStepLine || "Nothing runs until you resume."}` : person.nextStepLine);
+  const controls = can.pause || can.resume || can.sendNow || can.cancel || can.takeOver || (sheet && person.waitingMessageId);
+  if (!line && !controls && !person.handoffWhy) return null;
+  const go = (verb: Verb) => () => {
+    run(verb).catch(() => undefined);
+  };
+  return (
+    <div
+      data-testid="next-step"
+      className={cx("border-t border-line bg-soft", sheet ? "border-t-0 border-b px-6 py-3 max-sm:px-4" : "px-4 py-2.5")}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Icon name={person.paused ? "pause" : person.nextStepKind === "send" ? "send" : person.nextStepKind === "wait_you" ? "inbox" : "clock"} size={14} />
+        <span className="min-w-[12rem] flex-1 text-[13.5px]">{line || (person.handoffWhy ? "Waiting for you to reply or mark it handled." : "Nothing is planned.")}</span>
+        <span className="flex flex-wrap items-center gap-1.5">
+          {can.pause ? (
+            <Button size="sm" variant="ghost" busy={busy === "pause"} disabled={busy !== null} onClick={go("pause")}>
+              <Icon name="pause" size={12} />
+              Pause
+            </Button>
+          ) : null}
+          {can.resume ? (
+            <Button size="sm" busy={busy === "resume"} disabled={busy !== null} onClick={go("resume")}>
+              <Icon name="play" size={12} />
+              Resume
+            </Button>
+          ) : null}
+          {sheet && person.waitingMessageId ? (
+            <Button size="sm" variant="ghost" aria-expanded={editing} disabled={busy !== null} onClick={() => setEditing((v) => !v)}>
+              <Icon name="edit" size={12} />
+              {editing ? "Close" : "Edit"}
+            </Button>
+          ) : null}
+          {can.cancel ? (
+            <Button size="sm" variant="ghost" busy={busy === "cancel"} disabled={busy !== null} onClick={go("cancel")}>
+              Cancel
+            </Button>
+          ) : null}
+          {can.sendNow ? (
+            <Button size="sm" busy={busy === "send_now"} disabled={busy !== null} onClick={go("send_now")}>
+              <Icon name="send" size={12} />
+              Send now
+            </Button>
+          ) : null}
+          {can.takeOver ? (
+            <Button size="sm" variant="ghost" busy={busy === "take_over"} disabled={busy !== null} onClick={go("take_over")}>
+              Take over
+            </Button>
+          ) : null}
+        </span>
+      </div>
+      {person.handoffWhy ? <p className="m-0 mt-1.5 text-[12.5px] text-mute">Handed over: {person.handoffWhy}</p> : null}
+      {sheet && editing && person.waitingMessageId ? (
+        <div className="[&>section]:mt-2.5">
+          <ThreadCard type="draft" cardRef={`message:${person.waitingMessageId}`} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

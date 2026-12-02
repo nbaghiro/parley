@@ -1,4 +1,4 @@
-"""The card registry (plan section 5): load a card by its key, and run a card action.
+"""The card registry: load a card by its key, and run a card action.
 
 Each card type is a module here with a Pydantic model, `load(session, user, ref)` and an
 `ACTIONS` table of plain functions. An action either returns the refreshed card or returns
@@ -6,10 +6,8 @@ None, in which case the card is loaded again after it runs. Routes and agent too
 through here (or call the modules' functions directly), so a card behaves the same wherever it
 appears.
 
-M2 built `plan`, `file` and `notice`; M3 added `people` and `person`, M4 `draft`, M5 `reply`,
-and M6 `needs` and `stats`, which completes the list in plan section 5. A key naming a type
-Parley doesn't know loads as an `UnavailableCard` with reason `unsupported`, and the web app
-shows it as a link.
+A key naming a type Parley doesn't know loads as an `UnavailableCard` with reason
+`unsupported`, and the web app shows it as a link.
 """
 
 from collections.abc import Awaitable, Callable
@@ -19,7 +17,18 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cards import draft, file, needs, notice, people, person, plan, reply, stats
+from app.cards import (
+    connection,
+    draft,
+    file,
+    needs,
+    people,
+    person,
+    plan,
+    proposal,
+    reply,
+    stats,
+)
 from app.cards.base import (
     CARD_TYPES,
     ActionRefused,
@@ -49,7 +58,8 @@ __all__ = [
 MODULES: dict[str, ModuleType] = {
     plan.TYPE: plan,
     file.TYPE: file,
-    notice.TYPE: notice,
+    proposal.TYPE: proposal,
+    connection.TYPE: connection,
     people.TYPE: people,
     person.TYPE: person,
     draft.TYPE: draft,
@@ -72,7 +82,8 @@ class UnavailableCard(CardData):
 Card = Annotated[
     plan.PlanCard
     | file.FileCard
-    | notice.NoticeCard
+    | proposal.ProposalCard
+    | connection.ConnectionCard
     | people.PeopleCard
     | person.PersonCard
     | draft.DraftCard

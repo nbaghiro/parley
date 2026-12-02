@@ -29,11 +29,11 @@ describe("NeedsCard", () => {
     expect(card.getAttribute("data-need")).toBe("true");
     expect(within(card).getByText("21 items")).toBeTruthy();
     const rows = within(card).getAllByRole("listitem");
-    expect(rows.map((r) => r.getAttribute("data-need-line"))).toEqual(["people", "drafts", "replies", "handoffs", "notices"]);
-    expect(rows[0]!.textContent).toContain("12people to approveIn Senior Backend Engineer, Payments and Engineering Manager, Fraud");
+    expect(rows.map((r) => r.getAttribute("data-need-line"))).toEqual(["handoffs", "replies", "drafts", "people", "proposals", "connections"]);
+    expect(rows[3]!.textContent).toContain("12people to reviewIn Senior Backend Engineer, Payments and Engineering Manager, Fraud");
 
     fireEvent.click(within(card).getByRole("button", { name: "Open messages to approve" }));
-    expect(window.location.pathname + window.location.search).toBe("/needs?tab=messages");
+    expect(window.location.pathname + window.location.search).toBe("/needs?tab=drafts");
     fireEvent.click(within(card).getByRole("button", { name: "Start review" }));
     expect(window.location.pathname + window.location.search).toBe("/needs");
     expect(act).not.toHaveBeenCalled();
@@ -102,15 +102,18 @@ describe("a type the API can't build yet", () => {
 });
 
 describe("counts that follow actions", () => {
-  it("reads the needs card again after a notice is resolved", () => {
-    expect(relatedTo("notice", "needs:user:u1")).toBe(true);
-    expect(relatedTo("notice", "stats:user:u1")).toBe(false);
-    expect(relatedTo("notice", "person:candidate:c1")).toBe(false);
+  it("reads the needs card again after a connection is fixed or a suggestion answered", () => {
+    expect(relatedTo("connection", "needs:user:u1")).toBe(true);
+    expect(relatedTo("connection", "stats:user:u1")).toBe(false);
+    expect(relatedTo("proposal", "needs:user:u1")).toBe(true);
+    expect(relatedTo("proposal", "plan:search:s1")).toBe(true);
+    expect(relatedTo("proposal", "person:candidate:c1")).toBe(false);
   });
 
   it("opens Needs you on the tab the URL names", () => {
     expect(parseTab("people")).toBe("people");
-    expect(parseTab("checks")).toBe("checks");
+    expect(parseTab("connections")).toBe("connections");
+    expect(parseTab("checks")).toBe("all");
     expect(parseTab("nonsense")).toBe("all");
     expect(parseTab(null)).toBe("all");
   });
@@ -152,8 +155,8 @@ describe("the gallery's needs and stats fixtures", () => {
       expect(Object.keys(f.card.data as object).sort(), f.title).toEqual([...NEEDS_KEYS].sort());
       const groups = (f.card.data as NeedsCardData).groups;
       for (const g of groups) expect(Object.keys(g).sort(), f.title).toEqual(["count", "first", "key", "label", "line"]);
-      // Every group comes back, empty or not, as app/needs.py's GROUPS.
-      expect(groups.map((g) => g.key), f.title).toEqual(["replies", "people", "drafts", "handoffs", "notices"]);
+      // Every group comes back, empty or not, as app/decisions.py's GROUPS.
+      expect(groups.map((g) => g.key), f.title).toEqual(["handoffs", "replies", "drafts", "people", "proposals", "connections"]);
     }
     for (const f of stats) {
       const data = asStatsCard(f.card.data);

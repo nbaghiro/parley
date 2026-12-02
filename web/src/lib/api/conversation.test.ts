@@ -7,12 +7,15 @@ import {
   cardKey,
   createSearch,
   getCards,
+  closeSearch,
   getSearch,
-  listMessages,
-  setSearchStatus,
+  listTurns,
+  pauseSearch,
+  resumeSearch,
+  setSearchRules,
+  startSearch,
   toCard,
   toCards,
-  toThreadPage,
   uploadFile,
   uploadProblem,
   UPLOAD_MAX_BYTES,
@@ -22,36 +25,6 @@ import { ApiError } from "./http";
 let restore: (() => void) | undefined;
 afterEach(() => restore?.());
 
-const msg = (id: string, at: string, extra: object = {}) => ({
-  id,
-  search_id: "s1",
-  candidate_id: null,
-  channel: "chat",
-  speaker: "planner",
-  subject: null,
-  body: "Hi",
-  cards: [],
-  status: null,
-  created_at: at,
-  ...extra,
-});
-
-describe("toThreadPage", () => {
-  it("reads the API's page, oldest first, with the cursor", () => {
-    const page = toThreadPage({ messages: [msg("b", "2026-11-28T10:00:00Z"), msg("a", "2026-11-28T09:00:00Z")], before: "a" });
-    expect(page.messages.map((m) => m.id)).toEqual(["a", "b"]);
-    expect(page.before).toBe("a");
-  });
-
-  it("accepts a bare list and drops malformed cards", () => {
-    const page = toThreadPage([msg("a", "2026-11-28T09:00:00Z", { cards: [{ type: "plan", ref: "search:s1" }, { type: 3 }], body: null })]);
-    expect(page.before).toBeNull();
-    expect(page.messages[0]?.cards).toEqual([{ type: "plan", ref: "search:s1" }]);
-    expect(page.messages[0]?.body).toBe("");
-    expect(toThreadPage(null)).toEqual({ messages: [], before: null });
-  });
-});
-
 describe("cards", () => {
   it("keeps a flat API card's fields as its data and its key", () => {
     const raw = { type: "plan", ref: "search:s1", key: "plan:search:s1", title: "Payments", status: "draft" };
@@ -60,7 +33,7 @@ describe("cards", () => {
 
   it("derives a missing key or ref from the other", () => {
     expect(toCard({ type: "file", ref: "file:k1", data: { name: "jd.pdf" } })).toMatchObject({ key: "file:file:k1", data: { name: "jd.pdf" } });
-    expect(toCard({ key: "notice:log:n1" })).toMatchObject({ type: "notice", ref: "log:n1" });
+    expect(toCard({ key: "proposal:decision:d1" })).toMatchObject({ type: "proposal", ref: "decision:d1" });
     expect(cardKey("plan", "search:s1")).toBe("plan:search:s1");
     expect(() => toCard("nope")).toThrow(ApiError);
   });
@@ -75,14 +48,14 @@ describe("cards", () => {
   it("asks for cards by key and acts by key", async () => {
     const api = fakeApi({
       "GET /api/cards": (_body, url) => ({ body: url.searchParams.getAll("ref").map((key) => ({ key, type: key.split(":")[0], ref: key.slice(key.indexOf(":") + 1) })) }),
-      "POST /api/act": (body) => ({ body: { type: "plan", ref: "search:s1", key: (body as { ref: string }).ref, status: "live" } }),
+      "POST /api/act": (body) => ({ body: { type: "plan", ref: "search:s1", key: (body as { ref: string }).ref, status: "running" } }),
     });
     restore = api.restore;
     expect(await getCards([])).toEqual([]);
     const cards = await getCards(["plan:search:s1", "file:file:k1"]);
     expect(cards.map((c) => c.key)).toEqual(["plan:search:s1", "file:file:k1"]);
     const card = await act("start", "plan:search:s1");
-    expect(card.data).toMatchObject({ status: "live" });
+    expect(card.data).toMatchObject({ status: "running" });
     expect(api.calls.at(-1)).toMatchObject({ method: "POST", path: "/api/act", body: { verb: "start", ref: "plan:search:s1", args: {} } });
   });
 
@@ -94,40 +67,47 @@ describe("cards", () => {
   });
 });
 
-describe("messages and searches", () => {
+describe("turns and searches", () => {
+  const turn = (id: string) => ({ id, search_id: "s1", speaker: "parley", kind: "update", body: "Found 6 people.", cards: [], attachments: [], created_at: "2026-11-28T10:00:00Z" });
+
   it("reads a thread page with the cursor", async () => {
-    const api = fakeApi({ "GET /api/messages": { body: { messages: [], before: null } } });
-    restore = api.restore;
-    await listMessages("s1", "m9");
-    expect(api.calls[0]?.path).toBe("/api/messages");
-  });
-
-  it("passes the search and cursor as the query", async () => {
     let query = "";
-    restore = fakeApi({
-      "GET /api/messages": (_b, url) => {
+    const api = fakeApi({
+      "GET /api/turns": (_b, url) => {
         query = url.search;
-        return { body: { messages: [], before: null } };
+        return { body: { turns: [turn("t1")], before: "t1" } };
       },
-    }).restore;
-    await listMessages("s1", "m9");
-    expect(query).toBe("?search=s1&before=m9");
-    await listMessages(null, "m3");
-    expect(query).toBe("?today=1&before=m3");
+    });
+    restore = api.restore;
+    const page = await listTurns("s1", "t9");
+    expect(api.calls[0]?.path).toBe("/api/turns");
+    expect(query).toBe("?search=s1&before=t9");
+    expect(page).toMatchObject({ turns: [{ id: "t1", kind: "update" }], before: "t1" });
+    await listTurns(null, "t3");
+    expect(query).toBe("?today=true&before=t3");
   });
 
-  it("creates, reads and pauses a search", async () => {
-    const search = { id: "s1", title: "New search", status: "draft", brief: {}, next_source_at: null, created_at: "2026-11-28T10:00:00Z" };
+  it("creates and reads a search, and runs its actions", async () => {
+    const search = { id: "s1", title: "New search", status: "draft", brief: {}, created_at: "2026-11-28T10:00:00Z" };
     const api = fakeApi({
       "POST /api/searches": { status: 201, body: search },
       "GET /api/searches/s1": { body: search },
-      "PATCH /api/searches/s1": (body) => ({ body: { ...search, ...(body as object) } }),
+      "POST /api/searches/s1/start": { body: { ...search, status: "running" } },
+      "POST /api/searches/s1/pause": { body: { ...search, status: "paused" } },
+      "POST /api/searches/s1/resume": { body: { ...search, status: "running" } },
+      "POST /api/searches/s1/close": (body) => ({ body: { ...search, status: "closed", closed_reason: (body as { reason: string }).reason } }),
+      "PATCH /api/searches/s1": (body) => ({ body: { ...search, rules: (body as { rules: object }).rules } }),
     });
     restore = api.restore;
     expect((await createSearch()).id).toBe("s1");
     expect(api.calls[0]?.body).toEqual({ title: null });
     expect((await getSearch("s1")).title).toBe("New search");
-    expect((await setSearchStatus("s1", "paused")).status).toBe("paused");
+    expect((await startSearch("s1")).status).toBe("running");
+    expect((await pauseSearch("s1")).status).toBe("paused");
+    expect((await resumeSearch("s1")).status).toBe("running");
+    expect((await closeSearch("s1", "filled")).closed_reason).toBe("filled");
+    expect((await setSearchRules("s1", { autonomy: "autopilot" })).rules).toEqual({ autonomy: "autopilot" });
+    expect(api.calls.at(-1)).toMatchObject({ method: "PATCH", body: { rules: { autonomy: "autopilot" } } });
   });
 });
 

@@ -12,9 +12,9 @@
     <title>Parley · A recruiting assistant you approve at every step</title>
     <script>
       // Set the theme before first paint so a dark preference never flashes white.
-      // Mirrors resolveTheme() in src/ui/theme.ts.
+      // Mirrors readPreference() and resolveTheme() in src/ui/theme.ts: light until a theme is picked.
       (function () {
-        var pref = "system";
+        var pref = "light";
         try {
           var stored = localStorage.getItem("parley.theme");
           if (stored === "light" || stored === "dark" || stored === "system") pref = stored;

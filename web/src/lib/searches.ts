@@ -61,7 +61,7 @@ export function useSearches(): SearchesState {
     () => state,
   );
   useEffect(() => {
-    if (!loaded) void reloadSearches();
+    if (!loaded) reloadSearches().catch(() => undefined);
   }, []);
   return current;
 }

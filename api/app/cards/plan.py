@@ -1,33 +1,37 @@
-"""The `plan` card (plan section 5): a search's brief, every section with who set it and when.
+"""The `plan` card: a search's brief (what the role is) and its rules (how Parley runs it).
 
-Ref: `search:<id>`. Actions:
+Ref: `search:<id>`. Data: the brief with who set each section and when, the search's own rule
+overrides, the effective rules (the recruiter's defaults with those overrides), what's missing
+before Start works, and the status.
 
-- `edit_section {section, value}` replaces one section's value. The recruiter's edits are
-  stamped `by: "user"`, so the Planner leaves them alone unless asked.
-- `start` takes a draft or paused search live once the brief has what sourcing needs.
+Actions:
 
-The Planner's `set_brief_section` and `start_search` tools call the same functions.
+- `edit_section {section, value}` replaces one brief section's value, stamped `by: "you"`, so
+  the Planner leaves it alone unless asked.
+- `set_rules {autonomy?, target?, sequence?, answers?, handoff?}` changes the search's rules; a
+  key set to null goes back to the recruiter's default.
+- `start` takes a draft search to running (or resumes a paused one) once the brief has what
+  sourcing needs.
+
+The Planner's tools call the same functions (`app.searches`).
 """
 
 import uuid
-from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cards.base import ActionRefused, Args, BadArgs, CardData, CardNotFound, Ref, key_of
-from app.log import subject, write_log
-from app.shapes import Brief, dump
+from app import searches
+from app.cards.base import Args, BadArgs, CardData, CardNotFound, Ref, key_of
+from app.searches import Editable, missing
+from app.shapes import Brief, Rules, SearchRules, effective_rules
 from app.tables import Search, User
 
 TYPE = "plan"
+EDITABLE = searches.EDITABLE
+SearchStatus = Literal["draft", "running", "paused", "closed"]
 
-# Sections the recruiter and the Planner can edit. `source` is the description itself.
-EDITABLE = ("role", "objective", "criteria", "rubric", "line", "sequence", "handoff")
-Editable = Literal["role", "objective", "criteria", "rubric", "line", "sequence", "handoff"]
-SearchStatus = Literal["draft", "live", "paused", "closed"]
+__all__ = ["EDITABLE", "Editable", "PlanCard", "missing"]
 
 
 class PlanCard(CardData):
@@ -36,6 +40,10 @@ class PlanCard(CardData):
     title: str
     status: SearchStatus
     brief: Brief
+    # The search's own overrides; a null key uses the recruiter's default.
+    rules: SearchRules
+    # What Parley works with: the recruiter's defaults with this search's overrides on top.
+    effective: Rules
     # What has to be filled in before Start works, written for the recruiter. Empty when ready.
     missing: list[str]
     can_start: bool
@@ -52,37 +60,13 @@ async def owned(session: AsyncSession, user: User, ref: Ref) -> Search:
         search_id = uuid.UUID(ref.id)
     except ValueError:
         raise CardNotFound from None
-    search = await session.scalar(
-        select(Search).where(Search.id == search_id, Search.user_id == user.id)
-    )
+    search = await searches.owned(session, user, search_id)
     if search is None:
         raise CardNotFound
     return search
 
 
-async def lock(session: AsyncSession, search: Search) -> None:
-    """Re-read the search and hold its row until the transaction ends.
-
-    The brief is one JSONB column written whole, and a Planner run keeps its `Search` loaded for
-    as long as it works. Every read-modify-write of the brief or status locks the row first, so
-    a run and a card edit take turns and each starts from the other's committed change instead
-    of writing back a stale copy."""
-    await session.flush()
-    await session.refresh(search, with_for_update=True)
-
-
-def missing(brief: Brief) -> list[str]:
-    gaps: list[str] = []
-    if not brief.role.value.title.strip():
-        gaps.append("Add the job title.")
-    if not brief.rubric.value:
-        gaps.append("Add at least one rubric line.")
-    elif sum(line.weight for line in brief.rubric.value) <= 0:
-        gaps.append("Give at least one rubric line a weight.")
-    return gaps
-
-
-def card(search: Search) -> PlanCard:
+def card(search: Search, user: User) -> PlanCard:
     brief = Brief.model_validate(search.brief)
     gaps = missing(brief)
     ref = ref_of(search)
@@ -93,103 +77,33 @@ def card(search: Search) -> PlanCard:
         title=search.title,
         status=search.status,
         brief=brief,
+        rules=SearchRules.model_validate(search.rules),
+        effective=effective_rules(user.rules, search.rules),
         missing=gaps,
         can_start=not gaps and search.status in ("draft", "paused"),
     )
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> PlanCard:
-    return card(await owned(session, user, ref))
-
-
-def _errors(e: ValidationError, section: str) -> str:
-    first = e.errors()[0]
-    where = ".".join(str(p) for p in first["loc"] if p not in (section, "value"))
-    return f"{section}{'.' + where if where else ''}: {first['msg']}"
-
-
-async def edit_section(
-    session: AsyncSession,
-    user: User,
-    search: Search,
-    section: str,
-    value: Any,
-    *,
-    by: Literal["user", "planner"],
-    actor: str,
-    run_id: uuid.UUID | None = None,
-) -> Brief:
-    """Replace one section's value, stamped with who set it and when. Raises `BadArgs` when
-    the value doesn't fit the section."""
-    if section not in EDITABLE:
-        raise BadArgs(f"{section!r} isn't a section that can be edited.")
-    if section == "line" and (not isinstance(value, int) or not 0 <= value <= 100):
-        raise BadArgs("line: The bar is a whole number from 0 to 100.")
-    await lock(session, search)
-    raw = dump(Brief.model_validate(search.brief))
-    before = raw.get(section, {}).get("value")
-    raw[section] = {"value": value, "by": by, "at": datetime.now(UTC).isoformat()}
-    try:
-        brief = Brief.model_validate(raw)
-    except ValidationError as e:
-        raise BadArgs(_errors(e, section)) from None
-    search.brief = dump(brief)
-    await write_log(
-        session,
-        user_id=user.id,
-        actor=actor,
-        verb="brief.section_set",
-        subject=subject("search", search.id),
-        run_id=run_id,
-        data={"section": section, "by": by, "from": before, "to": dump(brief)[section]["value"]},
-    )
-    return brief
-
-
-async def start(
-    session: AsyncSession,
-    user: User,
-    search: Search,
-    *,
-    actor: str,
-    run_id: uuid.UUID | None = None,
-) -> None:
-    """Take the search live. Sourcing picks it up from `next_source_at` (the source job, M3)."""
-    await lock(session, search)
-    if search.status == "live":
-        raise ActionRefused("This search is already running.")
-    if search.status == "closed":
-        raise ActionRefused("This search is closed. Start a new search to hire for it again.")
-    gaps = missing(Brief.model_validate(search.brief))
-    if gaps:
-        raise ActionRefused("Before starting: " + " ".join(gaps))
-    old = search.status
-    search.status = "live"
-    search.next_source_at = datetime.now(UTC)
-    await write_log(
-        session,
-        user_id=user.id,
-        actor=actor,
-        verb="search.started",
-        subject=subject("search", search.id),
-        run_id=run_id,
-        data={"from": old},
-    )
+    return card(await owned(session, user, ref), user)
 
 
 async def _edit_section(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
     if "section" not in args or "value" not in args:
         raise BadArgs("Send the section to change and its new value.")
     search = await owned(session, user, ref)
-    if search.status == "closed":
-        raise ActionRefused("This search is closed, so its plan can't change.")
-    await edit_section(
-        session, user, search, str(args["section"]), args["value"], by="user", actor="user"
-    )
+    await searches.edit_section(session, search, str(args["section"]), args["value"], by="you")
+
+
+async def _set_rules(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
+    if not args:
+        raise BadArgs("Send the rules to change.")
+    search = await owned(session, user, ref)
+    await searches.set_rules(session, search, dict(args), actor="you")
 
 
 async def _start(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    await start(session, user, await owned(session, user, ref), actor="user")
+    await searches.start(session, await owned(session, user, ref), actor="you")
 
 
-ACTIONS = {"edit_section": _edit_section, "start": _start}
+ACTIONS = {"edit_section": _edit_section, "set_rules": _set_rules, "start": _start}

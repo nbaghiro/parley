@@ -49,8 +49,10 @@ describe("DraftCard, email", () => {
     await waitFor(() => expect(within(card).getByTestId("draft-status").textContent).toMatch(/^Approved\. Sends at /));
     expect(card.getAttribute("data-need")).toBeNull();
     expect(within(card).queryByRole("button", { name: "Approve and send" })).toBeNull();
-    // Still editable until the worker sends it.
-    expect(within(card).getByRole("button", { name: "Edit" })).toBeTruthy();
+    // It can be cancelled during the grace period, which puts it back to a draft.
+    fireEvent.click(within(card).getByRole("button", { name: "Cancel send" }));
+    await waitFor(() => expect(act).toHaveBeenCalledWith("cancel", {}));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: INTRO })).getByRole("button", { name: "Approve and send" })).toBeTruthy());
   });
 
   it("approves with A and opens the editor with E while the card has focus", async () => {
@@ -174,8 +176,8 @@ describe("DraftCard, LinkedIn", () => {
   });
 });
 
-describe("NoticeCard, Gmail", () => {
-  it("resolves the notice, then leaves for Google's consent screen", async () => {
+describe("ConnectionCard, Gmail", () => {
+  it("checks the connection, then leaves for Google's consent screen", async () => {
     const restore = setFetcher(async (request) => {
       expect(new URL(request.url).pathname).toBe("/api/connections/gmail/start");
       return new Response(JSON.stringify({ url: "https://accounts.google.com/o/oauth2/v2/auth?state=x" }), { status: 200 });
@@ -183,11 +185,11 @@ describe("NoticeCard, Gmail", () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign, pathname: "/searches/s1", search: "", origin: window.location.origin });
     try {
-      const { act } = renderCard(fixture("Notice, Gmail"));
+      const { act } = renderCard(fixture("Connection, Gmail"));
+      expect(screen.getByText("Gmail stopped working")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Reconnect Gmail" }));
       await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?state=x"));
-      // The API resolves the notice too.
-      expect(act).toHaveBeenCalledWith("reconnect_gmail");
+      expect(act).toHaveBeenCalledWith("reconnect");
     } finally {
       restore();
     }
@@ -196,7 +198,7 @@ describe("NoticeCard, Gmail", () => {
   it("says what went wrong when the connection can't start", async () => {
     const restore = setFetcher(async () => new Response(JSON.stringify({ detail: { code: "gmail_unavailable", message: "Gmail isn't set up on this server" } }), { status: 503 }));
     try {
-      renderCard(fixture("Notice, Gmail"));
+      renderCard(fixture("Connection, Gmail"));
       fireEvent.click(screen.getByRole("button", { name: "Reconnect Gmail" }));
       expect((await screen.findByRole("alert")).textContent).toBe("Gmail can't be connected on this server yet. Ask whoever runs Parley to set it up.");
       expect((screen.getByRole("button", { name: "Reconnect Gmail" }) as HTMLButtonElement).disabled).toBe(false);

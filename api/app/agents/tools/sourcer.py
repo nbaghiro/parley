@@ -1,34 +1,31 @@
-"""The Sourcer's tools (plan section 7.3): import, search, enrich, score and show people.
+"""The Sourcer's tools (`.docs/agent-runtime.md` section 4.2): search, add, import, enrich and
+score people.
 
-Each tool is a thin wrapper over the functions the cards and the worker use (`app.candidates`,
-`app.agents.scorer`, `app.providers.people`), so a person added in chat and one found overnight
-are stored, de-duplicated, scored and logged the same way. The Planner shares
-`import_candidates` and `show_people` (a recruiter's message always goes to the Planner, which
-hands work over through the same functions).
+Each tool is a thin wrapper over the domain functions (`app.people`, `app.candidates`,
+`app.agents.scorer`, `app.providers.people`), so a person added in chat and one found by a
+sourcing round are stored, de-duplicated against the recruiter's people, and scored the same
+way. The Planner shares `import_people`.
+
+`search_people` only reads the providers: what it finds waits in the run (`ctx.inputs["hits"]`)
+until `add_candidates` merges the chosen hits into `person` rows and creates candidates. Every
+record a provider returns, and every enrichment, is charged to the search's provider credits.
+
+The Sourcer never writes in a thread. Provider failures and what the round found go back to the
+activity in `ctx.inputs` (`provider_errors`, `rejected`, `scored`), which decides what to post.
 """
 
 import uuid
-from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
-from app import candidates, imports
+from app import candidates, imports, people, signals
 from app.agents import profiles, scorer
-from app.agents.runtime import (
-    JsonObject,
-    LLMError,
-    RunContext,
-    Tool,
-    ToolFailed,
-    Usage,
-    day_start,
-)
-from app.cards import notice, people
-from app.cards.base import CardNotFound, parse_ref
+from app.agents.runtime import Effect, JsonObject, LLMError, RunContext, Tool, ToolFailed, Usage
+from app.cards.base import CardNotFound
 from app.imports import Imported
-from app.log import subject, write_log
+from app.people import Incoming
 from app.providers import storage
 from app.providers.people import (
     NAMES,
@@ -39,8 +36,8 @@ from app.providers.people import (
     providers_for,
     query_from_brief,
 )
-from app.shapes import Brief, Profile, Rules
-from app.tables import Candidate, Connection, Log, Search
+from app.shapes import Brief, FileRef, OriginKind, Profile
+from app.tables import Candidate, Connection, Person, Search
 
 # People one search_people call adds at most, and pages it reads from each provider.
 SEARCH_LIMIT = 25
@@ -57,7 +54,11 @@ class ImportInput(Input):
 
 
 class SearchInput(Input):
-    limit: int = Field(20, description="How many new people to add, up to 25")
+    limit: int = Field(20, description="How many new people to look for, up to 25")
+
+
+class AddInput(Input):
+    hit_ids: list[str] = Field(description="Ids of people search_people found, up to 25")
 
 
 class EnrichInput(Input):
@@ -66,15 +67,6 @@ class EnrichInput(Input):
 
 class ScoreInput(Input):
     candidate_ids: list[str] = Field(description="Ids of people in this search, up to 25")
-
-
-class ShowPeopleInput(Input):
-    filter: people.Filter = Field(
-        "proposed",
-        description="proposed (clear the bar and wait for a decision), new (everyone waiting), "
-        "approved, skipped, contacted, declined or all",
-    )
-    limit: int | None = Field(None, description="How many rows, up to 100; 20 when left out")
 
 
 def _search(ctx: RunContext) -> Search:
@@ -96,16 +88,36 @@ async def _spend_bulk(ctx: RunContext, task: str, usage: Usage) -> None:
     await ctx.spend(task, usage, counts_toward_run=False)
 
 
-async def score(ctx: RunContext, search: Search, rows: list[Candidate]) -> scorer.Batch:
-    return await scorer.score_all(
+async def score(
+    ctx: RunContext, search: Search, rows: list[tuple[Candidate, Person]]
+) -> scorer.Batch:
+    batch = await scorer.score_all(
         ctx.session,
         ctx.user,
         search,
         rows,
         ctx.llm,
         spend=lambda task, usage: _spend_bulk(ctx, task, usage),
-        actor=ctx.role,
         run_id=ctx.run_id,
+    )
+    scored = ctx.inputs.setdefault("scored", {})
+    for c, p in rows:
+        if c.fit is not None:
+            outcome = await candidates.propose(
+                ctx.session, ctx.user, search, c, p, run_id=ctx.run_id
+            )
+            scored[str(c.id)] = outcome
+    return batch
+
+
+def incoming(person: Imported, file: FileRef | None = None) -> Incoming:
+    return Incoming(
+        name=person.name,
+        email=person.email,
+        linkedin=person.linkedin,
+        profile=person.profile,
+        kind=person.kind,
+        file=file,
     )
 
 
@@ -121,7 +133,7 @@ def _score_view(batch: scorer.Batch) -> JsonObject:
     }
 
 
-# --- import_candidates -----------------------------------------------------------------------
+# --- import_people ---------------------------------------------------------------------------
 
 
 def _looks_like_profile(text: str) -> bool:
@@ -163,11 +175,18 @@ async def _from_profile_text(
     return imports.Parsed(problems=[f"Parley couldn't find a profile in {label}."])
 
 
-async def import_candidates(ctx: RunContext, args: ImportInput) -> JsonObject:
+def _file_keys(ctx: RunContext) -> list[str]:
+    keys: list[str] = []
+    for item in ctx.inputs.get("files", []):
+        keys.append(str(item["key"]) if isinstance(item, dict) else str(item))
+    return keys
+
+
+async def import_people(ctx: RunContext, args: ImportInput) -> JsonObject:
     search = _search(ctx)
-    keys: list[str] = list(ctx.inputs.get("files", []))
+    keys = _file_keys(ctx)
     body = str(ctx.inputs.get("body", "")).strip()
-    found: list[Imported] = []
+    found: list[Incoming] = []
     problems: list[str] = []
     dropped = 0
     sources: list[str] = []
@@ -176,6 +195,7 @@ async def import_candidates(ctx: RunContext, args: ImportInput) -> JsonObject:
         stored = await run_in_threadpool(storage.get, ctx.user.id, key)
         if stored is None:
             continue
+        ref = FileRef(key=stored.key, name=stored.name)
         label = f'"{stored.name}"'
         is_csv = stored.content_type == "text/csv" or stored.name.lower().endswith(".csv")
         if is_csv:
@@ -186,7 +206,9 @@ async def import_candidates(ctx: RunContext, args: ImportInput) -> JsonObject:
             parsed = imports.parse_csv(stored.text)
         else:
             parsed = await _from_profile_text(ctx, stored.text, "paste", label)
-        found.extend(parsed.people)
+        found.extend(
+            incoming(p, ref if p.kind in ("pdf", "export") else None) for p in parsed.people
+        )
         problems.extend(f"{stored.name}: {p}" for p in parsed.problems)
         dropped += parsed.dropped_emails
         sources.append(stored.name)
@@ -195,7 +217,7 @@ async def import_candidates(ctx: RunContext, args: ImportInput) -> JsonObject:
     # when it clearly holds one; otherwise it's the recruiter's note about the files.
     if body and (not keys or _looks_like_profile(body)):
         parsed = await _from_profile_text(ctx, body, "paste", "the message")
-        found.extend(parsed.people)
+        found.extend(incoming(p) for p in parsed.people)
         problems.extend(parsed.problems)
         dropped += parsed.dropped_emails
         sources.append("the message")
@@ -206,52 +228,39 @@ async def import_candidates(ctx: RunContext, args: ImportInput) -> JsonObject:
             or "The latest message has no profile, LinkedIn URL, profile PDF or CSV to import."
         )
 
-    ctx.status(f"Adding {_people(len(found))}")
-    added, already = await candidates.add(
-        ctx.session, ctx.user, search, found, actor=ctx.role, run_id=ctx.run_id
-    )
-
     # A paste of bare profile URLs has nothing to score yet: fill those in first when a people
-    # search is connected.
+    # search is connected, before matching, so someone already pasted without their URL is
+    # found again rather than added twice.
     enriched = 0
-    bare = [c for c in added if not c.profile.get("title") and c.linkedin][:ENRICH_ON_IMPORT]
+    bare_urls = [i for i in found if i.linkedin and not i.profile.title]
+    connected_now = await providers_for(ctx.session, ctx.user) if bare_urls else []
+    for item in bare_urls[:ENRICH_ON_IMPORT] if connected_now else []:
+        ctx.status(f"Filling in {item.name}'s profile")
+        if await _enrich_incoming(ctx, item, connected_now):
+            enriched += 1
+
+    ctx.status(f"Adding {_people(len(found))}")
+    result = await people.add_to_search(
+        ctx.session, search, found, actor="parley", run_id=ctx.run_id
+    )
+    added = [(c, await _person(ctx, c)) for c in result.candidates]
+    already = result.already
+
+    bare = [(c, p) for c, p in added if not p.profile.get("title") and p.linkedin]
     if bare:
         connected = await providers_for(ctx.session, ctx.user)
-        for c in bare if connected else []:
-            ctx.status(f"Filling in {c.name}'s profile")
-            if await _enrich(ctx, c, connected):
+        for _, p in bare[:ENRICH_ON_IMPORT] if connected else []:
+            ctx.status(f"Filling in {p.name}'s profile")
+            if await _enrich(ctx, p, connected):
                 enriched += 1
-                # A bare URL can turn out to be someone already in the search by name and
-                # company (first added from text with no URL): keep that person, with the URL.
-                if await candidates.fold_into_match(
-                    ctx.session, ctx.user, search, c, actor=ctx.role, run_id=ctx.run_id
-                ):
-                    added.remove(c)
-                    already += 1
 
     if added:
         ctx.status(f"Scoring {_people(len(added[: scorer.BATCH]))}")
     batch = await score(ctx, search, added) if added else scorer.Batch([])
     waiting = max(0, len(added) - len(batch.results))
-    if waiting and search.status == "live":
-        # The source job scores the rest on its next tick.
-        search.next_source_at = datetime.now(UTC)
-
-    await write_log(
-        ctx.session,
-        user_id=ctx.user.id,
-        actor=ctx.role,
-        verb="candidates.imported",
-        subject=subject("search", search.id),
-        run_id=ctx.run_id,
-        data={
-            "sources": sources,
-            "added": len(added),
-            "already_in_search": already,
-            "dropped_personal_emails": dropped,
-            "problems": problems[:20],
-        },
-    )
+    if waiting and search.status == "running":
+        # The search's workflow scores the rest on its next round.
+        signals.queue(ctx.session, signals.search_workflow(search.id), "find_more")
     view = _score_view(batch)
     return {
         "search_id": str(search.id),
@@ -262,7 +271,7 @@ async def import_candidates(ctx: RunContext, args: ImportInput) -> JsonObject:
         "proposed": sum(1 for s in view["scored"] if s["proposed"]),
         "line": Brief.model_validate(search.brief).line.value,
         "problems": problems[:20],
-        "candidate_ids": [str(c.id) for c in added],
+        "candidate_ids": [str(c.id) for c, _ in added],
         **view,
     }
 
@@ -270,93 +279,86 @@ async def import_candidates(ctx: RunContext, args: ImportInput) -> JsonObject:
 # --- search_people ---------------------------------------------------------------------------
 
 
-def _imported(hit: PersonHit) -> Imported:
-    return Imported(
+async def _person(ctx: RunContext, c: Candidate) -> Person:
+    person = await ctx.session.get(Person, c.person_id)
+    assert person is not None
+    return person
+
+
+def _profile(hit: PersonHit) -> Profile:
+    return Profile(
+        title=hit.title[:200],
+        company=hit.company[:200],
+        location=hit.location[:200],
+        years=hit.years,
+        summary=hit.summary[:2000],
+        skills=hit.skills[:30],
+        career=hit.career[:20],
+    )
+
+
+def _hit(hit: PersonHit) -> Incoming:
+    kind: OriginKind = "apollo" if hit.provider == "apollo" else "pdl"
+    return Incoming(
         name=hit.name,
         email=hit.email,
         linkedin=hit.linkedin,
-        profile=Profile(
-            title=hit.title[:200],
-            company=hit.company[:200],
-            location=hit.location[:200],
-            years=hit.years,
-            summary=hit.summary[:2000],
-            skills=hit.skills[:30],
-            career=hit.career[:20],
-        ),
-        kind="export",
+        profile=_profile(hit),
+        kind=kind,
+        provider_id=hit.provider_id,
     )
 
 
-async def _provider_down(ctx: RunContext, connection_provider: str, search: Search) -> None:
-    """A provider that couldn't be reached or failed the request, with the key still good. The
-    connection stays `ok` (Settings can't fix an outage), and the recruiter gets one notice a
-    day per provider, so a search that found nobody because of it doesn't look like a quiet
-    morning."""
-    tz = Rules.model_validate(ctx.user.rules).quiet_hours.tz
-    already = await ctx.session.scalar(
-        select(Log.id)
-        .where(
-            Log.user_id == ctx.user.id,
-            Log.verb == notice.RAISED,
-            Log.subject == subject("search", search.id),
-            Log.data["kind"].astext == "provider_down",
-            Log.data["provider"].astext == connection_provider,
-            Log.created_at >= day_start(tz),
-        )
-        .limit(1)
-    )
-    if already is not None:
-        return
-    await notice.raise_notice(
-        ctx.session,
-        ctx.user,
-        level="warning",
-        text=f"{NAMES[connection_provider]} couldn't be reached, so Parley found nobody new "
-        "there this time. Your key is fine. Parley will search again on the next run.",
-        search_id=search.id,
-        actor=ctx.role,
-        run_id=ctx.run_id,
-        data={"kind": "provider_down", "provider": connection_provider},
-    )
+def _provider_down(ctx: RunContext, connection_provider: str) -> None:
+    """A provider that couldn't be reached, with the key still good: the connection stays `ok`,
+    and the round tries again next time."""
+    ctx.inputs.setdefault("provider_errors", []).append(connection_provider)
 
 
 async def _key_refused(ctx: RunContext, connection_provider: str, search: Search) -> None:
+    """The provider refused the key: the connection is marked failed, which shows in Needs you
+    with its fix."""
+    from app.sending import mark_connection_failed
+
     row = await ctx.session.scalar(
         select(Connection).where(
             Connection.user_id == ctx.user.id, Connection.provider == connection_provider
         )
     )
-    if row is None or row.status == "failed":
+    if row is None:
         return
-    row.status = "failed"
     name = NAMES[connection_provider]
-    await write_log(
-        ctx.session,
-        user_id=ctx.user.id,
-        actor=ctx.role,
-        verb="connection.failed",
-        subject=subject("connection", row.id),
-        run_id=ctx.run_id,
-        data={"provider": connection_provider},
+    await mark_connection_failed(
+        ctx.session, row, f"{name} refused your key. Check it in Settings."
     )
-    await notice.raise_notice(
-        ctx.session,
-        ctx.user,
-        level="warning",
-        text=f"{name} refused your key, so Parley stopped searching there. Check the key in "
-        "Settings.",
-        fix="open_settings",
-        search_id=search.id,
-        actor=ctx.role,
-        run_id=ctx.run_id,
-        data={"kind": "key_refused", "provider": connection_provider},
-    )
+    ctx.inputs.setdefault("rejected", []).append(connection_provider)
+
+
+def _hit_view(hit_id: str, hit: PersonHit) -> JsonObject:
+    return {
+        "hit_id": hit_id,
+        "name": hit.name,
+        "title": hit.title,
+        "company": hit.company,
+        "location": hit.location,
+        "years": hit.years,
+        "skills": hit.skills[:8],
+        "has_email": bool(hit.email),
+        "has_linkedin": bool(hit.linkedin),
+    }
+
+
+def _hits(ctx: RunContext) -> dict[str, PersonHit]:
+    found: dict[str, PersonHit] = ctx.inputs.setdefault("hits", {})
+    return found
 
 
 async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     search = _search(ctx)
-    limit = max(1, min(SEARCH_LIMIT, args.limit))
+    from app.agents import credits
+
+    left = await credits.remaining(ctx)
+    limit = max(1, min(SEARCH_LIMIT, args.limit, left if left is not None else SEARCH_LIMIT))
     connected = await providers_for(ctx.session, ctx.user)
     if not connected:
         raise ToolFailed(
@@ -367,12 +369,16 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     if not query.titles and not query.keywords:
         raise ToolFailed("The brief has no job titles or must-haves to search for.")
 
-    seen = await candidates.known(ctx.session, search)
-    fresh: list[PersonHit] = []
-    # Hits that are someone already in the search by name and company (added from a profile
-    # with no URL or email). They don't count toward the limit, and `candidates.add` fills
-    # their URL and email into the existing row instead of adding them again.
-    matched: list[PersonHit] = []
+    in_search = set(
+        (
+            await ctx.session.scalars(
+                select(Candidate.person_id).where(Candidate.search_id == search.id)
+            )
+        ).all()
+    )
+    hits = _hits(ctx)
+    seen: set[str] = {m for h in hits.values() for m in (h.linkedin, h.email, h.provider_id) if m}
+    fresh: list[tuple[str, PersonHit]] = []
     errors: list[str] = []
     searched: list[str] = []
     for connection, provider in connected:
@@ -383,25 +389,32 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
         try:
             for _ in range(MAX_PAGES):
                 page = await provider.search(query, limit=limit, cursor=cursor)
+                ctx.charge(len(page.hits))
                 for hit in page.hits:
+                    marks = {m for m in (hit.linkedin, hit.email, hit.provider_id) if m}
                     if (
                         not hit.name
                         # The providers are asked to leave these out; this holds when one
                         # doesn't (a renamed company, a provider that ignores the filter).
                         or excluded(hit, query.exclude)
-                        or seen.has(hit.linkedin, hit.email, hit.provider_id)
+                        or marks & seen
                     ):
                         continue
-                    same = seen.same_person(hit.name, hit.company, hit.linkedin, hit.email)
-                    (matched if same is not None else fresh).append(hit)
-                    seen.remember(
-                        uuid.uuid4(),
+                    seen |= marks
+                    known = await people.find(
+                        ctx.session,
+                        ctx.user.id,
+                        email=hit.email,
+                        linkedin=hit.linkedin,
+                        provider_id=hit.provider_id,
                         name=hit.name,
                         company=hit.company,
-                        linkedin=hit.linkedin,
-                        email=hit.email,
-                        provider_id=hit.provider_id,
                     )
+                    if known is not None and known.id in in_search:
+                        continue
+                    hit_id = f"h{len(hits) + 1}"
+                    hits[hit_id] = hit
+                    fresh.append((hit_id, hit))
                     if len(fresh) >= limit:
                         break
                 cursor = page.cursor
@@ -413,102 +426,110 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
             if e.rejected:
                 await _key_refused(ctx, connection.provider, search)
             else:
-                await _provider_down(ctx, connection.provider, search)
+                _provider_down(ctx, connection.provider)
 
     # A failed provider isn't a failed tool: what it wrote (a refused key marked on the
-    # connection, its notice) has to stay, and the model reads the errors from the result.
+    # connection) has to stay, and the model reads the errors from the result.
+    return {
+        "found": [_hit_view(hit_id, hit) for hit_id, hit in fresh],
+        "searched": searched,
+        "errors": errors,
+    }
 
-    added, already = await candidates.add(
-        ctx.session,
-        ctx.user,
-        search,
-        [_imported(h) for h in fresh + matched],
-        actor=ctx.role,
-        run_id=ctx.run_id,
-        provider_ids=[h.provider_id for h in fresh + matched],
-        kinds=[h.provider for h in fresh + matched],
+
+async def add_candidates(ctx: RunContext, args: AddInput) -> JsonObject:
+    search = _search(ctx)
+    hits = _hits(ctx)
+    ids = list(dict.fromkeys(i.strip() for i in args.hit_ids if i.strip()))
+    if not ids:
+        raise ToolFailed("Pass at least one hit id from search_people.")
+    if len(ids) > SEARCH_LIMIT:
+        raise ToolFailed(f"Add up to {SEARCH_LIMIT} people per call.")
+    unknown = [i for i in ids if i not in hits]
+    if unknown:
+        raise ToolFailed(f"{', '.join(unknown)} aren't hits from search_people in this run.")
+    result = await people.add_to_search(
+        ctx.session, search, [_hit(hits[i]) for i in ids], actor="parley", run_id=ctx.run_id
     )
-    await write_log(
-        ctx.session,
-        user_id=ctx.user.id,
-        actor=ctx.role,
-        verb="people.searched",
-        subject=subject("search", search.id),
-        run_id=ctx.run_id,
-        data={"providers": searched, "added": len(added), "errors": errors},
-    )
+    added = [(c, await _person(ctx, c)) for c in result.candidates]
     return {
         "added": [
             {
                 "id": str(c.id),
-                "name": c.name,
-                "title": c.profile.get("title", ""),
-                "company": c.profile.get("company", ""),
-                "thin": not c.profile.get("title") and not c.profile.get("career"),
+                "name": p.name,
+                "title": p.profile.get("title", ""),
+                "company": p.profile.get("company", ""),
+                "thin": not p.profile.get("title") and not p.profile.get("career"),
             }
-            for c in added
+            for c, p in added
         ],
-        "already_in_search": already,
-        "searched": searched,
-        "errors": errors,
+        "already_in_search": result.already,
     }
 
 
 # --- enrich_profile --------------------------------------------------------------------------
 
 
-async def _email_taken(ctx: RunContext, c: Candidate, email: str) -> bool:
-    """Whether another candidate in the search already has this address. A search holds each
-    address once (`unique (search_id, email)`), so two LinkedIn slugs for one person, or a CSV
-    row and a pasted URL, can enrich to the same address: the second keeps no email rather
-    than failing the whole import on the constraint. The query autoflushes, so an address
-    given to someone earlier in the same import counts."""
+async def _email_taken(ctx: RunContext, p: Person, email: str) -> bool:
+    """Whether another of the recruiter's people already has this address (it's unique per
+    recruiter): the second keeps no email rather than failing on the constraint."""
     other = await ctx.session.scalar(
-        select(Candidate.id)
-        .where(
-            Candidate.search_id == c.search_id,
-            Candidate.email == email.lower(),
-            Candidate.id != c.id,
-        )
+        select(Person.id)
+        .where(Person.user_id == p.user_id, Person.email == email.lower(), Person.id != p.id)
         .limit(1)
     )
     return other is not None
 
 
-async def _enrich(
-    ctx: RunContext, c: Candidate, connected: list[tuple[Connection, PeopleProvider]]
+async def _enrich_incoming(
+    ctx: RunContext, item: Incoming, connected: list[tuple[Connection, PeopleProvider]]
 ) -> bool:
-    profile = Profile.model_validate(c.profile)
+    """Fill in a pasted profile URL from the first people search that knows it."""
     for _, provider in connected:
         try:
             hit = await provider.enrich(
-                linkedin=c.linkedin,
-                email=c.email,
-                name=c.name if profile.company else None,
+                linkedin=item.linkedin, email=item.email, name=None, company=None, provider_id=None
+            )
+        except ProviderError:
+            continue
+        ctx.charge(1)
+        if hit is None:
+            continue
+        item.profile = people.merge_profile(item.profile, _profile(hit))
+        item.email = item.email or (hit.email.lower() if hit.email else None)
+        if hit.name and imports.name_from_slug(item.linkedin or "") == item.name:
+            item.name = hit.name
+        return True
+    return False
+
+
+async def _enrich(
+    ctx: RunContext, p: Person, connected: list[tuple[Connection, PeopleProvider]]
+) -> bool:
+    profile = Profile.model_validate(p.profile)
+    for _, provider in connected:
+        try:
+            hit = await provider.enrich(
+                linkedin=p.linkedin,
+                email=p.email,
+                name=p.name if profile.company else None,
                 company=profile.company or None,
-                provider_id=c.origin.get("provider_id")
-                if c.origin.get("kind") == provider.key
+                provider_id=p.origin.get("provider_id")
+                if p.origin.get("kind") == provider.key
                 else None,
             )
         except ProviderError:
             continue
+        ctx.charge(1)
         if hit is None:
             continue
-        merged = candidates.merge_profile(profile, _imported(hit).profile)
-        c.profile = merged.model_dump(mode="json", by_alias=True)
-        if not c.email and hit.email and not await _email_taken(ctx, c, hit.email):
-            c.email = hit.email.lower()
-        if hit.name and not profile.title and imports.name_from_slug(c.linkedin or "") == c.name:
-            c.name = hit.name
-        await write_log(
-            ctx.session,
-            user_id=ctx.user.id,
-            actor=ctx.role,
-            verb="candidate.enriched",
-            subject=subject("candidate", c.id),
-            run_id=ctx.run_id,
-            data={"provider": provider.key},
-        )
+        merged = people.merge_profile(profile, _profile(hit))
+        p.profile = merged.model_dump(mode="json", by_alias=True)
+        if not p.email and hit.email and not await _email_taken(ctx, p, hit.email):
+            p.email = hit.email.lower()
+        if hit.name and not profile.title and imports.name_from_slug(p.linkedin or "") == p.name:
+            p.name = hit.name
+        await ctx.session.flush()
         return True
     return False
 
@@ -516,22 +537,22 @@ async def _enrich(
 async def enrich_profile(ctx: RunContext, args: EnrichInput) -> JsonObject:
     search = _search(ctx)
     try:
-        [c] = await candidates.in_search(ctx.session, search, [uuid.UUID(args.candidate_id)])
+        [(c, p)] = await candidates.in_search(ctx.session, search, [uuid.UUID(args.candidate_id)])
     except (ValueError, CardNotFound):
         raise ToolFailed(f"{args.candidate_id} isn't a candidate in this search.") from None
     connected = await providers_for(ctx.session, ctx.user)
     if not connected:
         raise ToolFailed("No people search is connected, so there's nothing to enrich from.")
-    ctx.status(f"Filling in {c.name}'s profile")
-    if not await _enrich(ctx, c, connected):
-        raise ToolFailed(f"Neither provider had more on {c.name}.")
-    return {"id": str(c.id), "name": c.name, "profile": c.profile, "email": c.email}
+    ctx.status(f"Filling in {p.name}'s profile")
+    if not await _enrich(ctx, p, connected):
+        raise ToolFailed(f"Neither provider had more on {p.name}.")
+    return {"id": str(c.id), "name": p.name, "profile": p.profile, "email": p.email}
 
 
-# --- score_candidate -------------------------------------------------------------------------
+# --- score -----------------------------------------------------------------------------------
 
 
-async def score_candidate(ctx: RunContext, args: ScoreInput) -> JsonObject:
+async def score_people(ctx: RunContext, args: ScoreInput) -> JsonObject:
     search = _search(ctx)
     if not args.candidate_ids:
         raise ToolFailed("Pass at least one candidate id.")
@@ -550,37 +571,18 @@ async def score_candidate(ctx: RunContext, args: ScoreInput) -> JsonObject:
     return {"line": brief.line.value, **_score_view(batch)}
 
 
-# --- show_people -----------------------------------------------------------------------------
-
-
-async def show_people(ctx: RunContext, args: ShowPeopleInput) -> JsonObject:
-    if ctx.search is None:
-        raise ToolFailed("There's no search in this conversation to show people from.")
-    limit = None if args.limit is None else max(1, min(people.MAX_LIMIT, args.limit))
-    ref = people.ref_of(ctx.search, args.filter, limit)
-    ctx.show(people.TYPE, ref)
-    card = await people.load(ctx.session, ctx.user, parse_ref(ref))
-    return {
-        "shown": f"{people.TYPE}:{ref}",
-        "total": card.total,
-        "counts": card.counts.model_dump(),
-    }
-
+SPEND: frozenset[Effect] = frozenset({"external", "spend"})
 
 IMPORT = Tool(
-    "import_candidates",
+    "import_people",
     "Add the people in the recruiter's latest message to this search and score them: a pasted "
     "LinkedIn profile, LinkedIn profile URLs (one per line), an attached LinkedIn profile PDF, "
     "or an attached CSV export from LinkedIn Recruiter or Sales Navigator. People already in "
     "the search are skipped, and personal email addresses are left out.",
     ImportInput,
-    import_candidates,
-)
-SHOW_PEOPLE = Tool(
-    "show_people",
-    "Show the people card for this search in your reply, filtered and sorted by fit.",
-    ShowPeopleInput,
-    show_people,
+    import_people,
+    frozenset({"write", "signal", "external", "spend"}),
+    "search",
 )
 
 TOOLS = [
@@ -588,23 +590,38 @@ TOOLS = [
     Tool(
         "search_people",
         "Search People Data Labs or Apollo on the recruiter's key with the brief's titles, "
-        "locations and must-haves, and add the people found who aren't in the search yet.",
+        "locations and must-haves. Returns people not in the search yet, each with a hit id for "
+        "add_candidates. Every record returned uses a provider credit.",
         SearchInput,
         search_people,
+        SPEND,
+        "search",
+    ),
+    Tool(
+        "add_candidates",
+        "Add people search_people found to this search, merging anyone the recruiter already "
+        "knows.",
+        AddInput,
+        add_candidates,
+        frozenset({"write"}),
+        "search",
     ),
     Tool(
         "enrich_profile",
         "Fill in a candidate's thin profile (title, career, skills, work email) from the "
-        "connected people search, by their LinkedIn URL or email.",
+        "connected people search, by their LinkedIn URL or email. Uses a provider credit.",
         EnrichInput,
         enrich_profile,
+        frozenset({"write", "external", "spend"}),
+        "search",
     ),
     Tool(
-        "score_candidate",
+        "score",
         "Score people in this search against every rubric line, with evidence from their "
-        "profile, and save the verdicts. Up to 25 at a time.",
+        "profile. Up to 25 at a time. People who reach the line are proposed to the recruiter.",
         ScoreInput,
-        score_candidate,
+        score_people,
+        frozenset({"write"}),
+        "search",
     ),
-    SHOW_PEOPLE,
 ]

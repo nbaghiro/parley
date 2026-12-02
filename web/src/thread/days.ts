@@ -1,11 +1,4 @@
-/* Labels in the thread: day dividers and times (d2: "Today", "Wednesday, November 12"), and the
-   role shown in small type beside "Parley". */
-
-const ROLES: Record<string, string> = { planner: "Planner", sourcer: "Sourcer", writer: "Writer" };
-
-export function roleLabel(speaker: string): string {
-  return ROLES[speaker] ?? "";
-}
+/* Labels in the thread: day dividers and times (d2: "Today", "Wednesday, November 12"). */
 
 function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();

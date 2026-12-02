@@ -28,7 +28,7 @@ export function takePendingMessage(searchId: string): PendingMessage | null {
 export async function startSearch(message: PendingMessage, create: typeof createSearch = createSearch): Promise<string> {
   const search = await create();
   setPendingMessage(search.id, message);
-  void reloadSearches();
+  reloadSearches().catch(() => undefined);
   // The composer glides from the middle of New search to the bottom of the new thread.
   withViewTransition(() => navigate(`/searches/${encodeURIComponent(search.id)}`));
   return search.id;

@@ -1,4 +1,5 @@
-# Local services for Parley. Host ports sit in the 803x band; containers keep their standard ports.
+# Local services for Parley: Postgres and Temporal. Host ports sit in the 803x band; containers keep
+# their standard ports.
 # Account mail (sign-up codes, resets) is Neon Auth's since M1a, so there's no mail catcher here.
 name: parley
 
@@ -19,6 +20,33 @@ services:
       test: ["CMD-SHELL", "pg_isready -U parley -d parley"]
       interval: 2s
       timeout: 3s
+      retries: 30
+
+  # Temporal's dev server for the workflows (.docs/agent-runtime.md): gRPC on 8036, the web UI on
+  # 8037. State is in memory, so a restart starts with no workflows; the worker sets every
+  # recruiter's daily schedule again as it starts. `make e2e` uses its own `e2e` namespace.
+  temporal:
+    image: temporalio/temporal:1.5.1
+    command:
+      - server
+      - start-dev
+      - --ip
+      - 0.0.0.0
+      - --port
+      - "7233"
+      - --ui-port
+      - "8233"
+      - --namespace
+      - default
+      - --namespace
+      - e2e
+    ports:
+      - "8036:7233"
+      - "8037:8233"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "namespace", "describe", "--namespace", "e2e", "--address", "localhost:7233"]
+      interval: 2s
+      timeout: 5s
       retries: 30
 
 volumes:

@@ -1,64 +1,52 @@
-"""The send checks (plan section 8) and the block list they read.
+"""The send checks (`.docs/data-model.md` section 4.3).
 
-`send_checks` runs before every email the worker sends, in the plan's order, and stops at the
-first that doesn't pass:
+A message goes only when all of these hold, checked in this order:
 
-1. `stage`: the message is approved, its search isn't closed, and the candidate's stage still
-   allows it (`approved` for the intro, `contacted` for a follow-up). Also `address` and
-   `footer`: the candidate has a work email that didn't fail verification, and the recruiter's
+1. `stage`: the message is approved, the search isn't closed, and the candidate's stage still
+   allows it (`approved` or `contacted` for a sequence step; also `replied` and `interested`
+   for an answer to their reply).
+2. `paused`: the recruiter, the search and the candidate are not paused.
+3. `do_not_contact`: the person isn't on the never-contact list. The short note confirming an
+   opt-out is the one exception: it skips the stage, never-contact and exclusion checks.
+4. `excluded`: their company and email domain aren't in the account's exclusions.
+5. `address` and `footer` (email): there's an address that didn't fail verification, and the
    footer has the postal address CAN-SPAM requires.
-2. `block`: neither the address nor the LinkedIn URL is on the block list, the recruiter's own
-   or the platform-wide one (`user_id` null).
-3. `recent`: the person wasn't contacted from another search in the last 90 days (another
-   candidate of this recruiter with the same email or LinkedIn URL and an outbound message sent
-   since then, or an email whose send is under way).
-4. `daily_limit`: emails sent today, in the recruiter's time zone, plus emails whose send is
-   under way, are under `daily_limit`.
-5. `quiet_hours`: now is outside quiet hours in the recruiter's time zone. Quiet hours with the
-   same start and end mean none.
-6. `gmail`: the recruiter's Gmail connection is there and `ok`.
+6. `schedule`: a follow-up waits for its day in the sequence.
+7. `daily_limit`: the mailbox is under its daily limit (sends today in the recruiter's time
+   zone, counting those under way).
+8. `quiet_hours`: it's outside quiet hours.
+9. `gmail`: the recruiter's Gmail is connected and working.
 
-Between 3 and 4, `schedule` holds a follow-up until its day in the sequence (the intro's send
-time plus the step's `day`), whatever its `due_at` says, so nothing that moves `due_at` forward
-can send a follow-up early.
+A check that fails because of the person (3 to 5) cancels the message: sending later wouldn't
+change the answer. One that fails because of time (2, 6 to 9) defers it: `retry_at` says when
+to look again. Each `reason` is written for the recruiter and shown on the draft card.
 
-An answer to a candidate's reply (M5, `app.outreach.ANSWER`) goes through the same checks, with
-two differences: the candidate may also be `replied` or `interested` (they wrote to us), and
-`recent` and `schedule` don't apply (it answers them, it isn't outreach or a sequence step).
-
-A failing check either fails the message (1 to 3: sending later wouldn't change the answer) or
-defers it (`schedule` and 4 to 6: `retry_at` says when to look again). Each `reason` is written
-for the recruiter and shown on the draft card.
-
-`problem` runs the checks that don't depend on the time (1, 2, 3 and 6) for the draft card, so
-it can say why a draft can't go before it's approved.
+`problem` runs the checks that don't depend on the time, for the draft card, so it can say why
+a draft can't go before it's approved.
 """
 
-import re
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as clock
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Select, func, or_, select
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import outreach
-from app.imports import normalize_linkedin
-from app.outreach import email_status
-from app.shapes import Brief, Rules
-from app.tables import Block, Candidate, Connection, Log, Message, Search, User
+from app.people import excluded
+from app.shapes import Rules, effective_rules
+from app.tables import Candidate, Connection, Message, Person, Search, User
 
 CheckName = Literal[
     "stage",
+    "paused",
+    "do_not_contact",
+    "excluded",
     "address",
     "footer",
-    "block",
-    "recent",
     "schedule",
     "daily_limit",
     "quiet_hours",
@@ -70,22 +58,9 @@ CheckName = Literal[
 SENDABLE_STAGES = frozenset({"approved", "contacted"})
 # Where a candidate can be for an answer to their reply to go.
 ANSWERABLE_STAGES = frozenset({"contacted", "replied", "interested"})
-RECENT_DAYS = 90
-# How long a send waits for Gmail to be connected or reconnected before it looks again.
+# How long a held send waits before it's looked at again.
 GMAIL_RETRY = timedelta(minutes=10)
-# The log row that marks a send as under way (`app.sending.prepare` writes it), and the rows
-# that say where a send stands, newest first: the marker, its outcomes, and the recruiter
-# approving it (again).
-STARTED = "send.started"
-ATTEMPT_VERBS = (
-    STARTED,
-    "send.deferred",
-    "send.failed",
-    "send.retried",
-    "message.sent",
-    "draft.approved",
-    "send.released",
-)
+PAUSE_RETRY = timedelta(minutes=10)
 
 STAGE_WORDS = {
     "new": "waiting for a decision",
@@ -101,44 +76,12 @@ STAGE_WORDS = {
 class Check:
     name: CheckName
     reason: str
-    # Set when the message should wait and be checked again then, rather than fail.
+    # Set when the message should wait and be checked again then, rather than be cancelled.
     retry_at: datetime | None = None
 
     @property
     def defers(self) -> bool:
         return self.retry_at is not None
-
-
-# --- the block list --------------------------------------------------------------------------
-
-_EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-
-
-def normalize_block(value: str) -> str | None:
-    """An email address (lower-cased) or a LinkedIn profile URL (`https://www.linkedin.com/in/
-    <slug>`), or None for anything else."""
-    text = value.strip()
-    if _EMAIL.match(text):
-        return text.lower()
-    return normalize_linkedin(text)
-
-
-async def block_for(
-    session: AsyncSession, user_id: uuid.UUID, values: Sequence[str | None]
-) -> Block | None:
-    """The block row covering any of `values`, the recruiter's own or platform-wide."""
-    wanted = [v for v in values if v]
-    if not wanted:
-        return None
-    return await session.scalar(
-        select(Block)
-        .where(
-            Block.value.in_(wanted),
-            or_(Block.user_id == user_id, Block.user_id.is_(None)),
-        )
-        .order_by(Block.user_id.is_(None))
-        .limit(1)
-    )
 
 
 # --- time ------------------------------------------------------------------------------------
@@ -183,107 +126,43 @@ def _clock_label(at: datetime, tz: str) -> str:
     return at.astimezone(ZoneInfo(tz)).strftime("%H:%M")
 
 
-async def sends_today(session: AsyncSession, user: User, tz: str, now: datetime) -> int:
-    """Emails sent today in the recruiter's time zone. LinkedIn notes are sent by hand and
-    don't count against the limit, which protects the Gmail account's reputation."""
+async def sends_today(session: AsyncSession, user_id: uuid.UUID, tz: str, now: datetime) -> int:
+    """Emails sent today in the recruiter's time zone, and those being sent right now.
+    LinkedIn notes are sent by hand and don't count."""
     found = await session.scalar(
         select(func.count())
         .select_from(Message)
         .where(
-            Message.user_id == user.id,
+            Message.user_id == user_id,
             Message.channel == "email",
-            Message.speaker != "candidate",
+            Message.direction == "out",
             or_(
                 (Message.status == "sent") & (Message.sent_at >= day_start(tz, now)),
-                Message.id.in_(under_way(user.id)),
+                # `prepare` stamps due_at with the attempt's time.
+                (Message.status == "sending") & (Message.due_at >= day_start(tz, now)),
             ),
         )
     )
     return int(found or 0)
 
 
-def under_way(user_id: uuid.UUID) -> Select[uuid.UUID]:
-    """The recruiter's approved emails whose send has started and has no outcome yet: the
-    newest attempt row is `send.started`. They count as sent for the daily limit and the
-    90-day check, so one worker batch (or two workers) can't send past either: each
-    `prepare` in a batch sees the ones before it."""
-    approved = select(Message.id).where(
-        Message.user_id == user_id, Message.channel == "email", Message.status == "approved"
-    )
-    latest = (
-        select(Log.subject, Log.verb)
-        .where(
-            Log.user_id == user_id,
-            Log.verb.in_(ATTEMPT_VERBS),
-            Log.subject.in_(
-                select(func.concat("message:", Message.id)).where(Message.id.in_(approved))
-            ),
-        )
-        .ext(distinct_on(Log.subject))
-        .order_by(Log.subject, Log.created_at.desc(), Log.id.desc())
-        .subquery()
-    )
-    return (
-        select(Message.id)
-        .join(latest, latest.c.subject == func.concat("message:", Message.id))
-        .where(Message.id.in_(approved), latest.c.verb == STARTED)
-    )
-
-
-async def recently_contacted(
-    session: AsyncSession, user: User, candidate: Candidate, now: datetime
-) -> bool:
-    """Another candidate of this recruiter with the same email or LinkedIn URL had an outbound
-    message sent in the last 90 days."""
-    same = [
-        cond
-        for cond in (
-            Candidate.email == candidate.email if candidate.email else None,
-            Candidate.linkedin == candidate.linkedin if candidate.linkedin else None,
-        )
-        if cond is not None
-    ]
-    if not same:
-        return False
-    found = await session.scalar(
-        select(Message.id)
-        .join(Candidate, Candidate.id == Message.candidate_id)
-        .join(Search, Search.id == Candidate.search_id)
-        .where(
-            Search.user_id == user.id,
-            Candidate.id != candidate.id,
-            or_(*same),
-            Message.channel.in_(("email", "linkedin")),
-            Message.speaker != "candidate",
-            or_(
-                (Message.status == "sent") & (Message.sent_at >= now - timedelta(days=RECENT_DAYS)),
-                Message.id.in_(under_way(user.id)),
-            ),
-        )
-        .limit(1)
-    )
-    return found is not None
-
-
-async def gmail_connection(session: AsyncSession, user: User) -> Connection | None:
+async def gmail_connection(session: AsyncSession, user_id: uuid.UUID) -> Connection | None:
     return await session.scalar(
-        select(Connection).where(Connection.user_id == user.id, Connection.provider == "gmail")
+        select(Connection).where(Connection.user_id == user_id, Connection.provider == "gmail")
     )
 
 
-async def follow_up_day(session: AsyncSession, message: Message, search: Search) -> datetime | None:
+async def follow_up_day(session: AsyncSession, message: Message, rules: Rules) -> datetime | None:
     """When a follow-up's step comes due (the intro's send time plus the step's day); None for
-    the intro or a step the brief doesn't have."""
-    if message.candidate_id is None or await outreach.is_answer(session, message.id):
+    the intro, an answer or a step the sequence doesn't have."""
+    number = outreach.step_number(message.key)
+    if number is None or number == 0:
         return None
-    number = await outreach.step_of(session, message)
-    if number == 0:
-        return None
-    info = outreach.step_info(Brief.model_validate(search.brief), number)
+    info = outreach.step_info(rules.sequence, number)
     first = await outreach.first_sent_at(session, message.candidate_id)
     if info is None or first is None:
         return None
-    return first + timedelta(days=info.day)
+    return first + outreach.sequence_day(info.day)
 
 
 # --- the checks ------------------------------------------------------------------------------
@@ -293,43 +172,73 @@ def _first(name: str) -> str:
     return name.split()[0] if name.split() else name
 
 
-async def _standing(
-    session: AsyncSession,
-    *,
-    message: Message,
-    candidate: Candidate,
-    search: Search,
-    user: User,
-    rules: Rules,
-    now: datetime,
-) -> Check | None:
-    """Checks 1 to 3, which don't change with the time of day."""
-    if search.status == "closed":
+@dataclass(frozen=True)
+class Context:
+    message: Message
+    candidate: Candidate
+    person: Person
+    search: Search
+    user: User
+
+    @property
+    def rules(self) -> Rules:
+        return effective_rules(self.user.rules, self.search.rules)
+
+
+def paused(ctx: Context, now: datetime) -> Check | None:
+    if ctx.user.paused_at is not None:
+        return Check("paused", "You paused everything, so nothing is sent.", now + PAUSE_RETRY)
+    if ctx.search.status == "paused":
+        return Check("paused", "This search is paused.", now + PAUSE_RETRY)
+    if ctx.candidate.paused_at is not None:
+        return Check("paused", f"You paused {_first(ctx.person.name)}.", now + PAUSE_RETRY)
+    return None
+
+
+def standing(ctx: Context) -> Check | None:
+    """The checks that don't change with the time: stage, the never-contact rules, the address
+    and the footer."""
+    m, c, p, s = ctx.message, ctx.candidate, ctx.person, ctx.search
+    if outreach.is_confirmation(m):
+        # Confirming an opt-out goes to someone who just asked to be left alone, whatever the
+        # search or their stage: it's the one message the never-contact list allows.
+        return _address(ctx)
+    if outreach.is_closing(m):
+        # The closing note goes after the search closed, to people still in conversation.
+        if c.stage not in ANSWERABLE_STAGES:
+            words = STAGE_WORDS.get(c.stage, c.stage)
+            return Check("stage", f"{p.name} is {words}, so this can't be sent.")
+        if p.do_not_contact is not None:
+            return Check("do_not_contact", f"{p.name} is on your never-contact list.")
+        return _address(ctx)
+    if s.status == "closed":
         return Check("stage", "This search is closed, so nothing more is sent from it.")
-    answer = message.id is not None and await outreach.is_answer(session, message.id)
-    if candidate.stage not in (ANSWERABLE_STAGES if answer else SENDABLE_STAGES):
-        words = STAGE_WORDS.get(candidate.stage, candidate.stage)
-        return Check("stage", f"{candidate.name} is {words}, so this can't be sent.")
-    if message.channel == "email":
-        if not candidate.email:
-            return Check("address", f"There's no work email for {_first(candidate.name)} yet.")
-        if await email_status(session, user.id, candidate) == "invalid":
-            return Check(
-                "address", f"{candidate.email} didn't pass verification, so Parley won't use it."
-            )
+    allowed = ANSWERABLE_STAGES if outreach.is_answer(m) else SENDABLE_STAGES
+    if c.stage not in allowed:
+        words = STAGE_WORDS.get(c.stage, c.stage)
+        return Check("stage", f"{p.name} is {words}, so this can't be sent.")
+    if p.do_not_contact is not None:
+        return Check("do_not_contact", f"{p.name} is on your never-contact list.")
+    rules = ctx.rules
+    why = excluded(rules, p)
+    if why is not None:
+        return Check("excluded", why)
+    return _address(ctx)
+
+
+def _address(ctx: Context) -> Check | None:
+    m, p, rules = ctx.message, ctx.person, ctx.rules
+    if m.channel == "email":
+        if not p.email:
+            return Check("address", f"There's no work email for {_first(p.name)} yet.")
+        if p.email_status == "invalid":
+            return Check("address", f"{p.email} didn't pass verification, so Parley won't use it.")
         if not rules.footer.address.strip():
             return Check(
                 "footer",
-                "Add your postal address to the email footer in Settings. Every email needs one.",
+                "Add your postal address to the email footer in Ground rules. Every email "
+                "needs one.",
             )
-    if await block_for(session, user.id, [candidate.email, candidate.linkedin]) is not None:
-        return Check("block", f"{candidate.name} is on your never-contact list.")
-    if not answer and await recently_contacted(session, user, candidate, now):
-        return Check(
-            "recent",
-            f"{_first(candidate.name)} was contacted from another search in the last "
-            f"{RECENT_DAYS} days.",
-        )
     return None
 
 
@@ -344,37 +253,23 @@ def _gmail_check(connection: Connection | None, now: datetime) -> Check | None:
 
 
 async def send_checks(
-    session: AsyncSession,
-    *,
-    message: Message,
-    candidate: Candidate,
-    search: Search,
-    user: User,
-    now: datetime,
+    session: AsyncSession, ctx: Context, now: datetime, *, early: bool = False
 ) -> tuple[Check | None, Connection | None]:
-    """The first check that doesn't pass (or None) and the Gmail connection to send with."""
-    rules = Rules.model_validate(user.rules)
-    if message.status != "approved":
+    """The first check that doesn't pass (or None) and the Gmail connection to send with.
+    `early` is Send now: a follow-up goes before its day."""
+    if ctx.message.status not in ("approved", "sending"):
         return Check("stage", "This message isn't approved."), None
-    found = await _standing(
-        session,
-        message=message,
-        candidate=candidate,
-        search=search,
-        user=user,
-        rules=rules,
-        now=now,
-    )
+    found = standing(ctx) or paused(ctx, now)
     if found is not None:
         return found, None
-    day = await follow_up_day(session, message, search)
+    rules = ctx.rules
+    day = None if early else await follow_up_day(session, ctx.message, rules)
     if day is not None and now < day:
-        return (
-            Check("schedule", "This follow-up goes on its day in the sequence.", day),
-            None,
-        )
+        return Check("schedule", "This follow-up goes on its day in the sequence.", day), None
+    if ctx.message.channel != "email":
+        return None, None
     tz = rules.quiet_hours.tz
-    if await sends_today(session, user, tz, now) >= rules.daily_limit:
+    if await sends_today(session, ctx.user.id, tz, now) >= rules.daily_limit:
         emails = "email" if rules.daily_limit == 1 else "emails"
         return (
             Check(
@@ -395,33 +290,22 @@ async def send_checks(
             ),
             None,
         )
-    connection = await gmail_connection(session, user)
+    connection = await gmail_connection(session, ctx.user.id)
     gmail = _gmail_check(connection, now)
     if gmail is not None:
         return gmail, None
     return None, connection
 
 
-async def problem(
-    session: AsyncSession,
-    *,
-    message: Message,
-    candidate: Candidate,
-    search: Search,
-    user: User,
-    now: datetime | None = None,
-) -> str:
+async def problem(session: AsyncSession, ctx: Context, now: datetime | None = None) -> str:
     """Why this message couldn't go as things stand, for the draft card; empty when nothing
     stands in the way."""
     at = now or datetime.now(UTC)
-    rules = Rules.model_validate(user.rules)
-    found = await _standing(
-        session, message=message, candidate=candidate, search=search, user=user, rules=rules, now=at
-    )
+    found = standing(ctx)
     if found is not None:
         return found.reason
-    if message.channel == "email":
-        gmail = _gmail_check(await gmail_connection(session, user), at)
+    if ctx.message.channel == "email":
+        gmail = _gmail_check(await gmail_connection(session, ctx.user.id), at)
         if gmail is not None:
             return gmail.reason
     return ""

@@ -1,13 +1,13 @@
-/* Today (plan sections 1 and 13, M6; d2's home screen with Focus's centered start). The page
-   opens on the date, the question, the morning summary, the composer and what needs the
-   recruiter. Sending anything turns it into the Today conversation, with the composer floating
-   at the bottom like a search's thread.
+/* Today (d2's home screen with Focus's centered start). The page opens on the date, a greeting,
+   the morning brief in two sentences, the composer and the top of Needs you. Sending anything
+   turns it into the Today conversation, with the composer floating at the bottom like a search's
+   thread.
 
-   GET /api/today says which to show (`started`), what the summary is and when it's due, all in
-   the recruiter's time zone (lib/today.ts). The conversation is GET /api/messages?today=1. The
-   brief job posts the summary outside any stream, so the thread is read again every
-   TODAY_POLL_MS while the tab is visible, and anything new reads /api/today and the counting
-   cards again, so a summary written while the page is open shows without a reload. */
+   GET /api/today says which to show (`started`), what the brief is and when it's due, all in the
+   recruiter's time zone (lib/today.ts). The conversation is GET /api/turns?today=1. Parley posts
+   the brief on its own each morning, so the thread is read again every TODAY_POLL_MS while the
+   tab is visible, and anything new reads /api/today and the counting cards again, so a brief
+   written while the page is open shows without a reload. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Popover } from "radix-ui";
@@ -18,8 +18,7 @@ import { describeError } from "@/lib/api/http";
 import { cardStore } from "@/lib/cards";
 import { todayQuestion } from "@/lib/format";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
-import { navigate } from "@/lib/router";
-import { approvalLine } from "@/lib/rules";
+import { autonomyLine, sendingNote } from "@/lib/rules";
 import { needsOf, reloadSearches, useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";
 import { dailyLabel, dayLine, noSummaryLine, promptCards, statsCardFor, todayMode, useToday } from "@/lib/today";
@@ -61,8 +60,8 @@ export function Today({ now: fixedNow }: { now?: Date }) {
 
   const refreshCounts = useCallback(() => {
     cardStore.refresh(isCountCard);
-    void reloadSearches();
-    void reloadToday({ quiet: true });
+    reloadSearches().catch(() => undefined);
+    reloadToday({ quiet: true }).catch(() => undefined);
   }, [reloadToday]);
 
   const { state: convo, send, loadEarlier, reload } = useConversation(null, {
@@ -96,9 +95,8 @@ export function Today({ now: fixedNow }: { now?: Date }) {
 
   const events = useMemo<CardEvents>(
     () => ({
-      onActed: (card, verb) => {
-        if (card.type === "notice" && verb === "open_settings") navigate("/settings");
-        if (card.type === "plan") void reloadSearches();
+      onActed: (card) => {
+        if (card.type === "plan") reloadSearches().catch(() => undefined);
       },
     }),
     [],
@@ -120,7 +118,7 @@ export function Today({ now: fixedNow }: { now?: Date }) {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (mode === "thread" && el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [mode, convo.messages, convo.reply, convo.outgoing]);
+  }, [mode, convo.turns, convo.reply, convo.outgoing]);
 
   const composerProps = {
     value: draft,
@@ -128,8 +126,10 @@ export function Today({ now: fixedNow }: { now?: Date }) {
       setDraft(value);
       if (sendError) setSendError(null);
     },
-    onSubmit: (value: string) => void submit(value),
-    autonomy: approvalLine(me.rules.approval),
+    onSubmit: (value: string) => {
+      submit(value).catch(() => undefined);
+    },
+    autonomy: autonomyLine(me.rules.autonomy),
     onAttach: attachments.add,
     attachments: attachments.items,
     onRemoveAttachment: attachments.remove,
@@ -179,7 +179,7 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                   <p role="alert" className="m-0 text-[14px] text-mute">
                     {describeError(todayLoad.error, "Today's summary couldn't be loaded.")}
                   </p>
-                  <Button size="sm" onClick={() => void reloadToday()}>
+                  <Button size="sm" onClick={() => reloadToday().catch(() => undefined)}>
                     Try again
                   </Button>
                 </div>
@@ -232,7 +232,7 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                 </div>
               ) : null}
               <Thread
-                messages={convo.messages}
+                turns={convo.turns}
                 recruiterName={me.user.name}
                 outgoing={convo.outgoing}
                 reply={convo.reply}
@@ -240,7 +240,9 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                 hasEarlier={convo.hasEarlier}
                 loadingEarlier={convo.loadingEarlier}
                 earlierError={convo.earlierError}
-                onLoadEarlier={() => void loadEarlier()}
+                onLoadEarlier={() => {
+                  loadEarlier().catch(() => undefined);
+                }}
                 now={now}
               />
             </div>
@@ -254,9 +256,7 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                 placeholder="Ask Parley, or paste a job description to start a search"
                 chips={convo.sending ? [] : TODAY_CHIPS}
               />
-              <p className="mt-2 mb-0 text-center text-[11.5px] text-faint">
-                Parley drafts and proposes. Nothing is sent to a candidate until you approve it.
-              </p>
+              <p className="mt-2 mb-0 text-center text-[11.5px] text-faint">{sendingNote(me.rules.autonomy)}</p>
             </div>
           </div>
         </div>

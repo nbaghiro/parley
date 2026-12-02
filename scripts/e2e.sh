@@ -1,35 +1,37 @@
 #!/usr/bin/env bash
-# The end-to-end stack (plan section 12): `make e2e` runs the Playwright specs against it, and
-# `make e2e-stack` starts it and waits, for `npx playwright test --ui` or poking at it by hand.
+# The end-to-end stack (agent-runtime.md section 6): `make e2e` runs the Playwright specs against
+# it, and `make e2e-stack` starts it and waits, for `npx playwright test --ui` or poking at it by
+# hand.
 #
-#   1. Postgres from docker compose (CI provides its own service instead).
+#   1. Postgres and the Temporal dev server from docker compose (CI provides its own services
+#      instead). The stack runs its workflows in Temporal's `e2e` namespace on its own task queue,
+#      so a dev worker never picks them up.
 #   2. A fresh `parley_e2e_test` database: created if missing, rebuilt from the migrations and
 #      seeded with the demo accounts (python -m app.e2e).
 #   3. The API on :8033 with the development issuer, FakeLLM and fake providers (People Data
 #      Labs and Apollo answer from an invented pool, see api/app/providers/fake_people.py; Gmail,
-#      Findymail and MillionVerifier are in api/app/providers/fake_outreach.py), and the worker
-#      on a one-second tick (writing, sending, sourcing, reading mail and replies), both against
-#      that database. The fake Gmail's consent link points at the web app's /connect/gmail on
-#      :8030, which posts the code to this API's callback. Its mailboxes live in the storage
-#      folder, so a spec can have a candidate reply (or an address bounce) with
-#      POST /api/dev/gmail/inbox and the worker reads it within a second or two.
-#   4. Playwright, which starts the web app twice with its /api proxy pointed at :8033: on :8030
-#      with VITE_AUTH_PROVIDER=dev, and on :8034 with VITE_AUTH_PROVIDER=fake-neon for the
-#      production sign-in screens (e2e/neon/), and on :8035 with the real Neon Auth SDK against a
-#      stand-in for Neon's endpoints (e2e/neon-sdk/).
+#      Findymail and MillionVerifier are in api/app/providers/fake_outreach.py), and the Temporal
+#      worker, both against that database. TIME_SCALE makes a sequence day last six seconds, and
+#      grace periods, rechecks and mailbox polls shrink the same way. The fake Gmail's consent
+#      link points at the web app's /connect/gmail on :8034, which posts the code to this API's
+#      callback. Its mailboxes live in the storage folder, so a spec can have a candidate reply
+#      (or an address bounce) with POST /api/dev/gmail/inbox.
+#   4. Playwright, in two suites (web/playwright.config.ts): the app suite starts the web app on
+#      :8034 with VITE_AUTH_PROVIDER=dev and on :8035 with VITE_AUTH_PROVIDER=fake-neon; the SDK
+#      suite then starts it on :8035 with the real Neon Auth SDK against a stand-in for Neon's
+#      endpoints (e2e/neon-sdk/).
 #
-# The API gets its own port so a dev API on :8031 (and its database) is never touched. The web
-# ports are fixed, so `make web` has to be stopped first; the script says so rather than reuse a
-# dev server pointed at the wrong API. Only the processes this script starts are stopped.
+# Every port is the e2e one, so a dev stack (web :8030, API :8031, its worker) keeps running.
+# Only the processes this script starts are stopped.
 #
-# Usage: scripts/e2e.sh [--stack] [playwright args...]
+# Usage: scripts/e2e.sh [--stack] [playwright args...]. With arguments only the app suite runs,
+# unless they name e2e/neon-sdk.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 API_PORT="${E2E_API_PORT:-8033}"
-WEB_PORT=8030
-NEON_WEB_PORT=8034
-NEON_SDK_WEB_PORT=8035
+WEB_PORT=8034
+NEON_WEB_PORT=8035
 DATABASE="${E2E_DATABASE_URL:-postgresql+asyncpg://parley:parley@localhost:8032/parley_e2e_test}"
 LOGS="$ROOT/.e2e"
 PY="$ROOT/api/.venv/bin/python"
@@ -42,15 +44,15 @@ fi
 
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
-for port in "$API_PORT" "$WEB_PORT" "$NEON_WEB_PORT" "$NEON_SDK_WEB_PORT"; do
+for port in "$API_PORT" "$WEB_PORT" "$NEON_WEB_PORT"; do
   if listening "$port"; then
-    echo "Port $port is already in use. Stop the dev server on it (make api / make web) and run this again." >&2
+    echo "Port $port is already in use. Stop whatever is on it (an earlier make e2e or e2e-stack) and run this again." >&2
     exit 1
   fi
 done
 
 if [[ -z "${CI:-}" ]]; then
-  (cd "$ROOT" && docker compose up -d --wait postgres)
+  (cd "$ROOT" && docker compose up -d --wait postgres temporal)
 fi
 
 mkdir -p "$LOGS"
@@ -63,19 +65,32 @@ export DATABASE_URL="$DATABASE"
 export AUTH_DEV_ISSUER=true
 export LLM=fake
 export FAKE_PROVIDERS=true
-# The worker looks for due work every second, so a spec that starts a search or asks for more
-# people sees the Sourcer's reply without a long wait.
-export WORKER_TICK_SECONDS=1
+# Temporal: the dev server from docker compose, in a namespace and task queue of the stack's own.
+export TEMPORAL_ADDRESS="${E2E_TEMPORAL_ADDRESS:-localhost:8036}"
+export TEMPORAL_NAMESPACE=e2e
+export TEMPORAL_TASK_QUEUE=parley-e2e
+export TEMPORAL_API_KEY=
+# A sequence day lasts 86400 / 14400 = 6 seconds, so the default follow-ups (days 3 and 7) go
+# 18 and 42 seconds after the intro. The grace period before a send is 57600 / 14400 = 4 seconds,
+# long enough to press Cancel. Sourcing rounds come every 168 / 14400 hours (42 seconds) unless
+# a spec asks for more.
+export TIME_SCALE=14400
+export SEND_GRACE_SECONDS=57600
+export SOURCE_EVERY_HOURS=168
 # A send Gmail answers with an error worth retrying is tried again after a second rather than
 # five minutes, so a spec sees the retries run out and the draft fail.
 export SEND_RETRY_SECONDS=1
-# Each connected Gmail is read every second rather than every two minutes, so a reply a spec
-# delivers to the fake inbox is read and answered without a wait.
+# Each connected Gmail is read every three seconds (the shortest poll). Specs deliver replies
+# through POST /api/dev/gmail/inbox, which reads the mailbox straight away, so they don't wait on
+# the poll; it's what notices a grant Google stopped honouring.
 export MAIL_POLL_SECONDS=1
+# The seeded demo accounts have no workflows; the worker leaves them that way.
+export RECONCILE_WORKFLOWS=false
 export APP_URL="http://localhost:$WEB_PORT"
 export API_URL="http://localhost:$API_PORT"
 export STORAGE_URL="$LOGS/storage"
-export ANTHROPIC_API_KEY= GOOGLE_CLIENT_ID= GOOGLE_CLIENT_SECRET= FINDYMAIL_API_KEY= MILLIONVERIFIER_API_KEY=
+export ANTHROPIC_API_KEY= GEMINI_API_KEY= GOOGLE_CLIENT_ID= GOOGLE_CLIENT_SECRET= FINDYMAIL_API_KEY= MILLIONVERIFIER_API_KEY=
+export LLM_CHAT= LLM_SOURCE= LLM_WRITE= LLM_CALLS=
 
 UV="${UV:-uv}"
 (cd "$ROOT/api" && "$UV" sync --quiet && "$UV" run --no-sync python -m app.e2e)
@@ -109,7 +124,7 @@ if ! curl -fsS "http://127.0.0.1:$API_PORT/api/health" >/dev/null 2>&1; then
   tail -n 50 "$LOGS/api.log" >&2
   exit 1
 fi
-echo "e2e API on :$API_PORT, worker running, logs in .e2e/"
+echo "e2e API on :$API_PORT, worker on Temporal ($TEMPORAL_NAMESPACE), logs in .e2e/"
 
 # What the web app and the specs read.
 export VITE_AUTH_PROVIDER=dev
@@ -117,11 +132,19 @@ export E2E_API_URL="http://localhost:$API_PORT"
 # API_URL (above) is also the Vite proxy's target, so the web app's /api reaches the e2e API.
 
 if [[ "$STACK_ONLY" == 1 ]]; then
-  echo "Start the web app with: cd web && API_URL=$API_URL VITE_AUTH_PROVIDER=dev npm run dev"
+  echo "Start the web app with: cd web && API_URL=$API_URL VITE_AUTH_PROVIDER=dev npm run dev -- --port $WEB_PORT --bypass-lock"
   echo "Ctrl-C stops the API and the worker."
   wait
   exit 0
 fi
 
 cd "$ROOT/web"
-npx playwright test "$@"
+status=0
+if [[ "$*" != *neon-sdk* ]]; then
+  npx playwright test "$@" || status=$?
+fi
+# The SDK suite reuses :8035, so it runs after the app suite has stopped its web servers.
+if [[ $# -eq 0 || "$*" == *neon-sdk* ]]; then
+  E2E_SUITE=sdk npx playwright test "$@" || status=$?
+fi
+exit "$status"

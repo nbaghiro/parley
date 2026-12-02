@@ -133,7 +133,7 @@ export function PeopleCard({ card, act }: CardProps) {
       if (targets.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
-      void run(verb, targets, index);
+      run(verb, targets, index).catch(() => undefined);
     }
   }
 
@@ -174,7 +174,9 @@ export function PeopleCard({ card, act }: CardProps) {
             {note.text}
           </p>
           {note.tone === "good" && last ? (
-            <Button variant="ghost" size="sm" busy={busy === "undo"} disabled={busy !== null} onClick={() => void run("undo", last)}>
+            <Button variant="ghost" size="sm" busy={busy === "undo"} disabled={busy !== null} onClick={() => {
+run("undo", last).catch(() => undefined);
+}}>
               Undo
             </Button>
           ) : null}
@@ -184,10 +186,14 @@ export function PeopleCard({ card, act }: CardProps) {
         <p className="m-0 border-t border-line px-4 py-2.5 text-[13px] text-mute">{PEOPLE_CLOSED}</p>
       ) : people.rows.length > 0 ? (
         <CardFooter note={selectionNote(selected.length, people.rows.length, people.total)}>
-          <Button variant="ghost" size="sm" busy={busy === "skip"} disabled={busy !== null || skippable.length === 0} onClick={() => void run("skip", skippable)}>
+          <Button variant="ghost" size="sm" busy={busy === "skip"} disabled={busy !== null || skippable.length === 0} onClick={() => {
+run("skip", skippable).catch(() => undefined);
+}}>
             Skip selected
           </Button>
-          <Button variant="primary" size="sm" busy={busy === "approve"} disabled={busy !== null || approvable.length === 0} onClick={() => void run("approve", approvable)}>
+          <Button variant="primary" size="sm" busy={busy === "approve"} disabled={busy !== null || approvable.length === 0} onClick={() => {
+run("approve", approvable).catch(() => undefined);
+}}>
             <Icon name="check" size={14} stroke={2.2} />
             {busy === "approve" ? "Approving" : "Approve selected"}
           </Button>

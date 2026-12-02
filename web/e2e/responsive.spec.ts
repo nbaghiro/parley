@@ -1,27 +1,24 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
-  PROPOSED,
-  candidateSheet,
-  needsRefs,
+  apiGet,
   newAccount,
-  onActiveSearch,
   openAs,
   openDemoAccounts,
-  peopleCard,
-  replyWithAnswer,
+  peopleIn,
+  personSheet,
   reviewItems,
   send,
   signedInAt,
   thread,
   todayHeading,
   uniqueEmail,
+  type SearchSummary,
 } from "./helpers";
 
 /* Every screen at phone width (390 by 844), on the real stack: nothing scrolls sideways, and the
-   screen's main control can be reached and used. The sidebar drawer (shell.spec), the search
-   thread and About this search (conversation.spec), the marketing page (marketing.spec) and the
-   unsubscribe page (unsubscribe.spec) have their own phone tests. */
+   screen's main control can be reached and used. The sidebar drawer (shell.spec), the marketing
+   page (marketing.spec) and the unsubscribe page (unsubscribe.spec) have their own phone tests. */
 
 const PHONE = { width: 390, height: 844 };
 
@@ -64,7 +61,7 @@ test("Today on a phone: the question fits, and the composer sends", async ({ pag
 
 test("Needs you on a phone: the tabs fit, J moves through the cards and A approves a person", async ({ page, request }) => {
   const account = await newAccount(request, "active");
-  const total = (await needsRefs(request, account)).length;
+  const { total } = await apiGet<{ total: number }>(request, account, "/api/needs/count");
   await openAs(page, account, "/needs");
   await expect(page.getByRole("heading", { name: "Needs you", level: 1 })).toBeVisible();
   await expect(reviewItems(page)).toHaveCount(total);
@@ -129,41 +126,34 @@ test("Ground rules on a phone: the limit, quiet hours and hand-off fields fit, a
   await expectNoSideScroll(page);
 });
 
-test("the candidate sheet covers the page on a phone, and Close returns to the thread", async ({ page, request }) => {
-  await onActiveSearch(page, request);
+test("a search's header, pipeline strip and thread fit a phone, and the view switch opens Pipeline", async ({ page, request }) => {
+  const account = await newAccount(request, "active");
+  const search = (await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.status === "running")!;
+  await openAs(page, account, `/searches/${search.id}`);
+  await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+  await expect(thread(page)).toBeVisible();
   await expectNoSideScroll(page);
-  const card = peopleCard(page).first();
-  await card.getByRole("button", { name: PROPOSED[0], exact: true }).click();
-  const sheet = candidateSheet(page);
-  await expect(sheet.getByRole("heading", { name: PROPOSED[0], level: 2 })).toBeVisible();
+  await expectInsideWidth(page.getByRole("list", { name: "Pipeline" }));
+  await expect(page.getByLabel("Message Parley")).toBeInViewport();
+  await page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Pipeline" }).click();
+  await expect(page.getByRole("list", { name: "People" })).toBeVisible();
+  await expectNoSideScroll(page);
+});
+
+test("the person sheet covers the page on a phone, and Close returns to People", async ({ page, request }) => {
+  const account = await newAccount(request, "active");
+  const [person] = await peopleIn(request, account);
+  await openAs(page, account, `/people?candidate=${person!.candidate_id}`);
+  const sheet = personSheet(page);
+  await expect(sheet.getByRole("heading", { name: person!.name, level: 2 })).toBeVisible();
   const box = await sheet.boundingBox();
   expect(box).toMatchObject({ x: 0, y: 0, width: PHONE.width, height: PHONE.height });
   await expectNoSideScroll(page);
-  const close = sheet.getByRole("button", { name: "Close candidate" });
+  const close = sheet.getByRole("button", { name: "Close the sheet" });
   await expect(close).toBeInViewport();
   await close.click();
   await expect(sheet).toHaveCount(0);
-  await expect(peopleCard(page).first()).toBeVisible();
-});
-
-test("the candidate conversation on a phone: the person panel covers the letters and closes to them", async ({ page, request }) => {
-  const { account, reply } = await replyWithAnswer(request);
-  const name = reply.candidate.name;
-  await openAs(page, account, `/candidates/${reply.candidate.id}`);
-  const panel = page.getByRole("complementary", { name });
-  await expect(panel).toBeVisible();
-  await expectNoSideScroll(page);
-  const box = await panel.boundingBox();
-  expect(box?.width).toBeGreaterThan(380);
-  await panel.getByRole("button", { name: "Close details" }).click();
-  await expect(panel).toHaveCount(0);
-
-  const letters = page.getByRole("list", { name: `Messages with ${name}` });
-  await expect(letters).toBeVisible();
-  await expectInsideWidth(letters);
-  const waiting = page.getByRole("region", { name: "Waiting on you" });
-  await waiting.scrollIntoViewIfNeeded();
-  await expectInsideWidth(waiting.locator('[data-card="reply"]'));
+  await expect(page.getByRole("list", { name: "People" })).toBeVisible();
   await expectNoSideScroll(page);
 });
 

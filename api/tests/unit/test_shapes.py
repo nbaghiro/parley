@@ -3,14 +3,39 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from app.shapes import BRIEF_SECTIONS, Brief, CardRef, Origin, Profile, Rules, Verdict, dump
+from app.shapes import (
+    ANSWERS,
+    BRIEF_SECTIONS,
+    PAYLOADS,
+    Brief,
+    CardRef,
+    NextStep,
+    Origin,
+    Profile,
+    Rules,
+    SearchRules,
+    Step,
+    Verdict,
+    dump,
+    effective_rules,
+    search_rules_dump,
+)
 
 
 def test_empty_rules_read_as_the_defaults() -> None:
     rules = Rules.model_validate({})
-    assert rules.approval == "every_message"
+    assert rules.autonomy == "intros"
+    assert rules.target == 20
+    assert [(s.day, s.channel) for s in rules.sequence] == [
+        (0, "email"),
+        (3, "email"),
+        (7, "linkedin"),
+    ]
+    assert rules.answers == ["not_now", "question", "opt_out"]
+    assert "asks about pay" in rules.handoff
     assert rules.daily_limit == 40
     assert rules.quiet_hours.from_ == "19:00"
+    assert rules.exclude.companies == [] and rules.exclude.domains == []
     assert rules.brief_at == "07:00"
 
 
@@ -25,11 +50,17 @@ def test_rules_round_trip_with_the_from_alias() -> None:
 @pytest.mark.parametrize(
     "bad",
     [
-        {"approval": "never"},
+        {"autonomy": "never"},
+        {"approval": "every_message"},
+        {"target": 0},
+        {"sequence": []},
+        {"sequence": [{"day": 0, "channel": "fax"}]},
+        {"answers": ["interested"]},
         {"daily_limit": 0},
         {"daily_limit": 201},
         {"quiet_hours": {"from": "25:00"}},
         {"quiet_hours": {"tz": "Mars/Olympus"}},
+        {"exclude": {"people": ["x"]}},
         {"brief_at": "7am"},
         {"unknown": 1},
     ],
@@ -39,64 +70,113 @@ def test_rules_refuse_bad_values(bad: dict[str, object]) -> None:
         Rules.model_validate(bad)
 
 
-def test_empty_brief_has_every_section() -> None:
+def test_search_rules_hold_only_the_overrides() -> None:
+    rules = SearchRules.model_validate({"autonomy": "autopilot"})
+    assert search_rules_dump(rules) == {"autonomy": "autopilot"}
+    with pytest.raises(ValidationError):
+        SearchRules.model_validate({"daily_limit": 100})
+
+
+def test_effective_rules_put_the_search_over_the_recruiter() -> None:
+    mine = dump(Rules(autonomy="everything", target=10, daily_limit=25))
+    merged = effective_rules(mine, {"autonomy": "autopilot", "handoff": ["asks about visas"]})
+    assert merged.autonomy == "autopilot"
+    assert merged.handoff == ["asks about visas"]
+    # Absent keys keep the recruiter's default, and account-level settings always do.
+    assert merged.target == 10
+    assert merged.daily_limit == 25
+    assert effective_rules(mine, {}) == Rules.model_validate(mine)
+    assert effective_rules(mine, None).autonomy == "everything"
+    short = effective_rules({}, {"sequence": [{"day": 0, "channel": "email"}]})
+    assert short.sequence == [Step(day=0, channel="email")]
+
+
+def test_empty_brief_has_every_section_and_no_rules() -> None:
     brief = dump(Brief.model_validate({}))
-    assert (
-        set(brief)
-        == set(BRIEF_SECTIONS)
-        == {
-            "role",
-            "objective",
-            "criteria",
-            "rubric",
-            "line",
-            "sequence",
-            "handoff",
-            "source",
-        }
-    )
+    assert set(brief) == set(BRIEF_SECTIONS)
+    assert set(BRIEF_SECTIONS) == {
+        "role",
+        "objective",
+        "criteria",
+        "rubric",
+        "line",
+        "guidance",
+        "source",
+    }
     assert brief["line"] == {"value": 80, "by": None, "at": None}
-    assert [s["channel"] for s in brief["sequence"]["value"]] == ["email", "linkedin"]
+    with pytest.raises(ValidationError):
+        Brief.model_validate({"sequence": {"value": []}})
 
 
 def test_brief_keeps_who_set_a_section_and_when() -> None:
+    at = datetime(2026, 12, 1, tzinfo=UTC)
+    brief = Brief.model_validate({"line": {"value": 85, "by": "you", "at": at.isoformat()}})
+    assert (brief.line.value, brief.line.by, brief.line.at) == (85, "you", at)
+    with pytest.raises(ValidationError):
+        Brief.model_validate({"line": {"value": 85, "by": "planner"}})
+
+
+def test_brief_source_names_its_file() -> None:
     brief = Brief.model_validate(
         {
-            "rubric": {
-                "value": [{"line": "Payments domain", "weight": 30}],
-                "by": "planner",
-                "at": "2026-11-27T10:00:00Z",
+            "source": {
+                "value": {
+                    "kind": "file",
+                    "text": "Staff ML Engineer",
+                    "file": {"key": "u/x/jd.pdf", "name": "Staff ML Engineer.pdf"},
+                }
             }
         }
     )
-    assert brief.rubric.by == "planner"
-    assert brief.rubric.value[0].line == "Payments domain"
-    assert dump(brief)["rubric"]["at"] == "2026-11-27T10:00:00Z"
+    assert brief.source.value.file is not None
+    assert brief.source.value.file.name == "Staff ML Engineer.pdf"
 
 
-def test_brief_refuses_a_bad_section_value() -> None:
+def test_person_shapes() -> None:
+    profile = Profile.model_validate({"title": "Engineer", "career": [{"from": "2020"}]})
+    assert profile.career[0].from_ == "2020"
+    origin = Origin.model_validate(
+        {
+            "kind": "pdf",
+            "fetched_at": "2026-12-01T00:00:00Z",
+            "file": {"key": "u/x/p/y/cv.pdf", "name": "cv.pdf"},
+        }
+    )
+    assert origin.basis == "legitimate_interest" and origin.file is not None
     with pytest.raises(ValidationError):
-        Brief.model_validate({"line": {"value": "high"}})
-    with pytest.raises(ValidationError):
-        Brief.model_validate({"rubric": {"value": [{"line": "x", "weight": 30}], "by": "someone"}})
+        Origin.model_validate({"kind": "scraped", "fetched_at": "2026-12-01T00:00:00Z"})
 
 
 def test_candidate_shapes() -> None:
-    profile = Profile.model_validate(
-        {"title": "Staff Engineer", "career": [{"from": "2019", "title": "Engineer"}]}
-    )
-    assert dump(profile)["career"][0]["from"] == "2019"
-    origin = Origin(kind="paste", fetched_at=datetime(2026, 11, 27, tzinfo=UTC))
-    assert dump(origin)["basis"] == "legitimate_interest"
+    assert Verdict(line="Go", result="met").evidence == ""
     with pytest.raises(ValidationError):
-        Origin.model_validate({"kind": "scraped", "fetched_at": "2026-11-27T00:00:00Z"})
-    verdicts = [Verdict(line="Payments domain", result="met", evidence="Built Stripe billing")]
-    assert dump(verdicts) == [
-        {"line": "Payments domain", "result": "met", "evidence": "Built Stripe billing"}
-    ]
+        Verdict.model_validate({"line": "Go", "result": "maybe"})
+    step = NextStep.model_validate({"kind": "send", "label": "Follow-up 2", "at": "2026-12-04"})
+    assert step.kind == "send"
+    with pytest.raises(ValidationError):
+        NextStep.model_validate({"kind": "later"})
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload", "answer"),
+    [
+        ("person", {}, {"approve": True}),
+        ("message", {}, {"approve": False}),
+        ("reply", {"reply_id": "r1", "intent": "question", "summary": "s"}, {"send": True}),
+        ("handoff", {"why": "Interested"}, {"handled": True}),
+        ("proposal", {"change": {"line": 85}, "why": "Skips"}, {"accept": True}),
+    ],
+)
+def test_decision_payloads_and_answers(
+    kind: str, payload: dict[str, object], answer: dict[str, object]
+) -> None:
+    PAYLOADS[kind].model_validate(payload)
+    ANSWERS[kind].model_validate(answer)
+    with pytest.raises(ValidationError):
+        ANSWERS[kind].model_validate({"nonsense": True})
 
 
 def test_card_refs_name_a_known_type() -> None:
-    assert dump(CardRef(type="plan", ref="search:1")) == {"type": "plan", "ref": "search:1"}
+    assert CardRef(type="proposal", ref="decision:1").type == "proposal"
     with pytest.raises(ValidationError):
-        CardRef.model_validate({"type": "chart", "ref": "x"})
+        CardRef.model_validate({"type": "notice", "ref": "log:1"})

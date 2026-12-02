@@ -2,7 +2,7 @@
 Google's answer to, reconnecting, and disconnecting. The fake Gmail skips the consent screen;
 one test runs the real adapter against `respx`."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -11,11 +11,13 @@ from httpx import AsyncClient, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto, worker
+from app import crypto
 from app.providers import gmail
 from app.providers.fake_outreach import FakeGmail
+from app.sending import send_now
 from app.settings import Settings
-from app.tables import Connection, Log
+from app.signals import RecordingClient
+from app.tables import Activity, Connection
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
@@ -69,7 +71,7 @@ async def test_connecting_saves_the_sealed_grant_and_comes_back(
         ("gmail", "avery@example.com", "ok")
     ]
     assert "fake-refresh" not in str(listed)
-    saved = await session.scalar(select(Log).where(Log.verb == "connection.saved"))
+    saved = await session.scalar(select(Activity).where(Activity.verb == "connection.connected"))
     assert saved is not None and saved.data == {"provider": "gmail", "replaced": False}
 
 
@@ -168,68 +170,48 @@ async def test_an_offsite_return_path_falls_back_to_settings(
         assert answer["location"] == "/settings?gmail=connected"
 
 
-async def test_reconnecting_resolves_the_notice_and_sends_what_was_waiting(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+async def test_a_refused_grant_waits_in_needs_you_until_gmail_is_reconnected(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
 ) -> None:
     setup = await outreach.ready(session, make_user, gmail_token="fake-refresh-revoked")
     sign_in(client, setup.user)
     c = await outreach.candidate(session, setup)
     m = await outreach.message(session, setup, c, status="approved")
-    await worker.run_job(worker.SEND)
+    outcome = await send_now(session, m.id)
+    assert outcome.outcome == "held"
     await session.refresh(m)
-    assert m.due_at is not None and m.due_at > datetime.now(UTC)
-    raised = await session.scalar(select(Log).where(Log.verb == "notice.raised"))
-    assert raised is not None
+    assert m.status == "approved" and m.due_at is not None and m.due_at > datetime.now(UTC)
+    assert setup.connection is not None
+    await session.refresh(setup.connection)
+    assert setup.connection.status == "failed" and setup.connection.failure
+    needs = (await client.get("/api/needs")).json()
+    [group] = [g for g in needs["groups"] if g["key"] == "connections"]
+    [item] = group["items"]
+    assert item["key"] == "connection:connection:gmail"
+    assert item["data"]["status"] == "failed" and item["data"]["name"] == "Gmail"
 
     url = await start(client)
     assert (await finish(client, url))["outcome"] == "connected"
-    assert setup.connection is not None
     await session.refresh(setup.connection)
-    assert setup.connection.status == "ok"
-    [card] = (await client.get("/api/cards", params={"ref": f"notice:log:{raised.id}"})).json()
-    assert card["resolved"] is True
-    await session.refresh(m)
-    assert m.due_at is not None and m.due_at <= datetime.now(UTC)
-    await worker.run_job(worker.SEND)
+    assert setup.connection.status == "ok" and setup.connection.failure is None
+    assert (await client.get("/api/needs/count")).json()["total"] == 0
+    [signal] = sent.named("reconnected")
+    assert signal.workflow_id == f"mailbox:{setup.connection.id}"
+    m.due_at = datetime.now(UTC)
+    await session.commit()
+    assert (await send_now(session, m.id)).outcome == "ready"
     await session.refresh(m)
     assert m.status == "sent"
 
 
-async def test_reconnecting_leaves_a_follow_up_approved_for_a_later_day_alone(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+async def test_connecting_gmail_starts_its_mailbox_workflow(
+    client: AsyncClient, make_user: MakeUser, sent: RecordingClient
 ) -> None:
-    # Under intro_only a follow-up is approved straight away for its day in the sequence.
-    setup = await outreach.ready(
-        session, make_user, gmail_token="fake-refresh-revoked", approval="intro_only"
-    )
-    sign_in(client, setup.user)
-    c = await outreach.candidate(session, setup, stage="contacted")
-    sent_at = datetime.now(UTC) - timedelta(days=1)
-    await outreach.message(session, setup, c, status="sent", sent_at=sent_at, thread_id="t-1")
-    day = datetime.now(UTC) + timedelta(days=5)
-    follow_up = await outreach.message(
-        session, setup, c, status="approved", subject_line="Re: Hello", due_at=day
-    )
-    # And an intro to someone else that was held because Gmail stopped accepting the grant.
-    other = await outreach.candidate(session, setup, name="Dan Ray", email="dan@x.example")
-    intro = await outreach.message(session, setup, other, status="approved")
-    await worker.run_job(worker.SEND)
-    await session.refresh(intro)
-    assert intro.status == "approved" and intro.due_at is not None
-    assert intro.due_at > datetime.now(UTC)
-
+    sign_in(client, await make_user())
     url = await start(client)
-    assert (await finish(client, url, code="fake-gmail-ok"))["outcome"] == "connected"
-    await session.refresh(follow_up)
-    await session.refresh(intro)
-    assert follow_up.due_at == day
-    assert intro.due_at is not None and intro.due_at <= datetime.now(UTC)
-    FakeGmail.sent.clear()
-    await worker.run_job(worker.SEND)
-    await session.refresh(follow_up)
-    assert follow_up.status == "approved"
-    assert [s.to for s in FakeGmail.sent] == ["Dan Ray <dan@x.example>"]
-    FakeGmail.sent.clear()
+    assert (await finish(client, url))["outcome"] == "connected"
+    [started] = sent.named("MailboxWorkflow")
+    assert started.kind == "start" and started.workflow_id.startswith("mailbox:")
 
 
 async def test_disconnecting_revokes_and_removes_it(
@@ -241,8 +223,6 @@ async def test_disconnecting_revokes_and_removes_it(
 
     async def revoke(self: object, token: str) -> None:
         revoked.append(token)
-
-    from app.providers.fake_outreach import FakeGmail
 
     monkeypatch.setattr(FakeGmail, "revoke", revoke)
     r = await client.delete("/api/connections/gmail")

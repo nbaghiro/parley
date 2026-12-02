@@ -295,6 +295,7 @@ def test_safe_path_hides_the_unsubscribe_token() -> None:
     assert observability.safe_path("/u/abc.def") == "/u/{token}"
     assert observability.safe_path("/api/health") == "/api/health"
     assert observability.safe_path("/api/u/x") == "/api/u/x"
+    assert observability.safe_path("/api/files/raw/abc.def") == "/api/files/raw/{token}"
 
 
 def test_events_lose_the_unsubscribe_token_from_url_transaction_and_breadcrumbs() -> None:

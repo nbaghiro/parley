@@ -1,0 +1,84 @@
+"""Provider credits per search (`.docs/agent-runtime.md` section 4.5).
+
+Tools with the `spend` effect (searching people, enriching a profile, finding or verifying an
+email) charge the run (`RunContext.charge`), and the run's `run.finished` row records what it
+spent. A search may spend its effective `rules.credits`. Once it has, the runtime refuses the
+next `spend` tool and asks a `proposal` decision to raise the allowance, keyed by the allowance
+so it's asked once per level.
+"""
+
+import uuid
+
+from sqlalchemy import Integer, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import decisions, signals
+from app.activity import RUN_FINISHED
+from app.agents.runtime import RunContext, ToolFailed
+from app.shapes import effective_rules
+from app.tables import Activity, Decision, Search, User
+
+CEILING = 100_000
+
+
+async def spent(session: AsyncSession, search_id: uuid.UUID) -> int:
+    """Credits the search's runs have spent, from their `run.finished` rows."""
+    total = await session.scalar(
+        select(func.coalesce(func.sum(Activity.data["credits"].astext.cast(Integer)), 0)).where(
+            Activity.search_id == search_id,
+            Activity.verb == RUN_FINISHED,
+            Activity.data.has_key("credits"),
+        )
+    )
+    return int(total or 0)
+
+
+def allowance(user: User, search: Search) -> int:
+    return effective_rules(user.rules, search.rules).credits
+
+
+def raised(current: int) -> int:
+    return min(CEILING, max(100, current * 2))
+
+
+async def remaining(ctx: RunContext) -> int | None:
+    """Credits the run's search has left, counting what this run has spent so far."""
+    if ctx.search is None:
+        return None
+    return allowance(ctx.user, ctx.search) - await spent(ctx.session, ctx.search.id) - ctx.credits
+
+
+async def ask_to_raise(session: AsyncSession, user: User, search: Search) -> Decision:
+    current = allowance(user, search)
+    new = raised(current)
+    return await decisions.ask(
+        session,
+        user_id=user.id,
+        kind="proposal",
+        workflow_id=signals.search_workflow(search.id),
+        key=f"credits:{current}",
+        search_id=search.id,
+        payload={
+            "change": {"credits": new},
+            "why": (
+                f"{search.title} has used its {current} provider credits, so Parley stopped "
+                f"looking for people. Raise the allowance to {new} to keep sourcing."
+            ),
+        },
+    )
+
+
+async def ensure(ctx: RunContext) -> None:
+    """Refuse a `spend` tool when the search has no credits left, and ask to raise them."""
+    left = await remaining(ctx)
+    if left is None or left > 0:
+        return
+    assert ctx.search is not None
+    d = await ask_to_raise(ctx.session, ctx.user, ctx.search)
+    asked = ctx.inputs.setdefault("proposals", [])
+    if str(d.id) not in asked:
+        asked.append(str(d.id))
+    raise ToolFailed(
+        "This search has used its provider credit allowance, so nothing more can be searched, "
+        "enriched or verified for it. The recruiter has been asked whether to raise it."
+    )

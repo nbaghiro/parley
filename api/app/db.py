@@ -53,13 +53,17 @@ async def get_session() -> AsyncIterator[AsyncSession]:
     client could act on a 200 before the write was visible, and a commit that failed would be
     reported as a success. A failed commit now surfaces as a 500 instead.
     """
+    from app import signals
+
     async with get_sessionmaker()() as session:
         try:
             yield session
             await session.commit()
         except Exception:
             await session.rollback()
+            signals.discard(session)
             raise
+        await signals.deliver(session)
 
 
 # Route parameter type: `session: Session` gets one session per request, shared by the route and

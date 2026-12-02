@@ -1,9 +1,10 @@
-/* The candidate sheet over any signed-in page (plan 3.3): `?candidate=<id>` in the URL opens it
-   with that person's card, loaded and acted on through the same card store as the thread, so an
-   approval here updates the people card behind it at once. Under the details sit the drafts
-   waiting for this person and what has been sent (CandidateMessages, M4). */
+/* The person sheet over any signed-in page: `?candidate=<id>` in the URL opens it on that person
+   in that search, through the same card store as the thread, so an approval here updates the
+   people card behind it at once. At the top is the next-step line with its controls; under the
+   profile and fit reasons sit what's waiting on the recruiter, the other searches the person is
+   in, and one timeline across searches (PersonTimeline). */
 
-import { CandidateMessages } from "@/app/CandidateMessages";
+import { PersonTimeline } from "@/app/PersonTimeline";
 import { PersonCard } from "@/cards/PersonCard";
 import { personKey, toPersonData } from "@/cards/people";
 import { afterAct } from "@/cards/afterAct";
@@ -21,7 +22,7 @@ export function CandidateSheet() {
   const id = candidateIn(search);
   if (!id) return null;
   return (
-    <Sheet title="Candidate" onClose={closeCandidate}>
+    <Sheet title="Person" onClose={closeCandidate}>
       <SheetBody key={id} id={id} />
     </Sheet>
   );
@@ -36,12 +37,23 @@ function SheetBody({ id }: { id: string }) {
   const { state, retry, act } = useCard(personKey(id));
 
   if (state.status === "ready" && state.card.type === "person" && hasData(state.card.data)) {
+    const person = toPersonData(state.card.data, state.card.ref);
     return (
       <CardPlacementContext.Provider
         value={{
           place: "sheet",
           onClose: closeCandidate,
-          extra: <CandidateMessages candidateId={id} name={toPersonData(state.card.data, state.card.ref).name} />,
+          extra: person.personId ? (
+            <PersonTimeline
+              key={person.personId}
+              personId={person.personId}
+              candidateId={id}
+              canLogReply={person.can.logReply}
+              onLogReply={async (body) => {
+                afterAct(await act("log_reply", { body }));
+              }}
+            />
+          ) : null,
         }}
       >
         <PersonCard
@@ -59,8 +71,8 @@ function SheetBody({ id }: { id: string }) {
   return (
     <>
       <div className="flex items-center justify-between border-b border-line px-6 py-4 max-sm:px-4">
-        <span className="text-[15px] font-semibold">Candidate</span>
-        <IconButton label="Close candidate" onClick={closeCandidate}>
+        <span className="text-[15px] font-semibold">Person</span>
+        <IconButton label="Close the sheet" onClick={closeCandidate}>
           <Icon name="x" size={16} />
         </IconButton>
       </div>
@@ -85,7 +97,7 @@ function SheetBody({ id }: { id: string }) {
           <div className="flex flex-col items-start gap-3">
             <p className="m-0 text-[14px] text-mute">
               {state.status === "ready"
-                ? "Candidate details can't be shown here yet."
+                ? "This person's details can't be shown here yet."
                 : state.status === "missing" && state.message
                 ? state.message
                 : "This person couldn't be found. They may have been removed, or they belong to another account."}

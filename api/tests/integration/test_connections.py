@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import crypto
 from app.providers.people import ProviderError
 from app.routes import connections
-from app.tables import Connection, Log
+from app.tables import Activity, Connection
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
@@ -45,7 +45,9 @@ async def test_saving_a_key_seals_it_and_never_returns_it(
     assert crypto.unseal(row.secret) == "pdl-second-key-9b1c"
     assert len((await session.scalars(select(Connection))).all()) == 1
 
-    logged = (await session.scalars(select(Log).where(Log.verb == "connection.saved"))).all()
+    logged = (
+        await session.scalars(select(Activity).where(Activity.verb == "connection.connected"))
+    ).all()
     assert [(r.data["provider"], r.data["replaced"]) for r in logged] == [
         ("pdl", False),
         ("pdl", True),
@@ -79,7 +81,7 @@ async def test_removing_a_connection(
     assert (await client.get("/api/connections")).json() == []
     r = await client.delete("/api/connections/apollo")
     assert r.status_code == 404 and r.json()["detail"]["code"] == "not_found"
-    removed = await session.scalar(select(Log).where(Log.verb == "connection.removed"))
+    removed = await session.scalar(select(Activity).where(Activity.verb == "connection.removed"))
     assert removed is not None and removed.data == {"provider": "apollo"}
 
 

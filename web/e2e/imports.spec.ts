@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
-import { API_URL, apiGet, candidateSheet, cardData, newAccount, openAs, peopleCard, send, stageOf, thread, type SearchSummary } from "./helpers";
+import { API_URL, apiGet, candidateRow, newAccount, openAs, peopleIn, personSheet, send, thread, type SearchSummary } from "./helpers";
 
 /* Adding people to a live search (plan 2, M3) on the real stack, from the search's composer: a
    pasted LinkedIn profile, LinkedIn profile URLs (with and without a people search to fill them
@@ -38,7 +38,7 @@ const PROFILE = [
 const FIT = /^Fit \d+ of 100$/;
 const REPLY_WAIT = { timeout: 15_000 };
 
-type Row = { candidate_id: string; name: string; fit: number | null; stage: string; title: string };
+type Row = { candidate_id: string; person_id: string; name: string; fit: number | null; stage: string; title: string };
 
 async function onStartedSearch(page: Page, request: APIRequestContext) {
   const account = await newAccount(request, "started");
@@ -51,8 +51,16 @@ async function onStartedSearch(page: Page, request: APIRequestContext) {
 
 /** Everyone waiting in the search, read through the real API. */
 async function waiting(request: APIRequestContext, account: { token: string }, searchId: string): Promise<Row[]> {
-  const card = await cardData(request, account, `people:search:${searchId}:new:100`);
-  return card.rows as Row[];
+  return (await peopleIn(request, account, searchId)).filter((r) => r.stage === "new");
+}
+
+async function stageOf(request: APIRequestContext, account: { token: string }, searchId: string, candidateId: string): Promise<string> {
+  return (await candidateRow(request, account, searchId, candidateId)).stage;
+}
+
+/** A people card in the thread by its title ("1 new person"), or any people card. */
+function peopleCard(page: Page, title?: string) {
+  return title ? page.getByRole("region", { name: title, exact: true }) : page.locator('[data-card="people"]');
 }
 
 /** A row on a people card, by the person's name. */
@@ -74,7 +82,7 @@ async function attachAndSend(page: Page, file: string, text: string) {
 /** Opens the person from the card and returns the sheet's "How to reach them" section. */
 async function reachOf(page: Page, card: Locator, name: string) {
   await card.getByRole("button", { name, exact: true }).click();
-  const sheet = candidateSheet(page);
+  const sheet = personSheet(page);
   await expect(sheet.getByRole("heading", { name, level: 2 })).toBeVisible();
   return sheet.getByRole("region", { name: "How to reach them" });
 }
@@ -94,12 +102,12 @@ test("a pasted LinkedIn profile is scored onto the people card, and pasting it a
   const [person] = await waiting(request, account, search.id);
   expect(person).toMatchObject({ name: "Rosa Delgado", stage: "new" });
   expect(person!.fit).not.toBeNull();
-  expect(await stageOf(request, account, person!.candidate_id)).toBe("new");
+  expect(await stageOf(request, account, search.id, person!.candidate_id)).toBe("new");
 
   const reach = await reachOf(page, card, "Rosa Delgado");
   await expect(reach).toContainText("Pasted profile");
   await page.keyboard.press("Escape");
-  await expect(candidateSheet(page)).toHaveCount(0);
+  await expect(personSheet(page)).toHaveCount(0);
 
   // The same profile again is recognised, and the search still holds one Rosa.
   await send(page, PROFILE);
@@ -124,7 +132,7 @@ test("an attached LinkedIn profile PDF is read, scored and labelled as a PDF", a
   await expect(reach).toContainText("kwabena.asante@harbourline.example");
   await expect(reach).toContainText("Found, not verified yet");
   await expect(reach.getByRole("link", { name: "Open profile" })).toHaveAttribute("href", "https://www.linkedin.com/in/kwabena-asante-e2e");
-  await expect(candidateSheet(page).getByRole("region", { name: "Career" })).toContainText("Backend Engineer, Coastal Credit Union");
+  await expect(personSheet(page).getByRole("region", { name: "Career" })).toContainText("Backend Engineer, Coastal Credit Union");
 });
 
 const CSV_IMPORTS = [
@@ -221,17 +229,8 @@ test("pasted profile URLs are filled in from Apollo when it's the only key conne
   const rows = await waiting(request, account, search.id);
   expect(rows.find((r) => r.name === "Amara Osei")?.title).toBe("Staff Engineer, Payments");
 
-  // Both were filled in by Apollo, and they stay pasted profiles: enrichment doesn't change where
-  // a person came from.
-  for (const r of rows) {
-    const log = await apiGet<{ entries: { verb: string; data: Record<string, unknown> }[] }>(
-      request,
-      account,
-      `/api/log?subject=${encodeURIComponent(`candidate:${r.candidate_id}`)}`,
-    );
-    const enriched = log.entries.filter((e) => e.verb === "candidate.enriched");
-    expect(enriched.map((e) => e.data.provider)).toEqual(["apollo"]);
-  }
+  // Filled in by Apollo, they stay pasted profiles: enrichment doesn't change where a person
+  // came from.
   const reach = await reachOf(page, card, "Amara Osei");
   await expect(reach).toContainText("amara@lumenpay.example");
   await expect(reach).toContainText("Pasted profile");
@@ -298,14 +297,8 @@ test("a profile pasted without a URL, then pasted as a URL, stays one person wit
 
   const rows = await waiting(request, account, search.id);
   expect(rows.map((r) => r.candidate_id)).toEqual([pasted!.candidate_id]);
-  const person = await cardData(request, account, `person:candidate:${pasted!.candidate_id}`);
+  const person = await apiGet<{ reach: Record<string, unknown> }>(request, account, `/api/people/${pasted!.person_id}`);
   expect(person.reach).toMatchObject({ linkedin: "https://www.linkedin.com/in/amara-osei-fake", email: "amara@lumenpay.example" });
-  const log = await apiGet<{ entries: { verb: string; data: Record<string, unknown> }[] }>(
-    request,
-    account,
-    `/api/log?subject=${encodeURIComponent(`candidate:${pasted!.candidate_id}`)}`,
-  );
-  expect(log.entries.filter((e) => e.verb === "candidate.matched").map((e) => e.data.filled)).toEqual([["linkedin", "email"]]);
 });
 
 test("a profile in a format the parser doesn't know is read by Parley instead", async ({ page, request }) => {
@@ -348,9 +341,9 @@ test("a CSV with no columns Parley knows adds no one, and Parley says which colu
 
 test("a closed search refuses an import", async ({ page, request }) => {
   const { account, search } = await onStartedSearch(page, request);
-  const closed = await request.patch(`${API_URL}/api/searches/${search.id}`, {
+  const closed = await request.post(`${API_URL}/api/searches/${search.id}/close`, {
     headers: { Authorization: `Bearer ${account.token}` },
-    data: { status: "closed" },
+    data: { reason: "cancelled" },
   });
   expect(closed.ok(), await closed.text()).toBe(true);
   await page.reload();
@@ -358,6 +351,5 @@ test("a closed search refuses an import", async ({ page, request }) => {
   await send(page, PROFILE);
   await expect(lastReply(page)).toContainText("This search is closed, so people can't be added or scored.", REPLY_WAIT);
   await expect(peopleCard(page)).toHaveCount(0);
-  const everyone = await cardData(request, account, `people:search:${search.id}:all`);
-  expect(everyone.total).toBe(0);
+  expect(await peopleIn(request, account, search.id)).toHaveLength(0);
 });

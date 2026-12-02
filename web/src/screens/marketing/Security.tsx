@@ -47,7 +47,7 @@ const SECTIONS: Section[] = [
       },
       {
         icon: "key",
-        text: "Sign-in runs on Neon Auth. Each request carries a short-lived token that's checked against Neon's published keys.",
+        text: "Every request carries a short-lived sign-in token, and Parley checks it before doing anything with your data.",
       },
       {
         icon: "shield",
@@ -177,16 +177,19 @@ const SECTIONS: Section[] = [
     id: "data",
     icon: "database",
     title: "Where data lives",
-    summary: "Hosted on Render and Neon, with errors reported to Sentry.",
+    summary: "Hosted with established cloud providers, with your files private to your account.",
     points: [
-      { icon: "server", text: "The application runs on Render; the database and sign-in run on Neon." },
+      {
+        icon: "server",
+        text: "Parley and its database run with established cloud providers. The Privacy Policy names each one.",
+      },
       {
         icon: "file",
         text: "Files you upload, such as job descriptions and profile PDFs, sit in a private folder for your account.",
       },
       {
         icon: "bug",
-        text: "Errors go to Sentry, our error monitoring service, with the account they happened in, so we can fix them.",
+        text: "Errors go to our error monitoring service with the account they happened in, so we can fix them.",
       },
     ],
   },

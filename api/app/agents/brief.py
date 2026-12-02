@@ -1,8 +1,10 @@
-"""Brief parsing (plan sections 7.2 and 13, M2): a job description in, a search brief out.
+"""Brief parsing (`.docs/agent-runtime.md` section 4.4): a job description in, a search brief
+out.
 
-One structured-output request (`output_config.format`, effort `high`) returns a `BriefDraft`,
-and `apply_draft` writes it into the search's brief. Sections the recruiter set themselves
-(`by: "user"`) are kept, and reported back so the Planner can mention them.
+One structured call returns a `BriefDraft`, and `apply_draft` writes it into the search's
+brief. Sections the recruiter set themselves (`by: "you"`) are kept, and reported back so the
+Planner can mention them. The sequence and hand-off triggers are rules, not the brief: they
+come from the recruiter's defaults.
 """
 
 from dataclasses import dataclass
@@ -12,10 +14,10 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from app.agents.runtime import AgentLLM, Usage
-from app.shapes import Brief, Criteria, Role, RubricLine, Source, Step, dump
+from app.shapes import Brief, Criteria, Role, RubricLine, Source, dump
 
 PROMPT = (Path(__file__).parent / "prompts" / "brief.md").read_text(encoding="utf-8")
-DRAFTED = ("role", "objective", "criteria", "rubric", "line", "sequence", "handoff")
+DRAFTED = ("role", "objective", "criteria", "rubric", "line")
 
 
 class BriefDraft(BaseModel):
@@ -27,8 +29,6 @@ class BriefDraft(BaseModel):
     criteria: Criteria
     rubric: list[RubricLine]
     line: int = Field(description="The fit score needed to be proposed, 0 to 100")
-    sequence: list[Step]
-    handoff: list[str]
 
 
 @dataclass(frozen=True)
@@ -65,10 +65,10 @@ def apply_draft(current: Brief, draft: BriefDraft, source: Source) -> Applied:
     written: list[str] = []
     kept: list[str] = []
     for section in DRAFTED:
-        if raw[section].get("by") == "user":
+        if raw[section].get("by") == "you":
             kept.append(section)
             continue
-        raw[section] = {"value": drafted[section], "by": "planner", "at": at}
+        raw[section] = {"value": drafted[section], "by": "parley", "at": at}
         written.append(section)
-    raw["source"] = {"value": dump(source), "by": "user", "at": at}
+    raw["source"] = {"value": dump(source), "by": "you", "at": at}
     return Applied(Brief.model_validate(raw), written, kept)

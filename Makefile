@@ -1,5 +1,6 @@
 # Parley development commands. Ports: web 8030, API 8031, Postgres 8032, and for e2e the API on
-# 8033, the fake-Neon web app on 8034 and the Neon SDK web app on 8035.
+# 8033, the fake-Neon web app on 8034 and the Neon SDK web app on 8035. Temporal's dev server
+# listens on 8036 (gRPC) with its web UI on 8037.
 #
 # `make up api web` starts Postgres, then runs the API and the web app side by side in this
 # terminal. Ctrl-C stops both. Any of api, worker and web can be combined this way.
@@ -9,14 +10,15 @@ NPM ?= npm
 
 .PHONY: help up down install api worker web run-api run-worker run-web \
 	test test-api test-web lint lint-api lint-web fmt typecheck typecheck-api typecheck-web \
-	gen-api migrate revision e2e e2e-stack check seed eval
+	gen-api migrate revision e2e e2e-stack check seed eval smoke-llm
 
 help:
-	@echo "up          start Postgres 18 (docker compose), then apply migrations"
+	@echo "up          start Postgres 18 and the Temporal dev server (docker compose), then apply"
+	@echo "            migrations; Temporal's UI is on http://localhost:8037"
 	@echo "down        stop it"
 	@echo "install     install backend (uv) and frontend (npm) dependencies, and Chromium for e2e"
 	@echo "api         run the API on :8031 with reload"
-	@echo "worker      run the worker"
+	@echo "worker      run the Temporal worker: the search, candidate, mailbox and day workflows"
 	@echo "web         run the web app on :8030"
 	@echo "test        backend tests (needs 'make up') and frontend unit tests"
 	@echo "lint        ruff check and format check, ESLint"
@@ -25,12 +27,17 @@ help:
 	@echo "gen-api     regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema"
 	@echo "migrate     alembic upgrade head"
 	@echo "revision    alembic revision --autogenerate -m \"\$$m\""
-	@echo "e2e         Playwright against the real API, worker and a fresh parley_e2e_test database"
+	@echo "e2e         Playwright against the real API, worker, Temporal and a fresh parley_e2e_test"
+	@echo "            database"
 	@echo "            (dev issuer, FakeLLM, fake providers); pass specs with ARGS=\"e2e/shell.spec.ts\""
 	@echo "e2e-stack   start that API (:8033) and worker and wait, for playwright --ui"
 	@echo "seed        recreate the demo accounts, one per recruiter stage (app/demo.py)"
 	@echo "eval        run the eval set (api/evals/) against Claude: brief quality, scoring agreement,"
-	@echo "            draft quality, reply classification; ARGS=\"--llm fake\" for a dry run"
+	@echo "            draft quality, reply classification; ARGS=\"--llm gemini\" for Gemini,"
+	@echo "            ARGS=\"--llm fake\" for a dry run"
+	@echo "smoke-llm   live check of the model adapters against real Claude and Gemini: a tool turn,"
+	@echo "            a score, a reply classification and the Guard, with latency;"
+	@echo "            ARGS=\"--providers gemini\""
 	@echo "check       lint, typecheck and test"
 
 up:
@@ -118,6 +125,11 @@ seed:
 	cd api && $(UV) run python -m app.demo
 
 # By hand, before changing a prompt, the model or an effort level (plan section 12). Needs
-# ANTHROPIC_API_KEY unless ARGS="--llm fake"; drafting uses a throwaway parley_eval_test database.
+# ANTHROPIC_API_KEY (or GEMINI_API_KEY with ARGS="--llm gemini") unless ARGS="--llm fake";
+# drafting uses a throwaway parley_eval_test database.
 eval:
 	cd api && $(UV) run python -m app.evals $(ARGS)
+
+# Opt-in and live: calls the real Claude and Gemini APIs with the keys in .env, never in tests.
+smoke-llm:
+	cd api && $(UV) run python -m app.smoke_llm $(ARGS)

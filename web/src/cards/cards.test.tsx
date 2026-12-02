@@ -33,13 +33,15 @@ describe("PlanCard", () => {
     renderCard(fixture("Plan, draft"));
     const plan = screen.getByRole("region", { name: "Plan: Senior Backend Engineer, Payments" });
     expect(within(plan).getByText("Northwind · Toronto or remote in Canada · Draft")).toBeTruthy();
-    for (const name of ["Role", "Objective", "Who to look for", "How I'll score", "Fit line", "Sequence", "Hand off when"]) {
+    for (const name of ["Role", "Objective", "Who to look for", "How I'll score", "Fit line", "Guidance", "Autonomy", "In outreach", "Sequence", "Answers alone", "Hand off when"]) {
       expect(within(plan).getByRole("region", { name })).toBeTruthy();
     }
     const line = within(plan).getByRole("region", { name: "Fit line" });
     expect(line.textContent).toContain("People scoring 80 or above are proposed to you.");
     expect(line.textContent).toContain("You, Nov 27");
-    expect(within(plan).getByText("3 touches over 7 days")).toBeTruthy();
+    expect(within(plan).getByText("3 steps over 7 days")).toBeTruthy();
+    expect(within(plan).getByText("Never mention the salary range.")).toBeTruthy();
+    expect(within(plan).getByRole("region", { name: "Autonomy" }).textContent).toContain("Your default");
     expect(within(plan).getByText("Nothing runs until you start it.")).toBeTruthy();
   });
 
@@ -102,19 +104,33 @@ describe("PlanCard", () => {
     await waitFor(() => expect(act).toHaveBeenCalledTimes(2));
     expect((act.mock.calls[1]![1] as { value: { must: string[] } }).value.must).toEqual(["Payments", "Go"]);
 
+    // The sequence is one of the search's rules, so it saves through set_rules.
     fireEvent.click(screen.getByRole("button", { name: "Edit sequence" }));
     fireEvent.click(screen.getByRole("button", { name: "Add step" }));
     fireEvent.change(screen.getByLabelText("Channel for step 4"), { target: { value: "linkedin" } });
     fireEvent.change(screen.getByLabelText("Day for step 1"), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(act).toHaveBeenCalledTimes(3));
-    const steps = (act.mock.calls[2]![1] as { value: { day: number; channel: string }[] }).value;
+    expect(act.mock.calls[2]![0]).toBe("set_rules");
+    const steps = (act.mock.calls[2]![1] as { sequence: { day: number; channel: string }[] }).sequence;
     expect(steps.map((s) => [s.day, s.channel])).toEqual([
       [2, "email"],
-      [4, "email"],
+      [3, "email"],
       [7, "linkedin"],
       [10, "linkedin"],
     ]);
+  });
+
+  it("sets this search's autonomy, then puts the default back", async () => {
+    const { act } = renderCard(fixture("Plan, draft"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit autonomy" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Autopilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(act).toHaveBeenCalledWith("set_rules", { autonomy: "autopilot" }));
+    const autonomy = screen.getByRole("region", { name: "Autonomy" });
+    expect(autonomy.textContent).toContain("This search");
+    fireEvent.click(within(autonomy).getByRole("button", { name: "Use my default" }));
+    await waitFor(() => expect(act).toHaveBeenCalledWith("set_rules", { autonomy: null }));
   });
 
   it("shows the API's refusal when a save fails, and keeps the editor open", async () => {
@@ -126,13 +142,13 @@ describe("PlanCard", () => {
     expect(screen.getByLabelText("Company")).toBeTruthy();
   });
 
-  it("starts the search, then shows it as live", async () => {
+  it("starts the search, then shows it running", async () => {
     const { act } = renderCard(fixture("Plan, draft"));
     fireEvent.click(screen.getByRole("button", { name: "Start search" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Start search" })).toBeNull());
     expect(act).toHaveBeenCalledWith("start");
-    expect(screen.getByText("Live")).toBeTruthy();
-    expect(screen.getByText("Started. Change any section and Parley uses it from the next run.")).toBeTruthy();
+    expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.getByText("Running. Change any part and Parley uses it from the next step.")).toBeTruthy();
   });
 
   it("says why Start is off while the plan isn't ready, and shows a refused start", async () => {
@@ -146,20 +162,28 @@ describe("PlanCard", () => {
   });
 });
 
-describe("NoticeCard, FileCard and unknown cards", () => {
-  it("runs a notice's fix and dismiss, and shows it resolved", async () => {
-    const { act } = renderCard(fixture("Notice, needs you"));
-    const notice = screen.getByRole("region", { name: "Notice" });
-    expect(notice.getAttribute("data-need")).toBe("true");
-    fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.getByText("Resolved")).toBeTruthy());
-    expect(act).toHaveBeenCalledWith("retry");
-    expect(screen.getByRole("region", { name: "Notice" }).getAttribute("data-need")).toBeNull();
+describe("ProposalCard, FileCard and unknown cards", () => {
+  it("shows what a suggestion changes, then accepts it", async () => {
+    const { act } = renderCard(fixture("Suggestion, rubric"));
+    const card = screen.getByRole("region", { name: "Suggestion from Parley" });
+    expect(card.getAttribute("data-need")).toBe("true");
+    expect(card.textContent).toContain("You skipped 9 of the last 12 people without payments experience.");
+    expect(card.textContent).toContain("Rubric: Payments or ledger experience 45%, Go or Java in production 25%");
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(screen.getByText("Accepted.")).toBeTruthy());
+    expect(act).toHaveBeenCalledWith("accept");
+    expect(screen.getByRole("region", { name: "Suggestion from Parley" }).getAttribute("data-need")).toBeNull();
     cleanup();
-    const second = renderCard(fixture("Notice, error"));
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    const second = renderCard(fixture("Suggestion, rubric"));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(second.act).toHaveBeenCalledWith("dismiss"));
+    expect(screen.getByText("Dismissed.")).toBeTruthy();
+  });
+
+  it("has no actions on an answered suggestion", () => {
+    renderCard(fixture("Suggestion, answered"));
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.getByText("Accepted.")).toBeTruthy();
   });
 
   it("opens a file to its full text and closes it again", async () => {
@@ -323,7 +347,7 @@ describe("PersonCard", () => {
     expect(screen.getByRole("img", { name: "Fit 92 of 100" })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Career" }).textContent).toContain("2021 to now");
     expect(screen.getByRole("region", { name: "Why Parley scored them this way" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close candidate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close the sheet" }));
     expect(onClose).toHaveBeenCalled();
 
     fireEvent.keyDown(window, { key: "a" });
@@ -332,6 +356,46 @@ describe("PersonCard", () => {
     fireEvent.keyDown(window, { key: "s" });
     await waitFor(() => expect(act).toHaveBeenCalledWith("skip"));
     expect(await screen.findByText("Skipped Maya Okafor.")).toBeTruthy();
+  });
+});
+
+describe("the next step on a person", () => {
+  it("shows what happens next, with Pause, Send now and Take over", async () => {
+    const base = fixture("Person, proposed");
+    const card: CardOut = {
+      ...base,
+      data: {
+        ...(base.data as object),
+        stage: "contacted",
+        can_approve: false,
+        can_skip: false,
+        can_pause: true,
+        can_send_now: true,
+        can_take_over: true,
+        next_step: { kind: "send", label: "Follow-up", at: "2026-12-03T14:00:00Z", message_id: "m2", decision_id: null },
+        next_step_line: "Follow-up sends Thu 9:00 unless Maya replies",
+      },
+    };
+    const act = vi.fn(async (verb: string) => ({
+      ...card,
+      data: { ...(card.data as object), paused: verb === "pause", can_pause: verb !== "pause", can_resume: verb === "pause" },
+    }));
+    const view = render(<CardView card={card} act={act} />);
+    const next = screen.getByTestId("next-step");
+    expect(next.textContent).toContain("Follow-up sends Thu 9:00 unless Maya replies");
+    expect(within(next).getByRole("button", { name: "Send now" })).toBeTruthy();
+    expect(within(next).getByRole("button", { name: "Take over" })).toBeTruthy();
+    fireEvent.click(within(next).getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(act).toHaveBeenCalledWith("pause"));
+    view.rerender(<CardView card={await act.mock.results[0]!.value} act={act} />);
+    expect(screen.getByTestId("next-step").textContent).toContain("Paused.");
+    expect(within(screen.getByTestId("next-step")).getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it("says when Parley won't contact someone", () => {
+    const base = fixture("Person, proposed");
+    render(<CardView card={{ ...base, data: { ...(base.data as object), do_not_contact: "opted_out" } }} act={vi.fn()} />);
+    expect(screen.getByTestId("next-step").textContent).toContain("Unsubscribed. Parley won't contact them again.");
   });
 });
 

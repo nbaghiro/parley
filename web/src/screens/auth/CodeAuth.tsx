@@ -226,7 +226,9 @@ export function CodeAuth({ mode, auth, local = false }: { mode: Mode; auth: Neon
         </form>
         <div className="mt-4 flex items-center gap-2 text-[13px] text-mute">
           <span>Didn't get it?</span>
-          <Button variant="ghost" size="sm" busy={busy === "resend"} disabled={wait > 0} onClick={() => void resend()}>
+          <Button variant="ghost" size="sm" busy={busy === "resend"} disabled={wait > 0} onClick={() => {
+resend().catch(() => undefined);
+}}>
             {wait > 0 ? `Send a new code in ${wait}s` : "Send a new code"}
           </Button>
         </div>

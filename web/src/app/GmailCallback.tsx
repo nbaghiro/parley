@@ -8,7 +8,7 @@ import { useEffect } from "react";
 
 import { finishGmail } from "@/lib/api/gmail";
 import { navigate, useLocation } from "@/lib/router";
-import { MarkTile } from "@/ui/Mark";
+import { Splash } from "@/ui/Splash";
 
 export function GmailCallback() {
   const { search } = useLocation();
@@ -16,24 +16,15 @@ export function GmailCallback() {
 
   useEffect(() => {
     let live = true;
-    void finishGmail(new URLSearchParams(query)).then((to) => {
-      if (live) navigate(to, { replace: true });
-    });
+    finishGmail(new URLSearchParams(query))
+      .then((to) => {
+        if (live) navigate(to, { replace: true });
+      })
+      .catch(() => undefined);
     return () => {
       live = false;
     };
   }, [query]);
 
-  return (
-    <div className="grid h-full place-items-center bg-bg" aria-busy="true">
-      <div className="flex flex-col items-center gap-3">
-        <span className="opacity-40">
-          <MarkTile size={32} markSize={20} />
-        </span>
-        <p role="status" className="m-0 text-[13px] text-mute">
-          Connecting Gmail
-        </p>
-      </div>
-    </div>
-  );
+  return <Splash label="Connecting Gmail" caption="Connecting Gmail" />;
 }

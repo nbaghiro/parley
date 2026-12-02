@@ -7,24 +7,25 @@ function needs(groups: NeedsCardData["groups"], total = groups.reduce((s, g) => 
 }
 
 describe("toNeedsData", () => {
-  it("shows the groups with something in them in the design's order, with labels that agree with the counts", () => {
+  it("shows the groups with something in them, most urgent first, with labels that agree with the counts", () => {
     const data = toNeedsData(
       needs([
         { key: "replies", label: "Replies", count: 1, line: "Fatima Haddad: asked about on-call", first: "reply:message:m1" },
         { key: "people", label: "People to review", count: 3, line: "Priya, Marcus and Elena", first: "person:candidate:c1" },
         { key: "drafts", label: "Messages to approve", count: 1, line: "For Priya", first: "draft:message:m2" },
         { key: "handoffs", label: "Handed to you", count: 0, line: "", first: null },
-        { key: "notices", label: "Checks", count: 1, line: "Gmail needs reconnecting", first: "notice:log:l1" },
+        { key: "proposals", label: "Suggestions", count: 0, line: "", first: null },
+        { key: "connections", label: "Connections", count: 1, line: "Gmail needs reconnecting", first: "connection:connection:gmail" },
       ]),
     );
     expect(data.total).toBe(6);
     expect(data.lines.map((l) => [l.key, l.count, l.label, l.tab])).toEqual([
-      ["people", 3, "people to approve", "people"],
-      ["drafts", 1, "message to approve", "messages"],
       ["replies", 1, "reply to answer", "replies"],
-      ["notices", 1, "quick check", "checks"],
+      ["drafts", 1, "message to approve", "drafts"],
+      ["people", 3, "people to review", "people"],
+      ["connections", 1, "connection to fix", "connections"],
     ]);
-    expect(data.lines[0]!.detail).toBe("Priya, Marcus and Elena");
+    expect(data.lines[2]!.detail).toBe("Priya, Marcus and Elena");
   });
 });
 
@@ -42,7 +43,7 @@ describe("asNeedsCard", () => {
 describe("labels and links", () => {
   it("agrees with the count", () => {
     expect(lineLabel("handoffs", 1)).toBe("person handed to you");
-    expect(lineLabel("notices", 2)).toBe("quick checks");
+    expect(lineLabel("proposals", 2)).toBe("suggestions");
     expect(itemsLabel(0)).toBe("Nothing waiting");
     expect(itemsLabel(1)).toBe("1 item");
     expect(itemsLabel(4)).toBe("4 items");

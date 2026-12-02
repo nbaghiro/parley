@@ -42,8 +42,8 @@ def parse_sse(text: str) -> list[Event]:
 
 
 async def send(client: AsyncClient, body: str, **extra: Any) -> tuple[Response, list[Event]]:
-    """POST /api/messages and read the whole stream."""
-    r = await client.post("/api/messages", json={"body": body, **extra})
+    """POST /api/chat and read the whole stream."""
+    r = await client.post("/api/chat", json={"body": body, **extra})
     return r, parse_sse(r.text) if r.status_code == 200 else []
 
 

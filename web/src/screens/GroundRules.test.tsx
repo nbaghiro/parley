@@ -23,8 +23,8 @@ function start(
     "GET /api/settings": { body: settings },
     "PUT /api/settings": (body) => ({ status: put.status ?? 200, body: put.body ?? body }),
     "GET /api/connections": { body: [] },
-    "GET /api/blocks": { body: [] },
-    "GET /api/log": { body: { entries: [], before: null } },
+    "GET /api/never-contact": { body: [] },
+    "GET /api/decisions": { body: { decisions: [], before: null } },
     "GET /api/settings/usage": { body: { sends_today: 3, daily_limit: 40, quiet_until: null, tz: "America/Toronto" } },
     ...extra,
   });
@@ -58,16 +58,22 @@ describe("Ground rules", () => {
     await screen.findByRole("heading", { name: "Ground rules" });
     expect(saveButtons()[0]!.hasAttribute("disabled")).toBe(true);
 
-    fireEvent.click(screen.getByRole("radio", { name: /Intros only/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Autopilot/ }));
     fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText("Keep about"), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Opt-outs/ }));
+    fireEvent.change(screen.getByLabelText("Email domains"), { target: { value: "Acme.com\nrival.example" } });
     expect(screen.getByText("You have unsaved changes.")).toBeTruthy();
     fireEvent.click(saveButtons()[0]!);
 
     expect(await screen.findByText("Your rules are saved. They apply from the next action.")).toBeTruthy();
     const put = calls.find((c) => c.method === "PUT");
     expect(put?.body).toMatchObject({
-      approval: "intro_only",
+      autonomy: "autopilot",
       daily_limit: 25,
+      target: 30,
+      answers: ["not_now", "question"],
+      exclude: { companies: [], domains: ["acme.com", "rival.example"] },
       // Fields Settings owns go back as they were.
       footer: AVERY.rules.footer,
       brief_at: AVERY.rules.brief_at,
@@ -83,6 +89,41 @@ describe("Ground rules", () => {
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
   });
 
+  it("edits the default sequence and refuses a step past day 60", async () => {
+    start();
+    await screen.findByRole("heading", { name: "Ground rules" });
+    fireEvent.click(screen.getByRole("button", { name: "Add step" }));
+    fireEvent.change(screen.getByLabelText("Day for step 4"), { target: { value: "61" } });
+    fireEvent.click(saveButtons()[0]!);
+    expect(await screen.findByText("Days are whole numbers from 0 to 60.")).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    fireEvent.change(screen.getByLabelText("Day for step 4"), { target: { value: "12" } });
+    fireEvent.change(screen.getByLabelText("Channel for step 4"), { target: { value: "linkedin" } });
+    fireEvent.click(saveButtons()[0]!);
+    await screen.findByText(/Your rules are saved/);
+    const steps = (calls.find((c) => c.method === "PUT")?.body as { sequence: { day: number; channel: string }[] }).sequence;
+    expect(steps.map((s) => [s.day, s.channel])).toEqual([
+      [0, "email"],
+      [3, "email"],
+      [7, "linkedin"],
+      [12, "linkedin"],
+    ]);
+  });
+
+  it("pauses everything and resumes", async () => {
+    start(AVERY.rules, {}, {
+      "POST /api/settings/pause": { body: { paused_at: "2026-11-28T10:00:00Z" } },
+      "POST /api/settings/resume": { body: { paused_at: null } },
+    });
+    await screen.findByRole("heading", { name: "Ground rules" });
+    fireEvent.click(screen.getByRole("button", { name: "Pause everything" }));
+    await screen.findByRole("button", { name: "Resume everything" });
+    expect(screen.getByTestId("pause-state").textContent).toMatch(/^Everything is paused\./);
+    fireEvent.click(screen.getByRole("button", { name: "Resume everything" }));
+    await screen.findByRole("button", { name: "Pause everything" });
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/settings/pause", "/api/settings/resume"]);
+  });
+
   it("adds and removes hand-off rules", async () => {
     start();
     await screen.findByRole("heading", { name: "Ground rules" });
@@ -93,8 +134,8 @@ describe("Ground rules", () => {
     fireEvent.click(saveButtons()[0]!);
     await screen.findByText(/Your rules are saved/);
     expect((calls.find((c) => c.method === "PUT")?.body as { handoff: string[] }).handoff).toEqual([
+      "asks about visas or terms",
       "asks to speak to a person",
-      "wants to reschedule",
       "asks about visas",
     ]);
   });
@@ -106,8 +147,8 @@ describe("Ground rules", () => {
       "GET /api/searches": { body: [] },
       "GET /api/settings": () => new Promise((resolve) => (answer = resolve)),
       "GET /api/connections": { body: [] },
-      "GET /api/blocks": { body: [] },
-      "GET /api/log": { body: { entries: [], before: null } },
+      "GET /api/never-contact": { body: [] },
+      "GET /api/decisions": { body: { decisions: [], before: null } },
     });
     restore = api.restore;
     undo = fakeDevAuth({ signedIn: true }).restore;
@@ -132,23 +173,23 @@ describe("Ground rules", () => {
     expect(await screen.findByText("Your rules couldn't be saved. Try again.")).toBeTruthy();
   });
 
-  it("lists who Parley never contacts, adds an address and removes only the ones added by hand", async () => {
+  it("lists who Parley never contacts, adds an address and lifts only the ones added by hand", async () => {
     let rows = [
-      { id: "b1", value: "ethan.brooks@example.com", reason: "opt_out", created_at: "2026-11-02T10:00:00Z" },
-      { id: "b2", value: "old.friend@example.com", reason: "manual", created_at: "2026-11-01T10:00:00Z" },
+      { person_id: "p1", name: "Ethan Brooks", email: "ethan.brooks@example.com", linkedin: null, reason: "opted_out", since: "2026-11-02T10:00:00Z" },
+      { person_id: "p2", name: "Old Friend", email: "old.friend@example.com", linkedin: null, reason: "by_you", since: "2026-11-01T10:00:00Z" },
     ];
     start(AVERY.rules, {}, {
-      "GET /api/blocks": () => ({ body: rows }),
-      "POST /api/blocks": (body) => {
-        const row = { id: "b3", value: (body as { value: string }).value, reason: "manual", created_at: "2026-11-28T10:00:00Z" };
+      "GET /api/never-contact": () => ({ body: rows }),
+      "POST /api/never-contact": (body) => {
+        const row = { person_id: "p3", name: "Pat", email: (body as { value: string }).value, linkedin: null, reason: "by_you", since: "2026-11-28T10:00:00Z" };
         rows = [row, ...rows];
         return { status: 201, body: row };
       },
-      "DELETE /api/blocks/b2": () => ({ status: 204 }),
+      "DELETE /api/never-contact/p2": () => ({ status: 204 }),
     });
     const list = await screen.findByRole("region", { name: "Never contact" });
     await within(list).findByText("ethan.brooks@example.com");
-    expect(within(list).getByText(/^Unsubscribed/)).toBeTruthy();
+    expect(within(list).getByText(/Unsubscribed/)).toBeTruthy();
     expect(within(list).queryByRole("button", { name: "Remove ethan.brooks@example.com" })).toBeNull();
     expect(within(list).getByText("Stays on the list")).toBeTruthy();
 
@@ -159,8 +200,8 @@ describe("Ground rules", () => {
 
     fireEvent.change(box, { target: { value: "  Pat@Rival.example " } });
     fireEvent.click(within(list).getByRole("button", { name: "Add to the list" }));
-    await within(list).findByText("pat@rival.example is on the list. Parley won't contact it.");
-    expect(calls.find((c) => c.method === "POST" && c.path === "/api/blocks")?.body).toEqual({ value: "pat@rival.example" });
+    await within(list).findByText("pat@rival.example is on the list. Parley won't contact them, and anything waiting for them has stopped.");
+    expect(calls.find((c) => c.method === "POST" && c.path === "/api/never-contact")?.body).toEqual({ value: "pat@rival.example" });
 
     fireEvent.click(within(list).getByRole("button", { name: "Remove old.friend@example.com" }));
     await within(list).findByText("old.friend@example.com is off the list.");
@@ -175,7 +216,7 @@ describe("Ground rules", () => {
     restore?.();
     undo?.();
 
-    start(AVERY.rules, {}, { "GET /api/blocks": { status: 500, body: { detail: "boom" } } });
+    start(AVERY.rules, {}, { "GET /api/never-contact": { status: 500, body: { detail: "boom" } } });
     const failed = await screen.findByRole("region", { name: "Never contact" });
     expect((await within(failed).findByRole("alert")).textContent).toBe("The list couldn't be loaded.");
   });
@@ -188,48 +229,46 @@ describe("Ground rules", () => {
     await within(gmail).findByText(/avery@northwind\.example/);
   });
 
-  it("lists recent decisions in the API's words with who made them and why, and loads older ones", async () => {
-    const row = (id: string, who: string, text: string, why: string | null = null) => ({
+  it("lists recent decisions in the API's words with their search, and loads older ones", async () => {
+    const row = (id: string, text: string) => ({
       id,
-      run_id: null,
-      actor: who === "You" ? "user" : "worker",
-      verb: "stage.changed",
-      subject: "candidate:c1",
-      data: {},
-      created_at: "2026-11-27T15:00:00Z",
-      who,
+      kind: "person",
+      status: "resolved",
+      search_id: "s1",
+      search_title: "Senior Backend Engineer",
+      candidate_id: "c1",
+      message_id: null,
+      person_id: "p1",
+      person_name: "Maya Okafor",
+      payload: {},
+      answer: {},
+      answers: [],
+      card_key: "person:candidate:c1",
+      created_at: "2026-11-27T14:00:00Z",
+      resolved_at: "2026-11-27T15:00:00Z",
       text,
-      why,
     });
-    const page1 = {
-      entries: [
-        row("l1", "You", "Approved Maya Okafor", "Approved from the people card"),
-        row("l3", "You", "Changed the daily limit and approval"),
-        row("l4", "You", "Paused Senior Backend Engineer"),
-      ],
-      before: "l4",
-    };
-    const page2 = { entries: [row("l5", "Parley", "Held back the message to Daniel Reyes", "Daniel Reyes is on your never-contact list.")], before: null };
+    const page1 = { decisions: [row("d1", "Approved Maya Okafor"), row("d3", "Accepted the rubric change"), row("d4", "Sent the answer to Fatima Haddad")], before: "d4" };
+    const page2 = { decisions: [row("d5", "Skipped Daniel Reyes")], before: null };
     const asked: URL[] = [];
     start(AVERY.rules, {}, {
-      "GET /api/log": (_body, url) => {
+      "GET /api/decisions": (_body, url) => {
         asked.push(url);
-        return { body: url.searchParams.get("before") === "l4" ? page2 : page1 };
+        return { body: url.searchParams.get("before") === "d4" ? page2 : page1 };
       },
     });
     const card = await screen.findByRole("region", { name: "Recent decisions" });
     const list = await within(card).findByRole("list", { name: "Decisions" });
     const items = within(list).getAllByRole("listitem");
     expect(items.map((i) => i.textContent)).toEqual([
-      expect.stringContaining("You: Approved Maya OkaforApproved from the people card"),
-      expect.stringContaining("You: Changed the daily limit and approval"),
-      expect.stringContaining("You: Paused Senior Backend Engineer"),
+      expect.stringContaining("Approved Maya OkaforSenior Backend Engineer"),
+      expect.stringContaining("Accepted the rubric change"),
+      expect.stringContaining("Sent the answer to Fatima Haddad"),
     ]);
-    expect(asked[0]?.searchParams.get("decisions")).toBe("true");
+    expect(asked[0]?.searchParams.get("status")).toBe("resolved");
 
     fireEvent.click(within(card).getByRole("button", { name: "Show older" }));
-    await within(card).findByText("Held back the message to Daniel Reyes", { exact: false });
-    expect(within(card).getByText("Daniel Reyes is on your never-contact list.")).toBeTruthy();
+    await within(card).findByText("Skipped Daniel Reyes", { exact: false });
     expect(within(card).queryByRole("button", { name: "Show older" })).toBeNull();
   });
 
@@ -266,7 +305,7 @@ describe("Ground rules", () => {
 
     let fail = true;
     start(AVERY.rules, {}, {
-      "GET /api/log": () => (fail ? { status: 500, body: { detail: "boom" } } : { body: { entries: [], before: null } }),
+      "GET /api/decisions": () => (fail ? { status: 500, body: { detail: "boom" } } : { body: { decisions: [], before: null } }),
     });
     const failed = await screen.findByRole("region", { name: "Recent decisions" });
     expect((await within(failed).findByRole("alert")).textContent).toBe("The recent decisions couldn't be loaded.");

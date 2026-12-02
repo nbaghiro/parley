@@ -38,7 +38,8 @@ describe("SseParser", () => {
 
 describe("toStreamEvent", () => {
   it("reads each of Parley's events", () => {
-    expect(toStreamEvent({ event: "message", data: '{"id":"m2","speaker":"planner"}' })).toEqual({ event: "message", id: "m2", speaker: "planner" });
+    expect(toStreamEvent({ event: "message", data: '{"id":"m2","speaker":"parley"}' })).toEqual({ event: "message", id: "m2", speaker: "parley" });
+    expect(toStreamEvent({ event: "message", data: '{"id":"m3"}' })).toEqual({ event: "message", id: "m3", speaker: "parley" });
     expect(toStreamEvent({ event: "text", data: '{"delta":"Hi"}' })).toEqual({ event: "text", delta: "Hi" });
     expect(toStreamEvent({ event: "card", data: '{"type":"plan","ref":"search:s1","key":"plan:search:s1"}' })).toEqual({
       event: "card",
@@ -47,18 +48,14 @@ describe("toStreamEvent", () => {
     });
     expect(toStreamEvent({ event: "status", data: '{"text":"Reading the description"}' })).toEqual({ event: "status", text: "Reading the description" });
     expect(toStreamEvent({ event: "done", data: '{"id":null}' })).toEqual({ event: "done", id: "" });
-    expect(toStreamEvent({ event: "error", data: '{"text":"Failed","notice":"notice:log:n1"}' })).toEqual({
-      event: "error",
-      text: "Failed",
-      notice: "notice:log:n1",
-    });
+    expect(toStreamEvent({ event: "error", data: '{"text":"Failed"}' })).toEqual({ event: "error", text: "Failed" });
   });
 
   it("ignores unknown events and cards without a ref, and reads plain-text payloads", () => {
     expect(toStreamEvent({ event: "ping", data: "{}" })).toBeNull();
     expect(toStreamEvent({ event: "card", data: '{"type":"plan"}' })).toBeNull();
     expect(toStreamEvent({ event: "text", data: "plain words" })).toEqual({ event: "text", delta: "plain words" });
-    expect(toStreamEvent({ event: "error", data: "Server fell over" })).toEqual({ event: "error", text: "Server fell over", notice: null });
+    expect(toStreamEvent({ event: "error", data: "Server fell over" })).toEqual({ event: "error", text: "Server fell over" });
   });
 });
 
@@ -83,7 +80,7 @@ describe("streamMessage", () => {
         sentBody = await request.text();
         return new Response(
           streamOf([
-            'event: message\ndata: {"id":"m2","speaker":"planner"}\n\nevent: text\ndata: {"delta":"Here"}\n\n',
+            'event: message\ndata: {"id":"m2","speaker":"parley"}\n\nevent: text\ndata: {"delta":"Here"}\n\n',
             'event: text\ndata: {"delta":"\'s the plan."}\n\nevent: card\ndata: {"type":"plan","ref":"search:s1"}\n\n',
             'event: done\ndata: {"id":"m2"}\n\n',
           ]),
@@ -94,7 +91,7 @@ describe("streamMessage", () => {
     const events: StreamEvent[] = [];
     await streamMessage({ search_id: "s1", body: "Hello", files: ["k1"] }, (e) => events.push(e));
     expect(seen?.method).toBe("POST");
-    expect(new URL(seen!.url).pathname).toBe("/api/messages");
+    expect(new URL(seen!.url).pathname).toBe("/api/chat");
     expect(seen?.headers.get("Authorization")).toBe("Bearer tok");
     expect(JSON.parse(sentBody)).toEqual({ search_id: "s1", body: "Hello", files: ["k1"] });
     expect(events.map((e) => e.event)).toEqual(["message", "text", "text", "card", "done"]);

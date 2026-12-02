@@ -16,7 +16,7 @@
 import { EMAIL_LABELS, toFit, type EmailStatus } from "./people";
 
 export type DraftChannel = "email" | "linkedin";
-export type DraftStatus = "draft" | "approved" | "sent" | "failed" | "discarded";
+export type DraftStatus = "draft" | "approved" | "sending" | "sent" | "failed" | "cancelled";
 
 export type DraftData = {
   messageId: string;
@@ -40,6 +40,8 @@ export type DraftData = {
   problem: string;
   /** What an approved email is waiting on while the worker holds it, or null. */
   held: string | null;
+  /** Why the Guard held back a message that would have sent without approval, or null. */
+  guard: string | null;
   /** What the API allows right now, when it says. */
   allowed: Partial<DraftCan>;
 };
@@ -57,7 +59,7 @@ function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-const STATUSES: readonly DraftStatus[] = ["draft", "approved", "sent", "failed", "discarded"];
+const STATUSES: readonly DraftStatus[] = ["draft", "approved", "sending", "sent", "failed", "cancelled"];
 
 export function toDraftData(data: unknown, ref: string): DraftData {
   const d = obj(data);
@@ -87,6 +89,7 @@ export function toDraftData(data: unknown, ref: string): DraftData {
     openedAt: str(d.opened_at) || null,
     problem: str(d.problem),
     held: str(d.held) || null,
+    guard: str(d.guard) || null,
     allowed: allowedOf(d),
   };
 }
@@ -99,6 +102,7 @@ const FLAGS: Record<keyof DraftCan, string> = {
   discard: "can_discard",
   copyOpen: "can_copy_open",
   markSent: "can_mark_sent",
+  cancel: "can_cancel",
 };
 
 function allowedOf(d: Record<string, unknown>): Partial<DraftCan> {
@@ -111,22 +115,24 @@ function allowedOf(d: Record<string, unknown>): Partial<DraftCan> {
 
 /* ---------- what the recruiter can do ---------- */
 
-export type DraftCan = { approve: boolean; edit: boolean; discard: boolean; copyOpen: boolean; markSent: boolean };
+export type DraftCan = { approve: boolean; edit: boolean; discard: boolean; copyOpen: boolean; markSent: boolean; cancel: boolean };
 
-/** Email drafts are approved and the worker sends them; LinkedIn notes are copied, sent by the
-    recruiter on LinkedIn, then marked sent. Nothing can change once a message has gone. An
-    approved email can still be edited or discarded until the worker picks it up. */
+const NOTHING: DraftCan = { approve: false, edit: false, discard: false, copyOpen: false, markSent: false, cancel: false };
+
+/** Email drafts are approved and then sent after a short grace period; LinkedIn notes are copied,
+    sent by the recruiter on LinkedIn, then marked sent. Nothing can change once a message has
+    gone. An approved email can be cancelled until it sends, which puts it back to a draft. */
 export function draftCan(d: Pick<DraftData, "channel" | "status" | "from" | "candidate"> & { allowed?: Partial<DraftCan> }): DraftCan {
   const open = d.status === "draft" || d.status === "failed";
   const pending = open || d.status === "approved";
   const own: DraftCan =
     d.channel === "linkedin"
-      ? { approve: false, edit: open, discard: open, copyOpen: open, markSent: open }
-      : { approve: open && d.from !== null, edit: pending, discard: pending, copyOpen: false, markSent: false };
+      ? { approve: false, edit: open, discard: open, copyOpen: open, markSent: open, cancel: false }
+      : { approve: open && d.from !== null, edit: open, discard: open, copyOpen: false, markSent: false, cancel: pending && !open };
   const merged = { ...own, ...(d.allowed ?? {}) };
-  // Whatever the API says, nothing changes once it has gone, and a profile only opens when its
-  // URL is a safe LinkedIn one.
-  if (d.status === "sent" || d.status === "discarded") return { approve: false, edit: false, discard: false, copyOpen: false, markSent: false };
+  // Whatever the API says, nothing changes once it has gone or is going, and a profile only
+  // opens when its URL is a safe LinkedIn one.
+  if (d.status === "sent" || d.status === "cancelled" || d.status === "sending") return NOTHING;
   return {
     ...merged,
     approve: merged.approve && d.channel === "email",
@@ -198,7 +204,7 @@ export const HELD_REASONS: Record<string, string> = {
 
 /** The footer's status line. */
 export function draftStatusLine(
-  d: Pick<DraftData, "channel" | "status" | "dueAt" | "sentAt" | "from" | "problem"> & { openedAt?: string | null; held?: string | null },
+  d: Pick<DraftData, "channel" | "status" | "dueAt" | "sentAt" | "from" | "problem"> & { openedAt?: string | null; held?: string | null; guard?: string | null },
   now: Date = new Date(),
 ): { text: string; tone: "good" | "bad" | "neutral" | "need" } {
   if (d.status === "sent") {
@@ -206,18 +212,20 @@ export function draftStatusLine(
     if (d.channel === "linkedin") return { text: at ? `Marked sent ${atPhrase(at)}` : "Marked sent", tone: "good" };
     return { text: at ? `Sent ${atPhrase(at)}` : "Sent", tone: "good" };
   }
-  if (d.status === "discarded") return { text: "Discarded. Nothing was sent.", tone: "neutral" };
+  if (d.status === "cancelled") return { text: "Discarded. Nothing was sent.", tone: "neutral" };
+  if (d.status === "sending") return { text: "Sending now.", tone: "good" };
   if (d.status === "approved") {
     // Something that would stop it now (Gmail needs reconnecting, say) comes first.
     if (d.problem) return { text: `Approved. ${d.problem}`, tone: "bad" };
     if (d.dueAt && new Date(d.dueAt).getTime() > now.getTime()) {
       const why = d.held ? HELD_REASONS[d.held] : undefined;
-      return { text: `Approved.${why ? ` ${why}` : ""} Sends ${atPhrase(whenLabel(d.dueAt, now))}.`, tone: "good" };
+      return { text: `Approved.${why ? ` ${why}` : ""} Sends ${atPhrase(whenLabel(d.dueAt, now))}. Cancel stops it.`, tone: "good" };
     }
-    return { text: "Approved. Sending shortly.", tone: "good" };
+    return { text: "Approved. Sending after a short grace period. Cancel stops it.", tone: "good" };
   }
   if (d.status === "failed") return { text: d.problem || "This didn't send. Check it and approve it again.", tone: "bad" };
   if (d.problem) return { text: d.problem, tone: "bad" };
+  if (d.guard) return { text: `Parley held this back for you to read. ${d.guard}`, tone: "need" };
   if (d.channel === "email" && !d.from) return { text: "Connect Gmail in Settings to send this.", tone: "bad" };
   if (d.channel === "linkedin") {
     if (d.openedAt) {

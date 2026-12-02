@@ -1,0 +1,482 @@
+"""The candidate workflow's activities (`.docs/agent-runtime.md` section 2.2).
+
+`look` reads everything the workflow decides on, in one go, so the workflow never keeps state
+Postgres doesn't have. The rest act, each idempotent through a key: drafts are keyed
+`step:{n}` and `answer:{reply id}`, decisions `(workflow_id, key)`, updates by their turn key,
+and a send is two-phase (`app.sending`), so a retried send searches Gmail's Sent folder before
+sending again.
+"""
+
+import logging
+import uuid
+from datetime import datetime
+
+from sqlalchemy import Text, cast, exists, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+from app import decisions, outreach, sending, signals
+from app.activities.common import email_recruiter, post, uid
+from app.activity import record
+from app.agents import guard, work
+from app.agents.llm import default_llm
+from app.agents.runtime import LLMError
+from app.cards import person as person_card
+from app.db import get_sessionmaker
+from app.settings import get_settings
+from app.shapes import Brief, CardRef, effective_rules
+from app.stage import MOVES, set_stage
+from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
+from app.workflows.shared import (
+    AskIn,
+    CandidateView,
+    LookIn,
+    Pending,
+    ReplyIn,
+    SendIn,
+    SendResult,
+)
+
+log = logging.getLogger("parley.activities")
+
+GATES = ("message", "reply", "handoff")
+CHECKED_IN = "candidate.checked_in"
+CHECK_IN_INSTRUCTIONS = (
+    "Earlier they said now wasn't a good time. This is the check-in they agreed to: keep it "
+    "short, friendly and easy to say no to."
+)
+
+
+def first_name(name: str) -> str:
+    return name.split()[0] if name.split() else name
+
+
+async def _found(
+    session: AsyncSession, candidate_id: uuid.UUID
+) -> tuple[Candidate, Person, Search, User] | None:
+    row = (
+        await session.execute(
+            select(Candidate, Person, Search, User)
+            .join(Person, Person.id == Candidate.person_id)
+            .join(Search, Search.id == Candidate.search_id)
+            .join(User, User.id == Candidate.user_id)
+            .where(Candidate.id == candidate_id)
+        )
+    ).first()
+    return (row[0], row[1], row[2], row[3]) if row else None
+
+
+async def _pending(session: AsyncSession, c: Candidate) -> Message | None:
+    return await session.scalar(
+        select(Message)
+        .where(
+            Message.candidate_id == c.id,
+            Message.direction == "out",
+            Message.status.in_(("draft", "approved", "sending", "failed")),
+        )
+        .order_by(Message.created_at, Message.id)
+        .limit(1)
+    )
+
+
+async def _final_note(session: AsyncSession, c: Candidate) -> Message | None:
+    return await session.scalar(
+        select(Message)
+        .where(
+            Message.candidate_id == c.id,
+            Message.direction == "out",
+            Message.status == "approved",
+            or_(
+                Message.key == outreach.CLOSING_KEY,
+                Message.key.startswith(outreach.CONFIRM_PREFIX),
+            ),
+        )
+        .order_by(Message.created_at, Message.id)
+        .limit(1)
+    )
+
+
+@activity.defn(name="candidate.look")
+async def look(inp: LookIn) -> CandidateView:
+    async with get_sessionmaker()() as session:
+        found = await _found(session, uid(inp.candidate_id))
+        if found is None:
+            return CandidateView(exists=False)
+        c, p, s, u = found
+        rules = effective_rules(u.rules, s.rules)
+        sent = await outreach.sent_steps(session, c.id)
+        info = outreach.step_info(rules.sequence, sent)
+        first = await outreach.first_sent_at(session, c.id)
+        last_sent = await session.scalar(
+            select(func.max(Message.sent_at)).where(
+                Message.candidate_id == c.id, Message.direction == "out", Message.status == "sent"
+            )
+        )
+        next_due: datetime | None = None
+        if info is not None and info.number > 0 and first is not None:
+            next_due = first + outreach.sequence_day(info.day)
+        pending = await _pending(session, c)
+        if pending is None or pending.status != "sending":
+            # A final note goes ahead of drafts the search's close left behind.
+            pending = await _final_note(session, c) or pending
+        discarded = False
+        if pending is None and info is not None:
+            step = await session.scalar(
+                select(Message.status).where(
+                    Message.candidate_id == c.id, Message.key == outreach.step_key(sent)
+                )
+            )
+            discarded = step == "cancelled"
+        decision = await session.scalar(
+            select(Decision)
+            .where(
+                Decision.candidate_id == c.id,
+                Decision.status == "open",
+                Decision.kind.in_(GATES),
+            )
+            .order_by(Decision.created_at.desc())
+            .limit(1)
+        )
+        asked = exists().where(
+            Decision.workflow_id == signals.candidate_workflow(c.id),
+            Decision.key == func.concat("reply:", cast(Message.id, Text)),
+        )
+        unread = await session.scalar(
+            select(Message.id)
+            .where(
+                Message.candidate_id == c.id,
+                Message.direction == "in",
+                Message.intent.is_(None),
+                ~asked,
+            )
+            .order_by(Message.created_at, Message.id)
+            .limit(1)
+        )
+        latest_in = await session.scalar(
+            select(Message)
+            .where(Message.candidate_id == c.id, Message.direction == "in")
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        not_now: Message | None = None
+        if latest_in is not None and latest_in.intent == "not_now":
+            checked = await session.scalar(
+                select(Activity.id).where(
+                    Activity.candidate_id == c.id,
+                    Activity.verb == CHECKED_IN,
+                    Activity.data["reply_id"].astext == str(latest_in.id),
+                )
+            )
+            not_now = None if checked else latest_in
+        taken_over = await session.scalar(
+            select(Decision.id)
+            .where(
+                Decision.candidate_id == c.id,
+                Decision.kind == "reply",
+                Decision.status == "resolved",
+                Decision.answer["take_over"].astext == "true",
+            )
+            .limit(1)
+        )
+        return CandidateView(
+            name=p.name,
+            stage=c.stage,
+            search_status=s.status,
+            paused=u.paused_at is not None or s.status == "paused" or c.paused_at is not None,
+            do_not_contact=p.do_not_contact is not None,
+            taken_over=taken_over is not None,
+            discarded=discarded,
+            steps=len(rules.sequence),
+            sent_steps=sent,
+            next_label=info.label if info else "",
+            next_due_at=next_due,
+            last_sent_at=last_sent,
+            pending=Pending(
+                id=str(pending.id),
+                key=pending.key or "",
+                status=pending.status,
+                channel=pending.channel,
+                label=outreach.label_of(pending, rules.sequence),
+                due_at=pending.due_at,
+                needs_guard=await needs_guard(session, pending),
+                final_note=outreach.is_final_note(pending),
+            )
+            if pending is not None
+            else None,
+            decision_id=str(decision.id) if decision else None,
+            decision_kind=decision.kind if decision else None,
+            decision_message_id=str(decision.message_id)
+            if decision and decision.message_id
+            else None,
+            unread_reply_id=str(unread) if unread else None,
+            not_now_reply_id=str(not_now.id) if not_now else None,
+            not_now_at=not_now.sent_at or not_now.created_at if not_now else None,
+        )
+
+
+GUARDED = "message.guarded"
+GUARD_UNAVAILABLE = (
+    "Parley couldn't check this message before sending it, so it's waiting for you to approve."
+)
+
+
+async def needs_guard(session: AsyncSession, m: Message) -> bool:
+    """An approved email the recruiter never approved, whose text the Guard hasn't passed."""
+    if m.status != "approved" or m.channel != "email" or outreach.is_final_note(m):
+        return False
+    approved_by_you = await session.scalar(
+        select(Decision.id)
+        .where(
+            Decision.message_id == m.id,
+            Decision.kind.in_(("message", "reply")),
+            Decision.status == "resolved",
+        )
+        .limit(1)
+    )
+    if approved_by_you is not None:
+        return False
+    passed = await session.scalar(
+        select(Activity.id)
+        .where(
+            Activity.candidate_id == m.candidate_id,
+            Activity.verb == GUARDED,
+            Activity.data["message_id"].astext == str(m.id),
+            Activity.data["digest"].astext == guard.digest(m.subject, m.body),
+        )
+        .limit(1)
+    )
+    return passed is None
+
+
+@activity.defn(name="candidate.guard")
+async def guard_message(inp: AskIn) -> bool:
+    """The Guard checks a message about to send without approval. A pass is recorded against
+    the text it checked; a fail (or a model that can't be reached) puts the message back as a
+    draft and asks a `message` decision with the reason in its payload. True when it passed."""
+    async with get_sessionmaker()() as session:
+        m = await session.get(Message, uid(inp.message_id))
+        found = await _found(session, uid(inp.candidate_id))
+        if m is None or found is None or not await needs_guard(session, m):
+            return True
+        c, p, s, u = found
+        rules = effective_rules(u.rules, s.rules)
+        last_in = await session.scalar(
+            select(Message.body)
+            .where(Message.candidate_id == c.id, Message.direction == "in")
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        outbound = guard.Outbound(
+            label=outreach.label_of(m, rules.sequence),
+            channel=m.channel,
+            subject=m.subject or "",
+            body=m.body,
+        )
+        try:
+            answer, usage = await guard.check(
+                default_llm("calls"),
+                message=outbound,
+                brief=Brief.model_validate(s.brief),
+                rules=rules,
+                last_inbound=last_in,
+            )
+            passed, reason, tokens = answer.passed, answer.reason, usage.total
+        except (LLMError, ValueError) as e:
+            log.warning("the Guard couldn't check message %s: %s", m.id, e)
+            passed, reason, tokens = False, GUARD_UNAVAILABLE, 0
+        digest = guard.digest(m.subject, m.body)
+        await record(
+            session,
+            user_id=u.id,
+            actor="parley",
+            verb=GUARDED,
+            search_id=s.id,
+            candidate_id=c.id,
+            data={
+                "message_id": str(m.id),
+                "digest": digest,
+                "passed": passed,
+                "reason": reason,
+                "tokens": tokens,
+                "name": p.name,
+                "label": outbound.label,
+            },
+        )
+        if not passed:
+            m.status = "draft"
+            await decisions.ask(
+                session,
+                user_id=u.id,
+                kind="message",
+                workflow_id=signals.candidate_workflow(c.id),
+                key=f"{inp.key}:{digest}",
+                search_id=s.id,
+                candidate_id=c.id,
+                message_id=m.id,
+                payload={"guard": reason},
+            )
+        await session.commit()
+        await signals.deliver(session)
+        return passed
+
+
+@activity.defn(name="candidate.write_step")
+async def write_step(candidate_id: str) -> str | None:
+    """The Writer drafts the next step, and the autonomy gate asks or approves it."""
+    drafted = await work.write_step(uid(candidate_id), llm=default_llm("write"))
+    return str(drafted) if drafted else None
+
+
+@activity.defn(name="candidate.read_reply")
+async def read_reply(inp: ReplyIn) -> str | None:
+    """Classify the reply and act on it. Returns what happened (`app.replies.apply_reading`)."""
+    return await work.read_reply(uid(inp.reply_id), llm=default_llm("write"), quiet=inp.quiet)
+
+
+@activity.defn(name="candidate.ask")
+async def ask(inp: AskIn) -> str | None:
+    """Ask the recruiter about a message nobody is deciding on (a draft held back, or a send
+    that failed): a `message` decision under `key`."""
+    async with get_sessionmaker()() as session:
+        m = await session.get(Message, uid(inp.message_id))
+        c = await session.get(Candidate, uid(inp.candidate_id))
+        if m is None or c is None or m.status not in ("draft", "failed"):
+            return None
+        d = await decisions.ask(
+            session,
+            user_id=c.user_id,
+            kind="message",
+            workflow_id=signals.candidate_workflow(c.id),
+            key=inp.key,
+            search_id=c.search_id,
+            candidate_id=c.id,
+            message_id=m.id,
+        )
+        await session.commit()
+        return str(d.id)
+
+
+class Unconfirmed(ApplicationError):
+    """Gmail may have taken the message: the retry searches Sent before sending again."""
+
+
+@activity.defn(name="candidate.send")
+async def send(inp: SendIn) -> SendResult:
+    """The two-phase send with every check in `app.checks`. Raises (and is retried) only when
+    Gmail may already have the message."""
+    message_id = uid(inp.message_id)
+    async with get_sessionmaker()() as session:
+        prepared = await sending.prepare(session, message_id, now=inp.at, early=inp.early)
+        await session.commit()
+        if prepared.outcome == "gone":
+            return SendResult(outcome="gone")
+        if prepared.outcome != "ready":
+            check = prepared.check
+            return SendResult(
+                outcome="held" if prepared.outcome == "held" else prepared.outcome,
+                retry_at=check.retry_at if check else None,
+                reason=check.reason if check else "",
+            )
+        sent = await sending.deliver(
+            session, message_id, now=inp.at, fresh=prepared.fresh, stop=prepared.stop
+        )
+        await session.commit()
+        await signals.deliver(session)
+        if sent:
+            return SendResult(outcome="sent")
+        m = await session.get(Message, message_id)
+        if m is None:
+            return SendResult(outcome="gone")
+        await session.refresh(m)
+        if m.status == "sending":
+            raise Unconfirmed("Gmail didn't confirm the send; looking in Sent before trying again.")
+        if m.status == "approved":
+            return SendResult(outcome="held", retry_at=m.due_at, reason="Gmail asked to wait.")
+        return SendResult(outcome="cancelled" if m.status == "cancelled" else "failed")
+
+
+@activity.defn(name="candidate.announce_handoff")
+async def announce_handoff(candidate_id: str) -> None:
+    """A hand-off: post it in the search's thread with the person card, and email the
+    recruiter. Once per decision."""
+    async with get_sessionmaker()() as session:
+        found = await _found(session, uid(candidate_id))
+        if found is None:
+            return
+        c, p, s, u = found
+        d = await decisions.open_one(session, user_id=u.id, kind="handoff", candidate_id=c.id)
+        if d is None:
+            return
+        why = str((d.payload or {}).get("why") or "").strip()
+        line = f"{p.name} is ready to talk to you, so Parley handed them over."
+        body = f"{line} {why}." if why and not why.endswith(".") else f"{line} {why}".strip()
+        await post(
+            session,
+            user_id=u.id,
+            search_id=s.id,
+            body=body,
+            cards=[CardRef(type="person", ref=person_card.ref_of(c))],
+            key=f"handoff:{d.id}",
+        )
+        link = f"{get_settings().app_url.rstrip('/')}/needs"
+        await email_recruiter(
+            session,
+            u,
+            key=f"handoff:{d.id}",
+            subject=f"{p.name} is ready to talk ({s.title})",
+            body=(
+                f"{body}\n\nParley won't write to {first_name(p.name)} again. Reply to them "
+                f"yourself, then mark the hand-off handled in Needs you:\n{link}\n"
+            ),
+        )
+        await session.commit()
+
+
+@activity.defn(name="candidate.check_in")
+async def check_in(inp: ReplyIn) -> str | None:
+    """The check-in a "not now" reply asked for: the conversation picks up with the next step
+    of the sequence, written as a check-in."""
+    async with get_sessionmaker()() as session:
+        found = await _found(session, uid(inp.candidate_id))
+        if found is None:
+            return None
+        c, p, _, u = found
+        done = await session.scalar(
+            select(Activity.id).where(
+                Activity.candidate_id == c.id,
+                Activity.verb == CHECKED_IN,
+                Activity.data["reply_id"].astext == inp.reply_id,
+            )
+        )
+        if done is None:
+            await record(
+                session,
+                user_id=u.id,
+                actor="parley",
+                verb=CHECKED_IN,
+                search_id=c.search_id,
+                candidate_id=c.id,
+                data={"reply_id": inp.reply_id, "name": p.name},
+            )
+            if c.stage == "replied" and "contacted" in MOVES[c.stage]:
+                await set_stage(
+                    session, c, "contacted", actor="parley", why="Checking in", name=p.name
+                )
+            await session.commit()
+    drafted = await work.write_step(
+        uid(inp.candidate_id), llm=default_llm("write"), instructions=CHECK_IN_INSTRUCTIONS
+    )
+    return str(drafted) if drafted else None
+
+
+ACTIVITIES = [
+    look,
+    guard_message,
+    write_step,
+    read_reply,
+    ask,
+    send,
+    announce_handoff,
+    check_in,
+]

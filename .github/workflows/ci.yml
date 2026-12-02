@@ -58,8 +58,9 @@ jobs:
       - run: npm run build
 
   # Playwright against the real stack, as `make e2e` runs it locally: a fresh parley_e2e_test
-  # database, the API with the development issuer, FakeLLM and fake providers, the worker, and
-  # the web app with VITE_AUTH_PROVIDER=dev. No Neon, Anthropic or provider call is made.
+  # database, the API with the development issuer, FakeLLM and fake providers, the Temporal
+  # worker on the Temporal dev server, and the web app with VITE_AUTH_PROVIDER=dev. No Neon,
+  # Anthropic or provider call is made.
   e2e:
     runs-on: ubuntu-latest
     services:
@@ -91,6 +92,16 @@ jobs:
         working-directory: web
       - run: npx playwright install --with-deps chromium
         working-directory: web
+      # Temporal's dev server, as docker compose runs it locally (a service container can't be
+      # given its start-dev command).
+      - run: |
+          docker run -d --name temporal -p 8036:7233 temporalio/temporal:1.5.1 \
+            server start-dev --ip 0.0.0.0 --port 7233 --namespace e2e
+          for _ in $(seq 1 60); do
+            docker exec temporal temporal operator namespace describe --namespace e2e \
+              --address localhost:7233 >/dev/null 2>&1 && break
+            sleep 1
+          done
       - run: make e2e
       - uses: actions/upload-artifact@v4
         if: failure()

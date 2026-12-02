@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.extract import MAX_BYTES, extract
 from app.providers import storage
-from app.tables import Log
+from app.tables import Activity
 from tests.conftest import MakeUser
 from tests.helpers import pdf_bytes, sign_in
 
@@ -36,19 +36,28 @@ async def test_a_pdf_is_read_and_stored(
     assert body["pages"] == 2 and body["content_type"] == "application/pdf"
     assert body["size"] == len(data)
     assert body["text"] == "Staff Designer\nToronto\n\nSecond page"
-    assert storage.valid_key(body["key"])
+    assert body["key"].startswith(f"u/{user.id}/t/") and body["key"].endswith("-jd.pdf")
+    assert storage.owns(user.id, body["key"])
     stored = storage.get(user.id, body["key"])
     assert stored is not None and stored.text == body["text"]
-    logged = await session.scalar(select(Log).where(Log.verb == "file.uploaded"))
-    assert logged is not None and logged.subject == f"file:{body['key']}"
+    logged = await session.scalar(select(Activity).where(Activity.verb == "file.uploaded"))
+    assert logged is not None and logged.data["key"] == body["key"]
 
     key = f"file:file:{body['key']}"
     [card] = (await client.get("/api/cards", params={"ref": key})).json()
     assert card["type"] == "file" and card["name"] == "jd.pdf"
     assert card["lines"] == ["Staff Designer", "Toronto", "Second page"]
     assert card["text"] is None
+    assert card["url"] is None
     r = await client.post("/api/act", json={"verb": "open", "ref": key})
     assert r.status_code == 200 and r.json()["text"] == body["text"]
+    # The original is read through a short-lived signed link.
+    url = r.json()["url"]
+    assert url.startswith("http://localhost:8031/api/files/raw/")
+    raw = await client.get(url.removeprefix("http://localhost:8031"))
+    assert raw.status_code == 200 and raw.content == data
+    assert raw.headers["content-type"] == "application/pdf"
+    assert (await client.get("/api/files/raw/forged")).status_code == 404
 
 
 async def test_text_files_and_the_fixture(client: AsyncClient, make_user: MakeUser) -> None:
@@ -88,7 +97,9 @@ async def test_files_are_private(client: AsyncClient, make_user: MakeUser) -> No
     assert card["type"] == "unavailable"
     r = await client.post("/api/act", json={"verb": "open", "ref": f"file:file:{key}"})
     assert r.status_code == 404
-    r = await client.post("/api/messages", json={"body": "hi", "files": [key]})
+    r = await client.post("/api/chat", json={"body": "hi", "files": [key]})
+    assert r.status_code == 404
+    r = await client.get("/api/files/url", params={"key": key})
     assert r.status_code == 404
 
 

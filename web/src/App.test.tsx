@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetSearches } from "@/lib/searches";
@@ -41,12 +41,12 @@ describe("the session gate", () => {
     const api = fakeApi({});
     restore = api.restore;
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Tell Parley who you're hiring. Approve what it sends." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Agentic recruiting, with you approving every step." })).toBeTruthy();
     expect(window.location.pathname).toBe("/");
     fireEvent.click(screen.getAllByRole("link", { name: "Sign in" })[0]!);
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Parley home" }));
-    expect(await screen.findByRole("heading", { name: "Tell Parley who you're hiring. Approve what it sends." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Agentic recruiting, with you approving every step." })).toBeTruthy();
     // Without a session nothing asks the API who is signed in.
     expect(api.calls).toEqual([]);
   });
@@ -385,18 +385,33 @@ describe("the dev sign-in", () => {
     undo = auth.restore;
     restore = fakeApi({
       "GET /api/me": () => (auth.log.signedIn ? { body: AVERY } : SIGNED_OUT),
-      "GET /api/searches": { body: [{ id: "s1", title: "Senior Backend Engineer, Payments", status: "draft", needs: 0 }] },
+      "GET /api/searches": { body: [{ id: "s1", title: "Senior Backend Engineer, Payments", status: "draft", needs: 0, status_line: "Draft" }] },
       "GET /api/searches/s1": {
-        body: { id: "s1", title: "Senior Backend Engineer, Payments", status: "draft", brief: {}, next_source_at: null, created_at: "2026-11-27T10:00:00Z" },
+        body: {
+          id: "s1",
+          title: "Senior Backend Engineer, Payments",
+          status: "draft",
+          closed_reason: null,
+          brief: {},
+          rules: {},
+          effective: AVERY.rules,
+          pipeline: { found: 0, approved: 0, contacted: 0, replied: 0, interested: 0, handed_off: 0, skipped: 0, declined: 0, in_outreach: 0 },
+          next_step: null,
+          status_line: "Draft · not started",
+          needs: 0,
+          started_at: null,
+          closed_at: null,
+          created_at: "2026-11-27T10:00:00Z",
+        },
       },
-      "GET /api/messages": { body: { messages: [], before: null } },
+      "GET /api/turns": { body: { turns: [], before: null } },
     }).restore;
     at("/signin?demo");
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in as Sam Patel" }));
     expect(await screen.findByRole("heading", { name: "Senior Backend Engineer, Payments" })).toBeTruthy();
     expect(window.location.pathname).toBe("/searches/s1");
-    expect(await screen.findByText("Draft")).toBeTruthy();
+    expect(await screen.findByText("Draft · not started")).toBeTruthy();
   });
 
   it("signs in as any other address after checking it", async () => {
@@ -438,8 +453,8 @@ describe("the shell", () => {
       "GET /api/me": { body: AVERY },
       "GET /api/searches": {
         body: [
-          { id: "s1", title: "Senior Backend Engineer", status: "live", needs: 3 },
-          { id: "s2", title: "Data Engineer", status: "paused", needs: 0 },
+          { id: "s1", title: "Senior Backend Engineer", status: "running", needs: 3, status_line: "Running" },
+          { id: "s2", title: "Data Engineer", status: "paused", needs: 0, status_line: "Paused" },
         ],
       },
     }).restore;
@@ -449,7 +464,13 @@ describe("the shell", () => {
     expect(sidebar.textContent).toContain("Senior Backend Engineer");
     expect(sidebar.textContent).toContain("Data Engineer");
     expect(await screen.findByText("3 need you")).toBeTruthy();
-    expect(screen.getByText("You approve every message before it sends")).toBeTruthy();
+    expect(screen.getByText("You approve each person and their intro. Follow-ups send on schedule")).toBeTruthy();
+    // Each search says whether it's running or paused in words, never a coloured dot.
+    expect(within(sidebar).getByTitle("Running")).toBeTruthy();
+    expect(within(sidebar).getByTitle("Paused")).toBeTruthy();
+    for (const name of ["Today", "Needs you", "People", "Activity", "Ground rules"]) {
+      expect(within(sidebar).getAllByRole("link", { name: new RegExp(`^${name}`) }).length).toBeGreaterThan(0);
+    }
   });
 
   it("goes to New search on N, but not while typing", async () => {
@@ -477,7 +498,8 @@ describe("the shell", () => {
     undo = auth.restore;
     restore = fakeApi({ "GET /api/me": { body: AVERY }, "GET /api/searches": { body: [] } }).restore;
     render(<App />);
-    fireEvent.click((await screen.findAllByRole("button", { name: "Sign out" }))[0]!);
+    fireEvent.click((await screen.findAllByRole("link", { name: /Settings/ }))[0]!);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     expect(auth.log.calls.map((c) => c.method)).toEqual(["signOut"]);
     expect(auth.log.signedIn).toBe(false);

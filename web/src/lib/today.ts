@@ -49,7 +49,7 @@ export function useToday(): { state: TodayLoad; reload: (opts?: { quiet?: boolea
 
   useEffect(() => {
     live.current = true;
-    void reload();
+    reload().catch(() => undefined);
     return () => {
       live.current = false;
     };

@@ -23,7 +23,7 @@ function start(
     "GET /api/settings": { body: settings },
     "PUT /api/settings": (body) => ({ status: put.status ?? 200, body: put.body ?? body }),
     "GET /api/connections": { body: [] },
-    "GET /api/blocks": { body: [] },
+    "GET /api/never-contact": { body: [] },
     ...extra,
   });
   restore = api.restore;

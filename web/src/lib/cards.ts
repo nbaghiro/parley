@@ -63,7 +63,9 @@ export class CardStore {
     if (!force && current && current.status !== "failed") return;
     if (current?.status !== "ready") this.set(ref, LOADING);
     this.queued.add(ref);
-    this.timer ??= setTimeout(() => void this.flush(), 0);
+    this.timer ??= setTimeout(() => {
+      this.flush().catch(() => undefined);
+    }, 0);
   }
 
   /** Load everything queued in one request. */
@@ -157,10 +159,12 @@ export function changedByReply(key: string, searchId: string, shown: readonly { 
     needs and stats cards. A draft that's approved, discarded or marked sent changes the needs
     and stats counts, and marking a LinkedIn note sent moves the person to contacted. Acting on
     a reply (sending the answer, taking over, not now) changes the person's stage, the answer's
-    draft card, and the counts. Resolving a notice changes the checks line on the needs card. */
+    draft card, and the counts. Answering a suggestion or fixing a connection changes the needs
+    card, and an accepted suggestion can change the plan. */
 export function relatedTo(type: string, key: string): boolean {
   const other = key.slice(0, key.indexOf(":"));
-  if (type === "notice") return other === "needs";
+  if (type === "connection") return other === "needs";
+  if (type === "proposal") return other === "needs" || other === "plan" || other === "people";
   if (type !== "people" && type !== "person" && type !== "draft" && type !== "reply") return false;
   if (other === "people" || other === "person" || other === "needs" || other === "stats") return true;
   // A draft and the reply it answers show the same message.

@@ -40,10 +40,13 @@ Four checks, each against the real code path:
 Usage (from `api/`):
 
     uv run python -m app.evals                   # every check, against Claude (ANTHROPIC_API_KEY)
+    uv run python -m app.evals --llm gemini      # the same set against Gemini (GEMINI_API_KEY)
     uv run python -m app.evals --llm fake        # a dry run with FakeLLM, no API calls
     uv run python -m app.evals --only score,classify --limit 2
 
-`make eval ARGS="--llm fake"` passes the same arguments. A summary is printed and the full
+`make eval ARGS="--llm gemini"` passes the same arguments, so the providers compare on one set.
+Every role runs on the chosen provider (`LLM` is set for the run, and per-role overrides from
+`.env` are cleared). A summary is printed and the full
 results are written to `api/evals/results/` (not committed).
 """
 
@@ -184,7 +187,6 @@ def brief_checks(job: Job, brief: Any) -> dict[str, bool]:
     terms = [t.lower() for t in expect["must_terms"]]
     found = sum(1 for t in terms if t in terms_text)
     rubric = brief.rubric.value
-    steps = brief.sequence.value
     return {
         "title": any(w in title for w in expect["title_words"]),
         "location": any(w in places for w in expect["location_words"]),
@@ -192,7 +194,6 @@ def brief_checks(job: Job, brief: Any) -> dict[str, bool]:
         "rubric": 3 <= len(rubric) <= 8 and sum(r.weight for r in rubric) > 0,
         "bar": 50 <= brief.line.value <= 95,
         "salary": bool(role.salary.strip()) == bool(expect["salary"]),
-        "sequence": bool(steps) and steps[0].day == 0,
     }
 
 
@@ -323,11 +324,12 @@ async def eval_drafts(
 ) -> dict[str, Any]:
     from sqlalchemy import select
 
-    from app.agents.write import write
+    from app.agents.work import write_step
     from app.auth import dev_sub
     from app.db import get_sessionmaker
     from app.shapes import Footer, Origin, Profile, Rules, dump
     from app.tables import Candidate, Message, Search, User
+    from app.tables import Person as PersonRow
 
     chosen = [p for p in people if p.judgement == "yes" and p.job in briefs]
     maker = get_sessionmaker()
@@ -350,7 +352,7 @@ async def eval_drafts(
                 user_id=user.id,
                 title=brief.role.value.title or job_id,
                 brief=dump(brief),
-                status="live",
+                status="running",
             )
             session.add(search)
             await session.flush()
@@ -358,12 +360,19 @@ async def eval_drafts(
         placed: list[tuple[Person, uuid.UUID, str]] = []
         for p in chosen:
             name = stand_in_name(p.id)
-            c = Candidate(
-                search_id=searches[p.job],
+            person = PersonRow(
+                user_id=user.id,
                 name=name,
                 linkedin=f"https://www.linkedin.com/in/eval-{tag}-{p.id}",
                 profile=dump(Profile.model_validate(p.profile)),
                 origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
+            )
+            session.add(person)
+            await session.flush()
+            c = Candidate(
+                user_id=user.id,
+                search_id=searches[p.job],
+                person_id=person.id,
                 verdicts=dump(verdicts.get(p.id, [])),
                 stage="approved",
             )
@@ -375,14 +384,14 @@ async def eval_drafts(
     rows: list[dict[str, Any]] = []
     for p, candidate_id, name in placed:
         try:
-            await write(candidate_id, 0, llm=llm)
+            await write_step(candidate_id, llm=llm)
         except Exception as e:
             rows.append({"id": p.id, "error": f"{type(e).__name__}: {e}", "checks": {}})
             continue
         async with maker() as session:
             message = await session.scalar(
                 select(Message)
-                .where(Message.candidate_id == candidate_id, Message.channel != "chat")
+                .where(Message.candidate_id == candidate_id, Message.direction == "out")
                 .order_by(Message.created_at.desc())
                 .limit(1)
             )
@@ -564,7 +573,7 @@ async def run(
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="make eval", description="Run Parley's eval set.")
-    parser.add_argument("--llm", choices=("anthropic", "fake"), default="anthropic")
+    parser.add_argument("--llm", choices=("anthropic", "gemini", "fake"), default="anthropic")
     parser.add_argument(
         "--only", default=",".join(CHECKS), help=f"comma-separated: {', '.join(CHECKS)}"
     )
@@ -598,6 +607,14 @@ async def _main(args: argparse.Namespace) -> Report:
         from app.agents.fake import FakeLLM
 
         llm: Any = FakeLLM()
+    elif args.llm == "gemini":
+        from app.agents.gemini import GeminiLLM
+
+        if not settings.gemini_api_key:
+            raise SystemExit(
+                "Set GEMINI_API_KEY to run the eval set on Gemini, or pass --llm fake."
+            )
+        llm = GeminiLLM(api_key=settings.gemini_api_key, model=settings.gemini_model)
     else:
         from app.agents.claude import ClaudeLLM
 
@@ -615,6 +632,8 @@ def main(argv: list[str] | None = None) -> None:
     # Drafting finds and verifies addresses: always against the fakes, never a live provider.
     os.environ["FAKE_PROVIDERS"] = "true"
     os.environ["LLM"] = args.llm
+    for role in ("CHAT", "SOURCE", "WRITE", "CALLS"):
+        os.environ[f"LLM_{role}"] = ""
     from app.settings import get_settings
 
     get_settings.cache_clear()

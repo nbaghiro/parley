@@ -27,17 +27,17 @@ describe("readPreference", () => {
     expect(readPreference({ getItem: () => "dark" })).toBe("dark");
   });
 
-  it("falls back to system for missing, unknown or unreadable values", () => {
-    expect(readPreference(undefined)).toBe("system");
-    expect(readPreference({ getItem: () => null })).toBe("system");
-    expect(readPreference({ getItem: () => "sepia" })).toBe("system");
+  it("falls back to light for missing, unknown or unreadable values", () => {
+    expect(readPreference(undefined)).toBe("light");
+    expect(readPreference({ getItem: () => null })).toBe("light");
+    expect(readPreference({ getItem: () => "sepia" })).toBe("light");
     expect(
       readPreference({
         getItem: () => {
           throw new Error("blocked");
         },
       }),
-    ).toBe("system");
+    ).toBe("light");
   });
 });
 

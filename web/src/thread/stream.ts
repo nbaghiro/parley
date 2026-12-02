@@ -1,5 +1,5 @@
-/* The chat stream (plan section 6): POST /api/messages answers with text/event-stream, and this
-   turns the bytes into the six events Parley sends. EventSource can't POST or carry a bearer
+/* The chat stream: POST /api/chat answers with text/event-stream, and this turns the bytes into
+   the six events Parley sends. EventSource can't POST or carry a bearer
    header, so the body is read with fetch and parsed here. */
 
 import { ApiError, authorizedSend } from "@/lib/api/http";
@@ -10,8 +10,7 @@ export type StreamEvent =
   | { event: "card"; type: string; ref: string }
   | { event: "status"; text: string }
   | { event: "done"; id: string }
-  /** `notice` is the notice card's key when the API recorded the failure as one. */
-  | { event: "error"; text: string; notice?: string | null };
+  | { event: "error"; text: string };
 
 const KNOWN = new Set(["message", "text", "card", "status", "done", "error"]);
 
@@ -76,7 +75,7 @@ export function toStreamEvent(raw: RawEvent): StreamEvent | null {
   const str = (key: string) => (typeof data[key] === "string" ? (data[key] as string) : "");
   switch (raw.event) {
     case "message":
-      return { event: "message", id: str("id"), speaker: str("speaker") || "planner" };
+      return { event: "message", id: str("id"), speaker: str("speaker") || "parley" };
     case "text":
       return { event: "text", delta: str("delta") };
     case "card":
@@ -86,18 +85,18 @@ export function toStreamEvent(raw: RawEvent): StreamEvent | null {
     case "done":
       return { event: "done", id: str("id") };
     default:
-      return { event: "error", text: str("text") || str("message"), notice: str("notice") || null };
+      return { event: "error", text: str("text") || str("message") };
   }
 }
 
 export type SendBody = { search_id?: string | null; body: string; files?: string[] };
 
-/** POST /api/messages and call `onEvent` for each event until the stream ends. Resolves when it
+/** POST /api/chat and call `onEvent` for each event until the stream ends. Resolves when it
     has; rejects with an ApiError when the API refuses the message before streaming. A stream
     that closes without `done` or `error` gets a synthetic error, so the page never waits on a
     reply that isn't coming. */
 export async function streamMessage(body: SendBody, onEvent: (event: StreamEvent) => void, signal?: AbortSignal): Promise<void> {
-  const request = new Request(new URL("/api/messages", window.location.origin), {
+  const request = new Request(new URL("/api/chat", window.location.origin), {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify(body),

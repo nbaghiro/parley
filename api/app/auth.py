@@ -43,7 +43,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import Session
 from app.errors import problem
-from app.log import subject, write_log
 from app.observability import set_user
 from app.settings import get_settings
 from app.shapes import Footer, Rules, dump
@@ -309,7 +308,7 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
     parallel both land on the same row."""
     user = await session.scalar(select(User).where(User.auth_id == claims.sub))
     if user is None:
-        created = await session.scalar(
+        await session.scalar(
             insert(User)
             .values(
                 auth_id=claims.sub,
@@ -323,23 +322,7 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
         user = await session.scalar(select(User).where(User.auth_id == claims.sub))
         if user is None:  # pragma: no cover - the row was just inserted or already there
             raise InvalidToken("the user row vanished")
-        if created is not None:
-            await write_log(
-                session,
-                user_id=user.id,
-                actor="system",
-                verb="user.created",
-                subject=subject("user", user.id),
-            )
     if user.email != claims.email:
-        await write_log(
-            session,
-            user_id=user.id,
-            actor="system",
-            verb="user.email_changed",
-            subject=subject("user", user.id),
-            data={"from": user.email, "to": claims.email},
-        )
         user.email = claims.email
     return user
 

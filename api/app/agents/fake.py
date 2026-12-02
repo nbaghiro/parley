@@ -1,46 +1,46 @@
-"""FakeLLM: a scripted stand-in for the Claude Messages API (plan section 7.1).
+"""FakeLLM: a scripted stand-in for the model behind every role (`.docs/agent-runtime.md`
+section 5).
 
-Tests and the end-to-end stack (`LLM=fake`) use it; nothing in CI calls the live API.
+Tests and the end-to-end stack (`LLM=fake`) use it; nothing in CI calls a live model.
 
 Two ways to drive it:
 
 - **A script.** `FakeLLM([tool_turn(...), text_turn(...)], structured={"brief": {...}})` returns
   the turns in order and records what it was shown (`seen_history`, `seen_tools`,
   `seen_system`), for agent tests that assert exactly what a run does.
-- **The scripted Planner and Sourcer** (no script given). It reads the conversation and
-  answers the way the role would for the cases the end-to-end specs drive. The Planner: a pasted
-  or attached job description gets a brief and a plan card, "set the bar to 85" and similar
-  requests change a section, "start" starts the search, a pasted LinkedIn profile, profile URLs,
-  a profile PDF or a CSV export is imported and shown on a people card, "find more people" asks
-  the source job to run, "show the shortlist" shows the people card, "make Daniel's intro
-  shorter" (or "rewrite", "redraft") reads the candidates and hands the named person's message
-  back to the Writer with `rewrite_draft`, "make the answer to Maya shorter" (a rewrite that
-  mentions an answer or a reply) reads the open replies and hands the named person's answer
-  back with `rewrite_answer`, "how's it going" or "how are my searches doing" (or "reply
-  rate", "pipeline", "stats") reads the numbers and shows the stats card, "what needs me"
-  shows the needs card, the morning summary (a `<morning>` block) shows the needs and stats
-  cards and writes two sentences from the facts, and anything else gets a short answer. The Sourcer
-  (chosen when the tools include `search_people`) scores anyone
-  waiting, searches, scores what it found and shows the proposed people. The Writer (chosen
-  when the tools include `draft_message`) finds and verifies a work email for an email step,
-  falls back to a LinkedIn note when there's no usable address, drafts from a template and
-  shows the draft card. With no address it can check and no LinkedIn profile it drafts nothing,
-  so the run ends in a notice with Draft again; asked again after the address couldn't be
-  checked, it drafts the email anyway. A rewrite whose instructions ask for something shorter
-  gets a shorter intro. Given a candidate's reply (`<reply>`), it drafts an answer that fits
-  the intent and shows the reply card; asked for a new version (`<asked>`), it writes a
-  shorter answer when the instructions say "short" and a reworded one otherwise.
+- **The scripted roles** (no script given), chosen by the tools a run offers.
+  - The Planner reads the recruiter's latest message, picks an intent (`_intent`) and walks
+    that intent's flow (`FLOWS`), one tool per turn. It knows it's on Today from the context's
+    subject block, and then finds the search it's asked about with `read_search`. It covers
+    every request of section 3.3: a pasted or attached job description gets a brief and the
+    plan card; "set the bar to 85", "change the title to ...", "add Go as a must-have" and
+    "weight payments more" change the plan; "never mention the salary range" adds guidance;
+    "switch this search to autopilot" changes the rules; "start", "pause", "resume" and "close
+    the search, we filled it" control a search; "approve the top five" resolves person decisions;
+    "find more people like Priya" asks for more with a hint from Priya's profile; "make the reply
+    to Fatima shorter" or "rewrite Daniel's intro" runs the Writer on that person's waiting
+    draft; "what happened with Daniel?" reads and shows the person; a pasted profile, profile
+    URLs, a profile PDF or a CSV export is imported; "show the shortlist", "how's it going" and
+    "what needs me" show their cards; and the morning brief (a `<morning>` block) shows the
+    needs and stats cards and writes two sentences from the facts.
+  - The Sourcer (when the tools include `search_people`) scores anyone waiting, searches, adds
+    what it found with `add_candidates`, scores them and says how many clear the line.
+  - The Writer (when the tools include `draft_message`) finds and verifies a work email for an
+    email step, falls back to a LinkedIn note when there's no usable address, and drafts from a
+    template. Asked again after the address couldn't be checked, it drafts the email anyway.
+    Given a draft to rewrite (`<asked>` with `current`), it keeps the channel and writes a new
+    version, shorter when the instructions say so. Given a reply (`<reply>`), it drafts an
+    answer that fits the intent (confident only for "not now").
 - **Structured answers.** Brief parsing reads the description with simple patterns, scoring
   (`score`) checks each rubric line against the profile's words, years, seniority and location,
-  profile reading (`profile`) uses the parsers in `app.imports`, and reading a reply
-  (`classify`) looks for plain phrases: "unsubscribe" or "stop emailing" is an opt-out, "not
-  interested" a decline, "not right now" or "a few months" not now, a question mark a question,
-  and "sounds good", "happy to" or "interested" interest. A hand-off rule matches when the reply
-  touches what it's about: pay ("salary", "pay", "compensation", "range"), a person ("speak
-  with", "talk to someone", "call me"), rescheduling ("reschedule"), another offer ("competing
-  offer", "another offer"), or the rule's own words. A reply containing "simulate an error"
-  fails to be read; one containing "simulate an error once" fails the first time and is read
-  on the next try (Read again).
+  profile reading (`profile`) uses the parsers in `app.imports`, a summary (`summarise`) says
+  how many turns it folds and how the conversation started, and reading a reply (`classify`)
+  looks for plain phrases: "unsubscribe" or "stop emailing" is an opt-out, "not interested" a
+  decline, "not right now" or "a few months" not now, a question mark a question, and "sounds
+  good", "happy to" or "interested" interest. A hand-off rule matches when the reply touches
+  what it's about: pay, a person, rescheduling, another offer, or the rule's own words. A reply
+  containing "simulate an error" fails to be read; one containing "simulate an error once"
+  fails the first time and is read on the next try.
 
 It also behaves like the API's prompt cache: a request whose tools and cached system blocks
 match an earlier one reports `cache_read_input_tokens`, so a change that breaks the cached
@@ -50,7 +50,7 @@ Phrases the specs use to reach the error and limit states (in the recruiter's me
 
 - "simulate an error": the model fails, and the reply becomes a notice with Try again.
 - "simulate a long run": one turn uses more than a run's token budget.
-- "simulate the daily limit": one turn uses more than the search's daily allowance.
+- "simulate the daily limit": one turn uses more than the recruiter's daily allowance.
 - "simulate a slow reply": the reply starts after `SLOW_SECONDS`, to show the loading state.
 """
 
@@ -58,7 +58,8 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
@@ -85,6 +86,8 @@ from app.agents.runtime import (
 from app.settings import get_settings
 
 SLOW_SECONDS = 2.0
+# How the scripted Planner knows it's in the Today conversation (`app.agents.context`).
+TODAY_MARK = "The Today conversation"
 LONG_RUN_TOKENS = 60_000
 # Output tokens the fake reports for a structured answer.
 STRUCTURED_OUT = 400
@@ -188,11 +191,13 @@ class FakeLLM(AgentLLM):
         else:
             names = {t.name for t in tools}
             if "draft_message" in names or "draft_answer" in names:
-                turn = writer_turn(history, usage)
+                turn = writer_turn(history, usage, names)
             elif "search_people" in names:
                 turn = sourcer_turn(history, usage)
             else:
-                turn = planner_turn(history, usage)
+                today = any(TODAY_MARK in block.text for block in system)
+                context = "\n".join(block.text for block in system)
+                turn = planner_turn(history, usage, today=today, context=context)
         self.calls += 1
 
         latest = _latest_user(history).lower()
@@ -226,6 +231,10 @@ class FakeLLM(AgentLLM):
             return Structured(fake_profile(user), usage)
         if name == "classify":
             return Structured(fake_classify(user), usage)
+        if name == "summarise":
+            return Structured(fake_summary(user), usage)
+        if name == "guard":
+            return Structured(fake_guard(user), usage)
         raise LLMError(f"FakeLLM has no structured answer for {name!r}.")
 
 
@@ -305,7 +314,499 @@ def _call(name: str, args: JsonObject, usage: Usage, n: int) -> LLMTurn:
     return tool_turn(name, args, call_id=f"fake_{n}_{name}", usage=usage)
 
 
-def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
+_PAUSE = re.compile(r"\b(pause|hold off|put .{0,20}on hold)\b", re.I)
+_RESUME = re.compile(r"\b(resume|unpause|pick (?:it|this) back up)\b", re.I)
+_CLOSE = re.compile(
+    r"\bclose\b.{0,40}\b(filled|cancel+ed|search|role)\b|\bwe (?:filled|hired)\b", re.I
+)
+_AUTONOMY = {
+    "autopilot": re.compile(r"\bauto[- ]?pilot\b", re.I),
+    "everything": re.compile(r"\breview everything\b", re.I),
+    "intros": re.compile(r"\bapprove intros\b", re.I),
+}
+_APPROVE = re.compile(r"\bapprove\b(?!\s+intros)", re.I)
+_WEIGHT = re.compile(r"\bweight\s+(.+?)\s+(more|less|higher|lower)\b", re.I)
+_GUIDANCE = re.compile(r"^\s*(never|always|don't|do not|avoid|lead with)\b", re.I)
+_PERSON = re.compile(
+    r"\b(?:happened with|happening with|about|on|with|is|like)\s+([A-Z][a-z]+(?: [A-Z][a-z]+)?)"
+)
+_WHAT_HAPPENED = re.compile(
+    r"\b(what happened|what's happening|what is happening|where are we|how is|tell me about|"
+    r"status of)\b",
+    re.I,
+)
+_NUMBER_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+
+
+def _count_in(text: str) -> int | None:
+    """How many the recruiter asked for ("the top five", "top 3"); None for everyone."""
+    found = re.search(r"\btop\s+(\d+|[a-z]+)\b", text, re.I)
+    if found is None:
+        return None
+    raw = found.group(1).lower()
+    return int(raw) if raw.isdigit() else _NUMBER_WORDS.get(raw)
+
+
+def _called(history: list[Msg], name: str) -> bool:
+    return any(
+        isinstance(m, AssistantTurn) and any(c.name == name for c in m.tool_calls) for m in history
+    )
+
+
+def _last_result(history: list[Msg], name: str) -> JsonObject | None:
+    found = _results(history, name)
+    return found[-1] if found else None
+
+
+def _person_named(text: str) -> str | None:
+    for found in _PERSON.finditer(text):
+        name = found.group(1)
+        if name.split()[0] not in ("The", "This", "That", "Today", "Parley", "It"):
+            return name
+    possessive = re.search(r"\b([A-Z][a-z]+)'s\b", text)
+    return possessive.group(1) if possessive else None
+
+
+def _search_named(text: str, listed: JsonObject | None) -> JsonObject | None:
+    """The search the recruiter named on Today: one whose title shares a word with the message,
+    or the only open one."""
+    rows = [s for s in (listed or {}).get("searches", []) if s.get("status") != "closed"]
+    words = {w for w in re.findall(r"[a-z]{4,}", text.lower()) if w not in ("search", "this")}
+    for s in rows:
+        title = [t for t in re.findall(r"[a-z]{4,}", str(s.get("title", "")).lower())]
+        if any(t.startswith(w) for w in words for t in title):
+            return dict(s)
+    return dict(rows[0]) if len(rows) == 1 else None
+
+
+def _intent(latest: str) -> str:
+    lower = latest.lower()
+    short = len(latest) < 200
+    if _MORNING in latest:
+        return "morning"
+    if _wants_import(latest):
+        return "import"
+    if _RECALL.search(latest) and short:
+        return "recall"
+    if _HOW_MANY.search(latest) and short:
+        return "facts"
+    if _REWRITE.search(latest) and short:
+        return "rewrite"
+    if _FIND.search(latest):
+        return "find_more"
+    if "Attached file" in latest or not short:
+        return "brief"
+    if _GUIDANCE.search(latest):
+        return "guidance"
+    if _WEIGHT.search(latest):
+        return "section"
+    if any(p.search(latest) for p in _AUTONOMY.values()) and re.search(
+        r"\b(switch|change|move|set|put|use)\b", lower
+    ):
+        return "autonomy"
+    if _APPROVE.search(latest):
+        return "approve"
+    if _CLOSE.search(latest):
+        return "close"
+    if _RESUME.search(latest):
+        return "resume"
+    if _PAUSE.search(latest):
+        return "pause"
+    if _WHAT_HAPPENED.search(latest) and _person_named(latest):
+        return "person"
+    if _NEEDS.search(latest):
+        return "needs"
+    if _STATS.search(latest):
+        return "stats"
+    if _START.search(latest):
+        return "start"
+    if _LINE.search(latest):
+        return "line"
+    if _ROLE_CHANGE.search(latest) or _MUST.search(latest):
+        return "section"
+    if re.search(r"\b(plan|brief)\b", lower):
+        return "plan"
+    if _SHOW_PEOPLE.search(latest):
+        return "people"
+    return "chat"
+
+
+@dataclass
+class Flow:
+    """What the scripted Planner knows when it picks its next step."""
+
+    latest: str
+    history: list[Msg]
+    usage: Usage
+    step: int
+    today: bool
+    # The system blocks: the prompt, the recruiter and the thread's subject.
+    context: str = ""
+
+    def call(self, name: str, args: JsonObject) -> LLMTurn:
+        return _call(name, args, self.usage, self.step)
+
+    def say(self, text: str) -> LLMTurn:
+        return _say(text, self.usage)
+
+    def called(self, name: str) -> bool:
+        return _called(self.history, name)
+
+    def result(self, name: str) -> JsonObject | None:
+        return _last_result(self.history, name)
+
+    def target(self) -> tuple[str | None, LLMTurn | None]:
+        """The search to act on: the thread's own (""), or on Today the one named, found with
+        read_search. Returns the next turn instead when it has to look first or can't tell."""
+        if not self.today:
+            return "", None
+        if not self.called("read_search"):
+            return None, self.call("read_search", {})
+        named = _search_named(self.latest, self.result("read_search"))
+        if named is None:
+            return None, self.say("Which search do you mean? Tell me its name.")
+        return str(named["search_id"]), None
+
+
+def _flow_morning(f: Flow) -> LLMTurn:
+    facts = _morning_facts(f.latest)
+    if not f.called("show_needs"):
+        return f.call("show_needs", {})
+    if facts.get("searches") and not f.called("show_stats"):
+        return f.call("show_stats", {})
+    return f.say(fake_morning(facts))
+
+
+def _flow_import(f: Flow) -> LLMTurn:
+    if not f.called("import_people"):
+        return f.call("import_people", {"notes": ""})
+    if not f.called("show_people"):
+        return f.call("show_people", {"filter": "new"})
+    return f.say(_after_people(f.history, f.result("show_people") or {}))
+
+
+def _flow_brief(f: Flow) -> LLMTurn:
+    if not f.called("write_brief"):
+        return f.call("write_brief", {"notes": ""})
+    if not f.called("show_plan"):
+        return f.call("show_plan", {})
+    return f.say(_after_plan(f.history))
+
+
+def _flow_line(f: Flow) -> LLMTurn:
+    if not f.called("set_brief_section"):
+        found = _LINE.search(f.latest)
+        assert found is not None
+        args = {"section": "line", "value_json": found.group(1), "confirmed": True}
+        return f.call("set_brief_section", args)
+    if not f.called("show_plan"):
+        return f.call("show_plan", {})
+    return f.say(_after_plan(f.history))
+
+
+def _flow_section(f: Flow) -> LLMTurn:
+    if not f.called("read_search"):
+        return f.call("read_search", {})
+    if not f.called("set_brief_section"):
+        change = _change_from(f.latest, f.result("read_search") or {})
+        if change is None:
+            return f.say(_brief_summary(f.result("read_search") or {}))
+        section, value = change
+        args = {"section": section, "value_json": json.dumps(value), "confirmed": True}
+        return f.call("set_brief_section", args)
+    if not f.called("show_plan"):
+        return f.call("show_plan", {})
+    return f.say(_after_plan(f.history))
+
+
+def _flow_guidance(f: Flow) -> LLMTurn:
+    search_id, first = f.target()
+    if first is not None:
+        return first
+    if not f.called("set_brief_section"):
+        view = f.result("read_search") if not f.today else None
+        if view is None and not f.today:
+            return f.call("read_search", {})
+        current: list[Any] = []
+        if view is not None:
+            current = list(view.get("brief", {}).get("guidance", {}).get("value", []))
+        line = f.latest.strip().rstrip(".") + "."
+        args = {
+            "search_id": search_id or "",
+            "section": "guidance",
+            "value_json": json.dumps([*current, line]),
+            "confirmed": True,
+        }
+        return f.call("set_brief_section", args)
+    return f.say("Noted. I've added that to the plan's guidance, and every message will follow it.")
+
+
+def _flow_start(f: Flow) -> LLMTurn:
+    if not f.called("start_search"):
+        return f.call("start_search", {})
+    return f.say("Started. I'll look for people and show you who clears the bar.")
+
+
+def _hints_from(person: JsonObject) -> list[str]:
+    hints = [str(person.get("title") or "").strip()]
+    return [h for h in hints if h]
+
+
+def _flow_find_more(f: Flow) -> LLMTurn:
+    name = _person_named(f.latest) if re.search(r"\blike\b", f.latest, re.I) else None
+    search_id, first = f.target()
+    if first is not None:
+        return first
+    if name and not f.called("read_person"):
+        return f.call("read_person", {"name": name})
+    if not f.called("find_more"):
+        hints = _hints_from(f.result("read_person") or {}) if name else []
+        return f.call("find_more", {"search_id": search_id or "", "hints": hints})
+    done = f.result("find_more") or {}
+    added = done.get("hints_added") or []
+    like = f" with {', '.join(added)} in mind" if added else ""
+    return f.say(
+        f"I've asked the search to look for more people{like}. Anyone above your line "
+        "will show up here."
+    )
+
+
+def _flow_people(f: Flow) -> LLMTurn:
+    if not f.called("show_people"):
+        return f.call("show_people", {"filter": "proposed"})
+    return f.say(_after_people(f.history, f.result("show_people") or {}))
+
+
+def _pending_message(person: JsonObject) -> JsonObject | None:
+    waiting = [
+        m
+        for m in person.get("timeline", [])
+        if m.get("direction") == "out" and m.get("status") in ("draft", "approved", "failed")
+    ]
+    return waiting[-1] if waiting else None
+
+
+def _flow_rewrite(f: Flow) -> LLMTurn:
+    if not f.called("read_pipeline"):
+        return f.call("read_pipeline", {"filter": "all", "limit": 50})
+    if not f.called("read_person"):
+        named = _named(
+            f.latest,
+            [
+                {**p, "name": p.get("name")}
+                for p in (f.result("read_pipeline") or {}).get("people", [])
+            ],
+        )
+        if named is None:
+            return f.say("Whose message should I rewrite? Tell me their name.")
+        return f.call("read_person", {"candidate_id": str(named["candidate_id"])})
+    person = f.result("read_person") or {}
+    first = str(person.get("name", "them")).split()[0]
+    if not f.called("rewrite_draft"):
+        waiting = _pending_message(person)
+        if waiting is None:
+            return f.say(f"There's no draft to {first} waiting, so there's nothing to rewrite.")
+        args = {"message_id": str(waiting["message_id"]), "instructions": f.latest.strip()}
+        return f.call("rewrite_draft", args)
+    done = f.result("rewrite_draft") or {}
+    if not done.get("rewritten"):
+        note = str(done.get("writer_note") or "")
+        return f.say(f"The Writer couldn't write a new version for {first}. {note}".strip())
+    return f.say(f"I've rewritten the draft to {first}. It's on the card, still waiting for you.")
+
+
+def _flow_stats(f: Flow) -> LLMTurn:
+    if not f.called("read_stats"):
+        return f.call("read_stats", {})
+    if not f.called("show_stats"):
+        return f.call("show_stats", {})
+    return f.say(_after_stats(f.history))
+
+
+def _flow_needs(f: Flow) -> LLMTurn:
+    if not f.called("show_needs"):
+        return f.call("show_needs", {})
+    return f.say(_after_needs(f.result("show_needs") or {}))
+
+
+def _flow_approve(f: Flow) -> LLMTurn:
+    want = _count_in(f.latest)
+    if not f.called("decide"):
+        if f.today:
+            if not f.called("read_decisions"):
+                return f.call("read_decisions", {"search_id": "", "kind": "person"})
+            ids = [
+                str(d["decision_id"]) for d in (f.result("read_decisions") or {}).get("open", [])
+            ]
+        else:
+            if not f.called("read_pipeline"):
+                return f.call("read_pipeline", {"filter": "proposed", "limit": 50})
+            people = (f.result("read_pipeline") or {}).get("people", [])
+            named = _named(f.latest, people) if want is None else None
+            chosen = [named] if named else people
+            ids = [
+                str(p["open_decision"]["id"])
+                for p in chosen
+                if p.get("open_decision") and p["open_decision"].get("kind") == "person"
+            ]
+        ids = ids[:want] if want else ids
+        if not ids:
+            return f.say("Nobody is waiting for your approval right now.")
+        return f.call("decide", {"decision_ids": ids, "answer": "approve"})
+    done = f.result("decide") or {}
+    n = int(done.get("resolved") or 0)
+    return f.say(
+        f"Approved {_plural(n, 'person', 'people')}. I'll write to them on your schedule."
+        if n
+        else "I couldn't approve anyone. They may have been decided already."
+    )
+
+
+def _flow_search_action(f: Flow, tool: str, done_text: str) -> LLMTurn:
+    search_id, first = f.target()
+    if first is not None:
+        return first
+    if not f.called(tool):
+        return f.call(tool, {"search_id": search_id or "", "candidate_id": ""})
+    return f.say(done_text)
+
+
+def _flow_pause(f: Flow) -> LLMTurn:
+    return _flow_search_action(
+        f, "pause", "Paused. Nothing is sent or sourced for it until you resume it."
+    )
+
+
+def _flow_resume(f: Flow) -> LLMTurn:
+    return _flow_search_action(f, "resume", "Resumed. It picks up from where it stopped.")
+
+
+def _flow_close(f: Flow) -> LLMTurn:
+    search_id, first = f.target()
+    if first is not None:
+        return first
+    if not f.called("close_search"):
+        reason = "cancelled" if re.search(r"\bcancel", f.latest, re.I) else "filled"
+        return f.call("close_search", {"search_id": search_id or "", "reason": reason})
+    return f.say("Closed. Every sequence has stopped.")
+
+
+def _flow_autonomy(f: Flow) -> LLMTurn:
+    level = next(k for k, p in _AUTONOMY.items() if p.search(f.latest))
+    search_id, first = f.target()
+    if first is not None:
+        return first
+    if not f.called("set_rules"):
+        return f.call("set_rules", {"search_id": search_id or "", "autonomy": level})
+    words = {
+        "autopilot": "Autopilot. I'll only ask you about exceptions",
+        "everything": "Review everything. I'll ask you about each person, message and answer",
+        "intros": "Approve intros. I'll ask about each person and their first message",
+    }[level]
+    return f.say(f"Switched to {words}.")
+
+
+def _flow_person(f: Flow) -> LLMTurn:
+    name = _person_named(f.latest) or ""
+    if not f.called("read_person"):
+        return f.call("read_person", {"name": name})
+    person = f.result("read_person") or {}
+    places = person.get("in_searches") or []
+    if places and not f.called("show_person"):
+        return f.call("show_person", {"candidate_id": str(places[-1]["candidate_id"])})
+    first = str(person.get("name", name)).split()[0] if person.get("name") else name
+    timeline = person.get("timeline") or []
+    sent = [m for m in timeline if m.get("direction") == "out" and m.get("status") == "sent"]
+    got = [m for m in timeline if m.get("direction") == "in"]
+    stage = places[-1].get("stage") if places else None
+    parts = [f"{first} is {stage}." if stage else f"{first} isn't in a search."]
+    if sent:
+        parts.append(f"{_plural(len(sent), 'message has', 'messages have')} gone to them.")
+    if got:
+        parts.append(f"They replied {_plural(len(got), 'time', 'times')}.")
+    return f.say(" ".join(parts))
+
+
+def _flow_plan(f: Flow) -> LLMTurn:
+    if not f.called("show_plan"):
+        return f.call("show_plan", {})
+    return f.say("Here's the plan.")
+
+
+_RECALL = re.compile(r"\b(what did i (?:ask|say)|remind me what i)\b", re.I)
+_HOW_MANY = re.compile(r"\bhow many\b", re.I)
+_PIPELINE_LINE = re.compile(r"^Pipeline by stage: (\{.*\})$", re.M)
+
+
+def _flow_recall(f: Flow) -> LLMTurn:
+    """Answers from the conversation the context carries: the recruiter's earlier messages."""
+    said = [m.text for m in f.history if isinstance(m, UserText) and not m.text.startswith("[")]
+    earlier = said[:-1]
+    if not earlier:
+        return f.say("This is the first thing you've asked me in this thread.")
+    return f.say(f'Earlier you asked: "{earlier[0][:160]}".')
+
+
+def _flow_facts(f: Flow) -> LLMTurn:
+    """Answers from the pipeline counts in the thread's subject, without a tool."""
+    found = _PIPELINE_LINE.search(f.context)
+    if found is None:
+        return f.say("I don't have the pipeline for this thread. Ask me in a search's thread.")
+    stages: dict[str, dict[str, int]] = json.loads(found.group(1))
+    if not stages:
+        return f.say("Nobody is in this search yet.")
+    parts = [f"{v['people']} {stage.replace('_', ' ')}" for stage, v in sorted(stages.items())]
+    total = sum(v["people"] for v in stages.values())
+    return f.say(f"There are {total} people in this search: {', '.join(parts)}.")
+
+
+def _flow_chat(f: Flow) -> LLMTurn:
+    return f.say(
+        "I can help you plan this search. Paste the job description or attach it, and I'll "
+        "draft a plan you can change before we start."
+    )
+
+
+FLOWS: dict[str, Callable[[Flow], LLMTurn]] = {
+    "morning": _flow_morning,
+    "import": _flow_import,
+    "brief": _flow_brief,
+    "line": _flow_line,
+    "section": _flow_section,
+    "guidance": _flow_guidance,
+    "start": _flow_start,
+    "find_more": _flow_find_more,
+    "people": _flow_people,
+    "rewrite": _flow_rewrite,
+    "stats": _flow_stats,
+    "needs": _flow_needs,
+    "approve": _flow_approve,
+    "pause": _flow_pause,
+    "resume": _flow_resume,
+    "close": _flow_close,
+    "autonomy": _flow_autonomy,
+    "person": _flow_person,
+    "plan": _flow_plan,
+    "recall": _flow_recall,
+    "facts": _flow_facts,
+    "chat": _flow_chat,
+}
+
+
+def planner_turn(
+    history: list[Msg], usage: Usage, *, today: bool = False, context: str = ""
+) -> LLMTurn:
     latest = _latest_user(history)
     lower = latest.lower()
     step = sum(1 for m in history if isinstance(m, ToolResults))
@@ -314,148 +815,18 @@ def planner_turn(history: list[Msg], usage: Usage) -> LLMTurn:
         raise LLMError("The fake model failed on purpose.")
     if "simulate a long run" in lower and step == 0:
         big = Usage(input_tokens=LONG_RUN_TOKENS, output_tokens=100)
-        return _call("read_brief", {}, big, step)
+        return _call("read_search", {}, big, step)
     if "simulate the daily limit" in lower:
-        big = Usage(input_tokens=get_settings().search_daily_tokens, output_tokens=100)
-        return _say("That used up today's allowance for this search.", big)
+        big = Usage(input_tokens=get_settings().daily_tokens, output_tokens=100)
+        return _say("That used up today's allowance.", big)
 
     last = _last_call(history)
-    if last is not None:
-        call, result, failed = last
-        if failed:
-            return _say(f"I couldn't do that. {result.get('error', '')}".strip(), usage)
-        if call.name == "write_brief":
-            return _call("show_plan", {}, usage, step)
-        if call.name == "read_brief":
-            change = _change_from(latest, result)
-            if change is None:
-                return _say(_brief_summary(result), usage)
-            section, value = change
-            return _call(
-                "set_brief_section",
-                {"section": section, "value_json": json.dumps(value), "confirmed": True},
-                usage,
-                step,
-            )
-        if call.name == "set_brief_section":
-            return _call("show_plan", {}, usage, step)
-        if call.name == "start_search":
-            return _say(
-                "Started. I'll look for people and show you who clears the bar.",
-                usage,
-            )
-        if call.name == "show_plan":
-            return _say(_after_plan(history), usage)
-        if call.name == "import_candidates":
-            return _call("show_people", {"filter": "new"}, usage, step)
-        if call.name == "find_people":
-            if result.get("people_search_connected"):
-                return _say(
-                    "I've asked the Sourcer to look now. New people will appear here in a minute "
-                    "or two.",
-                    usage,
-                )
-            return _say(
-                "I've asked the Sourcer to run, but no people search is connected, so it can "
-                "only score people already added. You can add a People Data Labs or Apollo key "
-                "in Settings.",
-                usage,
-            )
-        if call.name == "show_people":
-            return _say(_after_people(history, result), usage)
-        if call.name == "read_replies":
-            open_replies = list(result.get("open_replies", []))
-            named = _named(latest, [{**r, "name": r.get("candidate")} for r in open_replies])
-            if named is None:
-                if not open_replies:
-                    return _say("There's no reply in this search waiting for an answer.", usage)
-                return _say("Whose answer should I rewrite? Tell me their name.", usage)
-            return _call(
-                "rewrite_answer",
-                {"reply_id": str(named["reply_id"]), "instructions": latest.strip()},
-                usage,
-                step,
-            )
-        if call.name == "rewrite_answer":
-            name = str(result.get("candidate", "")).split()
-            first = name[0] if name else "them"
-            if not result.get("rewritten"):
-                return _say(
-                    f"The Writer couldn't write a new answer for {first}. "
-                    f"{result.get('writer_note', '')}".strip(),
-                    usage,
-                )
-            return _say(f"I've rewritten the answer to {first}. It's on the card.", usage)
-        if call.name == "read_candidates" and _REWRITE.search(latest):
-            person = _named(latest, list(result.get("candidates", [])))
-            if person is None:
-                return _say("Whose message should I rewrite? Tell me their name.", usage)
-            return _call(
-                "rewrite_draft",
-                {"candidate_id": str(person["id"]), "instructions": latest.strip()},
-                usage,
-                step,
-            )
-        if call.name == "show_needs" and _MORNING in latest:
-            facts = _morning_facts(latest)
-            if facts.get("searches"):
-                return _call("show_stats", {}, usage, step)
-            return _say(fake_morning(facts), usage)
-        if call.name == "show_stats" and _MORNING in latest:
-            return _say(fake_morning(_morning_facts(latest)), usage)
-        if call.name == "read_stats":
-            return _call("show_stats", {}, usage, step)
-        if call.name == "show_stats":
-            return _say(_after_stats(history), usage)
-        if call.name == "show_needs":
-            return _say(_after_needs(result), usage)
-        if call.name == "rewrite_draft":
-            name = str(result.get("candidate", "")).split()
-            first = name[0] if name else "them"
-            return _say(
-                f"I've asked the Writer for a new version of the message to {first}. It will "
-                "appear here in a minute.",
-                usage,
-            )
-        return _say("Done.", usage)
-
-    if _MORNING in latest:
-        return _call("show_needs", {}, usage, step)
-    if _wants_import(latest):
-        return _call("import_candidates", {"notes": ""}, usage, step)
-    if _REWRITE.search(latest) and _ANSWER.search(latest) and len(latest) < 200:
-        return _call("read_replies", {"candidate_id": ""}, usage, step)
-    if _REWRITE.search(latest) and len(latest) < 200:
-        return _call("read_candidates", {"limit": 50}, usage, step)
-    if _FIND.search(latest):
-        return _call("find_people", {}, usage, step)
-    if "Attached file" in latest or len(latest) >= 200:
-        return _call("write_brief", {"notes": ""}, usage, step)
-    if _NEEDS.search(latest) and len(latest) < 200:
-        return _call("show_needs", {}, usage, step)
-    if _STATS.search(latest) and len(latest) < 200:
-        return _call("read_stats", {}, usage, step)
-    if _START.search(latest):
-        return _call("start_search", {}, usage, step)
-    line = _LINE.search(latest)
-    if line:
-        return _call(
-            "set_brief_section",
-            {"section": "line", "value_json": line.group(1), "confirmed": True},
-            usage,
-            step,
-        )
-    if _ROLE_CHANGE.search(latest) or _MUST.search(latest):
-        return _call("read_brief", {}, usage, step)
-    if re.search(r"\b(plan|brief)\b", lower):
-        return _call("show_plan", {}, usage, step)
-    if _SHOW_PEOPLE.search(latest):
-        return _call("show_people", {"filter": "proposed"}, usage, step)
-    return _say(
-        "I can help you plan this search. Paste the job description or attach it, and I'll "
-        "draft a plan you can change before we start.",
-        usage,
+    if last is not None and last[2]:
+        return _say(f"I couldn't do that. {last[1].get('error', '')}".strip(), usage)
+    flow = Flow(
+        latest=latest, history=history, usage=usage, step=step, today=today, context=context
     )
+    return FLOWS[_intent(latest)](flow)
 
 
 _MORNING = "<morning>"
@@ -487,26 +858,21 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 def fake_morning(facts: JsonObject) -> str:
-    """The scripted Planner's two-sentence morning summary, from the `<morning>` facts."""
+    """The scripted Planner's short morning summary, from the `<morning>` facts: what changed,
+    if anything did, and where to start."""
     yesterday = facts.get("yesterday") or {}
     sent = int(yesterday.get("messages_sent") or 0)
     got = int(yesterday.get("replies") or 0)
-    if sent or got:
-        first = (
-            f"Yesterday {_plural(sent, 'message', 'messages')} went out and "
-            f"{_plural(got, 'reply', 'replies')} came in."
-        )
-    else:
-        first = "Your searches were quiet yesterday: nothing went out and no replies came in."
+    changed = (
+        f"Yesterday {_plural(sent, 'message', 'messages')} went out and "
+        f"{_plural(got, 'reply', 'replies')} came in. "
+        if sent or got
+        else ""
+    )
     waiting = [w for w in facts.get("waiting_on_the_recruiter") or [] if w.get("count")]
     if not waiting:
-        return f"{first} Nothing needs you this morning."
-    total = sum(int(w["count"]) for w in waiting)
-    lead = waiting[0]
-    return (
-        f"{first} {_plural(total, 'thing needs', 'things need')} you, so start with "
-        f"{str(lead.get('label', '')).lower()}."
-    )
+        return f"{changed}Nothing needs you this morning, so it's a good time to start a search."
+    return f"{changed}Start with {str(waiting[0].get('label', '')).lower()}."
 
 
 def _after_stats(history: list[Msg]) -> str:
@@ -545,9 +911,7 @@ def _after_needs(shown: JsonObject) -> str:
 def _after_people(history: list[Msg], shown: JsonObject) -> str:
     imported = None
     for i, m in enumerate(history):
-        if isinstance(m, AssistantTurn) and any(
-            c.name == "import_candidates" for c in m.tool_calls
-        ):
+        if isinstance(m, AssistantTurn) and any(c.name == "import_people" for c in m.tool_calls):
             nxt = history[i + 1] if i + 1 < len(history) else None
             if isinstance(nxt, ToolResults):
                 imported = nxt.results[-1].content
@@ -584,8 +948,33 @@ def _after_people(history: list[Msg], shown: JsonObject) -> str:
     return " ".join(parts)
 
 
+def _reweighted(rubric: list[Any], topic: str, more: bool) -> list[Any]:
+    """The rubric with the line about `topic` 10 points heavier (or lighter), taken from (or
+    given to) the heaviest other line, so the weights still add up."""
+    lines = [dict(r) for r in rubric if isinstance(r, dict)]
+    word = topic.strip().lower()
+    match = next((r for r in lines if word in str(r.get("line", "")).lower()), None)
+    if match is None:
+        match = {"line": topic.strip().capitalize(), "detail": "", "weight": 0}
+        lines.append(match)
+    others = [r for r in lines if r is not match]
+    if not others:
+        return lines
+    donor = max(others, key=lambda r: int(r.get("weight", 0))) if more else others[0]
+    step = 10 if more else -min(10, int(match.get("weight", 0)))
+    step = min(step, int(donor.get("weight", 0))) if more else step
+    match["weight"] = int(match.get("weight", 0)) + step
+    donor["weight"] = int(donor.get("weight", 0)) - step
+    return lines
+
+
 def _change_from(text: str, view: JsonObject) -> tuple[str, Any] | None:
     brief = view.get("brief", {})
+    weight = _WEIGHT.search(text)
+    if weight:
+        more = weight.group(2).lower() in ("more", "higher")
+        rubric = list(brief.get("rubric", {}).get("value", []))
+        return "rubric", _reweighted(rubric, weight.group(1), more)
     role = _ROLE_CHANGE.search(text)
     if role:
         value = dict(brief.get("role", {}).get("value", {}))
@@ -816,48 +1205,49 @@ def sourcer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
     step = sum(1 for m in history if isinstance(m, ToolResults))
     connected = "People search: connected" in trigger
     backlog = _BACKLOG.search(trigger)
-    searched = bool(_results(history, "search_people")) or any(
-        isinstance(m, AssistantTurn) and any(c.name == "search_people" for c in m.tool_calls)
-        for m in history
-    )
+    searched = _called(history, "search_people")
+    scored = [s for r in _results(history, "score") for s in r.get("scored", [])]
+
+    def done() -> LLMTurn:
+        proposed = sum(1 for s in scored if s.get("proposed"))
+        if not scored:
+            return _say("Nobody new matched the brief this time.", usage)
+        who = _plural(len(scored), "person", "people")
+        return _say(f"I scored {who}, and {proposed} clear the line.", usage)
 
     last = _last_call(history)
     if last is None:
         if backlog:
             ids = [i.strip() for i in backlog.group(1).split(",") if i.strip()]
-            return _call("score_candidate", {"candidate_ids": ids[:25]}, usage, step)
+            return _call("score", {"candidate_ids": ids[:25]}, usage, step)
         if connected:
             return _call("search_people", {"limit": 10}, usage, step)
         return _say("There's nobody new to score and no people search to run.", usage)
 
     call, result, failed = last
-    scored = [s for r in _results(history, "score_candidate") for s in r.get("scored", [])]
     if failed:
         if scored:
-            return _call("show_people", {"filter": "proposed"}, usage, step)
-        return _say(f"I couldn't look for people today. {result.get('error', '')}".strip(), usage)
-    if call.name == "score_candidate":
+            return done()
+        return _say(
+            f"I couldn't look for people this time. {result.get('error', '')}".strip(), usage
+        )
+    if call.name == "score":
         if connected and not searched:
             return _call("search_people", {"limit": 10}, usage, step)
-        return _call("show_people", {"filter": "proposed"}, usage, step)
+        return done()
     if call.name == "search_people":
+        found = [h["hit_id"] for h in result.get("found", [])]
+        if found:
+            return _call("add_candidates", {"hit_ids": found[:25]}, usage, step)
+        if result.get("errors") and not scored:
+            return _say(f"I couldn't search this time. {'; '.join(result['errors'])}.", usage)
+        return done()
+    if call.name == "add_candidates":
         added = [a["id"] for a in result.get("added", [])]
         if added:
-            return _call("score_candidate", {"candidate_ids": added[:25]}, usage, step)
-        if scored:
-            return _call("show_people", {"filter": "proposed"}, usage, step)
-        if result.get("errors"):
-            return _say(f"I couldn't search today. {'; '.join(result['errors'])}.", usage)
-        return _say("Nobody new matched the brief today.", usage)
-    if call.name == "show_people":
-        proposed = sum(1 for s in scored if s.get("proposed"))
-        n = len(scored)
-        who = "1 person" if n == 1 else f"{n} people"
-        if not proposed:
-            return _say(f"I scored {who}. Nobody new clears your bar yet.", usage)
-        clear = "1 clears" if proposed == 1 else f"{proposed} clear"
-        return _say(f"I scored {who}, and {clear} your bar.", usage)
-    return _say("Done.", usage)
+            return _call("score", {"candidate_ids": added[:25]}, usage, step)
+        return done()
+    return done()
 
 
 # --- scoring and profile reading, by pattern -------------------------------------------------
@@ -1116,6 +1506,37 @@ HANDOFF_WORDS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
 
 
 _FAILED_ONCE: set[str] = set()
+_WHERE = re.compile(r"\b(where is|where's|based|remote|location|office)\b", re.I)
+
+
+def _brief_answers(reply: JsonObject) -> bool:
+    """A question the brief answers: where the role is based."""
+    text = str(reply.get("body") or reply.get("text") or "")
+    own = "\n".join(ln for ln in text.split("\n\nOn ")[0].splitlines() if not ln.startswith(">"))
+    return bool(_WHERE.search(own))
+
+
+_NEVER = re.compile(
+    r"^\s*(?:never|don't|do not)\s+(?:mention|say|bring up|talk about)\s+(.+?)\.?\s*$", re.I
+)
+_FILLER = frozenset({"the", "a", "an", "our", "their", "any", "of"})
+
+
+def fake_guard(user: str) -> JsonObject:
+    """The Guard the way the model would check a message, from plain rules: a message that
+    breaks a "Never mention ..." guidance line fails, and so does one carrying the marker
+    GUARD-FAIL. Everything else passes."""
+    text = f"{_block(user, 'subject') or ''}\n{_block(user, 'message') or ''}".lower()
+    if "guard-fail" in text:
+        return {"passed": False, "reason": "It makes a claim the brief doesn't support."}
+    for line in _block(user, "guidance") or []:
+        found = _NEVER.match(str(line))
+        if not found:
+            continue
+        words = [w for w in re.findall(r"[a-z0-9]+", found.group(1).lower()) if w not in _FILLER]
+        if words and all(w in text for w in words):
+            return {"passed": False, "reason": f"It breaks your guidance: {line.strip()}"}
+    return {"passed": True, "reason": ""}
 
 
 def fake_classify(user: str) -> JsonObject:
@@ -1166,6 +1587,20 @@ def fake_classify(user: str) -> JsonObject:
     return {"intent": intent, "summary": summary, "handoff": handoff}
 
 
+def fake_summary(user: str) -> JsonObject:
+    """A summary the way the fold's call would write one: how much it covers and how the
+    conversation started."""
+    found = re.search(r"<conversation>\s*(.*?)\s*</conversation>", user, re.S)
+    lines = [ln for ln in (found.group(1) if found else "").splitlines() if ln.strip()]
+    asked = [ln.split(":", 1)[1].strip() for ln in lines if ln.startswith("Recruiter:")]
+    previous = re.search(r"<previous>(.*?)</previous>", user, re.S)
+    parts = [previous.group(1).strip()] if previous and previous.group(1).strip() else []
+    parts.append(f"{_plural(len(lines), 'earlier turn', 'earlier turns')} folded.")
+    if asked:
+        parts.append(f'The recruiter first asked: "{asked[0][:160]}".')
+    return {"summary": " ".join(parts)}
+
+
 def fake_answer(
     role: JsonObject, person: JsonObject, reply: JsonObject, *, asked: JsonObject | None = None
 ) -> str:
@@ -1189,7 +1624,10 @@ def fake_answer(
                 "to you this week.",
             )
         return f"{body}\n\n{sender}".strip()
-    if intent == "interested":
+    location = str(role.get("location") or "").strip()
+    if intent == "question" and location and _brief_answers(reply):
+        body = f"Thanks for asking, {first}. The {title} role is based in {location}."
+    elif intent == "interested":
         body = (
             f"Thanks {first}, glad to hear it. Would Tuesday or Wednesday afternoon work for a "
             "20 minute call?"
@@ -1207,7 +1645,7 @@ def fake_answer(
     return f"{body}\n\n{sender}".strip()
 
 
-def reply_turn(history: list[Msg], usage: Usage) -> LLMTurn:
+def reply_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
     trigger = _trigger(history)
     role = _block(trigger, "role") or {}
     person = _block(trigger, "candidate") or {}
@@ -1219,14 +1657,23 @@ def reply_turn(history: list[Msg], usage: Usage) -> LLMTurn:
     last = _last_call(history)
     if last is None:
         body = fake_answer(role, person, reply, asked=asked)
-        args = {"reply_id": reply_id, "body": body, "subject": ""}
+        # A "not now" answer is routine, and so is a question the brief answers (where the role
+        # is based), so the fake Writer is confident in those; any other question waits for the
+        # recruiter.
+        routine = str(reply.get("intent")) == "not_now" or (
+            str(reply.get("intent")) == "question"
+            and bool(str(role.get("location") or "").strip())
+            and _brief_answers(reply)
+        )
+        confident = asked is None and routine
+        args = {"reply_id": reply_id, "body": body, "subject": "", "confident": confident}
         return _call("draft_answer", args, usage, n)
     call, result, failed = last
     if failed:
         return _say(
             f"I couldn't draft an answer for {first}. {result.get('error', '')}".strip(), usage
         )
-    if call.name == "draft_answer":
+    if call.name == "draft_answer" and "show_reply" in names:
         return _call("show_reply", {"reply_id": reply_id}, usage, n)
     if asked is not None:
         short = "short" in str(asked.get("instructions", "")).lower()
@@ -1241,10 +1688,10 @@ def reply_turn(history: list[Msg], usage: Usage) -> LLMTurn:
     return _say(lead, usage)
 
 
-def writer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
+def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
     trigger = _trigger(history)
     if "<reply>" in trigger:
-        return reply_turn(history, usage)
+        return reply_turn(history, usage, names)
     role = _block(trigger, "role") or {}
     person = _block(trigger, "candidate") or {}
     step = _block(trigger, "step") or {}
@@ -1281,6 +1728,10 @@ def writer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
         )
 
     last = _last_call(history)
+    current = asked.get("current") if isinstance(asked.get("current"), dict) else None
+    if last is None and current is not None:
+        # A rewrite of a draft: keep its channel and write the new version.
+        return draft(str(current.get("channel") or planned))
     if last is None:
         if planned == "linkedin":
             if linkedin:
@@ -1309,9 +1760,9 @@ def writer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
         return decide()
     if call.name == "verify_email":
         return decide()
-    if call.name == "draft_message":
+    if call.name == "draft_message" and "show_draft" in names:
         return _call("show_draft", {"message_id": result.get("message_id", "")}, usage, n)
-    if call.name == "show_draft":
+    if call.name in ("draft_message", "show_draft"):
         drafted = _drafted(history)
         channel = str(drafted.get("channel", planned))
         approved = drafted.get("status") == "approved"

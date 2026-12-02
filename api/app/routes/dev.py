@@ -25,19 +25,21 @@ include them either way. With the flag on:
   of the signed-in recruiter, as if it had arrived: a candidate's `reply` (or an
   `auto_reply`) on the thread of the last email sent to them (from `sender` instead, for
   someone else writing on the thread), a `bounce` or a `complaint` about that email, or an
-  `unrelated` email nobody at Parley should touch. With `sync` (the default) the mail job
-  reads the mailbox straight away, so the reply is recorded before the call returns; the
-  worker reads it and drafts the answer on its next tick, as it would for a real reply.
-  With `catch_up`, the mail job's place in the mailbox is first set to history Gmail no
-  longer keeps, so that sync catches up instead: it lists the last week of mail on Parley's
-  threads again, including what it has already recorded, as it would after a long gap.
+  `unrelated` email nobody at Parley should touch. With `sync` (the default) the mailbox is
+  read straight away, by catching up on the last week of Parley's threads, so the reply is
+  recorded before the call returns (and anything recorded before isn't recorded again); the
+  reply is then read as it would be for a real one. `catch_up` is accepted for older specs and
+  reads the same way.
 - `POST /api/dev/brief {allowance_spent?}` (signed in) writes the signed-in recruiter's
-  morning summary now, as the brief job does once `brief_at` has passed, whatever the time and
+  morning brief now, as the day's run does once `brief_at` has passed, whatever the time and
   even if today's was already written. It records today's request first, so the worker doesn't
   write another one. With `allowance_spent` it first records a run that used the Today
   conversation's whole allowance for the day, so the summary is written from the facts without
   the model, as it is when the allowance has run out. The Today specs use it to see a summary
   written after the recruiter has already started the conversation, and that fallback.
+- `POST /api/dev/day` (signed in) sets the signed-in recruiter's daily schedule in Temporal and
+  triggers it now, so the worker runs their DayWorkflow as it would at `brief_at`: the morning
+  brief, the digest, and the quiet-search and skip-pattern proposals.
 """
 
 import secrets
@@ -45,12 +47,11 @@ import uuid
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr, make_msgid
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import auth, demo
 from app.checks import gmail_connection
@@ -59,7 +60,7 @@ from app.errors import errors, not_found, problem
 from app.outreach import header_id, render
 from app.settings import get_settings
 from app.shapes import Rules
-from app.tables import Candidate, Message
+from app.tables import Activity, Candidate, Message, Person
 
 router = APIRouter(prefix="/api/dev", tags=["dev"], responses=errors(404))
 
@@ -195,32 +196,38 @@ async def dev_expired_gmail_state(user: auth.CurrentUser) -> GmailState:
 async def dev_outbox(user: auth.CurrentUser, session: Session) -> list[OutboxEmail]:
     rows = (
         await session.execute(
-            select(Message, Candidate)
+            select(Message, Candidate, Person)
             .join(Candidate, Candidate.id == Message.candidate_id)
+            .join(Person, Person.id == Candidate.person_id)
             .where(
                 Message.user_id == user.id,
                 Message.channel == "email",
-                Message.speaker != "candidate",
+                Message.direction == "out",
                 Message.status == "sent",
-                Candidate.email.is_not(None),
+                Person.email.is_not(None),
             )
             .order_by(Message.sent_at.desc())
             .limit(50)
         )
     ).all()
-    connection = await gmail_connection(session, user)
+    connection = await gmail_connection(session, user.id)
     sender = connection.handle if connection else user.email
     rules = Rules.model_validate(user.rules)
     out: list[OutboxEmail] = []
-    for message, candidate in rows:
+    for message, candidate, person in rows:
         rendered = render(
-            user=user, rules=rules, sender=sender, candidate=candidate, message=message
+            user=user,
+            rules=rules,
+            sender=sender,
+            candidate=candidate,
+            person=person,
+            message=message,
         )
         out.append(
             OutboxEmail(
                 message_id=str(message.id),
                 candidate_id=str(candidate.id),
-                to=candidate.email or "",
+                to=person.email or "",
                 sender=sender,
                 subject=message.subject or "",
                 text=rendered.text,
@@ -272,7 +279,7 @@ DEFAULT_REPLY = (
 def _inbox_mail(
     kind: InboxKind,
     *,
-    candidate: Candidate,
+    candidate: Person,
     sent: Message,
     mailbox: str,
     body: str,
@@ -358,16 +365,17 @@ async def dev_gmail_inbox(
 
     if not get_settings().fake_providers:
         raise problem(409, "not_fake", "The fake inbox needs FAKE_PROVIDERS=true.")
-    connection = await gmail_connection(session, user)
+    connection = await gmail_connection(session, user.id)
     if connection is None:
         raise problem(409, "no_gmail", "Connect Gmail first.")
     query = (
-        select(Message, Candidate)
+        select(Message, Person)
         .join(Candidate, Candidate.id == Message.candidate_id)
+        .join(Person, Person.id == Candidate.person_id)
         .where(
             Message.user_id == user.id,
             Message.channel == "email",
-            Message.speaker != "candidate",
+            Message.direction == "out",
             Message.status == "sent",
         )
         .order_by(Message.sent_at.desc())
@@ -391,20 +399,15 @@ async def dev_gmail_inbox(
     )
     thread = sent.thread_id if body.kind in ("reply", "auto_reply", "bounce") else None
     connection_id = connection.id
-    first = await mail.last_history_id(session, connection) is None
-    # The mail job reads with its own sessions; this request's rows are already committed or
+    # The mailbox is read with its own sessions; this request's rows are already committed or
     # read-only, so it sees the same database.
     await session.commit()
-    if body.sync and first:
-        # As if the worker had been reading this mailbox all along: the message arrives after
-        # the first sync, so it's read as new mail rather than caught up on.
-        await mail.sync(connection_id)
     delivered = fake_outreach.deliver(connection.handle, raw, thread_id=thread)
     result = mail.SyncResult()
-    if body.sync and body.catch_up:
-        result = await _catch_up(session, user.id, connection_id)
-    elif body.sync:
-        result = await mail.sync(connection_id)
+    if body.sync:
+        # A catch-up read: the last week on Parley's threads. What's recorded already isn't
+        # recorded again.
+        result = await mail.sync(connection_id, since=None)
     return InboxDelivered(
         gmail_id=delivered.id,
         thread_id=delivered.thread_id,
@@ -421,7 +424,7 @@ class BriefRequest(BaseModel):
 
 
 class BriefWritten(BaseModel):
-    message_id: str
+    turn_id: str
 
 
 @router.post("/brief", response_model=BriefWritten, dependencies=[DevOnly])
@@ -429,47 +432,49 @@ async def dev_brief(
     user: auth.CurrentUser, session: Session, body: BriefRequest | None = None
 ) -> BriefWritten:
     from app import morning
-    from app.agents.runtime import run_subject
-    from app.log import write_log
+    from app.activity import RUN_FINISHED
 
     if body is not None and body.allowance_spent:
-        await write_log(
-            session,
-            user_id=user.id,
-            actor="planner",
-            verb="run.step",
-            subject=run_subject(user, None),
-            data={"tokens": get_settings().search_daily_tokens},
+        session.add(
+            Activity(
+                user_id=user.id,
+                actor="parley",
+                verb=RUN_FINISHED,
+                data={"role": "planner", "tokens": get_settings().daily_tokens},
+            )
         )
     await morning.claim(session, user)
     # The summary is written with its own session; this request's row is committed first.
     await session.commit()
-    message_id = await morning.write(user.id)
-    if message_id is None:
+    turn_id = await morning.write(user.id)
+    if turn_id is None:
         raise not_found("That recruiter")
-    return BriefWritten(message_id=str(message_id))
+    return BriefWritten(turn_id=str(turn_id))
 
 
-async def _catch_up(session: AsyncSession, user_id: uuid.UUID, connection_id: uuid.UUID) -> Any:
-    """Sync after setting the mail job's place to history the fake Gmail no longer keeps, until
-    this route's own sync is the one that catches up (the worker may read the mailbox in
-    between and move the place on)."""
-    from app import mail
-    from app.log import subject, write_log
-    from app.providers import fake_outreach
+class DayStarted(BaseModel):
+    schedule_id: str
 
-    result = mail.SyncResult()
-    for _ in range(5):
-        await write_log(
-            session,
-            user_id=user_id,
-            actor="worker",
-            verb=mail.SYNCED,
-            subject=subject("connection", connection_id),
-            data={"history_id": str(fake_outreach.FIRST_HISTORY - 1), "rewound": True},
-        )
-        await session.commit()
-        result = await mail.sync(connection_id)
-        if result.caught_up:
-            break
-    return result
+
+@router.post("/day", response_model=DayStarted, dependencies=[DevOnly])
+async def dev_day(user: auth.CurrentUser) -> DayStarted:
+    """Run the recruiter's day now: set their daily schedule in Temporal and trigger it, so the
+    worker runs DayWorkflow (the brief, the digest, the quiet-search and skip-pattern checks)
+    the way it would at `brief_at`."""
+    from app import temporal
+    from app.signals import day_workflow
+
+    settings = get_settings()
+    rules = Rules.model_validate(user.rules)
+    client = await temporal.connect(settings)
+    await temporal.set_day_schedule(
+        client,
+        user.id,
+        rules.brief_at,
+        rules.quiet_hours.tz,
+        settings.temporal_task_queue,
+        temporal.timing(settings),
+    )
+    schedule_id = day_workflow(user.id)
+    await client.get_schedule_handle(schedule_id).trigger()
+    return DayStarted(schedule_id=schedule_id)

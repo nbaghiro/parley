@@ -88,7 +88,7 @@ FIRST_HISTORY = 1000
 
 def _mailbox_path(mailbox: str) -> Path:
     digest = hashlib.sha256(mailbox.strip().lower().encode()).hexdigest()[:24]
-    return storage.root() / "fake-gmail" / f"{digest}.json"
+    return storage.local_root() / "fake-gmail" / f"{digest}.json"
 
 
 @contextlib.contextmanager
@@ -245,6 +245,17 @@ class FakeGmail:
                 for m in data["messages"]
                 if int(m.get("internal_date") or 0) >= cutoff
             ]
+
+    async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
+        self._check_read(refresh_token)
+        with _open_mailbox(mailbox) as data:
+            for m in data["messages"]:
+                if "SENT" not in (m.get("labels") or []):
+                    continue
+                parsed = message_from_bytes(base64.b64decode(m["raw"]))
+                if str(parsed.get("Message-ID", "")).strip() == rfc_id.strip():
+                    return Sent(id=str(m["id"]), thread_id=str(m["thread_id"]))
+        return None
 
     async def fetch(self, refresh_token: str, *, mailbox: str, message_id: str) -> Fetched | None:
         self._check_read(refresh_token)

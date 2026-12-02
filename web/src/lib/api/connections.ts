@@ -9,7 +9,7 @@
 
 import { request } from "./conversation";
 
-export type Provider = "gmail" | "pdl" | "apollo" | "findymail" | "millionverifier";
+export type Provider = "gmail" | "linkedin" | "calendar" | "pdl" | "apollo" | "findymail" | "millionverifier";
 export type ConnectionStatus = "ok" | "failed";
 export type Connection = { provider: Provider; status: ConnectionStatus; handle: string | null };
 
@@ -31,7 +31,7 @@ export const KEY_PROVIDERS = [
 
 export type KeyProvider = (typeof KEY_PROVIDERS)[number]["id"];
 
-const PROVIDERS: readonly Provider[] = ["gmail", "pdl", "apollo", "findymail", "millionverifier"];
+const PROVIDERS: readonly Provider[] = ["gmail", "linkedin", "calendar", "pdl", "apollo", "findymail", "millionverifier"];
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

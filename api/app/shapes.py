@@ -1,8 +1,12 @@
-"""The JSON shapes from plan section 4.2, validated on write.
+"""The JSON shapes from `.docs/data-model.md` section 3, validated on write.
 
 Each `jsonb` column has a model here. Write through `dump(...)` so what lands in the database
-has passed validation, and read through `Model.model_validate(row.column)`. Every field has a
-default, so a column still holding its `'{}'` default reads as a complete object.
+has passed validation, and read through `Model.model_validate(row.column)`. Every field of a
+stored shape has a default, so a column still holding its `'{}'` default reads as a complete
+object. Unknown keys are refused.
+
+`effective_rules(user.rules, search.rules)` is the one place a search's rules are worked out:
+the recruiter's defaults with the search's overrides on top.
 """
 
 import re
@@ -33,7 +37,12 @@ def _zone(value: str) -> str:
 
 Clock = Annotated[str, AfterValidator(_clock)]
 TimeZone = Annotated[str, AfterValidator(_zone)]
-Author = Literal["user", "planner"]
+By = Literal["you", "parley"]
+Autonomy = Literal["everything", "intros", "autopilot"]
+Intent = Literal["interested", "question", "not_now", "decline", "opt_out"]
+# The intents Parley may answer alone. Interest always becomes a hand-off.
+AnswerIntent = Literal["question", "not_now", "opt_out"]
+Trigger = Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class Shape(BaseModel):
@@ -55,13 +64,51 @@ def dump(shape: BaseModel | list[Any]) -> Any:
     return shape.model_dump(mode="json", by_alias=True)
 
 
-# --- user.rules ------------------------------------------------------------------------------
+# --- user.rules and search.rules -------------------------------------------------------------
+
+
+class Step(Shape):
+    day: int = Field(ge=0, le=60)
+    channel: Literal["email", "linkedin"]
+    label: str = Field("", max_length=60)
+
+
+def default_sequence() -> list[Step]:
+    return [
+        Step(day=0, channel="email", label="Intro"),
+        Step(day=3, channel="email", label="Follow-up"),
+        Step(day=7, channel="linkedin", label="Note"),
+    ]
+
+
+def default_answers() -> list[AnswerIntent]:
+    return ["not_now", "question", "opt_out"]
+
+
+def default_handoff() -> list[str]:
+    return ["asks about pay", "asks about visas or terms", "asks to speak to a person"]
+
+
+Steps = Annotated[list[Step], Field(min_length=1, max_length=10)]
+Answers = Annotated[list[AnswerIntent], Field(max_length=3)]
+Handoff = Annotated[list[Trigger], Field(max_length=30)]
 
 
 class QuietHours(Shape):
     from_: Clock = Field("19:00", alias="from")
     to: Clock = "08:00"
     tz: TimeZone = "America/Toronto"
+
+
+class Exclude(Shape):
+    """Companies and email domains Parley never contacts, across every search."""
+
+    companies: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=500
+    )
+    domains: list[Annotated[str, Field(min_length=1, max_length=253)]] = Field(
+        default_factory=list, max_length=500
+    )
 
 
 class Footer(Shape):
@@ -72,20 +119,62 @@ class Footer(Shape):
 
 
 class Rules(Shape):
-    approval: Literal["every_message", "intro_only"] = "every_message"
-    # The same ceiling the Settings form enforces (DAILY_LIMIT_MAX in web/src/lib/rules.ts).
+    """`user.rules`: the recruiter's defaults for every search, and the settings that only
+    exist for the whole account (`daily_limit`, `quiet_hours`, `exclude`, `footer`,
+    `brief_at`)."""
+
+    autonomy: Autonomy = "intros"
+    # How many people Parley keeps in outreach for a search.
+    target: int = Field(20, ge=1, le=200)
+    sequence: Steps = Field(default_factory=default_sequence)
+    answers: Answers = Field(default_factory=default_answers)
+    handoff: Handoff = Field(default_factory=default_handoff)
+    # The same ceiling the Settings form enforces.
     daily_limit: int = Field(40, ge=1, le=200)
     quiet_hours: QuietHours = Field(default_factory=QuietHours)
-    handoff: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
-        default_factory=lambda: [
-            "asks about pay",
-            "asks to speak to a person",
-            "wants to reschedule",
-        ],
-        max_length=30,
-    )
+    exclude: Exclude = Field(default_factory=Exclude)
     footer: Footer = Field(default_factory=Footer)
     brief_at: Clock = "07:00"
+    # Provider credits a search may spend (people searched, enriched, emails found and
+    # verified). A round that reaches it stops and proposes raising it.
+    credits: int = Field(500, ge=0, le=100_000)
+
+
+class SearchRules(Shape):
+    """`search.rules`: overrides of the recruiter's defaults. An absent key uses the default;
+    the mailbox settings (daily limit, quiet hours) can't be raised per search."""
+
+    autonomy: Autonomy | None = None
+    target: int | None = Field(None, ge=1, le=200)
+    sequence: Steps | None = None
+    answers: Answers | None = None
+    handoff: Handoff | None = None
+    credits: int | None = Field(None, ge=0, le=100_000)
+
+
+SEARCH_RULE_KEYS = tuple(SearchRules.model_fields)
+
+
+def search_rules_dump(rules: SearchRules) -> dict[str, Any]:
+    """The stored form: only the keys the search overrides."""
+    out: dict[str, Any] = rules.model_dump(mode="json", by_alias=True, exclude_none=True)
+    return out
+
+
+def effective_rules(user_rules: dict[str, Any] | Rules, search_rules: Any = None) -> Rules:
+    """`user.rules` merged with `search.rules` (`.docs/data-model.md` section 3.2)."""
+    base = user_rules if isinstance(user_rules, Rules) else Rules.model_validate(user_rules)
+    if search_rules is None:
+        return base
+    overrides = (
+        search_rules
+        if isinstance(search_rules, SearchRules)
+        else SearchRules.model_validate(search_rules)
+    )
+    changes = {
+        k: getattr(overrides, k) for k in SEARCH_RULE_KEYS if getattr(overrides, k) is not None
+    }
+    return base.model_copy(update=changes)
 
 
 # --- search.brief ----------------------------------------------------------------------------
@@ -95,7 +184,7 @@ class Section[T](Shape):
     """One brief section, with who last set it and when (`by` and `at` are unset until then)."""
 
     value: T
-    by: Author | None = None
+    by: By | None = None
     at: datetime | None = None
 
 
@@ -122,19 +211,26 @@ class RubricLine(Shape):
     weight: int = Field(ge=0, le=100)
 
 
-class Step(Shape):
-    day: int = Field(ge=0, le=60)
-    channel: Literal["email", "linkedin"]
-    label: str = ""
+class FileRef(Shape):
+    """An object in file storage (`app.providers.storage`): its key and the name it had."""
+
+    key: str = Field(min_length=1, max_length=600)
+    name: str = Field(min_length=1, max_length=200)
 
 
 class Source(Shape):
     kind: Literal["paste", "file"] = "paste"
     text: str = ""
-    file: str | None = None
+    file: FileRef | None = None
+
+
+Guidance = Annotated[str, Field(min_length=1, max_length=500)]
 
 
 class Brief(Shape):
+    """`search.brief`: what the role is. The sequence and hand-off triggers are in
+    `search.rules`."""
+
     role: Section[Role] = Field(default_factory=lambda: Section[Role](value=Role()))
     objective: Section[str] = Field(default_factory=lambda: Section[str](value=""))
     criteria: Section[Criteria] = Field(default_factory=lambda: Section[Criteria](value=Criteria()))
@@ -142,22 +238,17 @@ class Brief(Shape):
         default_factory=lambda: Section[list[RubricLine]](value=[])
     )
     line: Section[int] = Field(default_factory=lambda: Section[int](value=80))
-    sequence: Section[list[Step]] = Field(
-        default_factory=lambda: Section[list[Step]](
-            value=[
-                Step(day=0, channel="email", label="Intro"),
-                Step(day=3, channel="linkedin", label="Note"),
-            ]
-        )
+    # Standing instructions the Writer follows ("never mention the salary range").
+    guidance: Section[list[Guidance]] = Field(
+        default_factory=lambda: Section[list[Guidance]](value=[])
     )
-    handoff: Section[list[str]] = Field(default_factory=lambda: Section[list[str]](value=[]))
     source: Section[Source] = Field(default_factory=lambda: Section[Source](value=Source()))
 
 
 BRIEF_SECTIONS = tuple(Brief.model_fields)
 
 
-# --- candidate -------------------------------------------------------------------------------
+# --- person ----------------------------------------------------------------------------------
 
 
 class CareerItem(Shape):
@@ -178,13 +269,23 @@ class Profile(Shape):
     career: list[CareerItem] = Field(default_factory=list)
 
 
-class Origin(Shape):
-    """Where a candidate came from. Required on every candidate (provenance, section 10)."""
+OriginKind = Literal["paste", "pdf", "export", "pdl", "apollo"]
 
-    kind: Literal["paste", "pdf", "export", "pdl", "apollo"]
+
+class Origin(Shape):
+    """Where a person first came from. Required on every person (provenance)."""
+
+    kind: OriginKind
     fetched_at: datetime
     provider_id: str | None = None
+    # Whose provider key found them: the recruiter's own, or Parley's.
+    key_owner: Literal["recruiter", "parley"] | None = None
+    # The uploaded file, for `pdf` and `export`.
+    file: FileRef | None = None
     basis: Literal["legitimate_interest"] = "legitimate_interest"
+
+
+# --- candidate -------------------------------------------------------------------------------
 
 
 class Verdict(Shape):
@@ -193,11 +294,112 @@ class Verdict(Shape):
     evidence: str = ""
 
 
-# --- message.cards ---------------------------------------------------------------------------
+NextStepKind = Literal["send", "wait_reply", "wait_you", "check_in", "none"]
 
-CardType = Literal["plan", "people", "person", "draft", "reply", "needs", "stats", "notice", "file"]
+
+class NextStep(Shape):
+    """`candidate.next_step`: a display copy of what the candidate workflow is waiting for."""
+
+    kind: NextStepKind
+    label: str = ""
+    at: datetime | None = None
+    message_id: str | None = None
+    decision_id: str | None = None
+
+
+# --- decision.payload and decision.answer ----------------------------------------------------
+
+
+class PersonPayload(Shape):
+    pass
+
+
+class MessagePayload(Shape):
+    # Set when the Guard stopped a message that would have sent without approval: its reason.
+    guard: str | None = None
+
+
+class ReplyPayload(Shape):
+    reply_id: str
+    intent: Intent | None = None
+    summary: str = ""
+
+
+class HandoffPayload(Shape):
+    why: str = ""
+
+
+class ProposalPayload(Shape):
+    # The change, keyed like `search.brief` sections or `search.rules` keys.
+    change: dict[str, Any] = Field(default_factory=dict)
+    why: str = ""
+
+
+class PersonAnswer(Shape):
+    approve: bool
+
+
+class MessageAnswer(Shape):
+    approve: bool
+
+
+class ReplyAnswer(Shape):
+    send: bool = False
+    take_over: bool = False
+
+
+class HandoffAnswer(Shape):
+    handled: bool = False
+    reply_myself: bool = False
+
+
+class ProposalAnswer(Shape):
+    accept: bool
+
+
+DecisionKind = Literal["person", "message", "reply", "handoff", "proposal"]
+
+PAYLOADS: dict[str, type[Shape]] = {
+    "person": PersonPayload,
+    "message": MessagePayload,
+    "reply": ReplyPayload,
+    "handoff": HandoffPayload,
+    "proposal": ProposalPayload,
+}
+ANSWERS: dict[str, type[Shape]] = {
+    "person": PersonAnswer,
+    "message": MessageAnswer,
+    "reply": ReplyAnswer,
+    "handoff": HandoffAnswer,
+    "proposal": ProposalAnswer,
+}
+
+
+# --- turn ------------------------------------------------------------------------------------
+
+CardType = Literal[
+    "plan",
+    "people",
+    "person",
+    "draft",
+    "reply",
+    "needs",
+    "stats",
+    "file",
+    "proposal",
+    "connection",
+]
 
 
 class CardRef(Shape):
     type: CardType
     ref: str = Field(min_length=1)
+
+
+class Attachment(Shape):
+    """A file attached to a turn, in file storage."""
+
+    key: str = Field(min_length=1, max_length=600)
+    name: str = Field(min_length=1, max_length=200)
+    type: str = Field("application/octet-stream", max_length=120)
+    pages: int | None = None

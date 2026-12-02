@@ -1,11 +1,11 @@
-"""Today (plan sections 1 and 13, M6): `GET /api/today`.
+"""Today: `GET /api/today`.
 
 What the Today screen opens on: the recruiter's name for the question ("What should we work
 on, Avery?"), this morning's summary once the brief job has written it, how much is waiting,
 and the keys of the `needs` and `stats` cards to load with `GET /api/cards`.
 
 `started` is true once the recruiter has written in the Today conversation today (their time
-zone): the screen then shows the conversation (`GET /api/messages?today=1`) with the composer
+zone): the screen then shows the conversation (`GET /api/turns?today=1`) with the composer
 at the bottom instead of the centered prompt. The summary is the first message of the day in
 that conversation, so it stays in the thread either way.
 
@@ -19,7 +19,7 @@ from datetime import date, datetime
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app import morning, needs, stats
+from app import decisions, morning, stats
 from app.auth import CurrentUser
 from app.cards import needs as needs_card
 from app.cards import stats as stats_card
@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api", tags=["today"], responses=UNAUTHENTICATED)
 
 
 class TodaySummary(BaseModel):
-    message_id: str
+    turn_id: str
     body: str
     cards: list[CardRef]
     created_at: datetime
@@ -69,7 +69,7 @@ class Today(BaseModel):
 async def today(user: CurrentUser, session: Session) -> Today:
     rules = Rules.model_validate(user.rules)
     summary = await morning.todays_brief(session, user)
-    found = await needs.collect(session, user)
+    found = await decisions.needs(session, user.id)
     searches = await stats.open_searches(session, user.id)
     first = user.name.split()[0] if user.name.split() else user.name
     return Today(
@@ -77,7 +77,7 @@ async def today(user: CurrentUser, session: Session) -> Today:
         first_name=first,
         date=morning.local_date(rules.quiet_hours.tz),
         summary=TodaySummary(
-            message_id=str(summary.id),
+            turn_id=str(summary.id),
             body=summary.body,
             cards=[CardRef.model_validate(c) for c in summary.cards],
             created_at=summary.created_at,

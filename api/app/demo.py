@@ -13,39 +13,32 @@ The stages, in the order a recruiter meets them:
 
 - `new`      first sign-in: default rules, no searches, nothing connected
 - `drafting` first search drafted from a pasted job description, plan not started yet
-- `started`  first search just started: live, nothing sourced yet, nothing waiting
-- `active`   a few weeks in: Gmail and People Data Labs connected, searches live, paused and
-             closed, candidates at every stage with scores and reasons (two proposed, one below
-             the bar, one added this morning and not scored yet), drafts waiting for approval, a
-             reply, a hand-off, a block list, and a reply on the paused search that failed (a
-             notice with Try again)
-- `outreach` writing to people (M4): Gmail connected, no quiet hours, a live search with an
-             intro email and a LinkedIn note waiting for approval, a follow-up approved for
-             later, an intro to someone written to from an earlier (closed) search last month,
-             and proposed people to approve whom the Writer then drafts for: one whose address
-             Findymail finds, one at a company with no domain to find (so the Writer writes on
-             LinkedIn), one whose address fails verification, one whose address can't be
-             checked and who has no LinkedIn (so the Writer can't draft until asked again),
-             and one at a domain that accepts any address (risky)
-- `replies`  replies coming in (M5): Gmail connected, no quiet hours, a live search where one
-             person asked a question and has an answer drafted, one asked about pay and was
-             handed over by the hand-off rules, one opted out, one is interested and was
-             answered, and two are waiting on the intro (one with a follow-up approved for
-             later) for an end-to-end spec to have reply or bounce through the fake inbox;
-             the one written to five days ago also had a LinkedIn note in between
+- `started`  first search just started: running, nothing sourced yet, nothing waiting
+- `active`   a few weeks in: Gmail and People Data Labs connected, searches running, paused
+             and closed, candidates at every stage with fits and reasons (two proposed, one
+             below the line, one added this morning and not scored yet), an intro waiting for
+             approval, a reply with its answer drafted, a hand-off, and a never-contact list
+- `outreach` writing to people: Gmail connected, no quiet hours, Review everything, a running
+             search with an intro email and a LinkedIn note waiting for approval, a follow-up
+             approved for later, and five proposed people to approve whom the Writer then
+             drafts for (one whose address Findymail finds, one at a company with no domain to
+             find, one whose address fails verification, one whose address can't be checked
+             and who has no LinkedIn, one at a domain that accepts any address)
+- `replies`  replies coming in: a question with an answer drafted, a pay question handed over,
+             an opt-out, an interested person already answered, and two people waiting on the
+             intro for an end-to-end spec to have reply or bounce through the fake inbox
 - `wrapped`  between roles: one search closed with a hire in progress, one paused, nothing
              waiting
 
 `seed_stage` builds one stage for any address, which `POST /api/dev/accounts` uses to give each
 Playwright spec its own account, so specs running in parallel never share rows.
 
-Every account with an open search also gets this morning's summary in its Today conversation
-(`_brief_today`), written from the facts without a model, as the brief job does when the model
-can't be used, and marked as today's so the worker doesn't write another. Without it, whether
-Today showed a summary would depend on the time of day the seed ran.
+Every account with an open search also gets this morning's brief in its Today conversation
+(`_brief_today`), written from the facts without a model, and marked as today's so the worker
+doesn't write another.
 
-Candidates are created at their stage directly rather than walked through `set_stage`: this is
-seed data describing a history, and the log rows below record the parts of it the app shows.
+Rows are created at their stage directly rather than walked through the workflows: this is seed
+data describing a history. What Needs you shows comes from the open decisions seeded with it.
 """
 
 import asyncio
@@ -58,18 +51,22 @@ from typing import Any, Literal
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto
+from app import crypto, outreach, scoring, signals
 from app.auth import dev_sub
 from app.db import dispose_engine, get_sessionmaker
-from app.log import subject
 from app.providers import gmail, storage
 from app.settings import get_settings
 from app.shapes import (
     Brief,
+    By,
     CareerItem,
     Criteria,
+    DecisionKind,
+    Exclude,
     Footer,
+    NextStep,
     Origin,
+    OriginKind,
     Profile,
     QuietHours,
     Role,
@@ -77,11 +74,20 @@ from app.shapes import (
     Rules,
     Section,
     Source,
-    Step,
     Verdict,
     dump,
 )
-from app.tables import Block, Candidate, Connection, Log, Message, Search, User
+from app.tables import (
+    Activity,
+    Candidate,
+    Connection,
+    Decision,
+    Message,
+    Person,
+    Search,
+    Turn,
+    User,
+)
 
 DOMAIN = "example.com"
 
@@ -112,7 +118,7 @@ ACCOUNTS = [
         "started",
         f"demo.started@{DOMAIN}",
         "Riley Morgan",
-        "First search live, nothing sourced yet",
+        "First search running, nothing sourced yet",
         "search",
     ),
     Account(
@@ -123,7 +129,7 @@ ACCOUNTS = [
         f"demo.outreach@{DOMAIN}",
         "Casey Brooks",
         "Writing to people, drafts waiting",
-        # Two searches (the live one and an earlier closed one), so the app opens on Today.
+        # Two searches (the running one and an earlier closed one), so the app opens on Today.
         "today",
     ),
     Account(
@@ -156,18 +162,7 @@ def _gmail(user: User, address: str) -> Connection:
     )
 
 
-def _verified(user: User, c: Candidate, result: str = "verified", *, days_ago: float = 1) -> Log:
-    return _log(
-        user,
-        "email.verified",
-        subject("candidate", c.id),
-        {"email": c.email, "result": result, "detail": "ok", "provider": "millionverifier"},
-        actor="writer",
-        ago=timedelta(days=days_ago),
-    )
-
-
-def _origin(kind: str, days_ago: float) -> Any:
+def _origin(kind: OriginKind, days_ago: float) -> Any:
     return dump(Origin(kind=kind, fetched_at=_now() - timedelta(days=days_ago)))
 
 
@@ -178,7 +173,7 @@ PAYMENTS_JD = (
 )
 
 
-def _payments_brief(by: str = "planner") -> Any:
+def _payments_brief(by: By = "parley") -> Any:
     at = _now() - timedelta(days=20)
     return dump(
         Brief(
@@ -195,7 +190,7 @@ def _payments_brief(by: str = "planner") -> Any:
             ),
             objective=Section[str](
                 value="Hire one engineer to own the ledger and payouts services this quarter.",
-                by="planner",
+                by="parley",
                 at=at,
             ),
             criteria=Section[Criteria](
@@ -205,7 +200,7 @@ def _payments_brief(by: str = "planner") -> Any:
                     titles=["Senior Backend Engineer", "Staff Engineer", "Backend Lead"],
                     locations=["Toronto", "Remote, Canada"],
                 ),
-                by="planner",
+                by="parley",
                 at=at,
             ),
             rubric=Section[list[RubricLine]](
@@ -215,19 +210,10 @@ def _payments_brief(by: str = "planner") -> Any:
                     RubricLine(line="Seniority and scope", weight=25),
                     RubricLine(line="Location fit", weight=15),
                 ],
-                by="planner",
+                by="parley",
                 at=at,
             ),
-            line=Section[int](value=80, by="user", at=at),
-            sequence=Section[list[Step]](
-                value=[
-                    Step(day=0, channel="email", label="Intro"),
-                    Step(day=4, channel="email", label="Follow-up"),
-                ],
-                by="planner",
-                at=at,
-            ),
-            handoff=Section[list[str]](value=["asks about pay"], by="user", at=at),
+            line=Section[int](value=80, by="you", at=at),
             source=Section[Source](value=Source(kind="paste", text=PAYMENTS_JD)),
         )
     )
@@ -246,7 +232,9 @@ def _brief(title: str, company: str, location: str, must: list[str]) -> Any:
 
 
 @dataclass(frozen=True)
-class Person:
+class Sketch:
+    """Someone in a demo search."""
+
     name: str
     title: str
     company: str
@@ -260,9 +248,9 @@ class Person:
 
 
 PAYMENTS_PEOPLE = [
-    Person("Maya Okafor", "Staff Engineer, Payments", "Lumen Pay", "Toronto", 9, "new", 92),
-    Person("Daniel Reyes", "Senior Backend Engineer", "Brightledger", "Remote", 7, "new", 87),
-    Person(
+    Sketch("Maya Okafor", "Staff Engineer, Payments", "Lumen Pay", "Toronto", 9, "new", 92),
+    Sketch("Daniel Reyes", "Senior Backend Engineer", "Brightledger", "Remote", 7, "new", 87),
+    Sketch(
         "Priya Natarajan",
         "Backend Lead, Fintech",
         "Coastline",
@@ -272,7 +260,7 @@ PAYMENTS_PEOPLE = [
         81,
         "priya.natarajan@example.com",
     ),
-    Person(
+    Sketch(
         "Tomás Alvarez",
         "Senior Software Engineer",
         "Harbour Bank",
@@ -282,7 +270,7 @@ PAYMENTS_PEOPLE = [
         84,
         "tomas.alvarez@example.com",
     ),
-    Person(
+    Sketch(
         "Hannah Lee",
         "Senior Backend Engineer",
         "Fernpay",
@@ -292,7 +280,7 @@ PAYMENTS_PEOPLE = [
         88,
         "hannah.lee@example.com",
     ),
-    Person(
+    Sketch(
         "Kwame Mensah",
         "Staff Engineer",
         "Trellis Payments",
@@ -302,7 +290,7 @@ PAYMENTS_PEOPLE = [
         90,
         "kwame.mensah@example.com",
     ),
-    Person(
+    Sketch(
         "Sofia Rossi",
         "Senior Engineer, Billing",
         "Quill",
@@ -312,9 +300,9 @@ PAYMENTS_PEOPLE = [
         83,
         "sofia.rossi@example.com",
     ),
-    Person("Ethan Brooks", "Backend Engineer", "Pinecrest", "Calgary", 4, "skipped", 58),
-    Person("Leah Park", "Software Engineer", "Northbeam", "Waterloo", 5, "new", 64),
-    Person(
+    Sketch("Ethan Brooks", "Backend Engineer", "Pinecrest", "Calgary", 4, "skipped", 58),
+    Sketch("Leah Park", "Software Engineer", "Northbeam", "Waterloo", 5, "new", 64),
+    Sketch(
         "Grace Kim",
         "Senior Backend Engineer",
         "Northbeam",
@@ -327,7 +315,7 @@ PAYMENTS_PEOPLE = [
 ]
 
 
-def _profile(p: Person) -> Any:
+def _profile(p: Sketch) -> Any:
     return dump(
         Profile(
             title=p.title,
@@ -365,7 +353,7 @@ def _results_for(score: int) -> tuple[str, ...]:
     return best
 
 
-def _verdicts(p: Person) -> Any:
+def _verdicts(p: Sketch) -> Any:
     results = _results_for(p.score)
     evidence = {
         "Payments or ledger experience": {
@@ -401,6 +389,155 @@ def _linkedin(name: str) -> str:
     return "https://www.linkedin.com/in/" + name.lower().replace(" ", "-").replace("á", "a")
 
 
+OUTREACH_PEOPLE = [
+    # Approved, an intro email waiting for approval.
+    Sketch(
+        "Daniel Reyes",
+        "Senior Backend Engineer",
+        "Brightledger",
+        "Toronto",
+        7,
+        "approved",
+        87,
+        "daniel.reyes@brightledger.example",
+    ),
+    # Approved, no email: a LinkedIn note waiting to be copied and marked sent.
+    Sketch("Leah Park", "Staff Engineer, Payments", "Northbeam", "Waterloo", 9, "approved", 84),
+    # Contacted two days ago, a follow-up approved for later.
+    Sketch(
+        "Tomás Alvarez",
+        "Senior Software Engineer",
+        "Harbour Bank",
+        "Toronto",
+        6,
+        "contacted",
+        84,
+        "tomas.alvarez@harbourbank.example",
+    ),
+    # Proposed, no email yet: Findymail finds maya.okafor@lumenpay.example.
+    Sketch("Maya Okafor", "Staff Engineer, Payments", "Lumen Pay", "Toronto", 9, "new", 92),
+    # Proposed, at a company with no domain to find: the Writer writes on LinkedIn.
+    Sketch("Owen Grant", "Senior Backend Engineer", "Stealth Startup", "Toronto", 8, "new", 88),
+    # Proposed, with an address that fails verification: the Writer writes on LinkedIn.
+    Sketch(
+        "Nina Volkova",
+        "Senior Backend Engineer",
+        "Fernpay",
+        "Ottawa",
+        7,
+        "new",
+        86,
+        "nina.volkova@invalid.fernpay.example",
+    ),
+    # Proposed, with an address MillionVerifier can't check right now and no LinkedIn profile:
+    # the Writer can't draft until the recruiter asks it to try again.
+    Sketch(
+        "Ravi Shah",
+        "Senior Backend Engineer",
+        "Quarry Pay",
+        "Toronto",
+        8,
+        "new",
+        85,
+        "ravi.shah@unverifiable.quarrypay.example",
+        linkedin=False,
+    ),
+    # Proposed, at a domain that accepts any address: the Writer drafts to a risky address.
+    Sketch(
+        "Elena Petrova",
+        "Senior Software Engineer, Payments",
+        "Tallypay",
+        "Toronto",
+        6,
+        "new",
+        83,
+        "elena.petrova@catchall.tallypay.example",
+    ),
+    # Approved with an intro waiting, but written to from another search last month, so it
+    # can't be sent from this one.
+    Sketch(
+        "Ines Moreau",
+        "Senior Backend Engineer",
+        "Coastline",
+        "Toronto",
+        7,
+        "approved",
+        82,
+        "ines.moreau@coastline.example",
+    ),
+]
+
+
+REPLY_PEOPLE = [
+    # Asked whether the team is remote; the Writer drafted an answer to send.
+    Sketch(
+        "Daniel Reyes",
+        "Senior Backend Engineer",
+        "Brightledger",
+        "Toronto",
+        7,
+        "replied",
+        87,
+        "daniel.reyes@brightledger.example",
+    ),
+    # Asked about pay, which the hand-off rules leave to the recruiter.
+    Sketch(
+        "Maya Okafor",
+        "Staff Engineer, Payments",
+        "Lumen Pay",
+        "Toronto",
+        9,
+        "handed_off",
+        92,
+        "maya.okafor@lumenpay.example",
+    ),
+    # Interested, and answered yesterday.
+    Sketch(
+        "Elena Petrova",
+        "Senior Software Engineer, Payments",
+        "Tallypay",
+        "Toronto",
+        6,
+        "interested",
+        83,
+        "elena.petrova@tallypay.example",
+    ),
+    # Asked to be taken off the list.
+    Sketch(
+        "Owen Grant",
+        "Senior Backend Engineer",
+        "Harbour Bank",
+        "Toronto",
+        8,
+        "declined",
+        88,
+        "owen.grant@harbourbank.example",
+    ),
+    # Written to two days ago, a follow-up approved for later: a reply stops it.
+    Sketch(
+        "Tomás Alvarez",
+        "Senior Software Engineer",
+        "Harbour Bank",
+        "Toronto",
+        6,
+        "contacted",
+        84,
+        "tomas.alvarez@harbourbank.example",
+    ),
+    # Written to five days ago with both steps gone: a spec can have the address bounce.
+    Sketch(
+        "Leah Park",
+        "Staff Engineer, Payments",
+        "Northbeam",
+        "Waterloo",
+        9,
+        "contacted",
+        84,
+        "leah.park@northbeam.example",
+    ),
+]
+
+
 async def _clear(session: AsyncSession, emails: list[str]) -> None:
     # Deleting the user cascades to everything they own; their uploaded files go with them.
     subs = [dev_sub(e) for e in emails]
@@ -422,23 +559,268 @@ async def _user(session: AsyncSession, account: Account, *, rules: Rules) -> Use
     return user
 
 
-def _log(
-    user: User,
-    verb: str,
-    subj: str,
-    data: dict[str, Any] | None = None,
-    *,
-    actor: str = "user",
-    ago: timedelta = timedelta(),
-) -> Log:
-    return Log(
-        user_id=user.id,
-        actor=actor,
-        verb=verb,
-        subject=subj,
-        data=data or {},
-        created_at=_now() - ago,
-    )
+class Seed:
+    """Writes one account's rows."""
+
+    def __init__(self, session: AsyncSession, user: User) -> None:
+        self.session = session
+        self.user = user
+
+    async def search(
+        self,
+        title: str,
+        brief: Any,
+        status: str,
+        *,
+        days_ago: float,
+        rules: dict[str, Any] | None = None,
+        closed_reason: str | None = None,
+    ) -> Search:
+        at = _now() - timedelta(days=days_ago)
+        search = Search(
+            user_id=self.user.id,
+            title=title,
+            brief=brief,
+            status=status,
+            rules=rules or {},
+            closed_reason=closed_reason if status == "closed" else None,
+            started_at=at if status != "draft" else None,
+            closed_at=_now() - timedelta(days=4) if status == "closed" else None,
+            created_at=at,
+        )
+        self.session.add(search)
+        await self.session.flush()
+        return search
+
+    async def person(
+        self,
+        name: str,
+        *,
+        email: str | None = None,
+        linkedin: str | None = None,
+        profile: Any = None,
+        origin: Any = None,
+        email_status: str = "unknown",
+    ) -> Person:
+        found = None
+        if linkedin:
+            found = await self.session.scalar(
+                select(Person).where(Person.user_id == self.user.id, Person.linkedin == linkedin)
+            )
+        if found is not None:
+            return found
+        person = Person(
+            user_id=self.user.id,
+            name=name,
+            email=email,
+            linkedin=linkedin,
+            profile=profile if profile is not None else {},
+            origin=origin if origin is not None else _origin("paste", 1),
+            email_status=email_status if email else "unknown",
+            email_checked_at=_now() - timedelta(days=1)
+            if email and email_status != "unknown"
+            else None,
+        )
+        self.session.add(person)
+        await self.session.flush()
+        return person
+
+    async def candidate(
+        self,
+        search: Search,
+        person: Person,
+        *,
+        stage: str,
+        verdicts: Any = None,
+        days_ago: float = 1,
+    ) -> Candidate:
+        brief = Brief.model_validate(search.brief)
+        found = scoring.verdicts_of(verdicts or [])
+        c = Candidate(
+            user_id=self.user.id,
+            search_id=search.id,
+            person_id=person.id,
+            verdicts=verdicts or [],
+            fit=scoring.fit(found, brief.rubric.value),
+            stage=stage,
+            created_at=_now() - timedelta(days=days_ago),
+        )
+        self.session.add(c)
+        await self.session.flush()
+        if stage != "new" and person.delete_after is not None:
+            person.delete_after = None
+        return c
+
+    async def sketch(
+        self,
+        search: Search,
+        p: Sketch,
+        *,
+        kind: OriginKind,
+        days_ago: float,
+        stage: str | None = None,
+        email_status: str = "verified",
+    ) -> tuple[Candidate, Person]:
+        person = await self.person(
+            p.name,
+            email=p.email,
+            linkedin=_linkedin(p.name) if p.linkedin else None,
+            profile=_profile(p),
+            origin=_origin(kind, days_ago),
+            email_status=email_status,
+        )
+        c = await self.candidate(
+            search, person, stage=stage or p.stage, verdicts=_verdicts(p), days_ago=days_ago
+        )
+        return c, person
+
+    def turn(
+        self,
+        search: Search | None,
+        speaker: str,
+        body: str,
+        *,
+        ago: timedelta,
+        cards: list[dict[str, str]] | None = None,
+    ) -> Turn:
+        row = Turn(
+            user_id=self.user.id,
+            search_id=search.id if search else None,
+            speaker=speaker,
+            body=body,
+            cards=cards or [],
+            created_at=_now() - ago,
+        )
+        self.session.add(row)
+        return row
+
+    async def message(
+        self,
+        c: Candidate,
+        body: str,
+        *,
+        days_ago: float,
+        direction: str = "out",
+        status: str = "sent",
+        key: str | None = None,
+        channel: str = "email",
+        subject_line: str | None = None,
+        intent: str | None = None,
+        due_at: datetime | None = None,
+    ) -> Message:
+        at = _now() - timedelta(days=days_ago)
+        inbound = direction == "in"
+        sent = inbound or status == "sent"
+        row = Message(
+            user_id=self.user.id,
+            candidate_id=c.id,
+            channel=channel,
+            direction=direction,
+            key=key,
+            author=None if inbound else "parley",
+            status="received" if inbound else status,
+            intent=intent if inbound else None,
+            subject=subject_line if channel == "email" else None,
+            body=body,
+            thread_id=f"demo-thread-{c.id}" if sent and channel == "email" else None,
+            external_id=f"demo-{uuid.uuid4()}" if sent and channel == "email" else None,
+            due_at=due_at if due_at is not None else (None if inbound else at),
+            sent_at=at if sent else None,
+            created_at=at,
+        )
+        self.session.add(row)
+        await self.session.flush()
+        return row
+
+    async def ask(
+        self,
+        kind: DecisionKind,
+        *,
+        search: Search,
+        candidate: Candidate,
+        message: Message | None = None,
+        payload: dict[str, Any] | None = None,
+        key: str | None = None,
+        ago: timedelta = timedelta(hours=1),
+    ) -> Decision:
+        workflow = (
+            signals.search_workflow(search.id)
+            if kind == "person"
+            else signals.candidate_workflow(candidate.id)
+        )
+        row = Decision(
+            user_id=self.user.id,
+            search_id=search.id,
+            candidate_id=candidate.id,
+            message_id=message.id if message else None,
+            kind=kind,
+            payload=payload or {},
+            workflow_id=workflow,
+            key=key or f"{kind}:{candidate.id}",
+            created_at=_now() - ago,
+        )
+        self.session.add(row)
+        await self.session.flush()
+        if kind != "person":
+            candidate.next_step = dump(
+                NextStep(
+                    kind="wait_you",
+                    label="Waiting for you",
+                    decision_id=str(row.id),
+                    message_id=str(message.id) if message else None,
+                )
+            )
+        return row
+
+    async def propose_all(self, search: Search, people: list[Candidate]) -> int:
+        """A person decision for every new candidate at or above the line."""
+        line = Brief.model_validate(search.brief).line.value
+        asked = 0
+        for c in people:
+            if scoring.proposed(c.stage, c.fit, line):
+                await self.ask("person", search=search, candidate=c, ago=timedelta(hours=3))
+                asked += 1
+        return asked
+
+    def activity(
+        self,
+        verb: str,
+        *,
+        actor: str = "you",
+        search: Search | None = None,
+        candidate: Candidate | None = None,
+        data: dict[str, Any] | None = None,
+        ago: timedelta = timedelta(),
+    ) -> None:
+        self.session.add(
+            Activity(
+                user_id=self.user.id,
+                actor=actor,
+                verb=verb,
+                search_id=search.id if search else None,
+                candidate_id=candidate.id if candidate else None,
+                data=data or {},
+                created_at=_now() - ago,
+            )
+        )
+
+    def do_not_contact(self, person: Person, reason: str, *, days_ago: float = 2) -> None:
+        person.do_not_contact = reason
+        person.do_not_contact_at = _now() - timedelta(days=days_ago)
+        person.delete_after = None
+
+    def plan_turns(self, search: Search, *, ago: timedelta, jd: str = PAYMENTS_JD) -> None:
+        self.turn(search, "you", jd, ago=ago)
+        self.turn(
+            search,
+            "parley",
+            "Here's the plan. Change anything before I start.",
+            ago=ago - timedelta(minutes=1),
+            cards=[{"type": "plan", "ref": f"search:{search.id}"}],
+        )
+
+
+INTRO = "Senior backend role on payments at Northwind"
 
 
 async def _seed_new(session: AsyncSession, account: Account) -> None:
@@ -452,50 +834,49 @@ async def _seed_drafting(session: AsyncSession, account: Account) -> None:
         )
     )
     user = await _user(session, account, rules=rules)
-    search = Search(
-        user_id=user.id,
-        title="Senior Backend Engineer, Payments",
-        brief=_payments_brief(by="planner"),
-        status="draft",
+    seed = Seed(session, user)
+    search = await seed.search(
+        "Senior Backend Engineer, Payments", _payments_brief(), "draft", days_ago=0.01
     )
-    session.add(search)
-    await session.flush()
-    session.add_all(
-        [
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="user",
-                body=PAYMENTS_JD,
-                created_at=_now() - timedelta(minutes=12),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="planner",
-                body="Here's the plan. Change anything before I start.",
-                cards=[{"type": "plan", "ref": f"search:{search.id}"}],
-                created_at=_now() - timedelta(minutes=11),
-            ),
-            _log(user, "search.created", subject("search", search.id), ago=timedelta(minutes=12)),
-        ]
+    seed.plan_turns(search, ago=timedelta(minutes=12))
+    seed.activity("search.created", search=search, ago=timedelta(minutes=12))
+
+
+async def _seed_started(session: AsyncSession, account: Account) -> None:
+    rules = Rules(
+        footer=Footer(name=f"{account.name}, Morgan Search", address="1 Yonge St, Toronto ON")
     )
+    user = await _user(session, account, rules=rules)
+    seed = Seed(session, user)
+    search = await seed.search(
+        "Senior Backend Engineer, Payments", _payments_brief(), "running", days_ago=0.03
+    )
+    seed.plan_turns(search, ago=timedelta(minutes=40))
+    seed.turn(search, "you", "Looks good, start it.", ago=timedelta(minutes=30))
+    seed.turn(
+        search,
+        "parley",
+        "Started. I'll look for people overnight and show you who clears your fit line in the "
+        "morning.",
+        ago=timedelta(minutes=29),
+    )
+    seed.activity("search.created", search=search, ago=timedelta(minutes=40))
+    seed.activity("search.started", search=search, ago=timedelta(minutes=30))
 
 
 async def _seed_active(session: AsyncSession, account: Account) -> None:
     rules = Rules(
+        autonomy="intros",
         # Sam answers pay questions himself, so only these two hand a conversation over.
         handoff=["asks to speak to a person", "wants to reschedule"],
-        approval="intro_only",
         daily_limit=30,
         quiet_hours=QuietHours(**{"from": "18:30", "to": "08:30", "tz": "America/Toronto"}),
+        exclude=Exclude(companies=["Acme"], domains=["acme.example"]),
         footer=Footer(name=f"{account.name}, Patel Talent", address="100 Queen St W, Toronto ON"),
         brief_at="07:30",
     )
     user = await _user(session, account, rules=rules)
-
+    seed = Seed(session, user)
     # Fake credentials, sealed like real ones. Nothing calls a provider with them.
     session.add_all(
         [
@@ -508,596 +889,647 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
             ),
         ]
     )
-
-    payments = Search(
-        user_id=user.id,
-        title="Senior Backend Engineer, Payments",
-        brief=_payments_brief(),
-        status="live",
-        next_source_at=_now() + timedelta(hours=6),
-        created_at=_now() - timedelta(days=21),
+    payments = await seed.search(
+        "Senior Backend Engineer, Payments",
+        _payments_brief(),
+        "running",
+        days_ago=21,
+        rules={
+            "sequence": [
+                {"day": 0, "channel": "email", "label": "Intro"},
+                {"day": 4, "channel": "email", "label": "Follow-up"},
+            ]
+        },
     )
-    designer = Search(
-        user_id=user.id,
-        title="Staff Product Designer",
-        brief=_brief(
-            "Staff Product Designer", "Northwind", "Toronto", ["Design systems", "B2B SaaS"]
-        ),
-        status="paused",
-        created_at=_now() - timedelta(days=14),
+    designer = await seed.search(
+        "Staff Product Designer",
+        _brief("Staff Product Designer", "Northwind", "Toronto", ["Design systems", "B2B SaaS"]),
+        "paused",
+        days_ago=14,
     )
-    data = Search(
-        user_id=user.id,
-        title="Data Engineer",
-        brief=_brief(
-            "Data Engineer", "Coastline", "Remote, Canada", ["dbt", "Airflow", "Snowflake"]
-        ),
-        status="closed",
-        created_at=_now() - timedelta(days=40),
+    data = await seed.search(
+        "Data Engineer",
+        _brief("Data Engineer", "Coastline", "Remote, Canada", ["dbt", "Airflow", "Snowflake"]),
+        "closed",
+        days_ago=40,
+        closed_reason="filled",
     )
-    session.add_all([payments, designer, data])
-    await session.flush()
-
     people: dict[str, Candidate] = {}
     for i, p in enumerate(PAYMENTS_PEOPLE):
-        c = Candidate(
-            search_id=payments.id,
-            name=p.name,
-            email=p.email,
-            linkedin=_linkedin(p.name),
-            profile=_profile(p),
-            origin=_origin("pdl" if i % 3 else "export", 20 - i),
-            verdicts=_verdicts(p),
-            stage=p.stage,
-            created_at=_now() - timedelta(days=20 - i),
+        # Sofia's hand-off waits on Sam, so she's still `replied` until he marks it handled.
+        stage = "replied" if p.name == "Sofia Rossi" else None
+        c, _ = await seed.sketch(
+            payments, p, kind="pdl" if i % 3 else "export", days_ago=20 - i, stage=stage
         )
-        session.add(c)
         people[p.name] = c
     # Added from LinkedIn this morning and not scored yet.
-    session.add(
-        Candidate(
-            search_id=payments.id,
-            name="Victor Lim",
-            linkedin=_linkedin("Victor Lim"),
-            profile=dump(Profile(title="Senior Backend Engineer", company="Quill")),
-            origin=_origin("paste", 0.05),
-            stage="new",
-            created_at=_now() - timedelta(hours=1),
-        )
+    victor = await seed.person(
+        "Victor Lim",
+        linkedin=_linkedin("Victor Lim"),
+        profile=dump(Profile(title="Senior Backend Engineer", company="Quill")),
+        origin=_origin("paste", 0.05),
     )
+    await seed.candidate(payments, victor, stage="new", days_ago=0.04)
     for name, title in [
         ("Lena Fischer", "Senior Product Designer"),
         ("Omar Haddad", "Design Lead"),
     ]:
-        session.add(
-            Candidate(
-                search_id=designer.id,
-                name=name,
-                linkedin=_linkedin(name),
-                profile=dump(Profile(title=title, location="Toronto")),
-                origin=_origin("paste", 12),
-                stage="new",
-            )
+        found = await seed.person(
+            name,
+            linkedin=_linkedin(name),
+            profile=dump(Profile(title=title, location="Toronto")),
+            origin=_origin("paste", 12),
         )
-    await session.flush()
+        await seed.candidate(designer, found, stage="new", days_ago=12)
+    await seed.propose_all(payments, list(people.values()))
 
-    # The closed search's thread: the description and the plan card it was run from, which now
-    # reads as closed and can't be edited or started.
-    session.add_all(
-        [
-            Message(
-                user_id=user.id,
-                search_id=data.id,
-                channel="chat",
-                speaker="user",
-                body="Data Engineer at Coastline, remote in Canada. Needs dbt, Airflow and "
-                "Snowflake.",
-                created_at=_now() - timedelta(days=40, minutes=2),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=data.id,
-                channel="chat",
-                speaker="planner",
-                body="Here's the plan. Change anything before I start.",
-                cards=[{"type": "plan", "ref": f"search:{data.id}"}],
-                created_at=_now() - timedelta(days=40, minutes=1),
-            ),
-        ]
+    seed.plan_turns(
+        data,
+        ago=timedelta(days=40, minutes=2),
+        jd="Data Engineer at Coastline, remote in Canada. Needs dbt, Airflow and Snowflake.",
     )
-
-    # A reply on the paused design search that didn't finish, waiting with Try again.
-    ask = Message(
-        user_id=user.id,
-        search_id=designer.id,
-        channel="chat",
-        speaker="user",
-        body="Can you tighten the rubric so design systems work counts for more?",
-        created_at=_now() - timedelta(days=3, minutes=5),
+    seed.turn(
+        designer,
+        "you",
+        "Can you tighten the rubric so design systems work counts for more?",
+        ago=timedelta(days=3, minutes=5),
     )
-    session.add(ask)
-    await session.flush()
-    failed = _log(
-        user,
-        "notice.raised",
-        subject("search", designer.id),
-        {
-            "level": "error",
-            "text": "Parley couldn't finish this reply. Your message is saved, so you can try "
-            "again.",
-            "fix": "retry",
-            "search_id": str(designer.id),
-            "message_id": str(ask.id),
-        },
-        actor="planner",
+    seed.turn(
+        designer,
+        "parley",
+        "Parley couldn't finish this reply. Your message is saved, so you can try again.",
         ago=timedelta(days=3, minutes=4),
     )
-    session.add(failed)
-    await session.flush()
-    session.add(
-        Message(
-            user_id=user.id,
-            search_id=designer.id,
-            channel="chat",
-            speaker="planner",
-            body="",
-            cards=[{"type": "notice", "ref": f"log:{failed.id}"}],
-            created_at=_now() - timedelta(days=3, minutes=4),
-        )
-    )
 
-    def email(
-        c: Candidate,
-        speaker: str,
-        body: str,
-        *,
-        days_ago: float,
-        status: str | None = None,
-        sent: bool = False,
-        intent: str | None = None,
-        subject_line: str | None = None,
-    ) -> Message:
-        at = _now() - timedelta(days=days_ago)
-        return Message(
-            user_id=user.id,
-            search_id=payments.id,
-            candidate_id=c.id,
-            channel="email",
-            speaker=speaker,
-            subject=subject_line,
-            body=body,
-            status=status,
-            intent=intent,
-            thread_id=f"demo-thread-{c.id}",
-            external_id=f"demo-{uuid.uuid4()}" if (sent or speaker == "candidate") else None,
-            sent_at=at if sent else None,
-            created_at=at,
-        )
-
-    intro = "Senior backend role on payments at Northwind"
     priya, tomas, hannah = people["Priya Natarajan"], people["Tomás Alvarez"], people["Hannah Lee"]
     kwame, sofia, grace = people["Kwame Mensah"], people["Sofia Rossi"], people["Grace Kim"]
-    session.add_all(
-        [
-            # Waiting on Sam: two drafts to approve (they count in Needs you).
-            email(
-                priya,
-                "writer",
-                "Hi Priya, your work leading the backend team at Coastline is close to what "
-                "Northwind needs for its ledger and payouts services. Open to a short call?",
-                days_ago=0.1,
-                status="draft",
-                subject_line=intro,
-            ),
-            email(
-                hannah,
-                "writer",
-                "Thanks Hannah. The range is set by the hiring manager; I'll ask Sam to share it "
-                "with you directly. Would Thursday work for a first conversation?",
-                days_ago=0.05,
-                status="draft",
-                subject_line=f"Re: {intro}",
-            ),
-            # History.
-            email(
-                tomas,
-                "writer",
-                "Hi Tomás, I'm recruiting for a senior backend engineer on payments at Northwind.",
-                days_ago=6,
-                status="sent",
-                sent=True,
-                subject_line=intro,
-            ),
-            # Both steps of the sequence have gone to Tomás, so nothing more is drafted.
-            email(
-                tomas,
-                "writer",
-                "Hi Tomás, following up on my note about the payments role at Northwind. Would a "
-                "short call next week work?",
-                days_ago=2,
-                status="sent",
-                sent=True,
-                subject_line=f"Re: {intro}",
-            ),
-            email(
-                hannah,
-                "writer",
-                "Hi Hannah, I'm recruiting for a senior backend engineer on payments at Northwind.",
-                days_ago=8,
-                status="sent",
-                sent=True,
-                subject_line=intro,
-            ),
-            email(
-                hannah,
-                "candidate",
-                "Thanks for reaching out. What's the salary range for this one?",
-                days_ago=0.2,
-                intent="question",
-                subject_line=f"Re: {intro}",
-            ),
-            email(
-                kwame,
-                "writer",
-                "Hi Kwame, I'm recruiting for a staff-level payments engineer at Northwind.",
-                days_ago=10,
-                status="sent",
-                sent=True,
-                subject_line=intro,
-            ),
-            email(
-                kwame,
-                "candidate",
-                "This sounds interesting. Happy to talk next week.",
-                days_ago=7,
-                intent="interested",
-                subject_line=f"Re: {intro}",
-            ),
-            email(
-                sofia,
-                "writer",
-                "Hi Sofia, I'm recruiting for a senior engineer on payments at Northwind.",
-                days_ago=9,
-                status="sent",
-                sent=True,
-                subject_line=intro,
-            ),
-            email(
-                sofia,
-                "candidate",
-                "Could I speak with someone on the team directly about the role?",
-                days_ago=2,
-                intent="question",
-                subject_line=f"Re: {intro}",
-            ),
-            email(
-                grace,
-                "writer",
-                "Hi Grace, I'm recruiting for a senior backend engineer on payments at Northwind.",
-                days_ago=12,
-                status="sent",
-                sent=True,
-                subject_line=intro,
-            ),
-            email(
-                grace,
-                "candidate",
-                "Thanks, but I'm not looking right now.",
-                days_ago=11,
-                intent="not_now",
-                subject_line=f"Re: {intro}",
-            ),
-            # The search conversation.
-            Message(
-                user_id=user.id,
-                search_id=payments.id,
-                channel="chat",
-                speaker="user",
-                body=PAYMENTS_JD,
-                created_at=_now() - timedelta(days=21),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=payments.id,
-                channel="chat",
-                speaker="planner",
-                body="Here's the plan. Change anything before I start.",
-                cards=[{"type": "plan", "ref": f"search:{payments.id}"}],
-                created_at=_now() - timedelta(days=21) + timedelta(minutes=1),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=payments.id,
-                channel="chat",
-                speaker="sourcer",
-                body="I scored 38 people overnight. These two clear your bar.",
-                cards=[{"type": "people", "ref": f"search:{payments.id}:proposed"}],
-                created_at=_now() - timedelta(hours=3),
-            ),
-        ]
+    # Waiting on Sam: Priya's intro.
+    priya_intro = await seed.message(
+        priya,
+        "Hi Priya, your work leading the backend team at Coastline is close to what Northwind "
+        "needs for its ledger and payouts services. Open to a short call?",
+        days_ago=0.1,
+        status="draft",
+        key="step:0",
+        subject_line=INTRO,
+    )
+    await seed.ask("message", search=payments, candidate=priya, message=priya_intro)
+    # Tomás: both steps gone.
+    await seed.message(
+        tomas,
+        "Hi Tomás, I'm recruiting for a senior backend engineer on payments at Northwind.",
+        days_ago=6,
+        key="step:0",
+        subject_line=INTRO,
+    )
+    await seed.message(
+        tomas,
+        "Hi Tomás, following up on my note about the payments role at Northwind. Would a short "
+        "call next week work?",
+        days_ago=2,
+        key="step:1",
+        subject_line=f"Re: {INTRO}",
+    )
+    tomas.next_step = dump(
+        NextStep(kind="wait_reply", label="Waiting for a reply", at=_now() + timedelta(days=5))
+    )
+    # Hannah asked about pay, which Sam answers himself: an answer drafted for him to send.
+    await seed.message(
+        hannah,
+        "Hi Hannah, I'm recruiting for a senior backend engineer on payments at Northwind.",
+        days_ago=8,
+        key="step:0",
+        subject_line=INTRO,
+    )
+    hannah_reply = await seed.message(
+        hannah,
+        "Thanks for reaching out. What's the salary range for this one?",
+        days_ago=0.2,
+        direction="in",
+        intent="question",
+        subject_line=f"Re: {INTRO}",
+    )
+    hannah_answer = await seed.message(
+        hannah,
+        "Thanks Hannah. The range is set by the hiring manager; I'll ask Sam to share it with you "
+        "directly. Would Thursday work for a first conversation?",
+        days_ago=0.05,
+        status="draft",
+        key=outreach.answer_key(hannah_reply.id),
+        subject_line=f"Re: {INTRO}",
+    )
+    await seed.ask(
+        "reply",
+        search=payments,
+        candidate=hannah,
+        message=hannah_answer,
+        key=f"reply:{hannah_reply.id}",
+        payload={
+            "reply_id": str(hannah_reply.id),
+            "intent": "question",
+            "summary": "Asks about the salary range.",
+        },
+    )
+    # Kwame is interested and was answered.
+    await seed.message(
+        kwame,
+        "Hi Kwame, I'm recruiting for a staff-level payments engineer at Northwind.",
+        days_ago=10,
+        key="step:0",
+        subject_line=INTRO,
+    )
+    kwame_reply = await seed.message(
+        kwame,
+        "This sounds interesting. Happy to talk next week.",
+        days_ago=7,
+        direction="in",
+        intent="interested",
+        subject_line=f"Re: {INTRO}",
+    )
+    await seed.message(
+        kwame,
+        "Thanks Kwame, glad to hear it. Would Tuesday or Wednesday afternoon work for a 20 "
+        "minute call?\n\nSam",
+        days_ago=6.8,
+        key=outreach.answer_key(kwame_reply.id),
+        subject_line=f"Re: {INTRO}",
+    )
+    # Sofia asked to speak to someone: handed to Sam.
+    await seed.message(
+        sofia,
+        "Hi Sofia, I'm recruiting for a senior engineer on payments at Northwind.",
+        days_ago=9,
+        key="step:0",
+        subject_line=INTRO,
+    )
+    sofia_reply = await seed.message(
+        sofia,
+        "Could I speak with someone on the team directly about the role?",
+        days_ago=2,
+        direction="in",
+        intent="question",
+        subject_line=f"Re: {INTRO}",
+    )
+    await seed.ask(
+        "handoff",
+        search=payments,
+        candidate=sofia,
+        key=f"handoff:{sofia_reply.id}",
+        payload={"why": "Sofia asks to speak to a person"},
+        ago=timedelta(days=2),
+    )
+    # Grace said not now.
+    await seed.message(
+        grace,
+        "Hi Grace, I'm recruiting for a senior backend engineer on payments at Northwind.",
+        days_ago=12,
+        key="step:0",
+        subject_line=INTRO,
+    )
+    await seed.message(
+        grace,
+        "Thanks, but I'm not looking right now.",
+        days_ago=11,
+        direction="in",
+        intent="not_now",
+        subject_line=f"Re: {INTRO}",
     )
 
-    session.add_all([_verified(user, c, days_ago=12) for c in people.values() if c.email])
-    session.add_all(
-        [
-            Block(user_id=user.id, value="ethan.brooks@example.com", reason="opt_out"),
-            Block(user_id=user.id, value="bounced.address@example.com", reason="bounce"),
-            _log(user, "search.created", subject("search", payments.id), ago=timedelta(days=21)),
-            _log(user, "search.started", subject("search", payments.id), ago=timedelta(days=21)),
-            _log(
-                user,
-                "search.status_changed",
-                subject("search", designer.id),
-                {"from": "live", "to": "paused"},
-                ago=timedelta(days=3),
-            ),
-            _log(
-                user,
-                "search.status_changed",
-                subject("search", data.id),
-                {"from": "live", "to": "closed", "why": "Role filled"},
-                ago=timedelta(days=5),
-            ),
-            _log(
-                user,
-                "stage.changed",
-                subject("candidate", sofia.id),
-                {
-                    "from": "replied",
-                    "to": "handed_off",
-                    "why": "Asked to speak to a person",
-                    "search_id": str(sofia.search_id),
-                    "name": sofia.name,
-                },
-                actor="writer",
-                ago=timedelta(days=2),
-            ),
-            _log(
-                user,
-                "stage.changed",
-                subject("candidate", grace.id),
-                {
-                    "from": "replied",
-                    "to": "declined",
-                    "why": "Not looking right now",
-                    "search_id": str(grace.search_id),
-                    "name": grace.name,
-                },
-                actor="writer",
-                ago=timedelta(days=11),
-            ),
-        ]
+    seed.plan_turns(payments, ago=timedelta(days=21))
+    seed.turn(
+        payments,
+        "parley",
+        "I scored 38 people overnight. These two clear your fit line.",
+        ago=timedelta(hours=3),
+        cards=[{"type": "people", "ref": f"search:{payments.id}:proposed"}],
     )
-    await _route_active(session, user, payments, people)
-
-
-async def _replies_of(session: AsyncSession, c: Candidate) -> list[Message]:
-    rows = await session.scalars(
-        select(Message)
-        .where(Message.candidate_id == c.id, Message.speaker == "candidate")
-        .order_by(Message.created_at)
+    seed.turn(
+        payments,
+        "parley",
+        "Hannah asked about the salary range. Here's an answer to check before it goes.",
+        ago=timedelta(days=0.05),
+        cards=[{"type": "reply", "ref": f"message:{hannah_reply.id}"}],
     )
-    return list(rows.all())
 
-
-def _routed(
-    user: User,
-    search: Search,
-    c: Candidate,
-    reply: Message,
-    *,
-    intent: str,
-    summary: str,
-    handoff: str | None = None,
-    answer: Message | None = None,
-) -> list[Log]:
-    """The log rows a reply the mail job recorded and the reply job read leaves behind, so the
-    worker doesn't read a seeded reply again."""
-    at = _now() - reply.created_at
-    ids = {"candidate_id": str(c.id), "search_id": str(search.id)}
-    rows = [
-        _log(
-            user,
-            "reply.received",
-            subject("message", reply.id),
-            {**ids, "from": c.email, "gmail_id": reply.external_id, "rfc_id": None},
-            actor="candidate",
-            ago=at,
-        ),
-        _log(user, "reply.requested", subject("message", reply.id), ids, actor="worker", ago=at),
-        _log(
-            user,
-            "reply.classified",
-            subject("message", reply.id),
-            {**ids, "intent": intent, "summary": summary, "handoff": handoff},
-            actor="writer",
-            ago=at - timedelta(seconds=30),
-        ),
-    ]
-    if answer is not None:
-        rows.append(
-            _log(
-                user,
-                "answer.drafted",
-                subject("message", answer.id),
-                {**ids, "reply_id": str(reply.id)},
-                actor="writer",
-                ago=_now() - answer.created_at,
-            )
-        )
-    return rows
-
-
-async def _route_active(
-    session: AsyncSession, user: User, payments: Search, people: dict[str, Candidate]
-) -> None:
-    await session.flush()
-    hannah, kwame = people["Hannah Lee"], people["Kwame Mensah"]
-    sofia, grace = people["Sofia Rossi"], people["Grace Kim"]
-    [hannah_reply] = await _replies_of(session, hannah)
-    [kwame_reply] = await _replies_of(session, kwame)
-    [sofia_reply] = await _replies_of(session, sofia)
-    [grace_reply] = await _replies_of(session, grace)
-    hannah_answer = await session.scalar(
-        select(Message).where(Message.candidate_id == hannah.id, Message.status == "draft")
+    ethan = await session.scalar(
+        select(Person).where(Person.user_id == user.id, Person.name == "Ethan Brooks")
     )
-    assert hannah_answer is not None
-    sent_at = _now() - timedelta(days=6, hours=20)
-    kwame_answer = Message(
-        user_id=user.id,
-        search_id=payments.id,
-        candidate_id=kwame.id,
-        channel="email",
-        speaker="writer",
-        subject="Re: Senior backend role on payments at Northwind",
-        body="Thanks Kwame, glad to hear it. Would Tuesday or Wednesday afternoon work for a "
-        "20 minute call?\n\nSam",
-        status="sent",
-        thread_id=f"demo-thread-{kwame.id}",
-        external_id=f"demo-{uuid.uuid4()}",
-        due_at=sent_at,
-        sent_at=sent_at,
-        created_at=sent_at - timedelta(minutes=30),
+    assert ethan is not None
+    ethan.email = "ethan.brooks@example.com"
+    seed.do_not_contact(ethan, "opted_out")
+    bounced = await seed.person(
+        "Bounced Address", email="bounced.address@example.com", origin=_origin("paste", 9)
     )
-    session.add(kwame_answer)
-    await session.flush()
-    session.add_all(
-        [
-            *_routed(
-                user,
-                payments,
-                hannah,
-                hannah_reply,
-                intent="question",
-                summary="Asks about the salary range.",
-                answer=hannah_answer,
-            ),
-            *_routed(
-                user,
-                payments,
-                kwame,
-                kwame_reply,
-                intent="interested",
-                summary="Says they're interested and free to talk next week.",
-                answer=kwame_answer,
-            ),
-            *_routed(
-                user,
-                payments,
-                sofia,
-                sofia_reply,
-                intent="question",
-                summary="Asks to speak with someone on the team directly.",
-                handoff="asks to speak to a person",
-            ),
-            *_routed(
-                user,
-                payments,
-                grace,
-                grace_reply,
-                intent="not_now",
-                summary="Says they're not looking right now.",
-            ),
-            Message(
-                user_id=user.id,
-                search_id=payments.id,
-                channel="chat",
-                speaker="writer",
-                body="Hannah asked about the salary range. Here's an answer to check before it "
-                "goes.",
-                cards=[{"type": "reply", "ref": f"message:{hannah_reply.id}"}],
-                created_at=_now() - timedelta(days=0.05),
-            ),
-        ]
+    seed.do_not_contact(bounced, "bounced", days_ago=9)
+
+    seed.activity("search.created", search=payments, ago=timedelta(days=21))
+    seed.activity("search.started", search=payments, ago=timedelta(days=21))
+    seed.activity("search.paused", search=designer, ago=timedelta(days=3))
+    seed.activity("search.closed", search=data, data={"reason": "filled"}, ago=timedelta(days=5))
+    seed.activity(
+        "candidate.declined",
+        actor="parley",
+        search=payments,
+        candidate=grace,
+        data={"from": "replied", "why": "Not looking right now"},
+        ago=timedelta(days=11),
     )
-    for reply in (hannah_reply, kwame_reply, sofia_reply, grace_reply):
-        reply.cards = [{"type": "reply", "ref": f"message:{reply.id}"}]
+    seed.activity(
+        "message.sent",
+        actor="parley",
+        search=payments,
+        candidate=tomas,
+        data={"channel": "email", "label": "Follow-up"},
+        ago=timedelta(days=2),
+    )
 
 
-async def _seed_started(session: AsyncSession, account: Account) -> None:
+async def _seed_outreach(session: AsyncSession, account: Account) -> None:
     rules = Rules(
-        footer=Footer(name=f"{account.name}, Morgan Search", address="1 Yonge St, Toronto ON")
+        autonomy="everything",
+        daily_limit=40,
+        # The same start and end mean no quiet hours, so sends never wait on the clock.
+        quiet_hours=QuietHours(**{"from": "00:00", "to": "00:00", "tz": "America/Toronto"}),
+        footer=Footer(name=f"{account.name}, Brooks Talent", address="80 Spadina Ave, Toronto ON"),
     )
     user = await _user(session, account, rules=rules)
-    search = Search(
-        user_id=user.id,
-        title="Senior Backend Engineer, Payments",
-        brief=_payments_brief(by="planner"),
-        status="live",
-        next_source_at=_now() + timedelta(hours=10),
-        created_at=_now() - timedelta(minutes=40),
+    seed = Seed(session, user)
+    session.add(_gmail(user, account.email))
+    search = await seed.search(
+        "Senior Backend Engineer, Payments",
+        _payments_brief(),
+        "running",
+        days_ago=5,
+        rules={
+            "sequence": [
+                {"day": 0, "channel": "email", "label": "Intro"},
+                {"day": 4, "channel": "email", "label": "Follow-up"},
+            ]
+        },
     )
-    session.add(search)
-    await session.flush()
-    session.add_all(
-        [
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="user",
-                body=PAYMENTS_JD,
-                created_at=_now() - timedelta(minutes=40),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="planner",
-                body="Here's the plan. Change anything before I start.",
-                cards=[{"type": "plan", "ref": f"search:{search.id}"}],
-                created_at=_now() - timedelta(minutes=39),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="user",
-                body="Looks good, start it.",
-                created_at=_now() - timedelta(minutes=30),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="planner",
-                body="Started. I'll look for people overnight and show you who clears your bar "
-                "in the morning.",
-                created_at=_now() - timedelta(minutes=29),
-            ),
-            _log(user, "search.created", subject("search", search.id), ago=timedelta(minutes=40)),
-            _log(user, "search.started", subject("search", search.id), ago=timedelta(minutes=30)),
-        ]
+    people: dict[str, Candidate] = {}
+    for i, p in enumerate(OUTREACH_PEOPLE):
+        verified = (
+            "verified" if p.name in ("Daniel Reyes", "Tomás Alvarez", "Ines Moreau") else "unknown"
+        )
+        c, _ = await seed.sketch(
+            search, p, kind="pdl", days_ago=4 - i * 0.01, email_status=verified
+        )
+        people[p.name] = c
+    await seed.propose_all(search, list(people.values()))
+    daniel, leah, tomas = people["Daniel Reyes"], people["Leah Park"], people["Tomás Alvarez"]
+    ines = people["Ines Moreau"]
+    intro = "Senior Backend Engineer, Payments at Northwind"
+
+    # An earlier search, closed, in which Ines was written to three weeks ago.
+    earlier = await seed.search(
+        "Backend Engineer, Ledger",
+        _brief("Backend Engineer", "Northwind", "Toronto", ["Ledger systems", "Python"]),
+        "closed",
+        days_ago=40,
+        closed_reason="cancelled",
+    )
+    ines_person = await session.get(Person, ines.person_id)
+    assert ines_person is not None
+    ines_before = await seed.candidate(earlier, ines_person, stage="contacted", days_ago=35)
+    await seed.message(
+        ines_before,
+        "Hi Ines,\n\nI'm hiring a backend engineer for Northwind's ledger team. Would you be "
+        "open to a short call?\n\nCasey",
+        days_ago=21,
+        key="step:0",
+        subject_line="Backend Engineer, Ledger at Northwind",
+    )
+    ines_person.last_contacted_at = _now() - timedelta(days=21)
+
+    daniel_intro = await seed.message(
+        daniel,
+        "Hi Daniel,\n\nI'm hiring a senior backend engineer for Northwind's payments team. "
+        "Your work on Brightledger's ledger services stood out to me.\n\nWould you be open to "
+        "a short call next week?\n\nCasey",
+        days_ago=0.04,
+        status="draft",
+        key="step:0",
+        subject_line=intro,
+    )
+    leah_note = await seed.message(
+        leah,
+        "Hi Leah, I'm hiring a senior backend engineer for Northwind's payments team and your "
+        "payments work at Northbeam stood out. Open to a short chat?",
+        days_ago=0.035,
+        status="draft",
+        key="step:0",
+        channel="linkedin",
+    )
+    await seed.message(
+        tomas,
+        "Hi Tomás,\n\nI'm hiring a senior backend engineer for Northwind's payments team. "
+        "Would you be open to a short call?\n\nCasey",
+        days_ago=2,
+        key="step:0",
+        subject_line=intro,
+    )
+    tomas_follow_up = await seed.message(
+        tomas,
+        "Hi Tomás,\n\nI wanted to follow up on my note about the payments role at Northwind. "
+        "Would a short call next week work?\n\nCasey",
+        days_ago=0.08,
+        status="approved",
+        key="step:1",
+        subject_line=f"Re: {intro}",
+        due_at=_now() + timedelta(days=2),
+    )
+    tomas.next_step = dump(
+        NextStep(
+            kind="send",
+            label="Follow-up to Tomás",
+            at=_now() + timedelta(days=2),
+            message_id=str(tomas_follow_up.id),
+        )
+    )
+    ines_intro = await seed.message(
+        ines,
+        "Hi Ines,\n\nI'm hiring a senior backend engineer for Northwind's payments team. Your "
+        "ledger work at Coastline stood out to me.\n\nWould you be open to a short call next "
+        "week?\n\nCasey",
+        days_ago=0.03,
+        status="draft",
+        key="step:0",
+        subject_line=intro,
+    )
+    for c, m in ((daniel, daniel_intro), (leah, leah_note), (ines, ines_intro)):
+        await seed.ask("message", search=search, candidate=c, message=m)
+
+    seed.plan_turns(search, ago=timedelta(days=5))
+    seed.turn(
+        search,
+        "parley",
+        "I scored 9 people. These five clear your fit line.",
+        ago=timedelta(days=4),
+        cards=[{"type": "people", "ref": f"search:{search.id}:proposed"}],
+    )
+    for body, message, ago in (
+        (
+            "Here's the follow-up to Tomás. It goes out in two days unless you change it.",
+            tomas_follow_up,
+            timedelta(hours=2),
+        ),
+        (
+            "Here's an intro for Daniel. Daniel's work email is verified.",
+            daniel_intro,
+            timedelta(hours=1),
+        ),
+        (
+            "I couldn't find a work email for Leah, so I wrote a LinkedIn note instead.",
+            leah_note,
+            timedelta(minutes=50),
+        ),
+        (
+            "Here's an intro for Ines. You wrote to her from your ledger search last month.",
+            ines_intro,
+            timedelta(minutes=40),
+        ),
+    ):
+        seed.turn(
+            search,
+            "parley",
+            body,
+            ago=ago,
+            cards=[{"type": "draft", "ref": f"message:{message.id}"}],
+        )
+    seed.activity("search.created", search=search, ago=timedelta(days=5))
+    seed.activity("search.started", search=search, ago=timedelta(days=5))
+    seed.activity(
+        "message.sent",
+        actor="parley",
+        search=search,
+        candidate=tomas,
+        data={"channel": "email", "label": "Intro"},
+        ago=timedelta(days=2),
+    )
+
+
+async def _seed_replies(session: AsyncSession, account: Account) -> None:
+    rules = Rules(
+        autonomy="everything",
+        daily_limit=40,
+        quiet_hours=QuietHours(**{"from": "00:00", "to": "00:00", "tz": "America/Toronto"}),
+        footer=Footer(name=f"{account.name}, Ellis Search", address="22 Front St W, Toronto ON"),
+    )
+    user = await _user(session, account, rules=rules)
+    seed = Seed(session, user)
+    session.add(_gmail(user, account.email))
+    search = await seed.search(
+        "Senior Backend Engineer, Payments",
+        _payments_brief(),
+        "running",
+        days_ago=8,
+        rules={
+            "sequence": [
+                {"day": 0, "channel": "email", "label": "Intro"},
+                {"day": 4, "channel": "email", "label": "Follow-up"},
+            ],
+            "handoff": ["asks about pay"],
+        },
+    )
+    people: dict[str, Candidate] = {}
+    persons: dict[str, Person] = {}
+    for i, p in enumerate(REPLY_PEOPLE):
+        # Maya's hand-off waits on Morgan, so she's still `replied` until it's marked handled.
+        stage = "replied" if p.name == "Maya Okafor" else None
+        c, person = await seed.sketch(search, p, kind="pdl", days_ago=7 - i * 0.01, stage=stage)
+        people[p.name] = c
+        persons[p.name] = person
+    first = account.name.split()[0]
+    intro = "Senior Backend Engineer, Payments at Northwind"
+    daniel, maya, elena = people["Daniel Reyes"], people["Maya Okafor"], people["Elena Petrova"]
+    owen, tomas, leah = people["Owen Grant"], people["Tomás Alvarez"], people["Leah Park"]
+
+    def hello(name: str) -> str:
+        return (
+            f"Hi {name.split()[0]},\n\nI'm hiring a senior backend engineer for Northwind's "
+            f"payments team. Would you be open to a short call next week?\n\n{first}"
+        )
+
+    for name, c, d in (
+        ("Daniel Reyes", daniel, 3),
+        ("Maya Okafor", maya, 2),
+        ("Elena Petrova", elena, 4),
+        ("Owen Grant", owen, 3.5),
+        ("Tomás Alvarez", tomas, 2),
+        ("Leah Park", leah, 5),
+    ):
+        await seed.message(c, hello(name), days_ago=d, key="step:0", subject_line=intro)
+        persons[name].last_contacted_at = _now() - timedelta(days=d)
+    await seed.message(
+        leah,
+        f"Hi Leah, I sent you an email about a payments role at Northwind. Happy to share more "
+        f"here if LinkedIn is easier.\n\n{first}",
+        days_ago=3,
+        channel="linkedin",
+        key="note:linkedin",
+    )
+    await seed.message(
+        leah,
+        f"Hi Leah,\n\nI wanted to follow up on my note about the payments role. Would a short "
+        f"call next week work?\n\n{first}",
+        days_ago=1,
+        key="step:1",
+        subject_line=f"Re: {intro}",
+    )
+    tomas_follow_up = await seed.message(
+        tomas,
+        f"Hi Tomás,\n\nI wanted to follow up on my note about the payments role at Northwind. "
+        f"Would a short call next week work?\n\n{first}",
+        days_ago=0.1,
+        status="approved",
+        key="step:1",
+        subject_line=f"Re: {intro}",
+        due_at=_now() + timedelta(days=2),
+    )
+    tomas.next_step = dump(
+        NextStep(
+            kind="send",
+            label="Follow-up to Tomás",
+            at=_now() + timedelta(days=2),
+            message_id=str(tomas_follow_up.id),
+        )
+    )
+    daniel_reply = await seed.message(
+        daniel,
+        "Thanks for reaching out. This sounds interesting. Is the team fully remote, or is there "
+        "an office in Toronto?",
+        days_ago=0.04,
+        direction="in",
+        intent="question",
+        subject_line=f"Re: {intro}",
+    )
+    maya_reply = await seed.message(
+        maya,
+        "Happy to chat. What's the salary range for the role?",
+        days_ago=0.08,
+        direction="in",
+        intent="question",
+        subject_line=f"Re: {intro}",
+    )
+    elena_reply = await seed.message(
+        elena,
+        "Sounds good, I'm interested. I'm free most afternoons.",
+        days_ago=1.2,
+        direction="in",
+        intent="interested",
+        subject_line=f"Re: {intro}",
+    )
+    owen_reply = await seed.message(
+        owen,
+        "Please take me off your list.",
+        days_ago=2,
+        direction="in",
+        intent="opt_out",
+        subject_line=f"Re: {intro}",
+    )
+    daniel_answer = await seed.message(
+        daniel,
+        f"Thanks for the question, Daniel. The role is based in Toronto with two days a week in "
+        f"the office. Would a short call this week help?\n\n{first}",
+        days_ago=0.03,
+        status="draft",
+        key=outreach.answer_key(daniel_reply.id),
+        subject_line=f"Re: {intro}",
+    )
+    await seed.message(
+        elena,
+        f"Thanks Elena, glad to hear it. Would Tuesday or Wednesday afternoon work for a 20 "
+        f"minute call?\n\n{first}",
+        days_ago=1.1,
+        key=outreach.answer_key(elena_reply.id),
+        subject_line=f"Re: {intro}",
+    )
+    await seed.ask(
+        "reply",
+        search=search,
+        candidate=daniel,
+        message=daniel_answer,
+        key=f"reply:{daniel_reply.id}",
+        payload={
+            "reply_id": str(daniel_reply.id),
+            "intent": "question",
+            "summary": "Asks whether the team is remote or has a Toronto office.",
+        },
+    )
+    await seed.ask(
+        "handoff",
+        search=search,
+        candidate=maya,
+        key=f"handoff:{maya_reply.id}",
+        payload={"why": "Maya asks about pay"},
+    )
+    seed.do_not_contact(persons["Owen Grant"], "opted_out")
+
+    def card(reply: Message) -> list[dict[str, str]]:
+        return [{"type": "reply", "ref": f"message:{reply.id}"}]
+
+    seed.plan_turns(search, ago=timedelta(days=8))
+    seed.turn(
+        search,
+        "parley",
+        "Owen asked not to be contacted again, so I added them to your never-contact list and "
+        "stopped everything to them.",
+        ago=timedelta(days=2) - timedelta(minutes=1),
+        cards=card(owen_reply),
+    )
+    seed.turn(
+        search,
+        "parley",
+        "Elena is interested. I answered proposing a call.",
+        ago=timedelta(days=1.2) - timedelta(minutes=1),
+        cards=card(elena_reply),
+    )
+    seed.turn(
+        search,
+        "parley",
+        "Maya asks about pay, so this one is yours. I haven't drafted an answer.",
+        ago=timedelta(days=0.08) - timedelta(minutes=1),
+        cards=card(maya_reply),
+    )
+    seed.turn(
+        search,
+        "parley",
+        "Daniel asked a question. Here's an answer to check before it goes.",
+        ago=timedelta(days=0.03),
+        cards=card(daniel_reply),
+    )
+    seed.activity("search.created", search=search, ago=timedelta(days=8))
+    seed.activity("search.started", search=search, ago=timedelta(days=8))
+    seed.activity(
+        "person.do_not_contact",
+        actor="parley",
+        data={"reason": "opted_out", "name": "Owen Grant"},
+        ago=timedelta(days=2),
     )
 
 
 async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
     rules = Rules(
-        approval="intro_only",
+        autonomy="intros",
         footer=Footer(name=f"{account.name}, Haddad Recruiting", address="5 Bay St, Toronto ON"),
     )
     user = await _user(session, account, rules=rules)
-    gmail = _gmail(user, account.email)
-    data = Search(
-        user_id=user.id,
-        title="Data Engineer",
-        brief=_brief(
-            "Data Engineer", "Coastline", "Remote, Canada", ["dbt", "Airflow", "Snowflake"]
-        ),
-        status="closed",
-        created_at=_now() - timedelta(days=45),
+    seed = Seed(session, user)
+    session.add(_gmail(user, account.email))
+    data = await seed.search(
+        "Data Engineer",
+        _brief("Data Engineer", "Coastline", "Remote, Canada", ["dbt", "Airflow", "Snowflake"]),
+        "closed",
+        days_ago=45,
+        closed_reason="filled",
     )
-    designer = Search(
-        user_id=user.id,
-        title="Staff Product Designer",
-        brief=_brief(
-            "Staff Product Designer", "Northwind", "Toronto", ["Design systems", "B2B SaaS"]
-        ),
-        status="paused",
-        created_at=_now() - timedelta(days=20),
+    designer = await seed.search(
+        "Staff Product Designer",
+        _brief("Staff Product Designer", "Northwind", "Toronto", ["Design systems", "B2B SaaS"]),
+        "paused",
+        days_ago=20,
     )
-    session.add_all([gmail, data, designer])
-    await session.flush()
     for i, (name, title, stage) in enumerate(
         [
             ("Ines Duarte", "Senior Data Engineer", "interested"),
@@ -1105,734 +1537,16 @@ async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
             ("Yuki Tanaka", "Analytics Engineer", "contacted"),
         ]
     ):
-        session.add(
-            Candidate(
-                search_id=data.id,
-                name=name,
-                linkedin=_linkedin(name),
-                profile=dump(Profile(title=title, location="Remote, Canada")),
-                origin=_origin("export", 40 - i),
-                stage=stage,
-                created_at=_now() - timedelta(days=40 - i),
-            )
+        person = await seed.person(
+            name,
+            linkedin=_linkedin(name),
+            profile=dump(Profile(title=title, location="Remote, Canada")),
+            origin=_origin("export", 40 - i),
         )
-    session.add_all(
-        [
-            _log(user, "search.created", subject("search", data.id), ago=timedelta(days=45)),
-            _log(
-                user,
-                "search.status_changed",
-                subject("search", data.id),
-                {"from": "live", "to": "closed", "why": "Role filled"},
-                ago=timedelta(days=4),
-            ),
-            _log(
-                user,
-                "search.status_changed",
-                subject("search", designer.id),
-                {"from": "live", "to": "paused"},
-                ago=timedelta(days=6),
-            ),
-        ]
-    )
-
-
-OUTREACH_PEOPLE = [
-    # Approved, an intro email waiting for approval.
-    Person(
-        "Daniel Reyes",
-        "Senior Backend Engineer",
-        "Brightledger",
-        "Toronto",
-        7,
-        "approved",
-        87,
-        "daniel.reyes@brightledger.example",
-    ),
-    # Approved, no email: a LinkedIn note waiting to be copied and marked sent.
-    Person("Leah Park", "Staff Engineer, Payments", "Northbeam", "Waterloo", 9, "approved", 84),
-    # Contacted two days ago, a follow-up approved for later.
-    Person(
-        "Tomás Alvarez",
-        "Senior Software Engineer",
-        "Harbour Bank",
-        "Toronto",
-        6,
-        "contacted",
-        84,
-        "tomas.alvarez@harbourbank.example",
-    ),
-    # Proposed, no email yet: Findymail finds maya.okafor@lumenpay.example.
-    Person("Maya Okafor", "Staff Engineer, Payments", "Lumen Pay", "Toronto", 9, "new", 92),
-    # Proposed, at a company with no domain to find: the Writer writes on LinkedIn.
-    Person("Owen Grant", "Senior Backend Engineer", "Stealth Startup", "Toronto", 8, "new", 88),
-    # Proposed, with an address that fails verification: the Writer writes on LinkedIn.
-    Person(
-        "Nina Volkova",
-        "Senior Backend Engineer",
-        "Fernpay",
-        "Ottawa",
-        7,
-        "new",
-        86,
-        "nina.volkova@invalid.fernpay.example",
-    ),
-    # Proposed, with an address MillionVerifier can't check right now and no LinkedIn profile:
-    # the Writer can't draft until the recruiter asks it to try again.
-    Person(
-        "Ravi Shah",
-        "Senior Backend Engineer",
-        "Quarry Pay",
-        "Toronto",
-        8,
-        "new",
-        85,
-        "ravi.shah@unverifiable.quarrypay.example",
-        linkedin=False,
-    ),
-    # Proposed, at a domain that accepts any address: the Writer drafts to a risky address.
-    Person(
-        "Elena Petrova",
-        "Senior Software Engineer, Payments",
-        "Tallypay",
-        "Toronto",
-        6,
-        "new",
-        83,
-        "elena.petrova@catchall.tallypay.example",
-    ),
-    # Approved with an intro waiting, but written to from another search last month, so it
-    # can't be sent from this one.
-    Person(
-        "Ines Moreau",
-        "Senior Backend Engineer",
-        "Coastline",
-        "Toronto",
-        7,
-        "approved",
-        82,
-        "ines.moreau@coastline.example",
-    ),
-]
-
-
-async def _seed_outreach(session: AsyncSession, account: Account) -> None:
-    rules = Rules(
-        approval="every_message",
-        daily_limit=40,
-        # The same start and end mean no quiet hours, so sends never wait on the clock.
-        quiet_hours=QuietHours(**{"from": "00:00", "to": "00:00", "tz": "America/Toronto"}),
-        footer=Footer(name=f"{account.name}, Brooks Talent", address="80 Spadina Ave, Toronto ON"),
-    )
-    user = await _user(session, account, rules=rules)
-    session.add(_gmail(user, account.email))
-    search = Search(
-        user_id=user.id,
-        title="Senior Backend Engineer, Payments",
-        brief=_payments_brief(),
-        status="live",
-        next_source_at=_now() + timedelta(hours=8),
-        created_at=_now() - timedelta(days=5),
-    )
-    session.add(search)
-    await session.flush()
-    people: dict[str, Candidate] = {}
-    for i, p in enumerate(OUTREACH_PEOPLE):
-        c = Candidate(
-            search_id=search.id,
-            name=p.name,
-            email=p.email,
-            linkedin=_linkedin(p.name) if p.linkedin else None,
-            profile=_profile(p),
-            origin=_origin("pdl", 4 - i * 0.1),
-            verdicts=_verdicts(p),
-            stage=p.stage,
-            created_at=_now() - timedelta(days=4, minutes=-i),
-        )
-        session.add(c)
-        people[p.name] = c
-    await session.flush()
-    daniel, leah, tomas = people["Daniel Reyes"], people["Leah Park"], people["Tomás Alvarez"]
-    ines = people["Ines Moreau"]
-    session.add_all(
-        [_verified(user, daniel), _verified(user, tomas, days_ago=3), _verified(user, ines)]
-    )
-
-    # An earlier search, closed, in which Ines was written to three weeks ago.
-    earlier = Search(
-        user_id=user.id,
-        title="Backend Engineer, Ledger",
-        brief=_brief("Backend Engineer", "Northwind", "Toronto", ["Ledger systems", "Python"]),
-        status="closed",
-        created_at=_now() - timedelta(days=40),
-    )
-    session.add(earlier)
-    await session.flush()
-    ines_before = Candidate(
-        search_id=earlier.id,
-        name=ines.name,
-        email=ines.email,
-        linkedin=ines.linkedin,
-        profile=ines.profile,
-        origin=_origin("pdl", 35),
-        verdicts=[],
-        stage="contacted",
-        created_at=_now() - timedelta(days=35),
-    )
-    session.add(ines_before)
-    await session.flush()
-    earlier_sent = _now() - timedelta(days=21)
-
-    intro = "Senior Backend Engineer, Payments at Northwind"
-    sent_at = _now() - timedelta(days=2)
-    daniel_intro = Message(
-        user_id=user.id,
-        search_id=search.id,
-        candidate_id=daniel.id,
-        channel="email",
-        speaker="writer",
-        subject=intro,
-        body="Hi Daniel,\n\nI'm hiring a senior backend engineer for Northwind's payments team. "
-        "Your work on Brightledger's ledger services stood out to me.\n\nWould you be open to a "
-        "short call next week?\n\nCasey",
-        status="draft",
-        due_at=_now() - timedelta(hours=1),
-        created_at=_now() - timedelta(hours=1),
-    )
-    leah_note = Message(
-        user_id=user.id,
-        search_id=search.id,
-        candidate_id=leah.id,
-        channel="linkedin",
-        speaker="writer",
-        body="Hi Leah, I'm hiring a senior backend engineer for Northwind's payments team and your "
-        "payments work at Northbeam stood out. Open to a short chat?",
-        status="draft",
-        due_at=_now() - timedelta(minutes=50),
-        created_at=_now() - timedelta(minutes=50),
-    )
-    tomas_intro = Message(
-        user_id=user.id,
-        search_id=search.id,
-        candidate_id=tomas.id,
-        channel="email",
-        speaker="writer",
-        subject=intro,
-        body="Hi Tomás,\n\nI'm hiring a senior backend engineer for Northwind's payments team. "
-        "Would you be open to a short call?\n\nCasey",
-        status="sent",
-        thread_id=f"demo-thread-{tomas.id}",
-        external_id=f"demo-{uuid.uuid4()}",
-        due_at=sent_at,
-        sent_at=sent_at,
-        created_at=sent_at,
-    )
-    tomas_follow_up = Message(
-        user_id=user.id,
-        search_id=search.id,
-        candidate_id=tomas.id,
-        channel="email",
-        speaker="writer",
-        subject=f"Re: {intro}",
-        body="Hi Tomás,\n\nI wanted to follow up on my note about the payments role at "
-        "Northwind. Would a short call next week work?\n\nCasey",
-        status="approved",
-        due_at=sent_at + timedelta(days=4),
-        created_at=_now() - timedelta(hours=2),
-    )
-    ines_intro = Message(
-        user_id=user.id,
-        search_id=search.id,
-        candidate_id=ines.id,
-        channel="email",
-        speaker="writer",
-        subject=intro,
-        body="Hi Ines,\n\nI'm hiring a senior backend engineer for Northwind's payments team. "
-        "Your ledger work at Coastline stood out to me.\n\nWould you be open to a short call "
-        "next week?\n\nCasey",
-        status="draft",
-        due_at=_now() - timedelta(minutes=40),
-        created_at=_now() - timedelta(minutes=40),
-    )
-    ines_earlier = Message(
-        user_id=user.id,
-        search_id=earlier.id,
-        candidate_id=ines_before.id,
-        channel="email",
-        speaker="writer",
-        subject="Backend Engineer, Ledger at Northwind",
-        body="Hi Ines,\n\nI'm hiring a backend engineer for Northwind's ledger team. Would you "
-        "be open to a short call?\n\nCasey",
-        status="sent",
-        thread_id=f"demo-thread-{ines_before.id}",
-        external_id=f"demo-{uuid.uuid4()}",
-        due_at=earlier_sent,
-        sent_at=earlier_sent,
-        created_at=earlier_sent,
-    )
-    session.add_all([daniel_intro, leah_note, tomas_intro, tomas_follow_up, ines_intro])
-    session.add(ines_earlier)
-    await session.flush()
-    session.add_all(
-        [
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="user",
-                body=PAYMENTS_JD,
-                created_at=_now() - timedelta(days=5),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="planner",
-                body="Here's the plan. Change anything before I start.",
-                cards=[{"type": "plan", "ref": f"search:{search.id}"}],
-                created_at=_now() - timedelta(days=5) + timedelta(minutes=1),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="sourcer",
-                body="I scored 9 people. These five clear your bar.",
-                cards=[{"type": "people", "ref": f"search:{search.id}:proposed"}],
-                created_at=_now() - timedelta(days=4),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="writer",
-                body="Here's the follow-up to Tomás. It goes out in two days unless you change it.",
-                cards=[{"type": "draft", "ref": f"message:{tomas_follow_up.id}"}],
-                created_at=_now() - timedelta(hours=2),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="writer",
-                body="Here's an intro for Daniel. Daniel's work email is verified.",
-                cards=[{"type": "draft", "ref": f"message:{daniel_intro.id}"}],
-                created_at=_now() - timedelta(hours=1),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="writer",
-                body="I couldn't find a work email for Leah, so I wrote a LinkedIn note instead.",
-                cards=[{"type": "draft", "ref": f"message:{leah_note.id}"}],
-                created_at=_now() - timedelta(minutes=50),
-            ),
-            Message(
-                user_id=user.id,
-                search_id=search.id,
-                channel="chat",
-                speaker="writer",
-                body="Here's an intro for Ines. You wrote to her from your ledger search last "
-                "month, so it can't go yet.",
-                cards=[{"type": "draft", "ref": f"message:{ines_intro.id}"}],
-                created_at=_now() - timedelta(minutes=40),
-            ),
-            _log(user, "search.created", subject("search", search.id), ago=timedelta(days=5)),
-            _log(user, "search.started", subject("search", search.id), ago=timedelta(days=5)),
-            _log(
-                user,
-                "message.sent",
-                subject("message", tomas_intro.id),
-                {"candidate_id": str(tomas.id), "channel": "email", "step": 0},
-                actor="worker",
-                ago=timedelta(days=2),
-            ),
-            # The worker asked the Writer for each message above, as a real run records, so
-            # discarding one of them doesn't have the next tick draft it again.
-            *(
-                _log(
-                    user,
-                    "draft.requested",
-                    subject("candidate", c.id),
-                    {"step": step, "search_id": str(search.id)},
-                    actor="worker",
-                    ago=ago,
-                )
-                for c, step, ago in (
-                    (tomas, 0, timedelta(days=2, minutes=5)),
-                    (tomas, 1, timedelta(hours=2, minutes=1)),
-                    (daniel, 0, timedelta(hours=1, minutes=1)),
-                    (leah, 0, timedelta(minutes=51)),
-                    (ines, 0, timedelta(minutes=41)),
-                )
-            ),
-        ]
-    )
-
-
-REPLY_PEOPLE = [
-    # Asked whether the team is remote; the Writer drafted an answer to send.
-    Person(
-        "Daniel Reyes",
-        "Senior Backend Engineer",
-        "Brightledger",
-        "Toronto",
-        7,
-        "replied",
-        87,
-        "daniel.reyes@brightledger.example",
-    ),
-    # Asked about pay, which the hand-off rules leave to the recruiter.
-    Person(
-        "Maya Okafor",
-        "Staff Engineer, Payments",
-        "Lumen Pay",
-        "Toronto",
-        9,
-        "handed_off",
-        92,
-        "maya.okafor@lumenpay.example",
-    ),
-    # Interested, and answered yesterday.
-    Person(
-        "Elena Petrova",
-        "Senior Software Engineer, Payments",
-        "Tallypay",
-        "Toronto",
-        6,
-        "interested",
-        83,
-        "elena.petrova@tallypay.example",
-    ),
-    # Asked to be taken off the list.
-    Person(
-        "Owen Grant",
-        "Senior Backend Engineer",
-        "Harbour Bank",
-        "Toronto",
-        8,
-        "declined",
-        88,
-        "owen.grant@harbourbank.example",
-    ),
-    # Written to two days ago, a follow-up approved for later: a reply stops it.
-    Person(
-        "Tomás Alvarez",
-        "Senior Software Engineer",
-        "Harbour Bank",
-        "Toronto",
-        6,
-        "contacted",
-        84,
-        "tomas.alvarez@harbourbank.example",
-    ),
-    # Written to five days ago with both steps gone: a spec can have the address bounce.
-    Person(
-        "Leah Park",
-        "Staff Engineer, Payments",
-        "Northbeam",
-        "Waterloo",
-        9,
-        "contacted",
-        84,
-        "leah.park@northbeam.example",
-    ),
-]
-
-
-async def _seed_replies(session: AsyncSession, account: Account) -> None:
-    rules = Rules(
-        approval="every_message",
-        daily_limit=40,
-        quiet_hours=QuietHours(**{"from": "00:00", "to": "00:00", "tz": "America/Toronto"}),
-        footer=Footer(name=f"{account.name}, Ellis Search", address="22 Front St W, Toronto ON"),
-    )
-    user = await _user(session, account, rules=rules)
-    session.add(_gmail(user, account.email))
-    search = Search(
-        user_id=user.id,
-        title="Senior Backend Engineer, Payments",
-        brief=_payments_brief(),
-        status="live",
-        next_source_at=_now() + timedelta(hours=8),
-        created_at=_now() - timedelta(days=8),
-    )
-    session.add(search)
-    await session.flush()
-    people: dict[str, Candidate] = {}
-    for i, p in enumerate(REPLY_PEOPLE):
-        c = Candidate(
-            search_id=search.id,
-            name=p.name,
-            email=p.email,
-            linkedin=_linkedin(p.name),
-            profile=_profile(p),
-            origin=_origin("pdl", 7 - i * 0.1),
-            verdicts=_verdicts(p),
-            stage=p.stage,
-            created_at=_now() - timedelta(days=7, minutes=-i),
-        )
-        session.add(c)
-        people[p.name] = c
-    await session.flush()
-    session.add_all([_verified(user, c, days_ago=6) for c in people.values()])
-    first = account.name.split()[0]
-    intro = "Senior Backend Engineer, Payments at Northwind"
-
-    def mail(
-        c: Candidate,
-        speaker: str,
-        body: str,
-        *,
-        days_ago: float,
-        status: str | None = "sent",
-        subject_line: str | None = intro,
-        intent: str | None = None,
-    ) -> Message:
-        at = _now() - timedelta(days=days_ago)
-        sent = speaker == "candidate" or status == "sent"
-        return Message(
-            user_id=user.id,
-            search_id=search.id,
-            candidate_id=c.id,
-            channel="email",
-            speaker=speaker,
-            subject=subject_line,
-            body=body,
-            status=None if speaker == "candidate" else status,
-            intent=intent,
-            thread_id=f"demo-thread-{c.id}" if sent else None,
-            external_id=f"demo-{uuid.uuid4()}" if sent else None,
-            due_at=at if speaker != "candidate" else None,
-            sent_at=at if sent else None,
-            created_at=at,
-        )
-
-    daniel, maya, elena = people["Daniel Reyes"], people["Maya Okafor"], people["Elena Petrova"]
-    owen, tomas, leah = people["Owen Grant"], people["Tomás Alvarez"], people["Leah Park"]
-
-    def hello(c: Candidate) -> str:
-        return (
-            f"Hi {c.name.split()[0]},\n\nI'm hiring a senior backend engineer for Northwind's "
-            f"payments team. Would you be open to a short call next week?\n\n{first}"
-        )
-
-    intros = {
-        c.name: mail(c, "writer", hello(c), days_ago=d)
-        for c, d in ((daniel, 3), (maya, 2), (elena, 4), (owen, 3.5), (tomas, 2), (leah, 5))
-    }
-    leah_follow_up = mail(
-        leah,
-        "writer",
-        f"Hi Leah,\n\nI wanted to follow up on my note about the payments role. Would a short "
-        f"call next week work?\n\n{first}",
-        days_ago=1,
-        subject_line=f"Re: {intro}",
-    )
-    tomas_follow_up = mail(
-        tomas,
-        "writer",
-        f"Hi Tomás,\n\nI wanted to follow up on my note about the payments role at Northwind. "
-        f"Would a short call next week work?\n\n{first}",
-        days_ago=0.1,
-        status="approved",
-        subject_line=f"Re: {intro}",
-    )
-    tomas_follow_up.due_at = _now() + timedelta(days=2)
-    daniel_reply = mail(
-        daniel,
-        "candidate",
-        "Thanks for reaching out. This sounds interesting. Is the team fully remote, or is there "
-        "an office in Toronto?",
-        days_ago=0.04,
-        subject_line=f"Re: {intro}",
-        intent="question",
-    )
-    maya_reply = mail(
-        maya,
-        "candidate",
-        "Happy to chat. What's the salary range for the role?",
-        days_ago=0.08,
-        subject_line=f"Re: {intro}",
-        intent="question",
-    )
-    elena_reply = mail(
-        elena,
-        "candidate",
-        "Sounds good, I'm interested. I'm free most afternoons.",
-        days_ago=1.2,
-        subject_line=f"Re: {intro}",
-        intent="interested",
-    )
-    owen_reply = mail(
-        owen,
-        "candidate",
-        "Please take me off your list.",
-        days_ago=2,
-        subject_line=f"Re: {intro}",
-        intent="opt_out",
-    )
-    daniel_answer = mail(
-        daniel,
-        "writer",
-        f"Thanks for the question, Daniel. The role is based in Toronto with two days a week in "
-        f"the office. Would a short call this week help?\n\n{first}",
-        days_ago=0.03,
-        status="draft",
-        subject_line=f"Re: {intro}",
-    )
-    elena_answer = mail(
-        elena,
-        "writer",
-        f"Thanks Elena, glad to hear it. Would Tuesday or Wednesday afternoon work for a 20 "
-        f"minute call?\n\n{first}",
-        days_ago=1.1,
-        subject_line=f"Re: {intro}",
-    )
-    # Between Leah's two emails, a LinkedIn note the recruiter sent by hand and marked sent, so
-    # her conversation switches channel and back.
-    leah_note_at = _now() - timedelta(days=3)
-    leah_note = Message(
-        user_id=user.id,
-        search_id=search.id,
-        candidate_id=leah.id,
-        channel="linkedin",
-        speaker="writer",
-        body=f"Hi Leah, I sent you an email about a payments role at Northwind. Happy to share "
-        f"more here if LinkedIn is easier.\n\n{first}",
-        status="sent",
-        due_at=leah_note_at,
-        sent_at=leah_note_at,
-        created_at=leah_note_at,
-    )
-    rows = [
-        *intros.values(),
-        leah_follow_up,
-        leah_note,
-        tomas_follow_up,
-        daniel_reply,
-        maya_reply,
-        elena_reply,
-        owen_reply,
-        daniel_answer,
-        elena_answer,
-    ]
-    session.add_all(rows)
-    await session.flush()
-    for reply in (daniel_reply, maya_reply, elena_reply, owen_reply):
-        reply.cards = [{"type": "reply", "ref": f"message:{reply.id}"}]
-
-    def chat(speaker: str, body: str, *, ago: timedelta, cards: list[Any] | None = None) -> Message:
-        return Message(
-            user_id=user.id,
-            search_id=search.id,
-            channel="chat",
-            speaker=speaker,
-            body=body,
-            cards=cards or [],
-            created_at=_now() - ago,
-        )
-
-    def card(reply: Message) -> list[Any]:
-        return [{"type": "reply", "ref": f"message:{reply.id}"}]
-
-    session.add_all(
-        [
-            chat("user", PAYMENTS_JD, ago=timedelta(days=8)),
-            chat(
-                "planner",
-                "Here's the plan. Change anything before I start.",
-                ago=timedelta(days=8) - timedelta(minutes=1),
-                cards=[{"type": "plan", "ref": f"search:{search.id}"}],
-            ),
-            chat(
-                "writer",
-                "Owen asked not to be contacted again, so I added them to your never-contact "
-                "list and stopped everything to them.",
-                ago=timedelta(days=2) - timedelta(minutes=1),
-                cards=card(owen_reply),
-            ),
-            chat(
-                "writer",
-                "Elena is interested. Here's an answer proposing a call.",
-                ago=timedelta(days=1.2) - timedelta(minutes=1),
-                cards=card(elena_reply),
-            ),
-            chat(
-                "writer",
-                "Maya asks about pay, so this one is yours. I haven't drafted an answer.",
-                ago=timedelta(days=0.08) - timedelta(minutes=1),
-                cards=card(maya_reply),
-            ),
-            chat(
-                "writer",
-                "Daniel asked a question. Here's an answer to check before it goes.",
-                ago=timedelta(days=0.03),
-                cards=card(daniel_reply),
-            ),
-            Block(user_id=user.id, value=owen.email or "", reason="opt_out"),
-            Block(user_id=user.id, value=owen.linkedin or "", reason="opt_out"),
-            _log(user, "search.created", subject("search", search.id), ago=timedelta(days=8)),
-            _log(user, "search.started", subject("search", search.id), ago=timedelta(days=8)),
-            *_routed(
-                user,
-                search,
-                daniel,
-                daniel_reply,
-                intent="question",
-                summary="Asks whether the team is remote or has a Toronto office.",
-                answer=daniel_answer,
-            ),
-            *_routed(
-                user,
-                search,
-                maya,
-                maya_reply,
-                intent="question",
-                summary="Asks about the salary range.",
-                handoff="asks about pay",
-            ),
-            *_routed(
-                user,
-                search,
-                elena,
-                elena_reply,
-                intent="interested",
-                summary="Says they're interested and free most afternoons.",
-                answer=elena_answer,
-            ),
-            *_routed(
-                user,
-                search,
-                owen,
-                owen_reply,
-                intent="opt_out",
-                summary="Asks not to be contacted again.",
-            ),
-            # Each sent message's step, and the Writer's requests, as a real run records them.
-            *(
-                _log(
-                    user,
-                    "draft.requested",
-                    subject("candidate", c.id),
-                    {"step": step, "search_id": str(search.id)},
-                    actor="worker",
-                    ago=timedelta(days=d),
-                )
-                for c, step, d in (
-                    (daniel, 0, 3.01),
-                    (maya, 0, 2.01),
-                    (elena, 0, 4.01),
-                    (owen, 0, 3.51),
-                    (tomas, 0, 2.01),
-                    (tomas, 1, 0.11),
-                    (leah, 0, 5.01),
-                    (leah, 1, 1.01),
-                )
-            ),
-        ]
-    )
+        await seed.candidate(data, person, stage=stage, days_ago=40 - i)
+    seed.activity("search.created", search=data, ago=timedelta(days=45))
+    seed.activity("search.closed", search=data, data={"reason": "filled"}, ago=timedelta(days=4))
+    seed.activity("search.paused", search=designer, ago=timedelta(days=6))
 
 
 SEEDERS = {
@@ -1854,7 +1568,7 @@ async def seed_stage(
     session: AsyncSession, key: Stage, *, email: str, name: str, brief: bool = True
 ) -> User:
     """Create one account at stage `key` for `email`, replacing any earlier one. Flushed, not
-    committed. With `brief=False` it gets no seeded morning summary, so the brief job writes
+    committed. With `brief=False` it gets no seeded morning brief, so the worker writes
     today's."""
     template = account_for(key)
     account = Account(key, email, name or template.name, template.stage, template.lands)
@@ -1873,7 +1587,7 @@ async def _seed_one(session: AsyncSession, account: Account, *, brief: bool = Tr
 
 
 async def _brief_today(session: AsyncSession, user: User) -> None:
-    """This morning's summary, when the account has a search still open."""
+    """This morning's brief, when the account has a search still open."""
     from app import morning
     from app.cards import needs as needs_card
     from app.cards import stats as stats_card
@@ -1885,33 +1599,30 @@ async def _brief_today(session: AsyncSession, user: User) -> None:
         return
     facts = await morning.gather(session, user)
     day = facts.day.isoformat()
-    message = Message(
+    turn = Turn(
         user_id=user.id,
-        channel="chat",
-        speaker="planner",
+        speaker="parley",
         body=morning.plain_summary(facts),
         cards=[
             {"type": needs_card.TYPE, "ref": needs_card.ref_of(user)},
             {"type": stats_card.TYPE, "ref": stats_card.ref_of_user(user)},
         ],
     )
-    session.add(message)
+    session.add(turn)
     await session.flush()
     session.add_all(
         [
-            Log(
+            Activity(
                 user_id=user.id,
-                actor="worker",
+                actor="system",
                 verb=morning.REQUESTED,
-                subject=subject("user", user.id),
                 data={"date": day, "seeded": True},
             ),
-            Log(
+            Activity(
                 user_id=user.id,
-                actor="planner",
+                actor="parley",
                 verb=morning.POSTED,
-                subject=subject("message", message.id),
-                data={"date": day, "status": "seeded"},
+                data={"date": day, "status": "seeded", "turn_id": str(turn.id)},
             ),
         ]
     )

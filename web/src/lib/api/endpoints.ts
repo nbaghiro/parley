@@ -51,3 +51,12 @@ export type Usage = Schema<"Usage">;
 export function getUsage(signal?: AbortSignal): Promise<Usage> {
   return unwrap(api.GET("/api/settings/usage", { signal }));
 }
+
+/** "Pause everything": no sends and no new work in any search, until resumed. */
+export async function pauseEverything(): Promise<string | null> {
+  return (await unwrap(api.POST("/api/settings/pause"))).paused_at;
+}
+
+export async function resumeEverything(): Promise<string | null> {
+  return (await unwrap(api.POST("/api/settings/resume"))).paused_at;
+}

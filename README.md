@@ -58,6 +58,44 @@ Every setting has a local default, so a `.env` is optional. To override somethin
 `.env.example` to `.env` at the repository root. Production refuses to start without a real
 `SECRET_KEY` and https URLs.
 
+## Running it
+
+Parley's background work runs on [Temporal](https://temporal.io). The API changes Postgres and
+then signals or starts a workflow; the worker hosts the workflows and the activities that do the
+work. `.docs/agent-runtime.md` describes each one.
+
+```sh
+make up                 # Postgres on 8032 and the Temporal dev server (gRPC 8036, UI 8037)
+make api worker web     # the API, the Temporal worker and the web app; Ctrl-C stops all three
+```
+
+- **Temporal.** Locally it's the dev server from `docker-compose.yml`, in the `default`
+  namespace on the `parley` task queue. Its UI on http://localhost:8037 shows every running
+  search, candidate, mailbox and day workflow and its history. Production needs
+  `TEMPORAL_ADDRESS` pointed at Temporal Cloud and `TEMPORAL_API_KEY`.
+- **The worker.** `make worker` runs `python -m app.worker`. As it starts it sets each
+  recruiter's daily schedule (the morning brief and digest at `brief_at`), and as it starts and
+  hourly it starts any workflow that should be running and isn't, which recovers a start the API
+  couldn't deliver. Without a worker, the API still works, but nothing is sourced, drafted or
+  sent.
+- **TIME_SCALE.** Every wait a workflow makes is divided by it: a sequence day lasts
+  `86400 / TIME_SCALE` seconds, and the grace period, polls and sourcing rounds shrink the same
+  way. `make e2e` uses 14400, so a sequence day is six seconds. Quiet hours and the daily limit
+  still follow the real clock. Production refuses anything but 1.
+- **Choosing the model.** `LLM` picks the provider for every role: `anthropic`, `gemini` or
+  `fake` (the scripted FakeLLM, which needs no key). `LLM_CHAT`, `LLM_SOURCE`, `LLM_WRITE` and
+  `LLM_CALLS` override one role each; `LLM_CALLS` covers the single structured calls (scoring,
+  reply classification, the Guard, summaries). For example, `LLM=anthropic LLM_CALLS=gemini`
+  keeps chat on Claude and runs scoring and classification on Gemini. Keys come from
+  `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`, and `GEMINI_MODEL` defaults to
+  `gemini-3.5-flash-lite`. `LLM=fake` wins over every override, so tests and `make e2e` never
+  reach a real model.
+- **The live smoke.** `make smoke-llm` checks both adapters against the real models with the
+  keys in `.env`: one streamed tool turn, one structured score, one reply classification and one
+  Guard check per provider, with latency and tokens. It prints pass or fail and never the keys.
+  `make smoke-llm ARGS="--providers gemini"` runs one provider, and `--gemini-model` or
+  `--anthropic-model` tries another model.
+
 ## Signing in
 
 Sign-up, sign-in, email codes and password resets are handled by Neon Auth, in the `parley`
@@ -340,8 +378,10 @@ make e2e          # Playwright against the real API, worker and Postgres
 make eval         # the eval set against Claude, by hand (ARGS="--llm fake" for a dry run)
 ```
 
-The backend tests run against a real Postgres, in a `parley_test` database they create on first
-use and rebuild from the migrations at the start of each run. A test also checks that
+The backend tests run against a real Postgres, in a database of their own for each run
+(`parley_run{pid}_test`), built from the migrations at the start and dropped at the end, so two
+runs at once don't share tables. The workflow tests run on Temporal's time-skipping test server,
+which the first run downloads. A test also checks that
 `app/tables.py` still matches the migrations, and a recruiter isolation harness walks every API
 route: each private route must refuse a request without a valid token, and each route that takes
 an id must answer 404 for another recruiter's ids. Tests sign in with tokens from the development
@@ -354,7 +394,7 @@ service.
 `make e2e` runs the Playwright specs in `web/e2e/` against the real stack. It rebuilds a
 `parley_e2e_test` database from the migrations and seeds the demo accounts, starts the API on
 port 8033 with the development issuer, the scripted FakeLLM and fake providers, starts the
-worker on a one-second tick (and Gmail read every second), and then runs Playwright, which serves the web app on 8030 with `VITE_AUTH_PROVIDER=dev`
+Temporal worker in its own `e2e` namespace with `TIME_SCALE=14400`, and then runs Playwright, which serves the web app on 8030 with `VITE_AUTH_PROVIDER=dev`
 and a second copy on 8034 with `VITE_AUTH_PROVIDER=fake-neon`. The second copy renders the
 production sign-in screens (email and a one-time code, or Google) over a stand-in for Neon Auth
 that mints its tokens from the dev issuer, so the specs in `web/e2e/neon/` cover those screens

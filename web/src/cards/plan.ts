@@ -1,39 +1,59 @@
-/* The plan card's logic (plan 5): reading the card's data, who last set each section, and the
-   checks each section editor runs before `edit_section` goes to the API (which validates the
-   same shapes again in api/app/shapes.py). */
+/* The plan card's logic: reading the card's data, who last set each part, and the checks each
+   editor runs before the change goes to the API (which validates the same shapes again in
+   api/app/shapes.py). The plan has two halves: the brief, what the role is (`edit_section`), and
+   the search's rules, how Parley runs it (`set_rules`). A rule the search doesn't set uses the
+   recruiter's default from Ground rules. */
 
-import type { Author, Brief, BriefSectionKey, SearchStatus } from "@/lib/api/conversation";
+import type { Author, Brief, BriefSectionKey, SearchRules, SearchStatus } from "@/lib/api/conversation";
+import { defaultRules, sequenceProblem, type Rules, type Step } from "@/lib/rules";
 
 export type Role = Brief["role"]["value"];
 export type Criteria = Brief["criteria"]["value"];
 export type RubricLine = Brief["rubric"]["value"][number];
-export type Step = Brief["sequence"]["value"][number];
+export type { Step };
+
+/** The rules a search can set for itself. */
+export type RuleKey = "autonomy" | "target" | "sequence" | "answers" | "handoff";
+export type PlanPart = BriefSectionKey | RuleKey;
 
 export type PlanData = {
   id: string;
   title: string;
   status: SearchStatus;
   brief: Brief;
+  /** The search's own overrides; null means the recruiter's default. */
+  rules: Partial<Record<RuleKey, unknown>>;
+  /** The rules Parley works with: the defaults with this search's overrides on top. */
+  effective: Rules;
   /** What has to be filled in before Start works, written for the recruiter (the API's check). */
   missing: string[];
   canStart: boolean;
 };
 
-export const SECTIONS: readonly BriefSectionKey[] = ["role", "objective", "criteria", "rubric", "line", "sequence", "handoff"];
+export const SECTIONS: readonly BriefSectionKey[] = ["role", "objective", "criteria", "rubric", "line", "guidance"];
+export const RULE_KEYS: readonly RuleKey[] = ["autonomy", "target", "sequence", "answers", "handoff"];
 
-export const SECTION_TITLES: Record<BriefSectionKey, string> = {
+export function isRuleKey(part: PlanPart): part is RuleKey {
+  return (RULE_KEYS as readonly string[]).includes(part);
+}
+
+export const SECTION_TITLES: Record<PlanPart, string> = {
   role: "Role",
   objective: "Objective",
   criteria: "Who to look for",
   rubric: "How I'll score",
   line: "Fit line",
+  guidance: "Guidance",
+  autonomy: "Autonomy",
+  target: "In outreach",
   sequence: "Sequence",
+  answers: "Answers alone",
   handoff: "Hand off when",
 };
 
 export const STATUS_LABELS: Record<SearchStatus, string> = {
   draft: "Draft",
-  live: "Live",
+  running: "Running",
   paused: "Paused",
   closed: "Closed",
 };
@@ -47,7 +67,7 @@ function obj(value: unknown): Record<string, unknown> {
 
 function section<T>(raw: unknown, fallback: T): { value: T; by: Author | null; at: string | null } {
   const s = obj(raw);
-  const by = s.by === "user" || s.by === "planner" ? s.by : null;
+  const by = s.by === "you" || s.by === "parley" ? s.by : null;
   return { value: (s.value ?? fallback) as T, by, at: typeof s.at === "string" ? s.at : null };
 }
 
@@ -62,8 +82,7 @@ export function toBrief(raw: unknown): Brief {
     criteria: { ...criteria, value: { ...EMPTY_CRITERIA, ...obj(criteria.value) } as Criteria },
     rubric: section<RubricLine[]>(b.rubric, []),
     line: section<number>(b.line, 80),
-    sequence: section<Step[]>(b.sequence, []),
-    handoff: section<string[]>(b.handoff, []),
+    guidance: section<string[]>(b.guidance, []),
     source: section(b.source, { kind: "paste", text: "", file: null }) as Brief["source"],
   };
 }
@@ -71,7 +90,7 @@ export function toBrief(raw: unknown): Brief {
 /** The plan card's data, whether the brief sits under `brief` or its sections beside the title. */
 export function toPlanData(data: unknown, ref: string): PlanData {
   const d = obj(data);
-  const status = d.status === "live" || d.status === "paused" || d.status === "closed" ? d.status : "draft";
+  const status = d.status === "running" || d.status === "paused" || d.status === "closed" ? d.status : "draft";
   const id = typeof d.id === "string" ? d.id : typeof d.search_id === "string" ? d.search_id : ref.split(":")[1] ?? "";
   const missing = Array.isArray(d.missing) ? d.missing.filter((m): m is string => typeof m === "string") : [];
   const canStart = typeof d.can_start === "boolean" ? d.can_start : missing.length === 0 && (status === "draft" || status === "paused");
@@ -80,10 +99,32 @@ export function toPlanData(data: unknown, ref: string): PlanData {
     title: typeof d.title === "string" && d.title ? d.title : "New search",
     status,
     brief: toBrief(d.brief ?? d.sections ?? d),
+    rules: obj(d.rules),
+    effective: { ...defaultRules(), ...obj(d.effective) } as Rules,
     missing,
     canStart,
   };
 }
+
+/** A rule's value as Parley uses it on this search. */
+export function ruleValue(plan: PlanData, key: RuleKey): Rules[RuleKey] {
+  return plan.effective[key];
+}
+
+/** Whether the search sets this rule itself, rather than using the recruiter's default. */
+export function overrides(plan: PlanData, key: RuleKey): boolean {
+  const value = plan.rules[key];
+  return value !== null && value !== undefined;
+}
+
+/** Who set a part last, for the label under its title. */
+export function partOwner(plan: PlanData, part: PlanPart): { label: string; mine: boolean } {
+  if (isRuleKey(part)) return overrides(plan, part) ? { label: "This search", mine: true } : { label: "Your default", mine: true };
+  const s = plan.brief[part];
+  return { label: ownerLabel(s.by ?? null, s.at ?? null), mine: s.by === "you" };
+}
+
+export type { SearchRules };
 
 /** "Northwind · Toronto or remote in Canada · Draft", under the plan's title. */
 export function planSubtitle(plan: PlanData): string {
@@ -94,7 +135,7 @@ export function planSubtitle(plan: PlanData): string {
 /** Who set a section last: "You" or "Parley", with the date when known. */
 export function ownerLabel(by: Author | null, at: string | null, now: Date = new Date()): string {
   if (!by) return "";
-  const who = by === "user" ? "You" : "Parley";
+  const who = by === "you" ? "You" : "Parley";
   if (!at) return who;
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return who;
@@ -131,20 +172,12 @@ export function weightWidth(weight: number, lines: readonly { weight: number }[]
   return max > 0 ? Math.round((Math.max(0, weight) / max) * 100) : 0;
 }
 
-/** "4 touches over 12 days" for the sequence row. */
-export function sequenceSummary(steps: readonly Step[]): string {
-  if (steps.length === 0) return "No touches yet";
-  const last = Math.max(...steps.map((s) => s.day));
-  const touches = `${steps.length} touch${steps.length === 1 ? "" : "es"}`;
-  return last === 0 ? `${touches} on day 0` : `${touches} over ${last} day${last === 1 ? "" : "s"}`;
-}
-
 function isWhole(n: number, min: number, max: number): boolean {
   return Number.isInteger(n) && n >= min && n <= max;
 }
 
-/** What's wrong with an edited section, or null when it can be saved. */
-export function sectionProblem(key: BriefSectionKey, value: unknown): string | null {
+/** What's wrong with an edited part, or null when it can be saved. */
+export function sectionProblem(key: PlanPart, value: unknown): string | null {
   switch (key) {
     case "role": {
       const role = value as Role;
@@ -177,19 +210,27 @@ export function sectionProblem(key: BriefSectionKey, value: unknown): string | n
       if (!isWhole(n, 0, 100)) return "The fit line is a whole number from 0 to 100.";
       return null;
     }
-    case "sequence": {
-      const steps = value as Step[];
-      if (steps.length === 0) return "Add at least one step.";
-      if (steps.some((s) => !isWhole(s.day, 0, 60))) return "Days are whole numbers from 0 to 60.";
+    case "guidance": {
+      const items = value as string[];
+      if (items.some((g) => g.length > 500)) return "Keep each instruction under 500 characters.";
       return null;
     }
+    case "sequence":
+      return sequenceProblem(value as Step[]);
+    case "target": {
+      const n = Number(value);
+      if (!isWhole(n, 1, 200)) return "Use a whole number from 1 to 200.";
+      return null;
+    }
+    case "autonomy":
+    case "answers":
     case "handoff":
       return null;
   }
 }
 
-/** The value sent to `edit_section`: trimmed, steps in day order. */
-export function cleanSection(key: BriefSectionKey, value: unknown): unknown {
+/** The value sent to the API: trimmed, steps in day order. */
+export function cleanSection(key: PlanPart, value: unknown): unknown {
   switch (key) {
     case "role": {
       const role = value as Role;
@@ -200,6 +241,7 @@ export function cleanSection(key: BriefSectionKey, value: unknown): unknown {
     case "rubric":
       return (value as RubricLine[]).map((l) => ({ ...l, line: l.line.trim(), detail: (l.detail ?? "").trim() }));
     case "line":
+    case "target":
       return Number(value);
     case "sequence":
       return [...(value as Step[])].map((s) => ({ ...s, label: (s.label ?? "").trim() })).sort((a, b) => a.day - b.day);

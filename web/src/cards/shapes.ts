@@ -1,25 +1,5 @@
-/* Reading card data that arrives loosely typed (plan 5): the notice and file cards, and where an
-   unknown card links to. */
-
-export type NoticeLevel = "info" | "warning" | "error";
-export type NoticeFix = { verb: string; label: string };
-export type NoticeData = { level: NoticeLevel; title: string; text: string; fix: NoticeFix | null; resolved: boolean };
-
-const FIX_LABELS: Record<string, string> = {
-  reconnect_gmail: "Reconnect Gmail",
-  retry: "Try again",
-  resume: "Resume",
-  raise_limit: "Raise the limit",
-  dismiss: "Dismiss",
-};
-
-/** "reconnect_gmail" as a button label when the API doesn't send one. */
-export function fixLabel(verb: string): string {
-  const known = FIX_LABELS[verb];
-  if (known) return known;
-  const words = verb.replace(/[_-]+/g, " ").trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Fix";
-}
+/* Reading card data that arrives loosely typed: the file card, and where an unknown card links
+   to. */
 
 function obj(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -27,26 +7,6 @@ function obj(value: unknown): Record<string, unknown> {
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
-}
-
-export function toNoticeData(data: unknown): NoticeData {
-  const d = obj(data);
-  const rawLevel = str(d.level);
-  const level: NoticeLevel = rawLevel === "error" || rawLevel === "bad" ? "error" : rawLevel === "info" ? "info" : "warning";
-  let fix: NoticeFix | null = null;
-  if (typeof d.fix === "string" && d.fix) fix = { verb: d.fix, label: fixLabel(d.fix) };
-  else if (d.fix && typeof d.fix === "object") {
-    const f = obj(d.fix);
-    const verb = str(f.verb) || str(f.action);
-    if (verb) fix = { verb, label: str(f.label) || fixLabel(verb) };
-  }
-  return {
-    level,
-    title: str(d.title),
-    text: str(d.text) || str(d.message),
-    fix,
-    resolved: d.resolved === true || typeof d.resolved_at === "string",
-  };
 }
 
 export type FileData = {

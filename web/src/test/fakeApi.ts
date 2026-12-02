@@ -14,7 +14,7 @@ export type FakeReply = {
   raw?: string;
 };
 export type FakeHandler = (body: unknown, url: URL) => FakeReply | Promise<FakeReply>;
-export type FakeCall = { method: string; path: string; body: unknown; headers: Record<string, string> };
+export type FakeCall = { method: string; path: string; url: string; body: unknown; headers: Record<string, string> };
 
 export function fakeApi(routes: Record<string, FakeHandler | FakeReply>) {
   const calls: FakeCall[] = [];
@@ -30,7 +30,7 @@ export function fakeApi(routes: Record<string, FakeHandler | FakeReply>) {
         body = text; // multipart uploads
       }
     }
-    calls.push({ method, path: url.pathname, body, headers: Object.fromEntries(request.headers.entries()) });
+    calls.push({ method, path: url.pathname, url: url.pathname + url.search, body, headers: Object.fromEntries(request.headers.entries()) });
     const route = routes[`${method} ${url.pathname}`];
     if (!route) return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
     const reply = typeof route === "function" ? await route(body, url) : route;
@@ -53,6 +53,9 @@ export const AVERY: Me = {
     email: "avery@northwind.example",
     name: "Avery Chen",
     created_at: "2026-11-27T10:00:00Z",
+    paused_at: null,
+    plan: "trial",
+    trial_ends_at: "2026-12-11T10:00:00Z",
   },
   rules: defaultRules("Avery Chen", "America/Toronto"),
   connections: [],

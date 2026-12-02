@@ -1,5 +1,5 @@
-/* The card registry (plan 5): one component per card type, keyed on `type`. A type this version
-   doesn't know renders as a link. */
+/* The card registry: one component per card type, keyed on `type`. A type this version doesn't
+   know renders as a link. */
 
 import { useContext, type ComponentType } from "react";
 
@@ -13,10 +13,11 @@ import { afterAct } from "./afterAct";
 import { DraftCard } from "./DraftCard";
 import { FileCard } from "./FileCard";
 import { NeedsCard } from "./NeedsCard";
-import { NoticeCard } from "./NoticeCard";
 import { PeopleCard } from "./PeopleCard";
 import { PersonCard } from "./PersonCard";
 import { PlanCard } from "./PlanCard";
+import { ConnectionCard } from "./ConnectionCard";
+import { ProposalCard } from "./ProposalCard";
 import { ReplyCard } from "./ReplyCard";
 import { StatsCard } from "./StatsCard";
 import { UnknownCard } from "./UnknownCard";
@@ -24,7 +25,8 @@ import { CardEventsContext, type CardProps } from "./types";
 
 const REGISTRY: Record<string, ComponentType<CardProps>> = {
   plan: PlanCard,
-  notice: NoticeCard,
+  proposal: ProposalCard,
+  connection: ConnectionCard,
   file: FileCard,
   people: PeopleCard,
   person: PersonCard,

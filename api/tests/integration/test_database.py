@@ -40,7 +40,17 @@ async def test_citext_is_available(conn: AsyncConnection) -> None:
     assert available == 1
 
 
-TABLES = {"user", "connection", "search", "candidate", "message", "log", "block"}
+TABLES = {
+    "user",
+    "connection",
+    "search",
+    "person",
+    "candidate",
+    "message",
+    "turn",
+    "decision",
+    "activity",
+}
 
 
 async def public_tables(url: str) -> set[str]:
@@ -82,28 +92,3 @@ async def test_migrations_apply_to_an_empty_database_and_reverse(scratch_databas
     assert await public_tables(scratch_database) == set()
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await public_tables(scratch_database) == TABLES
-
-
-async def test_the_neon_auth_migration_keeps_existing_users(scratch_database: str) -> None:
-    config = Config(str(API_DIR / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", scratch_database)
-    await asyncio.to_thread(command.upgrade, config, "0001")
-    engine = create_async_engine(scratch_database)
-    async with engine.begin() as c:
-        await c.execute(
-            text(
-                """insert into "user" (email, name, password_hash)
-                   values ('avery@example.com', 'Avery', 'scrypt$00$00')"""
-            )
-        )
-    await asyncio.to_thread(command.upgrade, config, "head")
-    async with engine.connect() as c:
-        row = (await c.execute(text('select id, auth_id from "user"'))).one()
-        columns = set(
-            await c.scalars(
-                text("select column_name from information_schema.columns where table_name='user'")
-            )
-        )
-    await engine.dispose()
-    assert row.auth_id == f"legacy:{row.id}"
-    assert {"password_hash", "verified_at", "session_epoch"}.isdisjoint(columns)

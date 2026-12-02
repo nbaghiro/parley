@@ -14,9 +14,11 @@ export function Offline() {
 
   useEffect(() => {
     let live = true;
-    void checkHealth().then((next) => {
-      if (live) setStatus(next);
-    });
+    checkHealth()
+      .then((next) => {
+        if (live) setStatus(next);
+      })
+      .catch(() => undefined);
     return () => {
       live = false;
     };
@@ -59,7 +61,9 @@ export function SignInUnavailable() {
         <p className="m-0 mb-6 text-[14.5px] text-mute" role="status">
           Parley can't check your sign-in at the moment. Try again in a minute.
         </p>
-        <Button onClick={() => void retry()} busy={busy}>
+        <Button onClick={() => {
+retry().catch(() => undefined);
+}} busy={busy}>
           Try again
         </Button>
       </div>

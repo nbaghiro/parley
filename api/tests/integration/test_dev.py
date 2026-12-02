@@ -135,6 +135,7 @@ async def test_every_dev_route_is_404_when_the_issuer_is_off(
         ("GET", "/api/dev/gmail/expired-state", None),
         ("POST", "/api/dev/gmail/inbox", {"kind": "reply"}),
         ("POST", "/api/dev/brief", None),
+        ("POST", "/api/dev/day", None),
     ]
     paths = {p for p in app.openapi()["paths"] if p.startswith("/api/dev/")}
     assert paths == {path for _, path, _ in calls}

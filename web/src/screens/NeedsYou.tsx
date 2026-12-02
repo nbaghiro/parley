@@ -1,19 +1,21 @@
-/* Needs you (plan 13 M5, d2's review screen): every card waiting on the recruiter across
-   searches, one stack, reviewed from the keyboard. J and K move between cards, A approves or
-   sends the focused one (a draft, a reply's answer, or the focused person on a people card), E
-   edits a draft or an answer, and S skips the focused person. Acted-on cards stay where they
-   are, marked done, so the list doesn't move under the recruiter; the next card waiting takes
-   focus. */
+/* Needs you (d2's review screen): every open decision across searches as its card, hand-offs
+   first, then replies, messages, people, Parley's suggestions and connections that stopped
+   working, with their fix. It's reviewed from the keyboard: J and K move between cards, A
+   approves or sends the focused one, E edits a draft or an answer, and S skips. The people
+   waiting for review can be approved together. Acted-on cards stay where they are, marked done,
+   so the list doesn't move under the recruiter; the next card waiting takes focus. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ThreadCard } from "@/cards/registry";
 import { CardEventsContext, type CardEvents } from "@/cards/types";
+import { resolveDecisions } from "@/lib/api/decisions";
 import { describeError } from "@/lib/api/http";
 import { cardStore } from "@/lib/cards";
 import { isTypingTarget } from "@/lib/keys";
 import {
   KIND_LABELS,
+  batchable,
   getNeeds,
   inTab,
   mergeReview,
@@ -26,9 +28,11 @@ import {
   type Tab,
 } from "@/lib/needs";
 import { useLocation } from "@/lib/router";
-import { useSearches } from "@/lib/searches";
+import { reloadSearches, useSearches } from "@/lib/searches";
 import { timeLabel } from "@/thread/days";
 import { Button } from "@/ui/Button";
+import { EmptyRow, EmptyState } from "@/ui/EmptyState";
+import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/Kbd";
 import { Link } from "@/ui/Link";
 import { TopBar } from "@/ui/TopBar";
@@ -58,6 +62,7 @@ export function NeedsYou() {
   // The card the recruiter just acted on from the keyboard, so focus can move on once it clears.
   const advanceFrom = useRef<string | null>(null);
   const live = useRef(true);
+  const [batch, setBatch] = useState<{ busy: boolean; note: { tone: "good" | "bad"; text: string } | null }>({ busy: false, note: null });
 
   const load = useCallback(async (initial: boolean) => {
     try {
@@ -82,9 +87,9 @@ export function NeedsYou() {
 
   useEffect(() => {
     live.current = true;
-    void load(true);
+    load(true).catch(() => undefined);
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void load(false);
+      if (document.visibilityState === "visible") load(false).catch(() => undefined);
     }, NEEDS_POLL_MS);
     return () => {
       live.current = false;
@@ -165,11 +170,29 @@ export function NeedsYou() {
   const events = useMemo<CardEvents>(
     () => ({
       onActed: () => {
-        void load(false);
+        load(false).catch(() => undefined);
+        reloadSearches().catch(() => undefined);
       },
     }),
     [load],
   );
+
+  const approvable = batchable(state.status === "ready" ? state.items : [], state.status === "ready" ? state.cleared : new Set());
+
+  async function approveAll() {
+    const ids = approvable.flatMap((i) => (i.decisionId ? [i.decisionId] : []));
+    if (ids.length === 0) return;
+    setBatch({ busy: true, note: null });
+    try {
+      const done = await resolveDecisions(ids, "approve");
+      cardStore.refresh((key) => approvable.some((i) => i.key === key) || key.startsWith("needs:") || key.startsWith("people:"));
+      setBatch({ busy: false, note: { tone: "good", text: `Approved ${done.resolved === 1 ? "1 person" : `${done.resolved} people`}. Parley drafts their intros next.` } });
+      await load(false);
+      reloadSearches().catch(() => undefined);
+    } catch (error) {
+      setBatch({ busy: false, note: { tone: "bad", text: describeError(error, "Those people couldn't be approved. Nothing was changed. Try again.") } });
+    }
+  }
 
   const titleOf = (item: NeedItem) =>
     item.searchTitle || (item.searchId ? (searches.searches.find((s) => s.id === item.searchId)?.title ?? "") : "");
@@ -207,24 +230,27 @@ export function NeedsYou() {
                 size="sm"
                 onClick={() => {
                   setState({ status: "loading" });
-                  void load(true);
+                  load(true).catch(() => undefined);
                 }}
               >
                 Try again
               </Button>
             </div>
           ) : items.length === 0 ? (
-            <div className="pt-[8vh]">
-              <p className="m-0 font-prose text-[22px] leading-[1.3]">Nothing needs you right now.</p>
-              <p className="mt-2 mb-0 max-w-[52ch] text-[14px] text-mute">
-                When Parley proposes people, drafts a message or gets a reply, it waits here for you.
-              </p>
-              <p className="mt-4 mb-0 text-[14px]">
-                <Link to="/" className="font-medium text-ink underline underline-offset-[3px]">
+            <EmptyState
+              icon="inbox"
+              title="All clear"
+              status="Nothing waiting"
+              className="mt-7"
+              lead="Nothing needs you right now."
+              action={
+                <Link to="/" className="text-[13px] font-medium text-mute no-underline hover:text-ink">
                   Go to Today
                 </Link>
-              </p>
-            </div>
+              }
+            >
+              When Parley finds people, drafts a message, gets a reply or hands someone over, it waits here for you.
+            </EmptyState>
           ) : (
             <>
               <div className="mt-5" aria-label="Progress">
@@ -285,6 +311,30 @@ export function NeedsYou() {
                 </span>
               </div>
 
+              {approvable.length > 1 && (tab === "all" || tab === "people") ? (
+                <div className="mt-3.5 flex flex-wrap items-center gap-3 rounded-xl border border-line px-3.5 py-2.5">
+                  <p className="m-0 flex-1 text-[13.5px] text-mute">
+                    {approvable.length} people are waiting for review. Approve them together, or go through them one by one.
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    busy={batch.busy}
+                    onClick={() => {
+                      approveAll().catch(() => undefined);
+                    }}
+                  >
+                    <Icon name="check" size={13} stroke={2.2} />
+                    Approve all {approvable.length}
+                  </Button>
+                </div>
+              ) : null}
+              {batch.note ? (
+                <p role={batch.note.tone === "bad" ? "alert" : "status"} className={cx("m-0 mt-2 text-[13px]", batch.note.tone === "bad" ? "text-bad" : "text-good")}>
+                  {batch.note.text}
+                </p>
+              ) : null}
+
               {waiting.length === 0 ? (
                 <p role="status" className="mt-5 mb-0 rounded-xl bg-soft px-3.5 py-3 text-[14px]">
                   You're through everything that was waiting. New items show up here as Parley works.
@@ -293,7 +343,9 @@ export function NeedsYou() {
 
               <div ref={list} className="pb-6">
                 {shown.length === 0 ? (
-                  <p className="mt-6 mb-0 text-[14px] text-mute">Nothing in {tab === "all" ? "this list" : KIND_LABELS[tab].toLowerCase()} right now.</p>
+                  <EmptyRow icon="check" className="mt-4 rounded-xl border border-line">
+                    Nothing in {tab === "all" ? "this list" : KIND_LABELS[tab].toLowerCase()} right now.
+                  </EmptyRow>
                 ) : (
                   shown.map((item) => {
                     const done = cleared.has(item.key);

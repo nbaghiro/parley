@@ -1,10 +1,10 @@
 """What every card module shares: the card key, the errors an action can raise, and the base
 model each card's data extends.
 
-A card in a message is `{type, ref}` (plan section 5): `type` is the card type and `ref` names
-the row it shows, as `kind:id[:args]` (`search:0193...`, `log:0193...`, `file:9f2c...`). The cards
-API addresses a card by its **key**, `type:ref`, so one string says both what to show and what
-to show it from: `plan:search:0193...`, `notice:log:0193...`, `file:file:9f2c...`.
+A card in a turn is `{type, ref}`: `type` is the card type and `ref` names the row it shows, as
+`kind:id[:args]` (`search:0193...`, `decision:0193...`, `file:u/...`). The cards API addresses a
+card by its **key**, `type:ref`, so one string says both what to show and what to show it from:
+`plan:search:0193...`, `proposal:decision:0193...`, `file:file:u/...`.
 """
 
 from dataclasses import dataclass
@@ -12,7 +12,10 @@ from typing import Any, get_args
 
 from pydantic import BaseModel, ConfigDict
 
+from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.shapes import CardType
+
+__all__ = ["ActionRefused", "BadArgs", "CardNotFound"]
 
 CARD_TYPES: tuple[str, ...] = get_args(CardType)
 
@@ -57,19 +60,6 @@ def parse_key(value: str) -> CardKey:
 
 def key_of(card_type: str, ref: str) -> str:
     return f"{card_type}:{ref}"
-
-
-class CardNotFound(Exception):
-    """The row doesn't exist or belongs to another recruiter. Both read the same."""
-
-
-class ActionRefused(Exception):
-    """The action can't run in the card's current state; the message says why, for the
-    recruiter."""
-
-
-class BadArgs(Exception):
-    """The action's arguments are missing or invalid; the message says which."""
 
 
 class CardData(BaseModel):

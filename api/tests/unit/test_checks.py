@@ -7,10 +7,11 @@ from email import message_from_bytes
 
 import pytest
 
-from app.checks import day_start, next_day, normalize_block, quiet_until
+from app.checks import day_start, next_day, quiet_until
 from app.outreach import parse_unsubscribe, render, unsubscribe_token
+from app.routes.never_contact import normalize
 from app.shapes import Footer, QuietHours, Rules
-from app.tables import Candidate, Message, User
+from app.tables import Candidate, Message, Person, User
 
 TORONTO = "America/Toronto"
 
@@ -62,16 +63,19 @@ def test_days_in_the_recruiters_zone() -> None:
 @pytest.mark.parametrize(
     ("value", "normal"),
     [
-        (" Maya@LumenPay.example ", "maya@lumenpay.example"),
-        ("https://ca.linkedin.com/in/maya-okafor/", "https://www.linkedin.com/in/maya-okafor"),
-        ("linkedin.com/in/maya-okafor?trk=x", "https://www.linkedin.com/in/maya-okafor"),
+        (" Maya@LumenPay.example ", ("maya@lumenpay.example", None)),
+        (
+            "https://ca.linkedin.com/in/maya-okafor/",
+            (None, "https://www.linkedin.com/in/maya-okafor"),
+        ),
+        ("linkedin.com/in/maya-okafor?trk=x", (None, "https://www.linkedin.com/in/maya-okafor")),
         ("lumenpay.example", None),
         ("https://linkedin.com/company/lumen", None),
         ("", None),
     ],
 )
-def test_block_values(value: str, normal: str | None) -> None:
-    assert normalize_block(value) == normal
+def test_never_contact_values(value: str, normal: tuple[str | None, str | None] | None) -> None:
+    assert normalize(value) == normal
 
 
 def test_unsubscribe_tokens_are_signed() -> None:
@@ -91,7 +95,8 @@ def test_unsubscribe_tokens_are_signed() -> None:
 
 def test_the_email_as_rendered() -> None:
     user = User(id=uuid.uuid4(), name="Avery Chen", email="avery@example.com")
-    candidate = Candidate(id=uuid.uuid4(), name="Tomás Álvarez", email="tomas@harbour.example")
+    candidate = Candidate(id=uuid.uuid4())
+    person = Person(name="Tomás Álvarez", email="tomas@harbour.example")
     parent = Message(id=uuid.uuid4())
     message = Message(id=uuid.uuid4(), subject="Re: Payments at Northwind", body=" Hi Tomás. \n")
     footer = Footer(name="Avery Chen, Chen Talent", address="100 King St W, Toronto ON")
@@ -100,6 +105,7 @@ def test_the_email_as_rendered() -> None:
         rules=Rules(footer=footer),
         sender="avery@chentalent.example",
         candidate=candidate,
+        person=person,
         message=message,
         replying_to=parent,
     )
@@ -116,7 +122,7 @@ def test_the_email_as_rendered() -> None:
 
 
 def test_check_text_folds_a_subject_onto_one_line() -> None:
-    from app.cards.draft import check_text
+    from app.replies import check_text
 
     assert check_text("email", "Hello\nthere", "body") == ("Hello there", "body")
     assert check_text("email", " A\r\n\tB ", " body ") == ("A B", "body")

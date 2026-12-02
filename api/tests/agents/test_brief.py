@@ -19,7 +19,7 @@ def test_the_fake_reads_a_description_by_pattern() -> None:
     assert "Go" in draft.criteria.must and "Java" in draft.criteria.must
     assert "6+ years of experience" in draft.criteria.must
     assert sum(r.weight for r in draft.rubric) == 100
-    assert draft.sequence[0].day == 0 and draft.line == 80
+    assert draft.line == 80
 
 
 async def test_parse_brief_asks_for_structured_output_at_high_effort() -> None:
@@ -31,11 +31,11 @@ async def test_parse_brief_asks_for_structured_output_at_high_effort() -> None:
 
 
 def test_apply_draft_keeps_what_the_recruiter_set() -> None:
-    current = Brief(line=Section[int](value=70, by="user", at=datetime.now(UTC)))
+    current = Brief(line=Section[int](value=70, by="you", at=datetime.now(UTC)))
     draft = BriefDraft.model_validate(fake_brief(PAYMENTS_JD))
     applied = apply_draft(current, draft, Source(kind="paste", text=PAYMENTS_JD))
     assert applied.kept == ["line"]
     assert "role" in applied.written and "line" not in applied.written
-    assert applied.brief.line.value == 70 and applied.brief.line.by == "user"
-    assert applied.brief.role.by == "planner" and applied.brief.role.at is not None
+    assert applied.brief.line.value == 70 and applied.brief.line.by == "you"
+    assert applied.brief.role.by == "parley" and applied.brief.role.at is not None
     assert applied.brief.source.value.text == PAYMENTS_JD

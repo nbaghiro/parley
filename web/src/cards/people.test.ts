@@ -114,11 +114,34 @@ describe("decisions", () => {
     expect(canDecide("approved", "approve")).toBe(false);
     expect(canDecide("approved", "undo")).toBe(true);
     expect(canDecide("contacted", "skip")).toBe(false);
-    expect(toPersonData({ stage: "new" }, "candidate:x").can).toEqual({ approve: true, skip: true, undo: false, resolve: false, logReply: false });
+    const none = { pause: false, resume: false, sendNow: false, cancel: false, takeOver: false };
+    expect(toPersonData({ stage: "new" }, "candidate:x").can).toEqual({ approve: true, skip: true, undo: false, resolve: false, logReply: false, ...none });
     // A closed search allows nothing, whatever the stage.
-    expect(toPersonData({ stage: "new", can_approve: false, can_skip: false, can_undo: false }, "candidate:x").can).toEqual({ approve: false, skip: false, undo: false, resolve: false, logReply: false });
+    expect(toPersonData({ stage: "new", can_approve: false, can_skip: false, can_undo: false }, "candidate:x").can).toEqual({ approve: false, skip: false, undo: false, resolve: false, logReply: false, ...none });
     expect(toPersonData({ stage: "handed_off", can_resolve: true }, "candidate:x").can.resolve).toBe(true);
     expect(toPersonData({ stage: "contacted", can_log_reply: true }, "candidate:x").can.logReply).toBe(true);
+    const running = toPersonData(
+      {
+        stage: "contacted",
+        person_id: "p1",
+        can_pause: true,
+        can_send_now: true,
+        next_step: { kind: "send", label: "Follow-up", at: null, message_id: "m1", decision_id: null },
+        next_step_line: "Follow-up sends Thu 9:00 unless Maya replies",
+        waiting_message_id: "m1",
+        do_not_contact: null,
+      },
+      "candidate:x",
+    );
+    expect(running).toMatchObject({
+      personId: "p1",
+      nextStepKind: "send",
+      nextStepLine: "Follow-up sends Thu 9:00 unless Maya replies",
+      waitingMessageId: "m1",
+      paused: false,
+      doNotContact: null,
+    });
+    expect(running.can).toMatchObject({ pause: true, sendNow: true, resume: false });
     expect(actedNote("undo", 2)).toBe("Moved 2 people back to waiting.");
   });
 });
@@ -171,7 +194,7 @@ describe("labels", () => {
     expect(stageNote({ stage: "handed_off", proposed: false })).toEqual({ text: "Handed to you", need: true });
     expect(stageNote({ stage: "handed_off", proposed: false, can: { resolve: true } })).toEqual({ text: "Handed to you", need: true });
     // Marked done: still the recruiter's, but no longer waiting.
-    expect(stageNote({ stage: "handed_off", proposed: false, can: { resolve: false } })).toEqual({ text: "Handed to you", need: false });
+    expect(stageNote({ stage: "handed_off", proposed: false, can: { resolve: false } })).toEqual({ text: "Handed off", need: false });
     expect(stageNote({ stage: "approved", proposed: false })).toEqual({ text: "Approved", need: false });
   });
 });

@@ -1,9 +1,11 @@
-/* The Focus sidebar (d2-parley-focus.html): logo, New search, Today, Needs you, the searches,
-   then Ground rules, Settings and the recruiter at the foot. Collapses to 60px of icons. */
+/* The Focus sidebar (d2-parley-focus.html): logo, New search, Today, Needs you, People and
+   Activity, the searches with an icon for whether each is running, paused, a draft or closed,
+   then Ground rules, Settings and the recruiter at the foot. Signing out is on the Settings page.
+   Collapses to 60px of icons. */
 
 import type { ReactNode } from "react";
 
-import type { SearchSummary } from "@/lib/api/endpoints";
+import type { SearchStatus, SearchSummary } from "@/lib/api/endpoints";
 import type { RouteName } from "@/lib/router";
 
 import { Avatar } from "./Avatar";
@@ -22,7 +24,6 @@ type SidebarProps = {
   searchesStatus: "loading" | "ready" | "failed";
   needs: number;
   user: { name: string; email: string };
-  onSignOut: () => void;
   /** Called after any link is followed, so the phone drawer can close. */
   onNavigate?: () => void;
 };
@@ -77,6 +78,23 @@ function Item({
   );
 }
 
+const SEARCH_STATE: Record<SearchStatus, { icon: "play" | "pause" | "edit" | "check"; label: string }> = {
+  running: { icon: "play", label: "Running" },
+  paused: { icon: "pause", label: "Paused" },
+  draft: { icon: "edit", label: "Draft" },
+  closed: { icon: "check", label: "Closed" },
+};
+
+function SearchState({ status }: { status: SearchStatus }) {
+  const state = SEARCH_STATE[status];
+  return (
+    <span title={state.label} className={cx("inline-flex", status === "running" ? "text-good" : "text-faint")}>
+      <Icon name={state.icon} size={11} />
+      <span className="sr-only">{state.label}</span>
+    </span>
+  );
+}
+
 function Count({ n, hot = false }: { n: number; hot?: boolean }) {
   if (n <= 0) return null;
   return <span className={cx("font-mono text-xs font-medium", hot ? "text-hl-ink" : "text-faint")}>{n}</span>;
@@ -90,7 +108,6 @@ export function Sidebar({
   searchesStatus,
   needs,
   user,
-  onSignOut,
   onNavigate,
 }: SidebarProps) {
   const at = (name: RouteName) => current.name === name;
@@ -134,6 +151,8 @@ export function Sidebar({
         collapsed={collapsed}
         onNavigate={onNavigate}
       />
+      <Item to="/people" icon={<Icon name="users" />} label="People" on={at("people")} collapsed={collapsed} onNavigate={onNavigate} />
+      <Item to="/activity" icon={<Icon name="clock" />} label="Activity" on={at("activity")} collapsed={collapsed} onNavigate={onNavigate} />
 
       {collapsed ? (
         <div className="flex-1" />
@@ -145,12 +164,7 @@ export function Sidebar({
               <Item
                 key={s.id}
                 to={`/searches/${encodeURIComponent(s.id)}`}
-                icon={
-                  <span
-                    aria-hidden="true"
-                    className={cx("size-1.5 flex-none rounded-full", s.status === "live" ? "bg-good" : "bg-line2")}
-                  />
-                }
+                icon={<SearchState status={s.status} />}
                 label={s.title}
                 right={<Count n={s.needs} hot={current.name === "search" && current.id === s.id} />}
                 on={current.name === "search" && current.id === s.id}
@@ -198,9 +212,6 @@ export function Sidebar({
               <small className="block truncate text-xs text-faint">{user.email}</small>
             </div>
           )}
-          <IconButton label="Sign out" onClick={onSignOut} className="size-7">
-            <Icon name="logout" size={14} />
-          </IconButton>
         </div>
       </div>
     </aside>

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { describeError } from "@/lib/api/http";
 import { startSearch } from "@/lib/pending";
-import { approvalLine } from "@/lib/rules";
+import { autonomyLine } from "@/lib/rules";
 import { useMe } from "@/lib/session";
 import { useAttachments } from "@/thread/attachments";
 import { Composer, type ComposerHandle } from "@/thread/Composer";
@@ -63,7 +63,7 @@ export function NewSearch() {
             }}
             onSubmit={(v) => void submit(v)}
             placeholder="Paste a job description, or describe the role"
-            autonomy={approvalLine(me.rules.approval)}
+            autonomy={autonomyLine(me.rules.autonomy)}
             onAttach={attachments.add}
             attachments={attachments.items}
             onRemoveAttachment={attachments.remove}

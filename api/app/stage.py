@@ -1,16 +1,17 @@
-"""`set_stage`: the only way a candidate's stage changes (plan section 4.3).
+"""`set_stage`: the only way a candidate's stage changes (`.docs/data-model.md` section 4.1).
 
-It checks the move is allowed, updates the row and writes a `stage.changed` log row in the same
-transaction, so the activity history and the candidate can't disagree.
+It checks the move is allowed, updates the row and writes a `candidate.<stage>` activity row in
+the same transaction, so the activity history and the candidate can't disagree.
 
-The moves follow the outreach loop:
-
-- `new` is proposed or waiting; the recruiter approves or skips it, and can undo either.
+- `new` is waiting for a decision; the recruiter approves or skips it, and can undo either.
 - `approved` becomes `contacted` when the first message is sent.
-- `contacted` becomes `replied` when the candidate answers, and a reply is classified as
-  `interested`. Any of these can be handed to the recruiter (`handed_off`).
+- `contacted` becomes `replied` when the person answers, and a reply read as interest moves them
+  to `interested`. Any of these can be handed to the recruiter (`handed_off`).
 - `declined` is reachable from every stage, because an opt-out, a bounce or a "no thanks" can
-  arrive at any point. It is final: a declined candidate is not contacted again.
+  arrive at any point. It is final.
+
+Pause is never a stage: it's `candidate.paused_at`, `search.status = 'paused'` or
+`user.paused_at`.
 """
 
 import uuid
@@ -18,8 +19,8 @@ from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.log import subject, write_log
-from app.tables import STAGES, Candidate, Search
+from app.activity import Actor, record
+from app.tables import STAGES, Candidate
 
 Stage = Literal[
     "new",
@@ -43,6 +44,7 @@ MOVES: dict[str, frozenset[str]] = {
     "declined": frozenset(),
 }
 assert set(MOVES) == set(STAGES)
+FINAL = frozenset({"declined"})
 
 
 class StageError(ValueError):
@@ -54,8 +56,9 @@ async def set_stage(
     candidate: Candidate,
     new: Stage,
     *,
-    actor: str,
+    actor: Actor,
     why: str,
+    name: str = "",
     run_id: uuid.UUID | None = None,
 ) -> bool:
     """Move `candidate` to `new`. Returns False (and writes nothing) when it's already there.
@@ -67,25 +70,15 @@ async def set_stage(
         return False
     if new not in MOVES[old]:
         raise StageError(f"A candidate can't move from {old} to {new}.")
-
-    search = await session.get(Search, candidate.search_id)
-    if search is None:  # the foreign key makes this unreachable short of a concurrent delete
-        raise StageError("This candidate's search no longer exists.")
-
     candidate.stage = new
-    await write_log(
+    await record(
         session,
-        user_id=search.user_id,
+        user_id=candidate.user_id,
         actor=actor,
-        verb="stage.changed",
-        subject=subject("candidate", candidate.id),
-        data={
-            "from": old,
-            "to": new,
-            "why": why,
-            "search_id": str(candidate.search_id),
-            "name": candidate.name,
-        },
+        verb=f"candidate.{new}",
+        search_id=candidate.search_id,
+        candidate_id=candidate.id,
+        data={"from": old, "why": why, **({"name": name} if name else {})},
         run_id=run_id,
     )
     return True

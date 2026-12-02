@@ -1,32 +1,29 @@
-"""The `needs` card (plan section 5): what's waiting on the recruiter, one line per kind.
+"""The `needs` card: what's waiting on the recruiter, one line per kind.
 
 Ref: `user:<id>` for everything, or `user:<id>:<search id>` for one search. It counts the same
-groups as `GET /api/needs` (`app.needs`): replies to answer, people to review, messages to
-approve, people handed over, and checks. Each group has its count, one line saying what's in it
-("For Priya, Marcus and Elena") and the card key of its first item, so the web app can open the
-review straight on it.
+groups as `GET /api/needs` (`app.decisions.needs`): hand-offs, replies, messages to approve,
+people to review, suggestions and connections that stopped working. Each group has its count,
+one line saying what's in it ("For Priya, Marcus and Elena") and the card key of its first item.
 
-Action: `open {group?}`, navigation like the people card's `open`: it checks the card is the
-recruiter's and returns it unchanged, and the web app then opens Needs you (at that group).
+Action: `open {group?}`: checks the card is the recruiter's and returns it unchanged; the web
+app then opens Needs you at that group.
 """
 
 import uuid
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import replies
+from app import decisions
+from app.activity import PROVIDERS
 from app.cards.base import Args, BadArgs, CardData, CardNotFound, Ref, key_of
-from app.tables import Candidate, Log, Message, Search, User
-
-if TYPE_CHECKING:
-    from app.needs import Item
+from app.decisions import Item
+from app.tables import Candidate, Decision, Person, Search, User
 
 TYPE = "needs"
-# The groups of `app.needs` (not imported here: it imports the cards).
-Group = Literal["replies", "people", "drafts", "handoffs", "notices"]
+Group = decisions.Group
 NAMES_SHOWN = 3
 LINE_MAX = 140
 
@@ -69,58 +66,48 @@ def first_name(name: str) -> str:
 
 def _short(text: str) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= LINE_MAX else text[: LINE_MAX - 1].rstrip() + "…"
+    return text if len(text) <= 140 else text[:139].rstrip() + "…"
 
 
-def _uuid(ref: str) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(ref.partition(":")[2])
-    except ValueError:
-        return None
-
-
-async def _candidate_names(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+async def _who(session: AsyncSession, items: list[Item]) -> list[str]:
+    ids = [i.decision_id for i in items if i.decision_id]
     if not ids:
-        return {}
-    rows = await session.execute(select(Candidate.id, Candidate.name).where(Candidate.id.in_(ids)))
-    return {c_id: name for c_id, name in rows.all()}
+        return []
+    rows = (
+        await session.execute(
+            select(Decision.id, Person.name)
+            .join(Candidate, Candidate.id == Decision.candidate_id)
+            .join(Person, Person.id == Candidate.person_id)
+            .where(Decision.id.in_(ids))
+        )
+    ).all()
+    by_id = {d_id: name for d_id, name in rows}
+    return [by_id[i] for i in ids if i in by_id]
 
 
-async def line_for(session: AsyncSession, group: Group, items: list["Item"]) -> str:
+async def line_for(session: AsyncSession, group: Group, items: list[Item]) -> str:
     if not items:
         return ""
-    if group in ("people", "handoffs"):
+    if group == "connections":
+        providers = [PROVIDERS.get(i.ref.partition(":")[2], "A service") for i in items]
+        return _short(f"{names(providers)} stopped working. Reconnect to carry on.")
+    if group == "proposals":
+        d = await session.get(Decision, items[0].decision_id) if items[0].decision_id else None
+        return _short(str((d.payload or {}).get("why") or "") if d else "")
+    if group == "people":
         titles = list(dict.fromkeys(i.search_title for i in items if i.search_title))
-        if group == "people" and len(titles) > 1:
+        if len(titles) > 1:
             return _short("In " + names(titles, 2))
-        ids = [x for x in (_uuid(i.ref) for i in items) if x]
-        found = await _candidate_names(session, ids)
-        return _short(names([found[x] for x in ids if x in found]))
-    if group in ("replies", "drafts"):
-        ids = [x for x in (_uuid(i.ref) for i in items) if x]
-        rows = (await session.execute(select(Message).where(Message.id.in_(ids)))).scalars().all()
-        by_id = {m.id: m for m in rows}
-        people = await _candidate_names(
-            session, [m.candidate_id for m in rows if m.candidate_id is not None]
-        )
-        ordered = [by_id[x] for x in ids if x in by_id]
-        who = [people.get(m.candidate_id, "") if m.candidate_id else "" for m in ordered]
-        who = [w for w in who if w]
-        if group == "drafts":
-            return _short("For " + names([first_name(w) for w in who])) if who else ""
-        if len(ordered) == 1 and who:
-            read = await replies.classification(session, ordered[0])
-            summary = str(read.data.get("summary") or "") if read else ""
-            return _short(f"{who[0]}: {summary}" if summary else f"{who[0]} replied")
+    who = await _who(session, items)
+    if group == "drafts":
+        return _short("For " + names([first_name(w) for w in who])) if who else ""
+    if group == "replies" and len(items) == 1 and who:
+        d = await session.get(Decision, items[0].decision_id) if items[0].decision_id else None
+        summary = str((d.payload or {}).get("summary") or "") if d else ""
+        return _short(f"{who[0]}: {summary}" if summary else f"{who[0]} replied")
+    if group == "replies":
         return _short("From " + names(who)) if who else ""
-    # Checks: the first notice's own text.
-    log_id = _uuid(items[0].ref)
-    row = await session.get(Log, log_id) if log_id else None
-    text = str(row.data.get("text") or "") if row else ""
-    if len(items) > 1:
-        more = len(items) - 1
-        text = f"{text} And {more} more {'check' if more == 1 else 'checks'}."
-    return _short(text)
+    return _short(names(who))
 
 
 async def _scope(session: AsyncSession, user: User, ref: Ref) -> Search | None:
@@ -143,17 +130,15 @@ async def _scope(session: AsyncSession, user: User, ref: Ref) -> Search | None:
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> NeedsCard:
-    from app import needs
-
     search = await _scope(session, user, ref)
-    found = await needs.collect(session, user, search_id=search.id if search else None)
+    found = await decisions.needs(session, user.id, search_id=search.id if search else None)
     groups = []
-    for group in needs.GROUPS:
+    for group in decisions.GROUPS:
         items = found.groups[group]
         groups.append(
             NeedLine(
                 key=group,
-                label=needs.LABELS[group],
+                label=decisions.LABELS[group],
                 count=len(items),
                 line=await line_for(session, group, items),
                 first=items[0].key if items else None,
@@ -170,12 +155,10 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> NeedsCard:
 
 
 async def open_group(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    from app import needs
-
     await _scope(session, user, ref)
     group = args.get("group")
-    if group is not None and group not in needs.GROUPS:
-        raise BadArgs(f"group must be one of {', '.join(needs.GROUPS)}.")
+    if group is not None and group not in decisions.GROUPS:
+        raise BadArgs(f"group must be one of {', '.join(decisions.GROUPS)}.")
 
 
 ACTIONS = {"open": open_group}

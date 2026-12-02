@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { newAccount, todayHeading, uniqueEmail } from "../helpers";
+import { newAccount, signOutFromSettings, todayHeading, uniqueEmail } from "../helpers";
 
-/* The production sign-in screens (CodeAuth, GoogleButton), served on :8034 with
+/* The production sign-in screens (CodeAuth, GoogleButton), served on :8035 with
    VITE_AUTH_PROVIDER=fake-neon: the same NeonAuthClient interface the real adapter implements,
    with a verified code minting a token from the e2e API's dev issuer. So the screens, the
    routing and the API are real, and only Neon's side is a stand-in (src/lib/auth/fakeNeon.ts).
@@ -141,7 +141,7 @@ test("signing out clears the session, so a reload stays signed out", async ({ pa
   await expect(page.getByRole("complementary", { name: "Sidebar" })).toContainText(email);
   expect(await page.evaluate((key) => window.localStorage.getItem(key), SESSION_KEY)).not.toBeNull();
 
-  await page.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Sign out" }).click();
+  await signOutFromSettings(page);
   await expect(page).toHaveURL(/\/signin$/);
   expect(await page.evaluate((key) => window.localStorage.getItem(key), SESSION_KEY)).toBeNull();
   await page.goto("/settings");
@@ -245,6 +245,7 @@ test("sign-in and sign-up link to each other", async ({ page }) => {
 
 test("sign-up and the code step stay light under a dark system theme", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
+  await page.addInitScript(() => localStorage.setItem("parley.theme", "system"));
   await page.goto("/signup");
   const heading = page.getByRole("heading", { name: "Create your account" });
   await expect(heading).toBeVisible();

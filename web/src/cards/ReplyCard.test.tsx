@@ -38,7 +38,8 @@ describe("ReplyCard", () => {
     expect(within(card).getByText(/Parley answered from the brief/)).toBeTruthy();
     expect(within(card).getByTestId("reply-answer").textContent).toContain("one-week rotation");
     expect(within(card).getByTestId("reply-status").textContent).toBe("Follow-ups to Fatima are paused while you reply");
-    expect(within(card).getByRole("link", { name: "Open conversation" }).getAttribute("href")).toBe("/candidates/fixture-fatima");
+    fireEvent.click(within(card).getByRole("button", { name: "Open timeline" }));
+    expect(window.location.search).toBe("?candidate=fixture-fatima");
   });
 
   it("sends the answer, then says when it goes and drops the amber", async () => {
@@ -107,15 +108,16 @@ describe("ReplyCard", () => {
   });
 
   it("has no actions once answered or opted out", () => {
+    const actions = (card: HTMLElement) => within(card).queryAllByRole("button").filter((b) => b.textContent !== "Open timeline");
     renderCard(fixture("Reply, answered"));
     let card = screen.getByRole("region", { name: TITLE });
-    expect(within(card).queryAllByRole("button")).toHaveLength(0);
+    expect(actions(card)).toHaveLength(0);
     expect(within(card).getByTestId("reply-status").textContent).toMatch(/^Answer sent/);
     cleanup();
     renderCard(fixture("Reply, opted out"));
     card = screen.getByRole("region", { name: TITLE });
     expect(within(card).getByText("Opted out")).toBeTruthy();
-    expect(within(card).queryAllByRole("button")).toHaveLength(0);
+    expect(actions(card)).toHaveLength(0);
   });
 });
 

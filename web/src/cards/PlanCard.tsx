@@ -1,11 +1,14 @@
-/* The plan card (plan 5, d2's memo): the brief section by section, each with who set it last
-   and an Edit button, and Start search at the foot while the search is a draft. Editing a
-   section runs `edit_section`; Start runs `start`. Both come back with the refreshed card. */
+/* The plan card (d2's memo): the brief section by section, then how Parley runs the search
+   (autonomy, how many people in outreach, the sequence, which replies it answers alone and when
+   it hands over). Each part shows who set it and has an Edit button; Start search sits at the
+   foot while the search is a draft. A brief edit runs `edit_section`, a rule edit `set_rules`
+   (null puts the recruiter's default back), and Start runs `start`. Each comes back with the
+   refreshed card. */
 
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 
-import type { BriefSectionKey } from "@/lib/api/conversation";
 import { describeError } from "@/lib/api/http";
+import { AUTONOMY_LABELS, ANSWER_INTENTS, sequenceSummary, type AnswerIntent, type Autonomy } from "@/lib/rules";
 import { Button, IconButton } from "@/ui/Button";
 import { Card, CardFooter } from "@/ui/Card";
 import { inputClass } from "@/ui/Field";
@@ -14,30 +17,34 @@ import { Pill } from "@/ui/Pill";
 import { cx } from "@/ui/cx";
 
 import {
+  RULE_KEYS,
   SECTIONS,
   SECTION_TITLES,
   STATUS_LABELS,
   cleanSection,
+  isRuleKey,
   linesToList,
   listToLines,
-  ownerLabel,
+  overrides,
+  partOwner,
   planSubtitle,
   rubricTotal,
   sectionProblem,
-  sequenceSummary,
   toPlanData,
   weightWidth,
   type Criteria,
   type PlanData,
+  type PlanPart,
   type Role,
   type RubricLine,
   type Step,
 } from "./plan";
+import { AnswersPicker, AutonomyPicker, SequenceFields, SequenceView } from "./RuleFields";
 import type { CardProps } from "./types";
 
 const FOOTER_NOTES: Record<PlanData["status"], string> = {
   draft: "Nothing runs until you start it.",
-  live: "Started. Change any section and Parley uses it from the next run.",
+  running: "Running. Change any part and Parley uses it from the next step.",
   paused: "Paused. Start it again when you're ready.",
   closed: "This search is closed.",
 };
@@ -49,7 +56,7 @@ function footerNote(plan: PlanData): string {
 
 export function PlanCard({ card, act }: CardProps) {
   const plan = toPlanData(card.data, card.ref);
-  const [editing, setEditing] = useState<BriefSectionKey | null>(null);
+  const [editing, setEditing] = useState<PlanPart | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canEdit = plan.status !== "closed";
@@ -84,6 +91,20 @@ export function PlanCard({ card, act }: CardProps) {
           save={(value) => act("edit_section", { section: key, value })}
         />
       ))}
+      <h4 className="m-0 border-t border-line bg-soft px-5 py-2 text-xs font-medium text-mute">How Parley runs this search</h4>
+      {RULE_KEYS.map((key) => (
+        <PlanSection
+          key={key}
+          sectionKey={key}
+          plan={plan}
+          editing={editing === key}
+          canEdit={canEdit && (editing === null || editing === key)}
+          onEdit={() => setEditing(key)}
+          onDone={() => setEditing(null)}
+          save={(value) => act("set_rules", { [key]: value })}
+          onReset={overrides(plan, key) && canEdit && editing === null ? () => act("set_rules", { [key]: null }) : undefined}
+        />
+      ))}
       {error ? (
         <p role="alert" className="m-0 border-t border-line px-5 py-2.5 text-[13px] text-bad">
           {error}
@@ -95,14 +116,16 @@ export function PlanCard({ card, act }: CardProps) {
             variant="primary"
             size="sm"
             busy={starting}
-            onClick={() => void start()}
+            onClick={() => {
+start().catch(() => undefined);
+}}
             disabled={editing !== null || !plan.canStart}
           >
             <Icon name="play" size={13} />
             {starting ? "Starting" : "Start search"}
           </Button>
         ) : (
-          <Pill tone={plan.status === "live" ? "good" : "neutral"}>{STATUS_LABELS[plan.status]}</Pill>
+          <Pill tone={plan.status === "running" ? "good" : "neutral"}>{STATUS_LABELS[plan.status]}</Pill>
         )}
       </CardFooter>
     </Card>
@@ -119,19 +142,22 @@ function PlanSection({
   onEdit,
   onDone,
   save,
+  onReset,
 }: {
-  sectionKey: BriefSectionKey;
+  sectionKey: PlanPart;
   plan: PlanData;
   editing: boolean;
   canEdit: boolean;
   onEdit: () => void;
   onDone: () => void;
   save: (value: unknown) => Promise<unknown>;
+  /** Puts the recruiter's default back, for a rule this search overrides. */
+  onReset?: () => Promise<unknown>;
 }) {
-  const section = plan.brief[sectionKey];
   const title = SECTION_TITLES[sectionKey];
-  const owner = ownerLabel(section.by ?? null, section.at ?? null);
+  const owner = partOwner(plan, sectionKey);
   const headingId = useId();
+  const [resetError, setResetError] = useState<string | null>(null);
 
   return (
     <section
@@ -140,10 +166,27 @@ function PlanSection({
     >
       <h4 className="m-0 flex flex-col gap-1 text-[13px] font-semibold">
         <span id={headingId}>{title}</span>
-        {owner ? (
+        {owner.label ? (
           <small className="inline-flex items-center gap-1 text-xs font-normal text-faint">
-            <Icon name={section.by === "user" ? "user" : "sparkle"} size={11} />
-            {owner}
+            <Icon name={owner.mine ? "user" : "sparkle"} size={11} />
+            {owner.label}
+          </small>
+        ) : null}
+        {onReset ? (
+          <button
+            type="button"
+            className="w-fit cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-normal text-mute underline underline-offset-2 hover:text-ink"
+            onClick={() => {
+              setResetError(null);
+              onReset().catch((e: unknown) => setResetError(describeError(e, "The default couldn't be put back. Try again.")));
+            }}
+          >
+            Use my default
+          </button>
+        ) : null}
+        {resetError ? (
+          <small role="alert" className="text-xs font-normal text-bad">
+            {resetError}
           </small>
         ) : null}
       </h4>
@@ -205,8 +248,9 @@ const ROLE_FIELDS: { key: keyof Role; label: string }[] = [
   { key: "salary", label: "Salary" },
 ];
 
-function SectionView({ sectionKey, plan }: { sectionKey: BriefSectionKey; plan: PlanData }) {
+function SectionView({ sectionKey, plan }: { sectionKey: PlanPart; plan: PlanData }) {
   const brief = plan.brief;
+  const rules = plan.effective;
   switch (sectionKey) {
     case "role": {
       const role = brief.role.value;
@@ -269,40 +313,46 @@ function SectionView({ sectionKey, plan }: { sectionKey: BriefSectionKey; plan: 
           People scoring <b className="font-mono font-medium">{brief.line.value}</b> or above are proposed to you.
         </p>
       );
-    case "sequence": {
-      const steps = brief.sequence.value;
-      if (steps.length === 0) return <Empty>No steps yet.</Empty>;
+    case "guidance":
+      return brief.guidance.value.length ? (
+        <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13.5px]">
+          {brief.guidance.value.map((g) => (
+            <li key={g}>{g}</li>
+          ))}
+        </ul>
+      ) : (
+        <Empty>No standing instructions. Tell Parley things like "never mention the salary range".</Empty>
+      );
+    case "autonomy":
+      return <p className="m-0 text-[13.5px]">{AUTONOMY_LABELS[rules.autonomy]}</p>;
+    case "target":
+      return (
+        <p className="m-0 text-[13.5px]">
+          About <b className="font-mono font-medium">{rules.target}</b> people in outreach at a time.
+        </p>
+      );
+    case "sequence":
       return (
         <div>
-          <div className="mb-2 text-xs text-faint">{sequenceSummary(steps)}</div>
-          <ol className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2 p-0">
-            {steps.map((s, i) => (
-              <li key={i} className="rounded-[10px] border border-line px-2.5 py-[9px] text-[12.5px]">
-                <b className="mb-0.5 flex items-center gap-[5px] font-semibold">
-                  <Icon name={s.channel === "email" ? "mail" : "linkedin"} size={12} />
-                  Day {s.day}
-                </b>
-                {s.label || (s.channel === "email" ? "Email" : "LinkedIn note")}
-              </li>
-            ))}
-          </ol>
+          <div className="mb-2 text-xs text-faint">{sequenceSummary(rules.sequence)}</div>
+          <SequenceView steps={rules.sequence} />
         </div>
       );
-    }
-    case "handoff":
-      return brief.handoff.value.length ? (
-        <Chips items={brief.handoff.value} />
+    case "answers":
+      return rules.answers.length ? (
+        <Chips items={ANSWER_INTENTS.filter((i) => rules.answers.includes(i.id)).map((i) => i.label)} />
       ) : (
-        <Empty>Your ground rules decide when Parley hands a conversation to you.</Empty>
+        <Empty>Every reply comes to you.</Empty>
       );
+    case "handoff":
+      return rules.handoff.length ? <Chips items={rules.handoff} /> : <Empty>Only interest and what Parley isn't sure about.</Empty>;
   }
 }
 
 /* ---------- editors ---------- */
 
-function initialValue(key: BriefSectionKey, plan: PlanData): unknown {
-  const value = plan.brief[key].value;
-  return structuredClone(value);
+function initialValue(key: PlanPart, plan: PlanData): unknown {
+  return structuredClone(isRuleKey(key) ? plan.effective[key] : plan.brief[key].value);
 }
 
 function SectionEditor({
@@ -312,7 +362,7 @@ function SectionEditor({
   onDone,
   save,
 }: {
-  sectionKey: BriefSectionKey;
+  sectionKey: PlanPart;
   plan: PlanData;
   title: string;
   onDone: () => void;
@@ -346,7 +396,7 @@ function SectionEditor({
       onDone();
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
-      void submit();
+      submit().catch(() => undefined);
     }
   }
 
@@ -355,7 +405,7 @@ function SectionEditor({
       aria-label={`Edit ${title.toLowerCase()}`}
       onSubmit={(e) => {
         e.preventDefault();
-        void submit();
+        submit().catch(() => undefined);
       }}
       onKeyDown={onKeyDown}
       noValidate
@@ -422,7 +472,7 @@ function numberOr(value: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function EditorFields({ sectionKey, value, onChange }: { sectionKey: BriefSectionKey; value: unknown; onChange: (next: unknown) => void }) {
+function EditorFields({ sectionKey, value, onChange }: { sectionKey: PlanPart; value: unknown; onChange: (next: unknown) => void }) {
   switch (sectionKey) {
     case "role": {
       const role = value as Role;
@@ -520,59 +570,31 @@ function EditorFields({ sectionKey, value, onChange }: { sectionKey: BriefSectio
           )}
         </Labelled>
       );
-    case "sequence": {
-      const steps = value as Step[];
-      const set = (i: number, patch: Partial<Step>) => onChange(steps.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+    case "guidance":
+      return <ListField label="Standing instructions for Parley's writing" value={value as string[]} onChange={onChange} />;
+    case "autonomy":
+      return <AutonomyPicker compact label="Autonomy for this search" value={value as Autonomy} onChange={onChange} />;
+    case "target":
       return (
-        <div className="flex flex-col gap-2">
-          {steps.map((s, i) => (
-            <div key={i} className="grid grid-cols-[72px_120px_minmax(0,1fr)_32px] items-center gap-2 max-sm:grid-cols-[64px_minmax(0,1fr)_32px]">
-              <input
-                aria-label={`Day for step ${i + 1}`}
-                className={cx(small, "font-mono")}
-                type="number"
-                min={0}
-                max={60}
-                value={Number.isNaN(s.day) ? "" : s.day}
-                onChange={(e) => set(i, { day: numberOr(e.target.value, s.day) })}
-              />
-              <select
-                aria-label={`Channel for step ${i + 1}`}
-                className={small}
-                value={s.channel}
-                onChange={(e) => set(i, { channel: e.target.value === "linkedin" ? "linkedin" : "email" })}
-              >
-                <option value="email">Email</option>
-                <option value="linkedin">LinkedIn</option>
-              </select>
-              <input
-                aria-label={`Label for step ${i + 1}`}
-                className={cx(small, "max-sm:col-span-2")}
-                value={s.label}
-                placeholder="Intro, Follow-up"
-                onChange={(e) => set(i, { label: e.target.value })}
-              />
-              <IconButton label={`Remove step ${i + 1}`} onClick={() => onChange(steps.filter((_, j) => j !== i))}>
-                <Icon name="x" size={14} />
-              </IconButton>
-            </div>
-          ))}
-          <div>
-            <Button
-              size="sm"
-              onClick={() => {
-                const last = steps.length ? Math.max(...steps.map((s) => (Number.isNaN(s.day) ? 0 : s.day))) : -3;
-                onChange([...steps, { day: Math.min(60, last + 3), channel: "email", label: "Follow-up" }]);
-              }}
-            >
-              <Icon name="plus" size={13} />
-              Add step
-            </Button>
-          </div>
-          <p className="m-0 text-xs text-mute">LinkedIn steps are drafted for you to send from your own LinkedIn.</p>
-        </div>
+        <Labelled label="People in outreach at a time">
+          {(id) => (
+            <input
+              id={id}
+              autoFocus
+              type="number"
+              min={1}
+              max={200}
+              className={cx(small, "w-28 font-mono")}
+              value={Number.isNaN(Number(value)) ? "" : String(value)}
+              onChange={(e) => onChange(numberOr(e.target.value, Number(value)))}
+            />
+          )}
+        </Labelled>
       );
-    }
+    case "sequence":
+      return <SequenceFields steps={value as Step[]} onChange={onChange} />;
+    case "answers":
+      return <AnswersPicker value={value as AnswerIntent[]} onChange={onChange} />;
     case "handoff":
       return <ListField label="Hand off when the person" value={value as string[]} onChange={onChange} />;
   }

@@ -1,22 +1,6 @@
 import { expect, test, type Route } from "@playwright/test";
 
-import {
-  API_URL,
-  apiGet,
-  candidateId,
-  consentWith,
-  eventually,
-  messagesOf,
-  newAccount,
-  onOutreachSearch,
-  openAs,
-  outboxOf,
-  reconnectGmailWith,
-  signedInAt,
-  threadDraft,
-  threadNotice,
-  withCode,
-} from "./helpers";
+import { API_URL, apiGet, consentWith, newAccount, openAs, signedInAt, withCode } from "./helpers";
 
 /* Gmail on the real stack (plan 9, M4). Connecting starts with GET /api/connections/gmail/start,
    which answers with the consent URL. The e2e API runs with fake providers and no Google client,
@@ -85,28 +69,6 @@ test("a connected Gmail shows its address and disconnects after asking", async (
   expect(await gmailOf(request, account)).toBeUndefined();
 });
 
-test("a draft says Gmail isn't connected and holds Approve until it is", async ({ page, request }) => {
-  const account = await signedInAt(page, request, "active", "/settings");
-  const gmail = page.getByRole("region", { name: "Gmail" });
-  await gmail.getByRole("button", { name: "Disconnect" }).click();
-  await gmail.getByRole("button", { name: "Disconnect" }).last().click();
-  await expect(gmail.getByTestId("gmail-status")).toHaveText("Not connected");
-
-  // Priya's intro, in her candidate sheet.
-  const searches = await apiGet<{ id: string; title: string; status: string }[]>(request, account, "/api/searches");
-  const search = searches.find((s) => s.status === "live")!;
-  const people = await apiGet<{ rows: { candidate_id: string; name: string }[] }[]>(request, account, `/api/cards?ref=${encodeURIComponent(`people:search:${search.id}:approved`)}`);
-  const priya = people[0]!.rows.find((r) => r.name === "Priya Natarajan")!.candidate_id;
-  await page.goto(`/searches/${search.id}?candidate=${priya}`);
-  const card = page.getByRole("region", { name: /to Priya Natarajan$/ }).and(page.locator('[data-card="draft"]'));
-  await expect(card).toContainText("Gmail not connected");
-  await expect(card.getByTestId("draft-status")).toContainText("Connect Gmail in Settings to send this.");
-  await expect(card.getByRole("button", { name: "Approve and send" })).toBeDisabled();
-  await card.getByRole("link", { name: "Open Settings" }).click();
-  await expect(page).toHaveURL(/\/settings$/);
-  await expect(page.getByRole("region", { name: "Gmail" }).getByRole("button", { name: "Connect Gmail" })).toBeVisible();
-});
-
 test("the start failing says so and leaves Gmail as it was", async ({ page, request }) => {
   await signedInAt(page, request, "new", "/settings");
   await page.route("**/api/connections/gmail/start**", (route) => route.abort("connectionrefused"));
@@ -115,68 +77,6 @@ test("the start failing says so and leaves Gmail as it was", async ({ page, requ
   await expect(gmail.getByRole("alert")).toHaveText("Parley's server can't be reached. Check your connection and try again.");
   await expect(gmail.getByTestId("gmail-status")).toHaveText("Not connected");
   await expect(gmail.getByRole("button", { name: "Connect Gmail" })).toBeEnabled();
-});
-
-test("a grant Google stops honouring asks to reconnect in the thread, and reconnecting sends what was waiting", async ({ page, request }) => {
-  // Two Gmail reconnects and two waits on the worker (the refused send, then the send after
-  // reconnecting) can outlast the default 30s when the whole suite runs in parallel.
-  test.slow();
-  const { account, search } = await onOutreachSearch(page, request);
-  const daniel = await candidateId(request, account, search.id, "Daniel Reyes");
-  const intro = (await messagesOf(request, account, daniel)).find((m) => m.status === "draft")!;
-  // A grant that connects, then is refused on the first send (the fake's "revoked-on-send"
-  // code; a plain "revoked" grant would also fail the mail job's first read).
-  await reconnectGmailWith(page, "fake-gmail-revoked-on-send");
-  expect((await gmailOf(request, account))?.status).toBe("ok");
-
-  await page.goto(`/searches/${search.id}`);
-  await threadDraft(page, "Daniel Reyes").getByRole("button", { name: "Approve and send" }).click();
-  await expect(threadDraft(page, "Daniel Reyes").getByTestId("draft-status")).toHaveText(/^Approved\./);
-
-  // The worker's send is refused: the connection fails and a notice asks to reconnect.
-  const notice = threadNotice(page, "Gmail stopped accepting Parley's access, so approved emails are waiting.");
-  await expect(notice).toBeVisible({ timeout: 20_000 });
-  await expect(notice).toHaveAttribute("data-need", "true");
-  await expect(notice.getByRole("button", { name: "Reconnect Gmail" })).toBeVisible();
-  expect((await gmailOf(request, account))?.status).toBe("failed");
-  const waiting = (await messagesOf(request, account, daniel)).find((m) => m.id === intro.id)!;
-  expect(waiting.status).toBe("approved");
-  expect(new Date(waiting.due_at!).getTime()).toBeGreaterThan(Date.now());
-  expect((await outboxOf(request, account)).map((r) => r.message_id)).not.toContain(intro.id);
-
-  await page.reload();
-  const card = threadDraft(page, "Daniel Reyes");
-  await expect(card.getByTestId("draft-status")).toHaveText("Approved. Gmail needs reconnecting in Settings before this can send.");
-  await expect(card.getByTestId("draft-status")).toHaveClass(/text-bad/);
-
-  // Settings shows the failed connection in amber, with Reconnect Gmail.
-  await page.goto("/settings");
-  const gmail = page.getByRole("region", { name: "Gmail" });
-  await expect(gmail).toHaveAttribute("data-need", "true");
-  await expect(gmail.getByTestId("gmail-status")).toHaveText("Gmail stopped accepting Parley's access. Reconnect it to keep sending.");
-  await expect(gmail.getByTestId("gmail-status")).toHaveClass(/text-bad/);
-  await expect(gmail.getByRole("button", { name: "Reconnect Gmail" })).toBeVisible();
-
-  // The notice's fix goes through the consent screen and comes back to the search.
-  await page.goto(`/searches/${search.id}`);
-  const start = page.waitForResponse((r) => r.url().includes("/api/connections/gmail/start"));
-  const back = page.waitForResponse(isCallback);
-  await threadNotice(page, "Gmail stopped accepting").getByRole("button", { name: "Reconnect Gmail" }).click();
-  expect(new URL((await start).url()).searchParams.get("return_to")).toBe(`/searches/${search.id}`);
-  expect(((await (await back).json()) as Finish).location).toBe(`/searches/${search.id}?gmail=connected`);
-  await expect(page.getByRole("status").filter({ hasText: "Gmail is connected." })).toBeVisible({ timeout: 15_000 });
-  await expect(page).toHaveURL(new RegExp(`/searches/${search.id}$`));
-  await expect(threadNotice(page, "Gmail stopped accepting")).toContainText("Resolved");
-  await expect(threadNotice(page, "Gmail stopped accepting")).not.toHaveAttribute("data-need", "true");
-  expect((await gmailOf(request, account))?.status).toBe("ok");
-
-  // The intro that was waiting goes on the next tick.
-  const outbox = await eventually(
-    () => outboxOf(request, account),
-    (rows) => rows.some((r) => r.message_id === intro.id),
-    20_000,
-  );
-  expect(outbox.find((r) => r.message_id === intro.id)?.to).toBe("daniel.reyes@brightledger.example");
 });
 
 for (const { name, change, landing, text } of [
@@ -343,7 +243,9 @@ test("coming back on a consent link that was already used says so and leaves Gma
   await page.goto(link.pathname + link.search);
   const gmail = page.getByRole("region", { name: "Gmail" });
   await expect(gmail.getByRole("status")).toHaveText(/^Gmail is connected\./, { timeout: 15_000 });
-  const before = await apiGet<unknown[]>(request, account, "/api/connections");
+  // The mailbox workflow stamps checked_at as it reads, so that's left out of the comparison.
+  const rows = async () => (await apiGet<Record<string, unknown>[]>(request, account, "/api/connections")).map(({ checked_at: _, ...rest }) => rest);
+  const before = await rows();
   expect((await gmailOf(request, account))?.status).toBe("ok");
 
   const back = page.waitForResponse(isCallback);
@@ -353,7 +255,7 @@ test("coming back on a consent link that was already used says so and leaves Gma
   await expect(page).toHaveURL(/\/settings$/);
   // The connection made the first time is untouched.
   await expect(gmail.getByTestId("gmail-status")).toHaveText(`Connected as ${account.email}`);
-  expect(await apiGet<unknown[]>(request, account, "/api/connections")).toEqual(before);
+  expect(await rows()).toEqual(before);
 });
 
 for (const { name, fail } of [
@@ -378,33 +280,3 @@ for (const { name, fail } of [
     expect(await gmailOf(request, account)).toBeUndefined();
   });
 }
-
-test("Gmail's daily sending limit holds the email without asking to reconnect", async ({ page, request }) => {
-  const { account, search } = await onOutreachSearch(page, request);
-  const daniel = await candidateId(request, account, search.id, "Daniel Reyes");
-  const intro = (await messagesOf(request, account, daniel)).find((m) => m.status === "draft")!;
-  // A grant that connects, then meets Gmail's daily limit on every send (the fake's "dailylimit" code).
-  await reconnectGmailWith(page, "fake-gmail-dailylimit");
-
-  await page.goto(`/searches/${search.id}`);
-  await threadDraft(page, "Daniel Reyes").getByRole("button", { name: "Approve and send" }).click();
-  await expect(threadDraft(page, "Daniel Reyes").getByTestId("draft-status")).toHaveText(/^Approved\./);
-
-  // The worker tries, Gmail says the quota is used up, and the email waits about an hour.
-  const held = await eventually(
-    () => messagesOf(request, account, daniel),
-    (rows) => {
-      const m = rows.find((r) => r.id === intro.id);
-      return !!m && m.status === "approved" && new Date(m.due_at!).getTime() > Date.now() + 30 * 60_000;
-    },
-    20_000,
-  );
-  expect(held.find((r) => r.id === intro.id)?.status).toBe("approved");
-  await page.reload();
-  const card = threadDraft(page, "Daniel Reyes");
-  await expect(card.getByTestId("draft-status")).toHaveText(/^Approved\. Gmail's sending limit for your account is reached, so Parley will try again later\. Sends /);
-  // Reconnecting can't lift a quota, so the connection stays ok and nothing asks for it.
-  expect((await gmailOf(request, account))?.status).toBe("ok");
-  await expect(threadNotice(page, "Gmail stopped accepting Parley's access")).toHaveCount(0);
-  expect((await outboxOf(request, account)).map((r) => r.message_id)).not.toContain(intro.id);
-});

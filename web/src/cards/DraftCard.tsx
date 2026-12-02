@@ -34,7 +34,7 @@ import {
 import { useEditFocus } from "./editFocus";
 import type { CardProps } from "./types";
 
-type Verb = "approve" | "edit" | "discard" | "copy_open" | "mark_sent";
+type Verb = "approve" | "edit" | "discard" | "copy_open" | "mark_sent" | "cancel";
 
 const FAILED: Record<Verb, string> = {
   approve: "This draft couldn't be approved. Try again.",
@@ -42,6 +42,7 @@ const FAILED: Record<Verb, string> = {
   discard: "This draft couldn't be discarded. Try again.",
   copy_open: "Parley couldn't record that you opened LinkedIn. You can still send the note.",
   mark_sent: "This note couldn't be marked sent. Try again.",
+  cancel: "The send couldn't be cancelled. It may already have gone. Try again.",
 };
 
 const field =
@@ -141,7 +142,7 @@ export function DraftCard({ card, act }: CardProps) {
         stopEditing();
       } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
-        void save();
+        save().catch(() => undefined);
       }
       return;
     }
@@ -149,7 +150,7 @@ export function DraftCard({ card, act }: CardProps) {
     if (isPlainKey(event.nativeEvent, "a") && can.approve) {
       event.preventDefault();
       event.stopPropagation();
-      void run("approve");
+      run("approve").catch(() => undefined);
     } else if (isPlainKey(event.nativeEvent, "e") && can.edit) {
       event.preventDefault();
       event.stopPropagation();
@@ -192,7 +193,7 @@ export function DraftCard({ card, act }: CardProps) {
           className="flex flex-col gap-2.5 px-4 pt-1 pb-4"
           onSubmit={(e) => {
             e.preventDefault();
-            void save();
+            save().catch(() => undefined);
           }}
         >
           {linkedin ? null : (
@@ -284,7 +285,9 @@ export function DraftCard({ card, act }: CardProps) {
           <Button variant="ghost" size="sm" disabled={busy !== null} onClick={stopEditing}>
             Cancel
           </Button>
-          <Button variant="primary" size="sm" busy={busy === "edit"} onClick={() => void save()}>
+          <Button variant="primary" size="sm" busy={busy === "edit"} onClick={() => {
+save().catch(() => undefined);
+}}>
             {busy === "edit" ? "Saving" : "Save"}
           </Button>
         </footer>
@@ -307,6 +310,19 @@ export function DraftCard({ card, act }: CardProps) {
               </>
             ) : null}
           </span>
+          {can.cancel ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              busy={busy === "cancel"}
+              disabled={busy !== null}
+              onClick={() => {
+                run("cancel", {}, "Cancelled. It's back to a draft for you to approve, edit or discard.").catch(() => undefined);
+              }}
+            >
+              Cancel send
+            </Button>
+          ) : null}
           {can.discard ? (
             <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => setConfirmDiscard(true)}>
               Discard
@@ -319,7 +335,9 @@ export function DraftCard({ card, act }: CardProps) {
             </Button>
           ) : null}
           {can.copyOpen ? (
-            <Button size="sm" busy={busy === "copy_open"} disabled={busy !== null} onClick={() => void copyOpen()}>
+            <Button size="sm" busy={busy === "copy_open"} disabled={busy !== null} onClick={() => {
+copyOpen().catch(() => undefined);
+}}>
               <Icon name="linkedin" size={13} />
               Copy and open LinkedIn
             </Button>
@@ -330,7 +348,9 @@ export function DraftCard({ card, act }: CardProps) {
               size="sm"
               busy={busy === "mark_sent"}
               disabled={busy !== null}
-              onClick={() => void run("mark_sent", {}, `Marked sent. ${draft.candidate.name} is now contacted.`)}
+              onClick={() => {
+run("mark_sent", {}, `Marked sent. ${draft.candidate.name} is now contacted.`).catch(() => undefined);
+}}
             >
               <Icon name="check" size={14} stroke={2.2} />
               {busy === "mark_sent" ? "Saving" : "I sent it"}
@@ -344,7 +364,9 @@ export function DraftCard({ card, act }: CardProps) {
               disabled={busy !== null || !can.approve}
               aria-keyshortcuts="A"
               title="Approve and send (A)"
-              onClick={() => void run("approve")}
+              onClick={() => {
+run("approve").catch(() => undefined);
+}}
             >
               <Icon name="check" size={14} stroke={2.2} />
               {busy === "approve" ? "Approving" : "Approve and send"}

@@ -33,16 +33,14 @@ const at = (h: number, m = 0, daysAgo = 0) => {
 const BRIEF = {
   id: "b1",
   search_id: null,
-  candidate_id: null,
-  channel: "chat",
-  speaker: "planner",
-  subject: null,
+  speaker: "parley",
+  kind: "update",
+  attachments: [],
   body: "Overnight I scored **4 new people** and got 2 replies. Start with the Payments search.",
   cards: [
     { type: "needs", ref: "user:u1" },
     { type: "stats", ref: "user:u1" },
   ],
-  status: null,
   created_at: at(0, 1),
 };
 
@@ -54,11 +52,12 @@ const NEEDS = {
   search_title: null,
   total: 5,
   groups: [
-    { key: "replies", label: "Replies", count: 1, line: "Fatima Haddad: asked about on-call", first: "reply:message:m1" },
-    { key: "people", label: "People to review", count: 3, line: "Senior Backend Engineer", first: "person:candidate:c1" },
-    { key: "drafts", label: "Messages to approve", count: 0, line: "", first: null },
     { key: "handoffs", label: "Handed to you", count: 0, line: "", first: null },
-    { key: "notices", label: "Checks", count: 1, line: "Gmail needs reconnecting", first: "notice:log:l1" },
+    { key: "replies", label: "Replies", count: 1, line: "Fatima Haddad: asked about on-call", first: "reply:message:m1" },
+    { key: "drafts", label: "Messages to approve", count: 0, line: "", first: null },
+    { key: "people", label: "People to review", count: 3, line: "Senior Backend Engineer", first: "person:candidate:c1" },
+    { key: "proposals", label: "Suggestions", count: 0, line: "", first: null },
+    { key: "connections", label: "Connections", count: 1, line: "Gmail needs reconnecting", first: "connection:connection:gmail" },
   ],
 };
 
@@ -79,27 +78,27 @@ const STATS = {
   trend: [0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
   sent_trend: [],
   today: { sent: 0, replies: 0, added: 0 },
-  searches: [{ search_id: "s1", title: "Senior Backend Engineer", status: "live", funnel: FUNNEL, reply_rate: 30, trend: [] }],
+  searches: [{ search_id: "s1", title: "Senior Backend Engineer", status: "running", funnel: FUNNEL, reply_rate: 30, trend: [] }],
 };
 
 function sse(events: [string, object][]): string {
   return events.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join("");
 }
 
-/** GET /api/today for the messages: the summary is the brief when it's there, and the
-    recruiter has started when one of the messages is theirs. */
+/** GET /api/today for the turns: the summary is the brief when it's there, and the recruiter
+    has started when one of the turns is theirs. */
 function todayOf(messages: object[], extra: Record<string, unknown> = {}) {
   const brief = messages.find((m) => (m as { id: string }).id === "b1") as typeof BRIEF | undefined;
   return {
     name: "Avery Chen",
     first_name: "Avery",
     date: "2026-11-28",
-    summary: brief ? { message_id: brief.id, body: brief.body, cards: brief.cards, created_at: brief.created_at } : null,
+    summary: brief ? { turn_id: brief.id, body: brief.body, cards: brief.cards, created_at: brief.created_at } : null,
     needs_total: 5,
     needs_key: "needs:user:u1",
     stats_key: "stats:user:u1",
     has_searches: true,
-    started: messages.some((m) => (m as { speaker: string }).speaker === "user"),
+    started: messages.some((m) => (m as { speaker: string }).speaker === "you"),
     brief_at: "07:00",
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     brief_due_at: new Date(Date.now() + 3600_000).toISOString(),
@@ -111,8 +110,8 @@ function setup(routes: Record<string, FakeHandler | FakeReply> = {}, messages: o
   const api = fakeApi({
     "GET /api/me": { body: AVERY },
     "GET /api/today": { body: todayOf(messages) },
-    "GET /api/searches": { body: [{ id: "s1", title: "Senior Backend Engineer", status: "live", needs: 4 }] },
-    "GET /api/messages": { body: { messages, before: null } },
+    "GET /api/searches": { body: [{ id: "s1", title: "Senior Backend Engineer", status: "running", needs: 4, status_line: "Running · 4 in outreach" }] },
+    "GET /api/turns": { body: { turns: messages, before: null } },
     "GET /api/cards": (_b, url) => ({
       body: url.searchParams.getAll("ref").map((k) => (k.startsWith("needs:") ? NEEDS : k.startsWith("stats:") ? STATS : { type: "unavailable", key: k, ref: k, reason: "not_found", message: "Gone." })),
     }),
@@ -137,9 +136,9 @@ describe("Today", () => {
     const needs = await screen.findByRole("region", { name: "Needs you" });
     expect(needs.getAttribute("data-need")).toBe("true");
     expect(within(needs).getByText("5 items")).toBeTruthy();
-    expect(within(needs).getByText("people to approve")).toBeTruthy();
+    expect(within(needs).getByText("people to review")).toBeTruthy();
     expect(within(needs).getByText("reply to answer")).toBeTruthy();
-    expect(within(needs).getByText("quick check")).toBeTruthy();
+    expect(within(needs).getByText("connection to fix")).toBeTruthy();
     // The summary's other cards come under it.
     expect(await screen.findByRole("region", { name: "Pipeline" })).toBeTruthy();
     expect(screen.getByText("Morning brief")).toBeTruthy();
@@ -148,7 +147,7 @@ describe("Today", () => {
   it("Start review and a line's Open go to Needs you", async () => {
     setup({ "GET /api/needs": { body: { total: 0, groups: [] } } });
     const needs = await screen.findByRole("region", { name: "Needs you" });
-    fireEvent.click(await within(needs).findByRole("button", { name: "Open people to approve" }));
+    fireEvent.click(await within(needs).findByRole("button", { name: "Open people to review" }));
     expect(window.location.pathname + window.location.search).toBe("/needs?tab=people");
   });
 
@@ -186,14 +185,14 @@ describe("Today", () => {
   });
 
   it("turns into the Today conversation when the recruiter sends, with no search", async () => {
-    const reply = { ...BRIEF, id: "m3", body: "Three people wait on the Payments search.", cards: [], created_at: new Date(Date.now() + 1000).toISOString() };
-    const mine = { ...BRIEF, id: "m2", speaker: "user", body: "What needs me today?", cards: [], created_at: new Date().toISOString() };
+    const reply = { ...BRIEF, id: "m3", kind: "message", body: "Three people wait on the Payments search.", cards: [], created_at: new Date(Date.now() + 1000).toISOString() };
+    const mine = { ...BRIEF, id: "m2", speaker: "you", kind: "message", body: "What needs me today?", cards: [], created_at: new Date().toISOString() };
     let stored: object[] = [BRIEF];
     const api = setup({
-      "GET /api/messages": () => ({ body: { messages: stored, before: null } }),
-      "POST /api/messages": () => {
+      "GET /api/turns": () => ({ body: { turns: stored, before: null } }),
+      "POST /api/chat": () => {
         stored = [BRIEF, mine, reply];
-        return { raw: sse([["message", { id: "m3", speaker: "planner" }], ["text", { delta: "Three people wait on the Payments search." }], ["done", { id: "m3" }]]) };
+        return { raw: sse([["message", { id: "m3", speaker: "parley" }], ["text", { delta: "Three people wait on the Payments search." }], ["done", { id: "m3" }]]) };
       },
     });
     const box = await screen.findByLabelText("Message Parley");
@@ -205,17 +204,19 @@ describe("Today", () => {
     expect(within(log).getByText("What needs me today?")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "What should we work on, Avery?" })).toBeNull();
     expect(screen.getByText("Conversation")).toBeTruthy();
-    const post = api.calls.find((c) => c.method === "POST" && c.path === "/api/messages");
+    const post = api.calls.find((c) => c.method === "POST" && c.path === "/api/chat");
     expect(post?.body).toEqual({ body: "What needs me today?" });
   });
 
   it("opens on the conversation when the recruiter already wrote today", async () => {
-    const mine = { ...BRIEF, id: "m2", speaker: "user", body: "Pause the designer search.", cards: [], created_at: new Date().toISOString() };
+    const mine = { ...BRIEF, id: "m2", speaker: "you", kind: "message", body: "Pause the designer search.", cards: [], created_at: new Date().toISOString() };
     const errors = vi.spyOn(console, "error");
     setup({}, [BRIEF, mine]);
     const log = await screen.findByRole("log", { name: "Conversation" });
     expect(within(log).getByText("Pause the designer search.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "What needs me today?" })).toBeTruthy();
+    // The brief is Parley's own update, set apart from replies.
+    expect(within(log).getByRole("article", { name: "Parley, update" })).toBeTruthy();
     // The summary's needs and stats cards share a ref (the recruiter), and both show in the thread.
     expect(await within(log).findByRole("region", { name: "Needs you" })).toBeTruthy();
     expect(await within(log).findByRole("region", { name: "Pipeline" })).toBeTruthy();
@@ -224,7 +225,7 @@ describe("Today", () => {
   });
 
   it("keeps a refused message in the box and says why", async () => {
-    setup({ "POST /api/messages": { status: 422, body: { detail: { code: "empty_message", message: "Write a message or attach a file." } } } });
+    setup({ "POST /api/chat": { status: 422, body: { detail: { code: "empty_message", message: "Write a message or attach a file." } } } });
     const box = await screen.findByLabelText("Message Parley");
     fireEvent.change(box, { target: { value: "Hello" } });
     fireEvent.keyDown(box, { key: "Enter" });

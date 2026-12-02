@@ -1,21 +1,18 @@
-/* Needs you (plan 4.3, 6; M5): everything waiting on the recruiter across searches, from
-   `GET /api/needs`, as the cards the Needs you screen stacks for review.
+/* Needs you: every open decision across searches, and every connection that stopped working,
+   from `GET /api/needs`, as the cards the Needs you screen stacks for review.
 
-   The API groups what's waiting (api/app/needs.py): replies (reply cards), proposed people
-   (person cards), draft messages (draft cards), people handed to the recruiter (person cards)
-   and unresolved notices. Each item is a card reference, `{type, ref, key}`, with the card's
-   data and the search it belongs to:
+   The API groups them in order of urgency (app/decisions.py): hand-offs first, then replies with
+   a drafted answer, messages to approve, people to review, Parley's suggestions, and failed
+   connections. Each item names its card (`type`, `ref`, `key`), the decision behind it, its
+   search, and the card's current data, so the screen needn't fetch it again:
 
-     {total, groups: [{key, label, count, items: [{key, type, ref, search_id, search_title, data}]}]}
+     {total, groups: [{key, label, count, items: [{key, type, ref, decision_id, search_id, search_title, data}]}]} */
 
-   The reader also accepts an object of arrays (`{replies: [...], people: [...]}`) or a bare
-   list, since the route was written while the API side was being built.
+import { api, type Schema } from "@/lib/api/client";
+import { toCard, type CardOut } from "@/lib/api/conversation";
+import { unwrap } from "@/lib/api/http";
 
-   and sorts every item into one of the review tabs. */
-
-import { cardKey, request, toCard, type CardOut } from "@/lib/api/conversation";
-
-export type NeedKind = "replies" | "people" | "messages" | "handoffs" | "checks";
+export type NeedKind = Schema<"NeedGroup">["key"];
 
 export type NeedItem = {
   /** The card key (`draft:message:0193...`), unique on the screen. */
@@ -23,166 +20,70 @@ export type NeedItem = {
   type: string;
   ref: string;
   kind: NeedKind;
+  /** The decision the card answers; null for a failed connection. */
+  decisionId: string | null;
   searchId: string | null;
   searchTitle: string;
-  /** The card's data when the API sent it along, so the screen needn't fetch it again. */
+  /** The card's data as the API sent it, so the screen needn't fetch it again. */
   card: CardOut | null;
 };
 
 export type Needs = {
   items: NeedItem[];
-  /** How many of each kind are waiting. People count by person, not by card. */
   counts: Record<NeedKind, number>;
   total: number;
 };
 
-export const KINDS: readonly NeedKind[] = ["replies", "people", "messages", "handoffs", "checks"];
+/** The order Needs you shows them in, most urgent first. */
+export const KINDS: readonly NeedKind[] = ["handoffs", "replies", "drafts", "people", "proposals", "connections"];
 
 export const KIND_LABELS: Record<NeedKind, string> = {
-  replies: "Replies",
-  people: "People",
-  messages: "Messages",
   handoffs: "Handed to you",
-  checks: "Checks",
+  replies: "Replies",
+  drafts: "Messages",
+  people: "People",
+  proposals: "Suggestions",
+  connections: "Connections",
 };
 
-const GROUP_KINDS: Record<string, NeedKind> = {
-  people: "people",
-  proposed: "people",
-  candidates: "people",
-  drafts: "messages",
-  draft: "messages",
-  messages: "messages",
-  replies: "replies",
-  reply: "replies",
-  handoffs: "handoffs",
-  handed_off: "handoffs",
-  hand_offs: "handoffs",
-  checks: "checks",
-  notices: "checks",
-  notice: "checks",
-  changes: "checks",
-};
-
-const TYPE_KINDS: Record<string, NeedKind> = {
-  people: "people",
-  person: "people",
-  draft: "messages",
-  reply: "replies",
-  notice: "checks",
-};
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function str(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function kindOf(group: string, type: string): NeedKind {
-  return GROUP_KINDS[group.toLowerCase()] ?? TYPE_KINDS[type] ?? "checks";
-}
-
-/** The search a card ref names (`search:<id>` or `search:<id>:proposed`), if any. */
-function searchOfRef(ref: string): string | null {
-  const [kind, id] = ref.split(":");
-  return kind === "search" && id ? id : null;
-}
-
-function toItem(raw: unknown, group: string): NeedItem | null {
-  if (!isObject(raw)) return null;
-  const inner = isObject(raw.card) ? raw.card : raw;
-  let type = str(inner.type);
-  let ref = str(inner.ref);
-  const key = str(inner.key);
-  if ((!type || !ref) && key.includes(":")) {
-    type ||= key.slice(0, key.indexOf(":"));
-    ref ||= key.slice(key.indexOf(":") + 1);
-  }
-  if (!type || !ref) return null;
-  const data = inner.data;
-  const card = isObject(data) && Object.keys(data).length > 0 ? toCard({ type, ref, key: key || cardKey(type, ref), data }) : null;
-  const d = isObject(data) ? data : {};
-  const searchId = str(raw.search_id) || str(inner.search_id) || str(d.search_id) || searchOfRef(ref) || null;
-  return {
-    key: key || cardKey(type, ref),
-    type,
-    ref,
-    kind: kindOf(group || str(raw.group) || str(raw.kind), type),
-    searchId,
-    searchTitle: str(raw.search_title) || str(inner.search_title) || str(d.search_title),
-    card,
-  };
-}
-
-/** How many people a people card stands for, when it says. */
-function peopleIn(item: NeedItem): number {
-  const d = item.card && isObject(item.card.data) ? item.card.data : null;
-  if (!d) return 1;
-  if (typeof d.total === "number") return d.total;
-  return Array.isArray(d.rows) ? d.rows.length : 1;
-}
-
-export function toNeeds(body: unknown): Needs {
+export function toNeeds(body: Schema<"Needs">): Needs {
   const items: NeedItem[] = [];
-  const declared: Partial<Record<NeedKind, number>> = {};
-  const add = (raw: unknown, group: string) => {
-    const item = toItem(raw, group);
-    if (item && !items.some((i) => i.key === item.key)) items.push(item);
-  };
-
-  if (Array.isArray(body)) {
-    body.forEach((raw) => add(raw, ""));
-  } else if (isObject(body)) {
-    const groups = body.groups;
-    if (Array.isArray(groups)) {
-      for (const g of groups) {
-        if (!isObject(g)) continue;
-        const name = str(g.key) || str(g.kind) || str(g.id) || str(g.name);
-        const list = Array.isArray(g.items) ? g.items : Array.isArray(g.cards) ? g.cards : [];
-        list.forEach((raw) => add(raw, name));
-        if (typeof g.count === "number") {
-          const kind = kindOf(name, "");
-          declared[kind] = (declared[kind] ?? 0) + g.count;
-        }
-      }
-    } else {
-      const source = isObject(groups) ? groups : body;
-      for (const [name, value] of Object.entries(source)) {
-        if (Array.isArray(value)) value.forEach((raw) => add(raw, name));
-        else if (isObject(value) && Array.isArray(value.items)) {
-          value.items.forEach((raw) => add(raw, name));
-          if (typeof value.count === "number") {
-            const kind = kindOf(name, "");
-            declared[kind] = (declared[kind] ?? 0) + value.count;
-          }
-        }
-      }
+  const counts = Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<NeedKind, number>;
+  for (const group of body.groups) {
+    counts[group.key] = group.count;
+    for (const raw of group.items) {
+      if (items.some((i) => i.key === raw.key)) continue;
+      const data = raw.data && typeof raw.data === "object" && Object.keys(raw.data).length > 0 ? raw.data : null;
+      items.push({
+        key: raw.key,
+        type: raw.type,
+        ref: raw.ref,
+        kind: group.key,
+        decisionId: raw.decision_id,
+        searchId: raw.search_id,
+        searchTitle: raw.search_title,
+        card: data ? toCard({ type: raw.type, ref: raw.ref, key: raw.key, data }) : null,
+      });
     }
   }
-
-  const counts = Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<NeedKind, number>;
-  for (const item of items) counts[item.kind] += item.kind === "people" ? peopleIn(item) : 1;
-  for (const kind of KINDS) if (declared[kind] !== undefined) counts[kind] = declared[kind]!;
-  const totalRaw = isObject(body) ? body.total : undefined;
-  const total = typeof totalRaw === "number" ? totalRaw : KINDS.reduce((sum, k) => sum + counts[k], 0);
-  return { items: sortItems(items), counts, total };
+  return { items: sortItems(items), counts, total: body.total };
 }
 
-const ORDER: Record<NeedKind, number> = { replies: 0, people: 1, messages: 2, handoffs: 3, checks: 4 };
-
-/** Replies first, since someone is waiting on an answer, then people, messages, hand-offs and
-    checks, each in the order the API sent them. */
+/** Most urgent first, each kind in the order the API sent it. */
 export function sortItems(items: readonly NeedItem[]): NeedItem[] {
   return items
     .map((item, i) => ({ item, i }))
-    .sort((a, b) => ORDER[a.item.kind] - ORDER[b.item.kind] || a.i - b.i)
+    .sort((a, b) => KINDS.indexOf(a.item.kind) - KINDS.indexOf(b.item.kind) || a.i - b.i)
     .map(({ item }) => item);
 }
 
 export async function getNeeds(signal?: AbortSignal): Promise<Needs> {
-  return toNeeds(await request<unknown>("GET", "/api/needs", { signal }));
+  return toNeeds(await unwrap(api.GET("/api/needs", { signal })));
+}
+
+/** The people waiting for approval that can be approved together, by decision. */
+export function batchable(items: readonly NeedItem[], cleared: ReadonlySet<string>): NeedItem[] {
+  return items.filter((i) => i.kind === "people" && i.decisionId && !cleared.has(i.key));
 }
 
 /* ---------- the review list ---------- */

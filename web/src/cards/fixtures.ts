@@ -1,4 +1,4 @@
-/* Card fixtures for /dev/cards and the component tests: every card type in the states worth
+/* Card fixtures for the component tests: every card type in the states worth
    looking at. The plan's brief mirrors the drafting demo account (api/app/demo.py). */
 
 import type { CardOut } from "@/lib/api/conversation";
@@ -17,10 +17,10 @@ export const PLAN_BRIEF = {
       level: "Senior",
       salary: "$170k to $195k CAD",
     },
-    by: "planner",
+    by: "parley",
     at: AT,
   },
-  objective: { value: "Hire one engineer to own the ledger and payouts services this quarter.", by: "planner", at: AT },
+  objective: { value: "Hire one engineer to own the ledger and payouts services this quarter.", by: "parley", at: AT },
   criteria: {
     value: {
       must: ["Payments or ledger systems", "Go or Java", "6+ years backend"],
@@ -30,7 +30,7 @@ export const PLAN_BRIEF = {
       locations: ["Toronto", "Remote, Canada"],
       exclude: ["Current Northwind employees"],
     },
-    by: "planner",
+    by: "parley",
     at: AT,
   },
   rubric: {
@@ -40,20 +40,11 @@ export const PLAN_BRIEF = {
       { line: "Seniority and scope", detail: "", weight: 25 },
       { line: "Location fit", detail: "", weight: 15 },
     ],
-    by: "planner",
+    by: "parley",
     at: AT,
   },
-  line: { value: 80, by: "user", at: AT },
-  sequence: {
-    value: [
-      { day: 0, channel: "email", label: "Intro" },
-      { day: 4, channel: "email", label: "Follow-up" },
-      { day: 7, channel: "linkedin", label: "Note" },
-    ],
-    by: "planner",
-    at: AT,
-  },
-  handoff: { value: ["asks about pay"], by: "user", at: AT },
+  line: { value: 80, by: "you", at: AT },
+  guidance: { value: ["Never mention the salary range."], by: "you", at: AT },
   source: { value: { kind: "paste", text: "Senior Backend Engineer, Payments...", file: null }, by: null, at: null },
 };
 
@@ -250,9 +241,9 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
     }),
   },
   {
-    title: "Plan, live",
+    title: "Plan, running",
     note: "After Start: the footer shows the status instead of the button.",
-    card: card("plan", "search:fixture-live", { search_id: "fixture-live", title: "Data Engineer", status: "live", brief: LIVE_BRIEF, missing: [], can_start: false }),
+    card: card("plan", "search:fixture-live", { search_id: "fixture-live", title: "Data Engineer", status: "running", brief: LIVE_BRIEF, missing: [], can_start: false }),
   },
   {
     title: "Plan, not ready",
@@ -280,34 +271,40 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
     }),
   },
   {
-    title: "Notice, needs you",
-    note: "An error or limit with its fix. Amber while it waits on the recruiter.",
-    card: card("notice", "log:fixture-retry", {
-      notice_id: "fixture-retry",
-      level: "warning",
-      text: "Parley couldn't finish reading the description because the model didn't answer in time.",
-      fix: { verb: "retry", label: "Try again" },
-      resolved: false,
-      search_id: null,
-      message_id: null,
+    title: "Suggestion, rubric",
+    note: "A change Parley suggests from what the recruiter skipped. Accept applies it; Dismiss leaves the plan as it is.",
+    card: card("proposal", "decision:fixture-proposal", {
+      decision_id: "fixture-proposal",
+      search_id: "fixture-live",
+      search_title: "Senior Backend Engineer, Payments",
+      change: { rubric: [{ line: "Payments or ledger experience", detail: "", weight: 45 }, { line: "Go or Java in production", detail: "", weight: 25 }] },
+      why: "You skipped 9 of the last 12 people without payments experience.",
+      status: "open",
+      accepted: null,
+      created_at: AT,
+      can_accept: true,
+      can_dismiss: true,
     }),
   },
+
   {
-    title: "Notice, error",
-    note: "A failure Parley can't fix on its own.",
-    card: card("notice", "log:fixture-error", {
-      notice_id: "fixture-error",
-      level: "error",
-      text: "The PDF has no text layer, so nothing could be read from it. Paste the description instead.",
-      fix: null,
-      resolved: false,
+    title: "Suggestion, answered",
+    note: "After the recruiter accepted it.",
+    card: card("proposal", "decision:fixture-proposal-done", {
+      decision_id: "fixture-proposal-done",
+      search_id: "fixture-live",
+      search_title: "Senior Backend Engineer, Payments",
+      change: { line: 75 },
+      why: "No one has replied in 7 days. A lower fit line widens the pool.",
+      status: "resolved",
+      accepted: true,
+      created_at: AT,
+      can_accept: false,
+      can_dismiss: false,
     }),
   },
-  {
-    title: "Notice, resolved",
-    note: "After the fix ran or the notice was dismissed.",
-    card: card("notice", "log:fixture-done", { notice_id: "fixture-done", level: "warning", text: "Today's agent limit for this search was reached.", fix: null, resolved: true }),
-  },
+
+
   {
     title: "People, proposed",
     note: "People at or above the fit line, waiting for approval. Select some or all, then approve or skip them.",
@@ -336,27 +333,19 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
     card: card("person", "candidate:fixture-tomas", TOMAS),
   },
   {
-    title: "Notice, Gmail",
+    title: "Connection, Gmail",
     note: "Gmail stopped accepting Parley's access. The fix leaves for Google's consent screen and comes back here.",
-    card: card("notice", "log:fixture-gmail", {
-      notice_id: "fixture-gmail",
-      level: "error",
-      text: "Gmail stopped accepting Parley's access, so approved emails are waiting. Reconnect it to send them.",
-      fix: { verb: "reconnect_gmail", label: "Reconnect Gmail" },
-      resolved: false,
+    card: card("connection", "connection:gmail", {
+      provider: "gmail",
+      name: "Gmail",
+      handle: "avery@northwind.example",
+      status: "failed",
+      failure: "Google stopped accepting Parley's access.",
+      checked_at: AT,
     }),
   },
-  {
-    title: "Notice, Draft again",
-    note: "The Writer couldn't draft a message. Draft again asks it to try that person's message once more.",
-    card: card("notice", "log:fixture-draft-again", {
-      notice_id: "fixture-draft-again",
-      level: "warning",
-      text: "Parley couldn't draft an intro for Ravi. Check how to reach them, then try again.",
-      fix: { verb: "draft_again", label: "Draft again" },
-      resolved: false,
-    }),
-  },
+
+
   {
     title: "Draft, intro email",
     note: "An intro waiting for approval. Approve and send hands it to the worker; Edit changes the subject and message.",
@@ -364,7 +353,7 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
   },
   {
     title: "Draft, approved",
-    note: "Approved during quiet hours: it sends when they end, and can still be edited or discarded until then.",
+    note: "Approved during quiet hours: it sends when they end, and can be cancelled until then.",
     card: card("draft", "message:fixture-approved", {
       ...DRAFT_INTRO,
       message_id: "fixture-approved",
@@ -479,11 +468,12 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
       search_title: null,
       total: 21,
       groups: [
-        { key: "replies", label: "Replies", count: 1, line: "Fatima Haddad: asked about on-call", first: "reply:message:fixture-reply" },
-        { key: "people", label: "People to review", count: 12, line: "In Senior Backend Engineer, Payments and Engineering Manager, Fraud", first: "person:candidate:fixture-daniel" },
-        { key: "drafts", label: "Messages to approve", count: 3, line: "For Priya, Marcus and Elena", first: "draft:message:fixture-draft" },
         { key: "handoffs", label: "Handed to you", count: 1, line: "Tomás Alvarez", first: "person:candidate:fixture-tomas" },
-        { key: "notices", label: "Checks", count: 4, line: "Gmail needs reconnecting. And 3 more checks.", first: "notice:log:fixture-notice" },
+        { key: "replies", label: "Replies", count: 1, line: "Fatima Haddad: asked about on-call", first: "reply:message:fixture-reply" },
+        { key: "drafts", label: "Messages to approve", count: 3, line: "For Priya, Marcus and Elena", first: "draft:message:fixture-draft" },
+        { key: "people", label: "People to review", count: 12, line: "In Senior Backend Engineer, Payments and Engineering Manager, Fraud", first: "person:candidate:fixture-daniel" },
+        { key: "proposals", label: "Suggestions", count: 3, line: "Raise the weight on payments experience", first: "proposal:decision:fixture-proposal" },
+        { key: "connections", label: "Connections", count: 1, line: "Gmail needs reconnecting", first: "connection:connection:gmail" },
       ],
     }),
   },
@@ -495,11 +485,12 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
       search_title: null,
       total: 0,
       groups: [
-        { key: "replies", label: "Replies", count: 0, line: "", first: null },
-        { key: "people", label: "People to review", count: 0, line: "", first: null },
-        { key: "drafts", label: "Messages to approve", count: 0, line: "", first: null },
         { key: "handoffs", label: "Handed to you", count: 0, line: "", first: null },
-        { key: "notices", label: "Checks", count: 0, line: "", first: null },
+        { key: "replies", label: "Replies", count: 0, line: "", first: null },
+        { key: "drafts", label: "Messages to approve", count: 0, line: "", first: null },
+        { key: "people", label: "People to review", count: 0, line: "", first: null },
+        { key: "proposals", label: "Suggestions", count: 0, line: "", first: null },
+        { key: "connections", label: "Connections", count: 0, line: "", first: null },
       ],
     }),
   },
@@ -510,7 +501,7 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
       scope: "search",
       search_id: "fixture-live",
       title: "Senior Backend Engineer, Payments",
-      status: "live",
+      status: "running",
       since: "2026-11-03T14:00:00Z",
       funnel: { sourced: 214, qualified: 61, contacted: 41, replied: 12, interested: 5, handed_off: 2 },
       reply_rate: 29,
@@ -540,7 +531,7 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
         {
           search_id: "fixture-live",
           title: "Senior Backend Engineer, Payments",
-          status: "live",
+          status: "running",
           funnel: { sourced: 214, qualified: 61, contacted: 41, replied: 12, interested: 5, handed_off: 2 },
           reply_rate: 29,
           trend: [0, 1, 0, 2, 1, 1, 3, 0, 2, 1, 0, 1],
@@ -585,14 +576,19 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
 export function fakeAct(current: CardOut, verb: string, args: Record<string, unknown>): CardOut {
   const data = { ...(current.data as Record<string, unknown>) };
   if (current.type === "plan" && verb === "start") {
-    data.status = "live";
+    data.status = "running";
     data.can_start = false;
   }
   if (current.type === "plan" && verb === "edit_section") {
     const brief = { ...(data.brief as Record<string, unknown>) };
     const section = String(args.section);
-    brief[section] = { value: args.value, by: "user", at: new Date().toISOString() };
+    brief[section] = { value: args.value, by: "you", at: new Date().toISOString() };
     data.brief = brief;
+  }
+  if (current.type === "plan" && verb === "set_rules") {
+    const rules = { ...(data.rules as Record<string, unknown> | undefined), ...args };
+    data.rules = rules;
+    data.effective = { ...(data.effective as Record<string, unknown> | undefined), ...Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null)) };
   }
   if (current.type === "file" && verb === "open") data.text = JD;
   if (current.type === "people" && (verb === "approve" || verb === "skip")) {
@@ -616,7 +612,12 @@ export function fakeAct(current: CardOut, verb: string, args: Record<string, unk
     data.can_skip = stage !== "skipped";
     data.can_undo = stage !== "new";
   }
-  if (current.type === "notice") data.resolved = true;
+  if (current.type === "proposal") {
+    data.status = "resolved";
+    data.accepted = verb === "accept";
+    data.can_accept = false;
+    data.can_dismiss = false;
+  }
   if (current.type === "draft") {
     if (verb === "approve") {
       data.status = "approved";
@@ -624,7 +625,11 @@ export function fakeAct(current: CardOut, verb: string, args: Record<string, unk
       data.due_at = new Date(Date.now() + 5 * 60_000).toISOString();
     }
     if (verb === "edit") Object.assign(data, args);
-    if (verb === "discard") data.status = "discarded";
+    if (verb === "discard") data.status = "cancelled";
+    if (verb === "cancel") {
+      data.status = "draft";
+      data.can_cancel = false;
+    }
     if (verb === "copy_open") data.opened_at = new Date().toISOString();
     if (verb === "mark_sent") {
       data.status = "sent";
@@ -646,7 +651,7 @@ export function fakeAct(current: CardOut, verb: string, args: Record<string, unk
   return { ...current, data };
 }
 
-/** The person card for a row of the people fixture, for the gallery's candidate sheet. */
+/** The person card for a row of the people fixture. */
 export function fixturePerson(id: string): CardOut {
   const row = PEOPLE_ROWS.find((r) => r.id === id) ?? PEOPLE_ROWS[0]!;
   return card("person", `candidate:${row.id}`, {

@@ -1,56 +1,63 @@
 import { describe, expect, it } from "vitest";
 
-import { inTab, mergeReview, nextWaiting, progressLabel, step, toNeeds, visibleTabs, type NeedItem } from "./needs";
+import { batchable, inTab, mergeReview, nextWaiting, parseTab, progressLabel, step, toNeeds, visibleTabs, type NeedItem } from "./needs";
+
+type Raw = Parameters<typeof toNeeds>[0];
+
+const raw = (type: string, ref: string, extra: Record<string, unknown> = {}) => ({
+  key: `${type}:${ref}`,
+  type,
+  ref,
+  decision_id: null,
+  search_id: null,
+  search_title: "",
+  data: {},
+  ...extra,
+});
 
 describe("toNeeds", () => {
-  it("reads groups with items and sorts replies first", () => {
+  it("reads the groups and keeps hand-offs first", () => {
     const needs = toNeeds({
+      total: 6,
       groups: [
-        { key: "people", count: 3, items: [{ type: "people", ref: "search:s1:proposed", search_title: "Payments" }] },
-        { key: "drafts", items: [{ type: "draft", ref: "message:m1", search_id: "s1" }] },
-        { key: "replies", items: [{ type: "reply", ref: "message:m2" }] },
-        { key: "handoffs", items: [{ type: "person", ref: "candidate:c3" }] },
-        { key: "notices", items: [{ type: "notice", ref: "log:l1" }] },
+        { key: "people", label: "People to review", count: 3, items: [raw("person", "candidate:c1", { decision_id: "d1", search_id: "s1", search_title: "Payments" })] },
+        { key: "drafts", label: "Messages", count: 1, items: [raw("draft", "message:m1")] },
+        { key: "replies", label: "Replies", count: 1, items: [raw("reply", "message:m2")] },
+        { key: "handoffs", label: "Handed to you", count: 1, items: [raw("person", "candidate:c3")] },
+        { key: "connections", label: "Connections", count: 1, items: [raw("connection", "connection:gmail")] },
+        { key: "proposals", label: "Suggestions", count: 0, items: [] },
       ],
-    });
-    expect(needs.items.map((i) => i.key)).toEqual(["reply:message:m2", "people:search:s1:proposed", "draft:message:m1", "person:candidate:c3", "notice:log:l1"]);
-    expect(needs.items[1]).toMatchObject({ kind: "people", searchId: "s1", searchTitle: "Payments" });
-    expect(needs.items[3]!.kind).toBe("handoffs");
-    expect(needs.counts).toEqual({ people: 3, messages: 1, replies: 1, handoffs: 1, checks: 1 });
-    expect(needs.total).toBe(7);
-  });
-
-  it("reads an object of arrays, with card data alongside", () => {
-    const needs = toNeeds({
-      people: [{ type: "people", ref: "search:s1:proposed", data: { total: 2, rows: [{}, {}] } }],
-      drafts: [{ card: { type: "draft", ref: "message:m1", data: { search_id: "s2", subject: "Hi" } } }],
-      replies: [],
-      total: 9,
-    });
-    expect(needs.items).toHaveLength(2);
-    expect(needs.items[0]!.card?.key).toBe("people:search:s1:proposed");
-    expect(needs.items[1]).toMatchObject({ kind: "messages", searchId: "s2" });
-    expect(needs.counts.people).toBe(2);
-    expect(needs.total).toBe(9);
-  });
-
-  it("reads a bare list by card type and key, and drops duplicates and junk", () => {
-    const needs = toNeeds([{ key: "reply:message:m1" }, { type: "draft", ref: "message:m2" }, { type: "draft", ref: "message:m2" }, "nope", {}]);
-    expect(needs.items.map((i) => [i.key, i.kind])).toEqual([
-      ["reply:message:m1", "replies"],
-      ["draft:message:m2", "messages"],
+    } as unknown as Raw);
+    expect(needs.items.map((i) => i.key)).toEqual([
+      "person:candidate:c3",
+      "reply:message:m2",
+      "draft:message:m1",
+      "person:candidate:c1",
+      "connection:connection:gmail",
     ]);
+    expect(needs.items[3]).toMatchObject({ kind: "people", decisionId: "d1", searchId: "s1", searchTitle: "Payments" });
+    expect(needs.counts).toEqual({ handoffs: 1, replies: 1, drafts: 1, people: 3, proposals: 0, connections: 1 });
+    expect(needs.total).toBe(6);
   });
 
-  it("is empty for an empty or odd body", () => {
-    expect(toNeeds({}).items).toEqual([]);
-    expect(toNeeds(null).total).toBe(0);
+  it("keeps the card data when it came along, and drops repeats", () => {
+    const needs = toNeeds({
+      total: 1,
+      groups: [{ key: "drafts", label: "Messages", count: 1, items: [raw("draft", "message:m1", { data: { subject: "Hi" } }), raw("draft", "message:m1")] }],
+    } as unknown as Raw);
+    expect(needs.items).toHaveLength(1);
+    expect(needs.items[0]!.card).toMatchObject({ key: "draft:message:m1", data: { subject: "Hi" } });
+  });
+
+  it("finds the people that can be approved together", () => {
+    const list = [item("person:candidate:a", "people", "d1"), item("person:candidate:b", "people", "d2"), item("person:candidate:c", "handoffs", "d3")];
+    expect(batchable(list, new Set(["person:candidate:b"])).map((i) => i.key)).toEqual(["person:candidate:a"]);
   });
 });
 
-function item(key: string, kind: NeedItem["kind"] = "messages"): NeedItem {
+function item(key: string, kind: NeedItem["kind"] = "drafts", decisionId: string | null = null): NeedItem {
   const [type, ...rest] = key.split(":");
-  return { key, type: type!, ref: rest.join(":"), kind, searchId: null, searchTitle: "", card: null };
+  return { key, type: type!, ref: rest.join(":"), kind, decisionId, searchId: null, searchTitle: "", card: null };
 }
 
 describe("the review list", () => {
@@ -64,7 +71,9 @@ describe("the review list", () => {
     const list = [item("draft:message:a"), item("reply:message:b", "replies")];
     expect(list.filter((i) => inTab(i, "replies")).map((i) => i.key)).toEqual(["reply:message:b"]);
     expect(list.filter((i) => inTab(i, "all"))).toHaveLength(2);
-    expect(visibleTabs(list)).toEqual(["all", "replies", "messages"]);
+    expect(visibleTabs(list)).toEqual(["all", "replies", "drafts"]);
+    expect(parseTab("proposals")).toBe("proposals");
+    expect(parseTab("checks")).toBe("all");
   });
 
   it("moves with J and K inside the list", () => {

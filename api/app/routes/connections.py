@@ -1,5 +1,4 @@
-"""Connections (plan sections 6 and 9): the recruiter's Gmail, and their own People Data Labs
-and Apollo keys.
+"""Connections: the recruiter's Gmail, and their own People Data Labs and Apollo keys.
 
 - `GET /api/connections` lists what's connected: the provider, its status, a label (the Gmail
   address, or `Key ending 7f2a`, never the key) and when it was connected.
@@ -21,22 +20,22 @@ Gmail connects through Google's consent screen (M4):
   {state, code, error}` with the recruiter's bearer token. The route checks the state, requires
   the signed-in recruiter to be the one who started the flow, and refuses a state that was
   already used. Then it exchanges the code for a refresh token, seals it and saves the
-  connection with the mailbox's address as its label. It answers `{outcome, reason, location}`:
+  connection with the mailbox's address as its label, and starts its mailbox workflow. It
+  answers `{outcome, reason, location}`:
   `connected`, `denied` (the recruiter declined, `reason=access_denied`, or left a permission
   unticked, `reason=scope`) or `failed` (`reason=expired` for a stale link, `state` for a forged
   one, `account` when the flow was started from another Parley account, `used` for a replay).
-  `location` is the path to go to, with `?gmail=` and `reason=` added. Connecting resolves any
-  `reconnect_gmail` notice and makes the approved emails that were waiting on Gmail due at once
-  (not a follow-up approved for a later day).
+  `location` is the path to go to, with `?gmail=` and `reason=` added. Reconnecting a failed
+  connection takes it out of Needs you.
 
 Why the callback isn't a public API route: a signed state names the Parley account that started
 the flow but not the browser that comes back. If Google redirected to the API and the API
 trusted the state alone, anyone could start a flow on their own account, send the consent link to
 someone else, and receive that person's Gmail grant when they approved it. Requiring the bearer
-of the signed-in recruiter to match the state's recruiter closes that, and the nonce (recorded in
-the log the first time it's used) keeps a state from being used twice.
+of the signed-in recruiter to match the state's recruiter closes that, and the nonce (recorded
+the first time it's used) keeps a state from being used twice.
 
-The secret is never returned (plan section 10), and every change writes a log row.
+The secret is never returned, and every change writes an activity row.
 """
 
 import json
@@ -53,21 +52,20 @@ from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import crypto
+from app import crypto, signals
+from app.activity import record
 from app.auth import CurrentUser
-from app.cards import notice
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
-from app.log import subject, write_log
 from app.providers import gmail
 from app.providers.people import NAMES, ProviderError, SearchProvider, adapter, hint
-from app.tables import Connection, Log, User
+from app.tables import Activity, Connection, User
 
 log = logging.getLogger("parley.connections")
 
 router = APIRouter(prefix="/api", tags=["connections"], responses=UNAUTHENTICATED)
 
-Provider = Literal["gmail", "pdl", "apollo", "findymail", "millionverifier"]
+Provider = Literal["gmail", "linkedin", "calendar", "pdl", "apollo", "findymail", "millionverifier"]
 
 
 class ConnectionOut(BaseModel):
@@ -75,6 +73,9 @@ class ConnectionOut(BaseModel):
     status: Literal["ok", "failed"]
     # A label for Settings: the Gmail address, or the last four characters of a key.
     handle: str
+    # Why it stopped working, in words for the recruiter; null while it works.
+    failure: str | None
+    checked_at: datetime | None
     created_at: datetime
 
 
@@ -87,6 +88,8 @@ def _out(c: Connection) -> ConnectionOut:
         provider=c.provider,
         status=c.status,
         handle=c.handle,
+        failure=c.failure,
+        checked_at=c.checked_at,
         created_at=c.created_at,
     )
 
@@ -125,14 +128,14 @@ async def save_key(
     row.handle = hint(key)
     row.secret = crypto.seal(key)
     row.status = "ok"
+    row.failure = None
     await session.flush()
     await session.refresh(row)
-    await write_log(
+    await record(
         session,
         user_id=user.id,
-        actor="user",
-        verb="connection.saved",
-        subject=subject("connection", row.id),
+        actor="you",
+        verb="connection.connected",
         data={"provider": provider, "replaced": replaced},
     )
     return _out(row)
@@ -153,14 +156,15 @@ async def remove_connection(provider: Provider, user: CurrentUser, session: Sess
             token = None
         if client is not None and token:
             await client.revoke(token)
-    await write_log(
+    await record(
         session,
         user_id=user.id,
-        actor="user",
+        actor="you",
         verb="connection.removed",
-        subject=subject("connection", row.id),
         data={"provider": provider},
     )
+    if provider == "gmail":
+        signals.queue(session, signals.mailbox_workflow(row.id), "stop")
     await session.delete(row)
     return Response(status_code=204)
 
@@ -252,16 +256,18 @@ def _back(return_to: str, outcome: Outcome, reason: str | None = None) -> GmailO
     return GmailOutcome(outcome=outcome, reason=reason, location=path)
 
 
+# Recorded on the first use of a consent state's nonce. It has no wording, so the Activity
+# screen doesn't show it.
 CONSENT_USED = "gmail.consent_returned"
 
 
 async def _used(session: Session, user_id: uuid.UUID, nonce: str) -> bool:
     found = await session.scalar(
-        select(Log.id)
+        select(Activity.id)
         .where(
-            Log.user_id == user_id,
-            Log.verb == CONSENT_USED,
-            Log.data["n"].astext == nonce,
+            Activity.user_id == user_id,
+            Activity.verb == CONSENT_USED,
+            Activity.data["n"].astext == nonce,
         )
         .limit(1)
     )
@@ -286,8 +292,8 @@ async def gmail_start(
 
 
 async def connect_gmail(session: Session, user: User, grant: gmail.Grant) -> Connection:
-    """Save the grant as the recruiter's Gmail connection, resolve any notice asking them to
-    reconnect, and make the emails that were waiting due now."""
+    """Save the grant as the recruiter's Gmail connection and start (or wake) its mailbox
+    workflow."""
     row = await session.scalar(
         select(Connection).where(Connection.user_id == user.id, Connection.provider == "gmail")
     )
@@ -298,23 +304,20 @@ async def connect_gmail(session: Session, user: User, grant: gmail.Grant) -> Con
     row.handle = grant.email
     row.secret = gmail.secret_for(grant)
     row.status = "ok"
+    row.failure = None
     await session.flush()
-    await write_log(
+    await record(
         session,
         user_id=user.id,
-        actor="user",
-        verb="connection.saved",
-        subject=subject("connection", row.id),
+        actor="you",
+        verb="connection.connected",
         data={"provider": "gmail", "replaced": replaced},
     )
-    for open_notice in await notice.open_with_fix(session, user, "reconnect_gmail"):
-        await notice.resolve_row(session, user, open_notice, "reconnected")
-    # Only the emails that were waiting on Gmail come forward. A follow-up approved for its day
-    # keeps its due_at, and the send checks run again at send time, so quiet hours and the
-    # daily limit still hold.
-    from app.sending import release_held
-
-    await release_held(session, user.id, {"gmail"})
+    workflow = signals.mailbox_workflow(row.id)
+    if replaced:
+        signals.queue(session, workflow, "reconnected")
+    else:
+        signals.start(session, "MailboxWorkflow", workflow, {"connection_id": str(row.id)})
     return row
 
 
@@ -331,12 +334,11 @@ async def gmail_callback(
         return _back(DEFAULT_RETURN, "failed", "account")
     if await _used(session, user.id, read.nonce):
         return _back(read.return_to, "failed", "used")
-    await write_log(
+    await record(
         session,
         user_id=user.id,
-        actor="user",
+        actor="you",
         verb=CONSENT_USED,
-        subject=subject("user", user.id),
         data={"n": read.nonce, "error": body.error[:40] or None},
     )
     # The nonce is spent whatever happens next, so commit it before calling Google.

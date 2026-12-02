@@ -11,11 +11,25 @@ import { fakeDevAuth } from "@/test/fakeAuth";
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
 
-function start(path: string, cards: FakeHandler | FakeReply, act?: FakeHandler, messages: FakeHandler | FakeReply = { body: { messages: [], before: null } }) {
+const PERSON = {
+  id: "p1",
+  name: "Maya Okafor",
+  profile: { title: "Staff Engineer", company: "Lumen Pay", location: "Toronto", years: 9, summary: "", skills: [], career: [] },
+  origin: { kind: "pdl", provider_id: null, key_owner: "recruiter", fetched_at: "2026-11-18T10:00:00Z", file: null, basis: "legitimate_interest" },
+  reach: { email: "maya@lumen.example", email_status: "verified", linkedin: null },
+  do_not_contact: null,
+  do_not_contact_at: null,
+  last_contacted_at: null,
+  created_at: "2026-11-18T10:00:00Z",
+  candidates: [] as object[],
+};
+
+function start(path: string, cards: FakeHandler | FakeReply, act?: FakeHandler, timeline: FakeHandler | FakeReply = { body: [] }, person: object = PERSON) {
   const api = fakeApi({
     "GET /api/me": { body: AVERY },
     "GET /api/searches": { body: [] },
-    "GET /api/messages": messages,
+    "GET /api/people/p1": { body: person },
+    "GET /api/people/p1/timeline": timeline,
     "GET /api/cards": cards,
     ...(act ? { "POST /api/act": act } : {}),
   });
@@ -41,15 +55,15 @@ afterEach(() => {
 
 const maya = () => {
   const card = fixturePerson("fixture-maya");
-  return { ...(card.data as object), key: "person:candidate:c1", ref: "candidate:c1", type: "person" };
+  return { ...(card.data as object), key: "person:candidate:c1", ref: "candidate:c1", type: "person", person_id: "p1", search_id: "s1", search_title: "Payments" };
 };
 
-describe("the candidate sheet", () => {
+describe("the person sheet", () => {
   it("opens from ?candidate=, approves, and closes with Escape", async () => {
     const calls = start("/settings?candidate=c1", { body: [maya()] }, () => ({
       body: { ...maya(), stage: "approved", proposed: false },
     }));
-    const sheet = await screen.findByRole("dialog", { name: "Candidate" });
+    const sheet = await screen.findByRole("dialog", { name: "Person" });
     expect(await within(sheet).findByRole("heading", { name: "Maya Okafor", level: 2 })).toBeTruthy();
     expect(calls.find((c) => c.path === "/api/cards")).toBeTruthy();
 
@@ -67,7 +81,7 @@ describe("the candidate sheet", () => {
     start("/settings?candidate=gone", {
       body: [{ type: "unavailable", key: "person:candidate:gone", ref: "candidate:gone", card_type: "person", reason: "not_found", message: "This item couldn't be found. It may have been deleted." }],
     });
-    const sheet = await screen.findByRole("dialog", { name: "Candidate" });
+    const sheet = await screen.findByRole("dialog", { name: "Person" });
     expect(await within(sheet).findByText("This item couldn't be found. It may have been deleted.")).toBeTruthy();
     fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -78,44 +92,59 @@ describe("the candidate sheet", () => {
 
     let fail = true;
     start("/settings?candidate=c1", () => (fail ? { status: 500, body: { detail: "boom" } } : { body: [maya()] }));
-    const again = await screen.findByRole("dialog", { name: "Candidate" });
+    const again = await screen.findByRole("dialog", { name: "Person" });
     const retry = await within(again).findByRole("button", { name: "Try again" });
     fail = false;
     fireEvent.click(retry);
     expect(await within(again).findByRole("heading", { name: "Maya Okafor", level: 2 })).toBeTruthy();
   });
 
-  it("shows the drafts waiting for this person and what was sent, and approves a draft there", async () => {
+  it("shows one timeline across searches, the other searches, and approves a waiting draft", async () => {
     const intro = FIXTURES.find((f) => f.title === "Draft, intro email")!.card;
     const draft = { ...(intro.data as object), type: "draft", key: "draft:message:m2", ref: "message:m2" };
-    const messages = [
-      { id: "m1", search_id: "s1", candidate_id: "c1", channel: "email", speaker: "writer", subject: "First note", body: "Hi", cards: [], status: "sent", sent_at: "2026-11-18T10:00:00Z", created_at: "2026-11-18T10:00:00Z" },
-      { id: "r1", search_id: "s1", candidate_id: "c1", channel: "email", speaker: "candidate", subject: null, body: "Tell me more", cards: [], status: null, created_at: "2026-11-19T10:00:00Z" },
-      { id: "m2", search_id: "s1", candidate_id: "c1", channel: "email", speaker: "writer", subject: "Ledger work at Northwind", body: "Hi Maya", cards: [], status: "draft", created_at: "2026-11-20T10:00:00Z" },
+    const message = (over: Record<string, unknown>) => ({
+      candidate_id: "c1",
+      search_id: "s1",
+      channel: "email",
+      direction: "out",
+      author: "parley",
+      key: null,
+      intent: null,
+      subject: null,
+      body: "",
+      due_at: null,
+      sent_at: null,
+      created_at: "2026-11-18T10:00:00Z",
+      ...over,
+    });
+    const timeline = [
+      { search_title: "Payments", message: message({ id: "m1", status: "sent", subject: "First note", sent_at: "2026-11-18T10:00:00Z" }) },
+      { search_title: "Payments", message: message({ id: "r1", direction: "in", author: null, status: "received", body: "Tell me more", created_at: "2026-11-19T10:00:00Z" }) },
+      { search_title: "Payments", message: message({ id: "m2", status: "draft", subject: "Ledger work at Northwind", created_at: "2026-11-20T10:00:00Z" }) },
+      { search_title: "Platform Lead", message: message({ id: "m0", candidate_id: "c9", search_id: "s9", status: "sent", subject: "Platform role", sent_at: "2026-10-02T10:00:00Z" }) },
     ];
+    const other = { ...maya(), candidate_id: "c9", search_id: "s9", search_title: "Platform Lead", stage: "declined", next_step_line: "" };
     const calls = start(
       "/settings?candidate=c1",
-      (_body, url) => ({ body: url.searchParams.getAll("ref").map((ref) => (ref.startsWith("draft:") ? draft : { ...maya(), stage: "approved", proposed: false })) }),
+      (_body, url) => ({ body: url.searchParams.getAll("ref").map((ref) => (ref.startsWith("draft:") ? draft : ref.startsWith("reply:") ? { type: "unavailable", key: ref, ref: ref.slice(6), reason: "not_found", message: "" } : { ...maya(), stage: "contacted", proposed: false })) }),
       (body) => ({ body: { ...draft, status: "approved", due_at: new Date(Date.now() + 3600_000).toISOString(), ref: (body as { ref: string }).ref.slice(6) } }),
-      (_body, url) => ({ body: url.searchParams.get("candidate") === "c1" ? { messages, before: null } : { messages: [], before: null } }),
+      { body: timeline },
+      { ...PERSON, candidates: [{ ...maya(), candidate_id: "c1" }, other] },
     );
-    const sheet = await screen.findByRole("dialog", { name: "Candidate" });
+    const sheet = await screen.findByRole("dialog", { name: "Person" });
     const card = await within(sheet).findByRole("region", { name: "Intro email to Maya Okafor" });
-    const outreach = within(sheet).getByRole("region", { name: "Outreach" });
-    const past = within(outreach).getByRole("list", { name: "Sent and received" });
-    expect(within(past).getByText("First note")).toBeTruthy();
-    expect(within(past).getByText("Tell me more")).toBeTruthy();
-    expect(within(past).getByText("Maya")).toBeTruthy();
+    const rows = within(sheet).getByRole("list", { name: "Sent, received and scheduled" });
+    expect(within(rows).getAllByRole("listitem").map((li) => li.getAttribute("data-status"))).toEqual(["sent", "sent", "received", "draft"]);
+    expect(within(rows).getByText(/Platform role/)).toBeTruthy();
+    expect(within(rows).getByText("Maya")).toBeTruthy();
+    expect(within(sheet).getByRole("region", { name: "Other searches" }).textContent).toContain("Platform Lead");
 
     // Escape while editing the draft closes the editor, not the sheet.
     fireEvent.keyDown(card, { key: "e" });
     const box = within(card).getByLabelText("Message");
     fireEvent.keyDown(box, { key: "Escape" });
     await waitFor(() => expect(within(card).queryByRole("form", { name: "Edit draft" })).toBeNull());
-    expect(screen.getByRole("dialog", { name: "Candidate" })).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "Edit" }));
-    expect(within(card).getByRole("form", { name: "Edit draft" })).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("dialog", { name: "Person" })).toBeTruthy();
 
     // A in the sheet approves the draft that has focus, not the person.
     card.focus();
@@ -126,7 +155,19 @@ describe("the candidate sheet", () => {
 
   it("says when there's nothing drafted for this person yet", async () => {
     start("/settings?candidate=c1", { body: [maya()] });
-    const sheet = await screen.findByRole("dialog", { name: "Candidate" });
-    expect(await within(sheet).findByText("Nothing drafted or sent yet. Parley drafts an intro after you approve someone.")).toBeTruthy();
+    const sheet = await screen.findByRole("dialog", { name: "Person" });
+    expect(await within(sheet).findByText("Nothing drafted or sent yet. Parley drafts an intro once they're approved.")).toBeTruthy();
+  });
+
+  it("adds a reply sent on LinkedIn", async () => {
+    const calls = start("/settings?candidate=c1", { body: [{ ...maya(), stage: "contacted", can_log_reply: true }] }, () => ({ body: { ...maya(), stage: "replied" } }));
+    const sheet = await screen.findByRole("dialog", { name: "Person" });
+    fireEvent.click(await within(sheet).findByRole("button", { name: "Add a reply from LinkedIn" }));
+    fireEvent.change(within(sheet).getByLabelText("What Maya wrote on LinkedIn"), { target: { value: "Happy to talk next week." } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Add reply" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.path === "/api/act")?.body).toEqual({ verb: "log_reply", ref: "person:candidate:c1", args: { body: "Happy to talk next week." } }),
+    );
+    expect(await within(sheet).findByText("Added. Their follow-ups have stopped, and Parley is reading the reply.")).toBeTruthy();
   });
 });

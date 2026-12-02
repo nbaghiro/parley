@@ -1,49 +1,54 @@
-/* Ground rules (plan 13 M6, d2's control screen): what the recruiter approves, the daily limit
-   and quiet hours, when a conversation is handed to them, who Parley never contacts, the Gmail
-   it sends from, and the recent decisions from the log. The rules save together through
-   PUT /api/settings; the never-contact list and Gmail save as soon as they change. */
+/* Ground rules (d2's control screen): Pause everything, the default autonomy level, how many
+   people each search keeps in outreach and the sequence they get, which replies Parley answers
+   alone, when a conversation is handed over, the daily limit and quiet hours, companies and
+   domains to leave out, the never-contact list, the Gmail it sends from, and recent decisions.
+   The rules save together through PUT /api/settings; a search can override autonomy, target,
+   sequence, answers and hand-offs on its own plan. Pause, the never-contact list and Gmail
+   save as soon as they change. */
 
 import { useCallback, useEffect, useId, useState } from "react";
 
-import { getUsage, type Usage } from "@/lib/api/endpoints";
+import { AnswersPicker, AutonomyPicker, SequenceFields } from "@/cards/RuleFields";
+import { getUsage, pauseEverything, resumeEverything, type Usage } from "@/lib/api/endpoints";
 import { describeError } from "@/lib/api/http";
 import { getDecisions, type Decision } from "@/lib/decisions";
-import { TIME_ZONES, quietHoursLength, type Approval } from "@/lib/rules";
+import { TIME_ZONES, quietHoursLength } from "@/lib/rules";
+import { reloadSearches } from "@/lib/searches";
+import { useMe, useSession } from "@/lib/session";
 import { useRulesForm } from "@/lib/useRulesForm";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
-import { FormNote } from "@/ui/Field";
+import { EmptyRow } from "@/ui/EmptyState";
+import { FormNote, inputClass } from "@/ui/Field";
 import { Icon } from "@/ui/Icon";
 import { Pill } from "@/ui/Pill";
 import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
 
-import { BlockList } from "./BlockList";
 import { GmailConnection } from "./GmailConnection";
+import { NeverContactList } from "./NeverContact";
 import { Section, Sentence, inlineInput } from "./RulesParts";
-
-const APPROVAL: { id: Approval; label: string; desc: string }[] = [
-  {
-    id: "every_message",
-    label: "Every message",
-    desc: "You approve each message before it sends, follow-ups included.",
-  },
-  {
-    id: "intro_only",
-    label: "Intros only",
-    desc: "You approve the first message to each person. Their follow-ups send on schedule.",
-  },
-];
 
 /** How many decisions show at first, and how many more each Show older adds. */
 export const DECISIONS_SHOWN = 8;
 
+function lines(text: string): string[] {
+  return text.split("\n");
+}
+
 export function GroundRules() {
-  const rules = useRulesForm(["daily_limit", "quiet_from", "quiet_to", "tz", "handoff"]);
+  const rules = useRulesForm(["daily_limit", "quiet_from", "quiet_to", "tz", "handoff", "target", "sequence", "exclude"]);
   const { form, errors, update } = rules;
   const usage = useUsage();
   const [newRule, setNewRule] = useState("");
-  const ids = { limit: useId(), from: useId(), to: useId(), tz: useId(), add: useId() };
+  const [targetText, setTargetText] = useState(String(form.target));
+  // The rules read from the API after mount can bring a different target than /api/me had.
+  const [seenTarget, setSeenTarget] = useState(form.target);
+  if (form.target !== seenTarget) {
+    setSeenTarget(form.target);
+    if (Number(targetText) !== form.target) setTargetText(String(form.target));
+  }
+  const ids = { limit: useId(), from: useId(), to: useId(), tz: useId(), add: useId(), target: useId(), companies: useId(), domains: useId() };
 
   function addRule() {
     const text = newRule.trim();
@@ -56,7 +61,12 @@ export function GroundRules() {
     <Button
       variant="primary"
       size="sm"
-      onClick={() => void rules.save().then((saved) => (saved ? usage.reload(true) : undefined))}
+      onClick={() => {
+        rules
+          .save()
+          .then((saved) => (saved ? usage.reload(true) : undefined))
+          .catch(() => undefined);
+      }}
       busy={rules.saving}
       disabled={!rules.dirty}
     >
@@ -73,7 +83,8 @@ export function GroundRules() {
         <div className="mx-auto max-w-[720px] px-6 pt-5 pb-28 max-md:px-4">
           <h1 className="mt-3 mb-2 font-prose text-[34px] leading-[1.15] font-medium tracking-[-0.015em]">Ground rules</h1>
           <p className="m-0 mb-2 max-w-[60ch] text-[15px] text-mute">
-            These apply to every search you run. Parley reads them before every action, and a change applies from the next one.
+            These are the defaults every search starts from. A search can change its autonomy, target, sequence and hand-offs on its
+            own plan. Parley reads them before every action, and a change applies from the next one.
           </p>
 
           {rules.result ? (
@@ -82,37 +93,109 @@ export function GroundRules() {
             </div>
           ) : null}
 
-          <Section title="What you approve">
-            <div role="radiogroup" aria-label="What you approve" className="grid grid-cols-2 gap-2.5 max-md:grid-cols-1">
-              {APPROVAL.map((option) => {
-                const on = form.approval === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    onClick={() => update((r) => ({ ...r, approval: option.id }))}
-                    className={cx(
-                      "cursor-pointer rounded-xl border bg-card p-3.5 text-left text-[12.5px] leading-[1.45] text-mute",
-                      on ? "border-pri shadow-[0_0_0_1px_var(--pri)]" : "border-line hover:border-line2",
-                    )}
-                  >
-                    <b className="mb-1.5 flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-                      <span
-                        aria-hidden="true"
-                        className={cx("size-3.5 flex-none rounded-full border-line2", on ? "border-4 border-pri" : "border-[1.5px]")}
-                      />
-                      {option.label}
-                    </b>
-                    {option.desc}
-                  </button>
-                );
-              })}
-            </div>
+          <PauseEverything />
+
+          <Section title="Autonomy" sub="The default for new searches">
+            <AutonomyPicker label="Autonomy" value={form.autonomy} onChange={(autonomy) => update((r) => ({ ...r, autonomy }))} />
+            <p className="m-0 mt-2.5 text-[12.5px] text-mute">
+              At every level the daily limit, quiet hours and never-contact list apply, interest and anything Parley isn't sure
+              about comes to you, and every send has a short grace period you can cancel.
+            </p>
           </Section>
 
-          <Section title="Limits" sub="Checked before every send">
+          <Section title="Outreach" sub="Parley sources more when a search drops below its target">
+            <Card className="mt-0">
+              <Sentence error={errors.target}>
+                <label htmlFor={ids.target}>Keep about</label>
+                <input
+                  id={ids.target}
+                  inputMode="numeric"
+                  value={targetText}
+                  aria-invalid={errors.target ? true : undefined}
+                  onChange={(e) => {
+                    const text = e.target.value.replace(/[^\d]/g, "").slice(0, 3);
+                    setTargetText(text);
+                    update((r) => ({ ...r, target: text === "" ? 0 : Number(text) }));
+                  }}
+                  className={cx(inlineInput, "w-[3.4ch]")}
+                />
+                <span>people in outreach per search.</span>
+              </Sentence>
+              <div className="border-t border-line px-4 py-3.5">
+                <div className="mb-2.5 text-[13px] font-medium">Sequence</div>
+                <SequenceFields steps={form.sequence} onChange={(sequence) => update((r) => ({ ...r, sequence }))} />
+                {errors.sequence ? <p className="m-0 mt-1.5 text-[12.5px] text-bad">{errors.sequence}</p> : null}
+              </div>
+            </Card>
+          </Section>
+
+          <Section title="Replies Parley answers alone" sub="Under Approve intros and Autopilot">
+            <Card className="mt-0">
+              <div className="px-4 py-3.5">
+                <AnswersPicker value={form.answers} onChange={(answers) => update((r) => ({ ...r, answers }))} />
+              </div>
+              <Sentence>
+                <span className="font-ui text-[13.5px] text-mute">
+                  Interest is always handed to you, and so is any answer Parley isn't confident about.
+                </span>
+              </Sentence>
+            </Card>
+          </Section>
+
+          <Section title="Hand the conversation to me when the candidate">
+            <Card className="mt-0">
+              {form.handoff.length === 0 ? (
+                <Sentence>
+                  <span className="font-ui text-[13.5px] text-mute">No hand-off rules of your own yet. Add one below.</span>
+                </Sentence>
+              ) : null}
+              {form.handoff.map((rule, i) => (
+                <Sentence key={i}>
+                  <input
+                    aria-label={`Hand-off rule ${i + 1}`}
+                    value={rule}
+                    onChange={(e) => update((r) => ({ ...r, handoff: r.handoff.map((h, k) => (k === i ? e.target.value : h)) }))}
+                    className="min-w-0 flex-1 border-0 bg-transparent font-prose text-[16.5px] text-ink outline-none"
+                  />
+                  <Button variant="ghost" size="sm" onClick={() => update((r) => ({ ...r, handoff: r.handoff.filter((_, k) => k !== i) }))}>
+                    Remove
+                  </Button>
+                </Sentence>
+              ))}
+              <Sentence>
+                <span className="text-mute">Always: says they're interested, or asks anything only you can answer or promise.</span>
+                <span className="ml-auto">
+                  <Pill>
+                    <Icon name="lock" size={11} /> Built in
+                  </Pill>
+                </span>
+              </Sentence>
+              <form
+                className="flex items-center gap-2 border-t border-line px-4 py-2.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  addRule();
+                }}
+              >
+                <label htmlFor={ids.add} className="sr-only">
+                  New hand-off rule
+                </label>
+                <input
+                  id={ids.add}
+                  value={newRule}
+                  onChange={(e) => setNewRule(e.target.value)}
+                  placeholder="asks about visa sponsorship"
+                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-ink outline-none placeholder:text-faint"
+                />
+                <Button type="submit" size="sm" disabled={newRule.trim() === ""}>
+                  <Icon name="plus" size={14} /> Add
+                </Button>
+              </form>
+            </Card>
+            {errors.handoff ? <p className="m-0 mt-1.5 text-[12.5px] text-bad">{errors.handoff}</p> : null}
+          </Section>
+
+          <Section title="Limits" sub="Checked before every send, in every search">
             <Card className="mt-0">
               <Sentence error={errors.daily_limit}>
                 <label htmlFor={ids.limit}>Send at most</label>
@@ -182,57 +265,39 @@ export function GroundRules() {
             </p>
           </Section>
 
-          <Section title="Hand the conversation to me when the candidate">
+          <Section title="Leave out" sub="Companies and email domains Parley never sources or contacts">
             <Card className="mt-0">
-              {form.handoff.length === 0 ? (
-                <Sentence>
-                  <span className="font-ui text-[13.5px] text-mute">No hand-off rules of your own yet. Add one below.</span>
-                </Sentence>
-              ) : null}
-              {form.handoff.map((rule, i) => (
-                <Sentence key={i}>
-                  <input
-                    aria-label={`Hand-off rule ${i + 1}`}
-                    value={rule}
-                    onChange={(e) => update((r) => ({ ...r, handoff: r.handoff.map((h, k) => (k === i ? e.target.value : h)) }))}
-                    className="min-w-0 flex-1 border-0 bg-transparent font-prose text-[16.5px] text-ink outline-none"
+              <div className="grid grid-cols-2 gap-3 px-4 py-3.5 max-sm:grid-cols-1">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor={ids.companies} className="text-xs font-medium text-mute">
+                    Companies
+                  </label>
+                  <textarea
+                    id={ids.companies}
+                    rows={3}
+                    placeholder="One per line"
+                    className={cx(inputClass, "resize-y py-[7px] text-[13.5px]")}
+                    value={form.exclude.companies.join("\n")}
+                    onChange={(e) => update((r) => ({ ...r, exclude: { ...r.exclude, companies: lines(e.target.value) } }))}
                   />
-                  <Button variant="ghost" size="sm" onClick={() => update((r) => ({ ...r, handoff: r.handoff.filter((_, k) => k !== i) }))}>
-                    Remove
-                  </Button>
-                </Sentence>
-              ))}
-              <Sentence>
-                <span className="text-mute">Always: anything only you can answer or promise.</span>
-                <span className="ml-auto">
-                  <Pill>
-                    <Icon name="lock" size={11} /> Built in
-                  </Pill>
-                </span>
-              </Sentence>
-              <form
-                className="flex items-center gap-2 border-t border-line px-4 py-2.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  addRule();
-                }}
-              >
-                <label htmlFor={ids.add} className="sr-only">
-                  New hand-off rule
-                </label>
-                <input
-                  id={ids.add}
-                  value={newRule}
-                  onChange={(e) => setNewRule(e.target.value)}
-                  placeholder="asks about visa sponsorship"
-                  className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-ink outline-none placeholder:text-faint"
-                />
-                <Button type="submit" size="sm" disabled={newRule.trim() === ""}>
-                  <Icon name="plus" size={14} /> Add
-                </Button>
-              </form>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor={ids.domains} className="text-xs font-medium text-mute">
+                    Email domains
+                  </label>
+                  <textarea
+                    id={ids.domains}
+                    rows={3}
+                    placeholder="acme.com"
+                    aria-invalid={errors.exclude ? true : undefined}
+                    className={cx(inputClass, "resize-y py-[7px] text-[13.5px]")}
+                    value={form.exclude.domains.join("\n")}
+                    onChange={(e) => update((r) => ({ ...r, exclude: { ...r.exclude, domains: lines(e.target.value) } }))}
+                  />
+                </div>
+              </div>
             </Card>
-            {errors.handoff ? <p className="m-0 mt-1.5 text-[12.5px] text-bad">{errors.handoff}</p> : null}
+            {errors.exclude ? <p className="m-0 mt-1.5 text-[12.5px] text-bad">{errors.exclude}</p> : null}
           </Section>
 
           <div className="mt-8 flex items-center justify-end gap-3">
@@ -241,10 +306,10 @@ export function GroundRules() {
           </div>
 
           <Section title="Never contact" sub="Checked before every email and LinkedIn note">
-            <BlockList />
+            <NeverContactList />
           </Section>
 
-          <Section title="Sending from" sub="Approved emails go out from your own Gmail">
+          <Section title="Sending from" sub="Emails go out from your own Gmail">
             <GmailConnection returnTo="/rules" />
           </Section>
 
@@ -252,6 +317,58 @@ export function GroundRules() {
         </div>
       </div>
     </>
+  );
+}
+
+/** Pause everything: no sends and no new work in any search until it's resumed. Saved at once. */
+function PauseEverything() {
+  const me = useMe();
+  const { setPaused } = useSession();
+  const paused = me.user.paused_at !== null;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function toggle() {
+    setBusy(true);
+    setError(null);
+    try {
+      setPaused(paused ? await resumeEverything() : await pauseEverything());
+      reloadSearches().catch(() => undefined);
+    } catch (e) {
+      setError(describeError(e, paused ? "Parley couldn't resume. Try again." : "Parley couldn't pause. Try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="Pause everything">
+      <Card className="mt-0" need={paused} label="Pause everything">
+        <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+          <Icon name={paused ? "pause" : "play"} size={15} />
+          <p className="m-0 min-w-0 flex-1 text-[13.5px]" data-testid="pause-state">
+            {paused
+              ? "Everything is paused. Nothing sends and no new work starts until you resume, and each search picks up where it stopped."
+              : "Parley is working within these rules. Pausing stops every send and all new work at once."}
+          </p>
+          <Button
+            size="sm"
+            variant={paused ? "primary" : "default"}
+            busy={busy}
+            onClick={() => {
+              toggle().catch(() => undefined);
+            }}
+          >
+            {paused ? "Resume everything" : "Pause everything"}
+          </Button>
+        </div>
+        {error ? (
+          <p role="alert" className="m-0 border-t border-line px-4 py-2 text-[12.5px] text-bad">
+            {error}
+          </p>
+        ) : null}
+      </Card>
+    </Section>
   );
 }
 
@@ -279,7 +396,7 @@ function useUsage() {
   );
   useEffect(() => {
     const controller = new AbortController();
-    void read(false, controller.signal);
+    read(false, controller.signal).catch(() => undefined);
     return () => controller.abort();
   }, [read]);
   return { state, reload };
@@ -379,7 +496,7 @@ function RecentDecisions() {
   }
 
   return (
-    <Section title="Recent decisions" sub="Every approval, send and change, with who made it and why">
+    <Section title="Recent decisions" sub="What you answered, newest first">
       <Card className="mt-0" label="Recent decisions" aria-busy={state.status === "loading" || undefined}>
         {state.status === "loading" ? (
           <div className="px-4 py-3.5" aria-label="Loading the decisions">
@@ -397,9 +514,9 @@ function RecentDecisions() {
             </Button>
           </div>
         ) : visible.length === 0 ? (
-          <p className="m-0 px-4 py-3 text-[13.5px] text-mute">
-            No decisions yet. Approvals, sends and changes to your rules will be listed here.
-          </p>
+          <EmptyRow icon="clock">
+            No decisions yet. What you approve, skip, send or dismiss is listed here.
+          </EmptyRow>
         ) : (
           <ol aria-label="Decisions" className="m-0 list-none p-0">
             {visible.map((d) => (
@@ -408,8 +525,8 @@ function RecentDecisions() {
                   {whenLabel(d.at)}
                 </time>
                 <div className="min-w-0">
-                  <b className="font-medium">{d.who}</b>: {d.what}
-                  {d.why ? <small className="mt-0.5 block text-[12.5px] text-mute">{d.why}</small> : null}
+                  {d.what}
+                  {d.search ? <small className="mt-0.5 block text-[12.5px] text-mute">{d.search}</small> : null}
                 </div>
               </li>
             ))}
@@ -422,7 +539,9 @@ function RecentDecisions() {
                 Older decisions couldn't be loaded.
               </span>
             ) : null}
-            <Button variant="ghost" size="sm" busy={state.status === "ready" && state.more === "loading"} onClick={() => void showOlder()}>
+            <Button variant="ghost" size="sm" busy={state.status === "ready" && state.more === "loading"} onClick={() => {
+                showOlder().catch(() => undefined);
+              }}>
               Show older
             </Button>
           </div>

@@ -1,4 +1,5 @@
-"""Funnel, reply rate and trends (plan section 4.3), derived from `candidate` and `message`.
+"""Funnel, reply rate and trends (`.docs/data-model.md` section 7), derived from `candidate`
+and `message`.
 
 Nothing here is stored. `for_searches` counts over a set of the recruiter's searches; the
 `stats` card, the Planner's `read_stats` tool and the morning summary all read it.
@@ -28,7 +29,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import outreach, replies, scoring
+from app import outreach
 from app.shapes import Brief
 from app.tables import Candidate, Message, Search
 
@@ -115,7 +116,7 @@ async def for_searches(
                 Candidate.id,
                 Candidate.search_id,
                 Candidate.stage,
-                Candidate.verdicts,
+                Candidate.fit,
                 Candidate.created_at,
             ).where(Candidate.search_id.in_(ids))
         )
@@ -123,12 +124,11 @@ async def for_searches(
     search_of: dict[uuid.UUID, uuid.UUID] = {}
     funnels = {s_id: Funnel() for s_id in ids}
     interested: set[uuid.UUID] = set()
-    for c_id, s_id, stage, verdicts, created_at in people:
+    for c_id, s_id, stage, fit, created_at in people:
         search_of[c_id] = s_id
         f = funnels[s_id]
         f.sourced += 1
         brief = briefs[s_id]
-        fit = scoring.fit(scoring.verdicts_of(verdicts), brief.rubric.value)
         if stage in CHOSEN or (
             stage not in ("skipped", "declined") and fit is not None and fit >= brief.line.value
         ):
@@ -148,10 +148,9 @@ async def for_searches(
             .where(
                 Candidate.search_id.in_(ids),
                 Message.user_id == user_id,
-                Message.channel.in_(outreach.OUTBOUND_CHANNELS),
-                Message.speaker != "candidate",
+                Message.direction == "out",
                 Message.status == "sent",
-                outreach.not_answer(),
+                outreach.steps_only(),
             )
         )
     ).all()
@@ -181,8 +180,7 @@ async def for_searches(
             .where(
                 Candidate.search_id.in_(ids),
                 Message.user_id == user_id,
-                Message.speaker == "candidate",
-                Message.channel.in_(replies.REPLY_CHANNELS),
+                Message.direction == "in",
             )
         )
     ).all()

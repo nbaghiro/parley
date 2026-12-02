@@ -165,7 +165,9 @@ function ProviderRow({
             <Button size="sm" onClick={() => setEditing(true)} disabled={busy !== null}>
               Replace key
             </Button>
-            <Button variant="ghost" size="sm" busy={busy === "remove"} onClick={() => void remove()}>
+            <Button variant="ghost" size="sm" busy={busy === "remove"} onClick={() => {
+remove().catch(() => undefined);
+}}>
               Remove
             </Button>
           </div>
@@ -176,7 +178,7 @@ function ProviderRow({
           className="mt-3 flex flex-wrap items-start gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void save();
+            save().catch(() => undefined);
           }}
         >
           <div className="min-w-[240px] flex-1">
@@ -227,7 +229,9 @@ function ProviderRow({
             </Button>
           ) : null}
           {connection?.status === "failed" ? (
-            <Button variant="ghost" size="md" busy={busy === "remove"} onClick={() => void remove()}>
+            <Button variant="ghost" size="md" busy={busy === "remove"} onClick={() => {
+remove().catch(() => undefined);
+}}>
               Remove
             </Button>
           ) : null}

@@ -15,7 +15,7 @@ async function destination(next: string | null): Promise<string> {
   try {
     const searches = await listSearches();
     // Hand the list to the sidebar so it doesn't ask again.
-    void reloadSearches(() => Promise.resolve(searches));
+    reloadSearches(() => Promise.resolve(searches)).catch(() => undefined);
     return landingFor(searches);
   } catch {
     return "/";

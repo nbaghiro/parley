@@ -49,7 +49,7 @@ function useAccounts(auth: DevAuthClient, open: boolean): readonly DemoAccount[]
   useEffect(() => {
     if (!open || accounts) return;
     let live = true;
-    void auth.loadAccounts().then((list) => live && setAccounts(list));
+    auth.loadAccounts().then((list) => live && setAccounts(list)).catch(() => undefined);
     return () => {
       live = false;
     };
@@ -180,7 +180,9 @@ export function DemoAccounts({ auth }: { auth: DevAuthClient }) {
                       aria-label={`Sign in as ${account.name}`}
                       disabled={busy !== null}
                       aria-busy={busy === account.email || undefined}
-                      onClick={() => void signIn(account)}
+                      onClick={() => {
+signIn(account).catch(() => undefined);
+}}
                       className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-card px-3 py-2.5 text-left hover:border-line2 hover:bg-soft disabled:cursor-default disabled:opacity-60"
                     >
                       <Avatar name={account.name} seed={account.email} />

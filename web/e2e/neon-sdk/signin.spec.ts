@@ -1,10 +1,10 @@
 import { expect, test as base, type Page } from "@playwright/test";
 
-import { newAccount, todayHeading, uniqueEmail } from "../helpers";
+import { newAccount, signOutFromSettings, todayHeading, uniqueEmail } from "../helpers";
 import { CODE, EXPIRED_CODE, FakeNeonAuth, GOOGLE_ACCOUNT } from "./neonAuth";
 
 /* The real Neon Auth adapter (src/lib/auth/neon.ts) and the real @neondatabase/neon-js SDK,
-   served on :8035 with VITE_NEON_AUTH_URL pointed at the stand-in in ./neonAuth.ts. The e2e/neon/
+   served on :8035 (the SDK suite) with VITE_NEON_AUTH_URL pointed at the stand-in in ./neonAuth.ts. The e2e/neon/
    specs cover the sign-in screens over a fake client; these cover what that fake can't: the
    requests the SDK sends, the token it reads back and hands the API, its errors, the Google
    redirect, sign-out and the refresh before a token expires. The API is the real e2e API. */
@@ -135,7 +135,7 @@ test("signing out calls Neon's sign-out, so a reload stays signed out", async ({
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("complementary", { name: "Sidebar" })).toContainText(email);
 
-  await page.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Sign out" }).click();
+  await signOutFromSettings(page);
   await expect(page).toHaveURL(/\/signin$/);
   expect(neon.callsTo("POST", "/sign-out")).toHaveLength(1);
   await page.goto("/settings");

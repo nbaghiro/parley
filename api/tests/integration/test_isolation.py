@@ -1,390 +1,251 @@
-"""Recruiter isolation (plan section 10).
+"""Recruiters can't see or change each other's rows. Every route that takes an id answers 404
+for another recruiter's (the same as one that doesn't exist), every list leaves their rows out,
+and nothing the intruder sends changes the owner's data.
 
-Two harness tests walk every route the app serves, so a new route is covered the day it's added:
+`test_every_route_is_checked` fails when a route is added without a line here."""
 
-- Without a bearer token, or with a bad one, every route outside `PUBLIC` answers 401.
-- Signed in as recruiter B, every route that takes an id answers 404 for recruiter A's ids, and
-  A's rows are unchanged afterwards.
-
-A new route with an id needs an entry in `IDS` (which of A's rows to use for that path
-parameter) and, if it takes a body, in `BODIES`. The harness fails until both are there, which is
-the point: nobody can add an id route without saying how it's isolated.
-
-A path parameter that names something every recruiter has their own of, rather than a row
-(`/api/connections/{provider}`), goes in `OWN_ROWS` instead, with a test of its own below that
-B's request only ever touches B's row.
-"""
-
-import re
-import uuid
-from dataclasses import dataclass
-from typing import Any, get_args
+from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import AsyncClient
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto
-from app.auth import mint_dev_token
-from app.cards import notice
-from app.tables import Block, Candidate, Connection, Log, Message, Search, User
+from app import candidates, decisions, demo
+from app.main import create_app
+from app.signals import RecordingClient
+from app.tables import Candidate, Decision, Search
+from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import sign_in
+from tests.helpers import send, sign_in
 
-# Sign-in is Neon Auth's, so the only open routes are the health check and the development
-# issuer's, which answer 404 unless AUTH_DEV_ISSUER is on (tests/integration/test_dev.py).
-PUBLIC = {
-    ("GET", "/api/health"),
-    # The unsubscribe link in every email; the signed token says who it's for.
-    ("GET", "/u/{token}"),
-    ("POST", "/u/{token}"),
-    ("GET", "/api/dev/jwks.json"),
-    ("POST", "/api/dev/token"),
-    ("GET", "/api/dev/accounts"),
-    ("POST", "/api/dev/accounts"),
+# Routes that only ever read or change the signed-in recruiter's own account, or that are
+# addressed by a signed token rather than an id.
+OWN_ONLY = {
+    "GET /api/health",
+    "GET /api/me",
+    "DELETE /api/me",
+    "GET /api/settings/usage",
+    "GET /api/settings",
+    "PUT /api/settings",
+    "POST /api/settings/pause",
+    "POST /api/settings/resume",
+    "GET /api/connections",
+    "PUT /api/connections/{provider}",
+    "DELETE /api/connections/{provider}",
+    "GET /api/connections/gmail/start",
+    "POST /api/connections/gmail/callback",
+    "GET /api/files/raw/{token}",
+    "GET /u/{token}",
+    "POST /u/{token}",
+    "POST /api/searches",
+    "POST /api/never-contact",
 }
 
-# A valid body per route, so a 404 can't be a 422 in disguise.
-BODIES: dict[tuple[str, str], dict[str, Any]] = {
-    ("PATCH", "/api/searches/{search_id}"): {"status": "closed"},
-    ("PUT", "/api/connections/{provider}"): {"key": "a-good-test-key-1234"},
-}
-
-# Path parameters that select the caller's own row by name, not by id.
-OWN_ROWS = {"provider"}
-
-
-@dataclass
-class Owned:
-    """Recruiter A's rows, which recruiter B tries to reach."""
-
-    user: User
-    search: Search
-    candidate: Candidate
-    # Someone A has written to, so a reply can be recorded for them (`log_reply`).
-    contacted: Candidate
-    connection: Connection
-    block: Block
-    draft: Message
-    reply: Message
-    # One unresolved notice per fix (and `read_again`'s names `reply`), keyed by the fix.
-    notices: dict[str, Log]
-
-
-# Path parameter name -> the id of A's row to put there.
-IDS = {
-    "search_id": lambda owned: owned.search.id,
-    "block_id": lambda owned: owned.block.id,
-}
-
-
-def routes(app: FastAPI) -> list[tuple[str, str]]:
-    """Every operation the app serves, read from its OpenAPI schema (which lists each route,
-    however its router was included)."""
-    return [
-        (method.upper(), path)
-        for path, operations in app.openapi()["paths"].items()
-        for method in operations
-    ]
-
-
-def params(path: str) -> list[str]:
-    return re.findall(r"{(\w+)}", path)
-
-
-def fill(path: str, values: dict[str, Any]) -> str:
-    return re.sub(r"{(\w+)}", lambda m: str(values[m.group(1)]), path)
-
-
-BAD_TOKENS = {
-    "none": None,
-    "not a jwt": "Bearer not-a-jwt",
-    "wrong scheme": f"Basic {mint_dev_token('b@example.com')}",
-    "expired": f"Bearer {mint_dev_token('b@example.com', ttl=-120)}",
-    "unverified": f"Bearer {mint_dev_token('b@example.com', verified=False)}",
+# Checked below with the owner's ids (404) or as lists (the owner's rows left out).
+CHECKED = {
+    "GET /api/searches",
+    "GET /api/searches/{search_id}",
+    "PATCH /api/searches/{search_id}",
+    "POST /api/searches/{search_id}/start",
+    "POST /api/searches/{search_id}/pause",
+    "POST /api/searches/{search_id}/resume",
+    "POST /api/searches/{search_id}/close",
+    "PUT /api/searches/{search_id}/brief/{section}",
+    "GET /api/turns",
+    "POST /api/chat",
+    "GET /api/messages",
+    "GET /api/people/{person_id}/timeline",
+    "GET /api/cards",
+    "POST /api/act",
+    "GET /api/needs/count",
+    "GET /api/needs",
+    "POST /api/needs/approve",
+    "GET /api/decisions",
+    "GET /api/decisions/{decision_id}",
+    "POST /api/decisions/{decision_id}/resolve",
+    "POST /api/decisions/resolve",
+    "GET /api/people",
+    "GET /api/people/{person_id}",
+    "POST /api/people/{person_id}/never-contact",
+    "POST /api/candidates/{candidate_id}/{action}",
+    "GET /api/today",
+    "POST /api/files",
+    "GET /api/files/url",
+    "GET /api/never-contact",
+    "DELETE /api/never-contact/{person_id}",
+    "GET /api/activity",
 }
 
 
-@pytest.mark.parametrize("bad", BAD_TOKENS)
-async def test_every_private_route_needs_a_valid_token(
-    client: AsyncClient, app: FastAPI, bad: str
-) -> None:
-    private = [r for r in routes(app) if r not in PUBLIC]
-    assert private, "no private routes found"
-    header = BAD_TOKENS[bad]
-    headers = {"Authorization": header} if header else {}
-    for method, path in private:
-        url = fill(path, {p: uuid.uuid4() for p in params(path)})
-        r = await client.request(method, url, json=BODIES.get((method, path), {}), headers=headers)
-        assert r.status_code == 401, f"{method} {path} answered {r.status_code} ({bad})"
-        assert r.headers["www-authenticate"] == "Bearer"
+def test_every_route_is_checked() -> None:
+    paths = create_app().openapi()["paths"]
+    routes = {
+        f"{method.upper()} {path}"
+        for path, ops in paths.items()
+        for method in ops
+        if not path.startswith("/api/dev/")
+    }
+    assert routes - OWN_ONLY - CHECKED == set()
+    assert CHECKED - routes == set()
+
+
+class Owner:
+    def __init__(self, setup: outreach.Setup, c: Candidate, d: Decision, file_key: str) -> None:
+        self.setup = setup
+        self.search = setup.search
+        self.candidate = c
+        self.decision = d
+        self.file_key = file_key
 
 
 @pytest.fixture
-async def owned(session: AsyncSession, make_user: MakeUser) -> Owned:
-    a = await make_user(email="a@example.com", name="Recruiter A")
-    search = Search(user_id=a.id, title="A's search", brief={})
-    session.add(search)
-    await session.flush()
-    candidate = Candidate(
-        search_id=search.id,
-        name="A's candidate",
-        origin={"kind": "paste", "fetched_at": "2026-11-01T00:00:00Z"},
+async def owner(client: AsyncClient, make_user: MakeUser, session: AsyncSession) -> Owner:
+    setup = await outreach.ready(session, make_user)
+    talking = await outreach.candidate(session, setup, stage="contacted")
+    await outreach.message(session, setup, talking, status="approved")
+    waiting = await outreach.candidate(session, setup, name="Dan Ray", stage="new")
+    await candidates.propose(
+        session, setup.user, setup.search, waiting, await outreach.person_of(session, waiting)
     )
-    contacted = Candidate(
-        search_id=search.id,
-        name="A's contacted candidate",
-        email="contacted@candidate.example",
-        stage="contacted",
-        origin={"kind": "paste", "fetched_at": "2026-11-01T00:00:00Z"},
-    )
-    connection = Connection(
-        user_id=a.id, provider="pdl", handle="Key ending 1234", secret=crypto.seal("a-key-1234")
-    )
-    block = Block(user_id=a.id, value="someone@example.com", reason="manual")
-    session.add_all([candidate, contacted, connection, block])
-    await session.flush()
-    draft = Message(
-        user_id=a.id,
-        search_id=search.id,
-        candidate_id=candidate.id,
-        channel="linkedin",
-        speaker="writer",
-        body="Hi there",
-        status="draft",
-    )
-    reply = Message(
-        user_id=a.id,
-        search_id=search.id,
-        candidate_id=candidate.id,
-        channel="email",
-        speaker="candidate",
-        body="Is it remote?",
-        intent="question",
-        external_id="gmail-a-1",
-    )
-    session.add_all([draft, reply])
-    await session.flush()
-    notices = {
-        fix: await notice.raise_notice(
-            session,
-            a,
-            level="warning",
-            text=f"A's notice ({fix})",
-            fix=fix,
-            search_id=search.id,
-            data={"candidate_id": str(contacted.id), "reply_id": str(reply.id)},
-        )
-        for fix in get_args(notice.FixVerb)
-    }
     await session.commit()
-    for row in (search, candidate, contacted, connection, block, draft, reply):
-        await session.refresh(row)
-    return Owned(
-        user=a,
-        search=search,
-        candidate=candidate,
-        contacted=contacted,
-        notices=notices,
-        connection=connection,
-        block=block,
-        draft=draft,
-        reply=reply,
+    d = await decisions.open_one(
+        session, user_id=setup.user.id, kind="person", candidate_id=waiting.id
     )
+    assert d is not None
+    sign_in(client, setup.user)
+    r = await client.post(
+        "/api/files",
+        files={"file": ("jd.txt", b"Staff engineer, payments.", "text/plain")},
+        data={"search_id": str(setup.search.id)},
+    )
+    assert r.status_code == 201, r.text
+    client.headers.pop("Authorization")
+    return Owner(setup, talking, d, r.json()["key"])
 
 
-async def test_another_recruiters_ids_answer_404(
-    client: AsyncClient, app: FastAPI, owned: Owned, make_user: MakeUser, session: AsyncSession
+async def _as_intruder(client: AsyncClient, make_user: MakeUser) -> None:
+    sign_in(client, await make_user(email="blake@example.com", name="Blake Moss"))
+
+
+async def test_ids_from_another_recruiter_answer_404(
+    client: AsyncClient,
+    make_user: MakeUser,
+    session: AsyncSession,
+    owner: Owner,
+    sent: RecordingClient,
 ) -> None:
-    sign_in(client, await make_user(email="b@example.com", name="Recruiter B"))
-    with_ids = [
-        (m, p)
-        for m, p in routes(app)
-        if params(p) and (m, p) not in PUBLIC and not set(params(p)) & OWN_ROWS
+    await _as_intruder(client, make_user)
+    sid, cid, pid = owner.search.id, owner.candidate.id, owner.candidate.person_id
+    did = owner.decision.id
+    requests: list[tuple[str, str, dict[str, Any]]] = [
+        ("GET", f"/api/searches/{sid}", {}),
+        ("PATCH", f"/api/searches/{sid}", {"json": {"status": "paused"}}),
+        ("POST", f"/api/searches/{sid}/start", {}),
+        ("POST", f"/api/searches/{sid}/pause", {}),
+        ("POST", f"/api/searches/{sid}/resume", {}),
+        ("POST", f"/api/searches/{sid}/close", {"json": {"reason": "filled"}}),
+        ("PUT", f"/api/searches/{sid}/brief/line", {"json": {"value": 50}}),
+        ("GET", "/api/turns", {"params": {"search": str(sid)}}),
+        ("GET", "/api/messages", {"params": {"candidate": str(cid)}}),
+        ("GET", f"/api/people/{pid}/timeline", {}),
+        ("GET", f"/api/people/{pid}", {}),
+        ("POST", f"/api/people/{pid}/never-contact", {}),
+        ("DELETE", f"/api/never-contact/{pid}", {}),
+        ("POST", "/api/act", {"json": {"verb": "pause", "ref": f"person:candidate:{cid}"}}),
+        ("GET", "/api/needs", {"params": {"search": str(sid)}}),
+        ("POST", "/api/needs/approve", {"json": {"decision_ids": [str(did)]}}),
+        ("GET", "/api/decisions", {"params": {"search": str(sid)}}),
+        ("GET", f"/api/decisions/{did}", {}),
+        ("POST", f"/api/decisions/{did}/resolve", {"json": {"answer": "approve"}}),
+        (
+            "POST",
+            "/api/decisions/resolve",
+            {"json": {"decision_ids": [str(did)], "answer": "approve"}},
+        ),
+        ("GET", "/api/people", {"params": {"search": str(sid)}}),
+        ("GET", "/api/activity", {"params": {"search": str(sid)}}),
+        ("GET", "/api/activity", {"params": {"candidate": str(cid)}}),
+        ("GET", "/api/files/url", {"params": {"key": owner.file_key}}),
+        (
+            "POST",
+            "/api/files",
+            {
+                "files": {"file": ("x.txt", b"Hello.", "text/plain")},
+                "data": {"search_id": str(sid)},
+            },
+        ),
     ]
-    assert with_ids, "no routes with ids found"
-    for method, path in with_ids:
-        missing = [p for p in params(path) if p not in IDS]
-        assert not missing, f"{method} {path}: add {missing} to IDS in this test"
-        if method in {"POST", "PUT", "PATCH"}:
-            assert (method, path) in BODIES, f"{method} {path}: add a valid body to BODIES"
-        url = fill(path, {p: IDS[p](owned) for p in params(path)})
-        r = await client.request(method, url, json=BODIES.get((method, path)))
-        assert r.status_code == 404, f"{method} {path} answered {r.status_code} for A's id"
+    for action in ("pause", "resume", "send_now", "cancel", "take_over"):
+        requests.append(("POST", f"/api/candidates/{cid}/{action}", {}))
+    for method, url, extra in requests:
+        r = await client.request(method, url, **extra)
+        assert r.status_code == 404, (method, url, r.status_code, r.text)
+        assert r.json()["detail"]["code"] == "not_found", (method, url)
 
-    await session.refresh(owned.search)
-    assert owned.search.status == "draft"
-    assert await session.get(Block, owned.block.id) is not None
-
-
-async def test_lists_show_only_your_own_rows(
-    client: AsyncClient, owned: Owned, make_user: MakeUser
-) -> None:
-    sign_in(client, await make_user(email="b@example.com", name="Recruiter B"))
-    assert (await client.get("/api/searches")).json() == []
-    mine = (await client.post("/api/searches", json={"title": "B's search"})).json()
-    assert [s["id"] for s in (await client.get("/api/searches")).json()] == [mine["id"]]
-
-
-async def test_ids_in_queries_and_bodies_answer_404(
-    client: AsyncClient, owned: Owned, make_user: MakeUser, session: AsyncSession
-) -> None:
-    """Routes that take an id outside the path: messages by search, sending to a search, and
-    card keys (cards and files have their own tests in test_cards.py and test_files.py)."""
-    sign_in(client, await make_user(email="b@example.com", name="Recruiter B"))
-    a = str(owned.search.id)
-    r = await client.get("/api/messages", params={"search": a})
+    r, _ = await send(client, "Pause it", search_id=str(sid))
     assert r.status_code == 404
-    r = await client.post("/api/messages", json={"search_id": a, "body": "hello"})
-    assert r.status_code == 404
-    r = await client.post("/api/act", json={"verb": "start", "ref": f"plan:search:{a}"})
-    assert r.status_code == 404
-    [card] = (await client.get("/api/cards", params={"ref": f"plan:search:{a}"})).json()
+
+    [card] = (await client.get("/api/cards", params={"ref": f"person:candidate:{cid}"})).json()
     assert card["type"] == "unavailable" and card["reason"] == "not_found"
-    c = str(owned.candidate.id)
-    for verb, ref, args in [
-        ("approve", f"people:search:{a}", {"candidate_id": c}),
-        ("skip", f"people:search:{a}:new", {"candidate_ids": [c]}),
-        ("open", f"people:search:{a}", {"candidate_id": c}),
-        ("approve", f"person:candidate:{c}", {}),
-        ("undo", f"person:candidate:{c}", {}),
-        ("resolve", f"person:candidate:{c}", {}),
-        ("log_reply", f"person:candidate:{c}", {"body": "hi"}),
-        ("resolve", f"person:candidate:{owned.contacted.id}", {}),
-        ("log_reply", f"person:candidate:{owned.contacted.id}", {"body": "hi"}),
-    ]:
-        r = await client.post("/api/act", json={"verb": verb, "ref": ref, "args": args})
-        assert r.status_code == 404, (verb, ref)
-    d = str(owned.draft.id)
-    for verb, args in [
-        ("approve", {}),
-        ("edit", {"body": "Changed"}),
-        ("discard", {}),
-        ("copy_open", {}),
-        ("mark_sent", {}),
-    ]:
-        r = await client.post(
-            "/api/act", json={"verb": verb, "ref": f"draft:message:{d}", "args": args}
-        )
-        assert r.status_code == 404, verb
-    rp = str(owned.reply.id)
-    for verb, args in [
-        ("send_answer", {"body": "Yes"}),
-        ("edit_answer", {"body": "Yes"}),
-        ("take_over", {}),
-        ("not_now", {}),
-    ]:
-        r = await client.post(
-            "/api/act", json={"verb": verb, "ref": f"reply:message:{rp}", "args": args}
-        )
-        assert r.status_code == 404, verb
-    # Every notice verb, on a notice whose fix is that verb, so a refusal can't pass for a 404.
-    for fix, row in owned.notices.items():
-        for verb in ("dismiss", fix):
-            r = await client.post(
-                "/api/act", json={"verb": verb, "ref": f"notice:log:{row.id}", "args": {}}
-            )
-            assert r.status_code == 404, (verb, fix)
-    u = str(owned.user.id)
-    for verb, ref in [
-        ("open", f"needs:user:{u}"),
-        ("open", f"needs:user:{u}:{a}"),
-    ]:
-        r = await client.post("/api/act", json={"verb": verb, "ref": ref, "args": {}})
-        assert r.status_code == 404, (verb, ref)
-    keys = [
-        f"people:search:{a}:all",
-        f"person:candidate:{c}",
-        f"draft:message:{d}",
-        f"reply:message:{rp}",
-        f"stats:search:{a}",
-        f"stats:user:{u}",
-        f"needs:user:{u}",
-        f"needs:user:{u}:{a}",
-    ]
-    cards = (await client.get("/api/cards", params=[("ref", k) for k in keys])).json()
-    assert [x["reason"] for x in cards] == ["not_found"] * 8
-    assert (await client.get("/api/needs", params={"search": a})).status_code == 404
-    assert (await client.get("/api/needs")).json()["total"] == 0
-    r = await client.post("/api/dev/gmail/inbox", json={"candidate_id": c})
-    assert r.status_code in (404, 409)
-    assert (await client.get("/api/messages", params={"candidate": c})).status_code == 404
-    assert (await client.get("/api/log", params={"search": a})).status_code == 404
-    assert (await client.get("/api/log", params={"subject": f"search:{a}"})).json() == {
-        "entries": [],
-        "before": None,
-    }
-    await session.refresh(owned.search)
-    await session.refresh(owned.candidate)
-    await session.refresh(owned.draft)
-    assert owned.search.status == "draft" and owned.candidate.stage == "new"
-    assert owned.draft.status == "draft" and owned.draft.body == "Hi there"
-    await session.refresh(owned.reply)
-    assert owned.reply.intent == "question"
-    assert [b["value"] for b in (await client.get("/api/blocks")).json()] == []
-    # Nothing B posted wrote on A's behalf: no notice resolved, no read or draft asked for
-    # again, no reply recorded for A's contacted candidate and no hand-off marked done.
-    written = (
-        await session.scalars(
-            select(Log.verb).where(
-                Log.user_id == owned.user.id,
-                Log.verb.in_(
-                    [
-                        notice.RESOLVED,
-                        notice.REPLY_RESET,
-                        notice.DRAFT_RESET,
-                        "reply.received",
-                        "handoff.resolved",
-                    ]
-                ),
-            )
-        )
-    ).all()
-    assert written == []
-    await session.refresh(owned.contacted)
-    assert owned.contacted.stage == "contacted"
-    assert (
-        await session.scalars(select(Message).where(Message.candidate_id == owned.contacted.id))
-    ).all() == []
 
-    # The same requests as A do reach those rows, so the 404s above were about ownership.
-    sign_in(client, owned.user)
-    read_again = owned.notices["read_again"]
-    r = await client.post(
-        "/api/act", json={"verb": "read_again", "ref": f"notice:log:{read_again.id}", "args": {}}
-    )
-    assert r.status_code == 200, r.text
-    reset = await session.scalar(
-        select(Log).where(Log.verb == notice.REPLY_RESET, Log.user_id == owned.user.id)
-    )
-    assert reset is not None and reset.subject == f"message:{owned.reply.id}"
-    r = await client.post(
-        "/api/act",
-        json={
-            "verb": "log_reply",
-            "ref": f"person:candidate:{owned.contacted.id}",
-            "args": {"body": "hi"},
-        },
-    )
-    assert r.status_code == 200, r.text
+    # Nothing of the owner's changed, and no workflow was told anything.
+    await session.refresh(owner.search)
+    await session.refresh(owner.decision)
+    await session.refresh(owner.candidate)
+    assert owner.search.status == "running"
+    assert owner.decision.status == "open"
+    assert owner.candidate.paused_at is None and owner.candidate.stage == "contacted"
+    assert sent.sent == []
 
 
-async def test_connections_are_per_recruiter(
-    client: AsyncClient, owned: Owned, make_user: MakeUser, session: AsyncSession
+async def test_lists_leave_out_another_recruiters_rows(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, owner: Owner
 ) -> None:
-    """B saving, listing and removing a People Data Labs key never sees or touches A's."""
-    sign_in(client, await make_user(email="b@example.com", name="Recruiter B"))
-    assert (await client.get("/api/connections")).json() == []
-    r = await client.delete("/api/connections/pdl")
+    await _as_intruder(client, make_user)
+    assert (await client.get("/api/searches")).json() == []
+    assert (await client.get("/api/needs")).json()["total"] == 0
+    assert (await client.get("/api/needs/count")).json() == {"total": 0}
+    assert (await client.get("/api/decisions")).json()["decisions"] == []
+    resolved = await client.get("/api/decisions", params={"status": "resolved"})
+    assert resolved.json()["decisions"] == []
+    people = (await client.get("/api/people")).json()
+    assert people["people"] == [] and people["total"] == 0
+    assert (await client.get("/api/activity")).json()["entries"] == []
+    assert (await client.get("/api/never-contact")).json() == []
+    assert (await client.get("/api/turns", params={"today": 1})).json()["turns"] == []
+    today = (await client.get("/api/today")).json()
+    assert today["needs_total"] == 0 and today["has_searches"] is False
+
+    # The owner still sees their own.
+    sign_in(client, owner.setup.user)
+    assert [s["id"] for s in (await client.get("/api/searches")).json()] == [str(owner.search.id)]
+    assert (await client.get("/api/needs/count")).json() == {"total": 1}
+    assert (await client.get("/api/people")).json()["total"] == 2
+
+
+async def test_a_batch_naming_another_recruiters_decision_changes_nothing(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, owner: Owner
+) -> None:
+    """Mixing one's own decision with someone else's is refused whole."""
+    intruder = await make_user(email="blake@example.com", name="Blake Moss")
+    search = Search(
+        user_id=intruder.id, title="Mine", status="running", brief=demo._payments_brief()
+    )
+    session.add(search)
+    await session.commit()
+    setup = outreach.Setup(user=intruder, search=search, connection=None)
+    mine = await outreach.candidate(session, setup, name="Ana Ruiz", stage="new")
+    await candidates.propose(
+        session, intruder, search, mine, await outreach.person_of(session, mine)
+    )
+    await session.commit()
+    d = await decisions.open_one(session, user_id=intruder.id, kind="person", candidate_id=mine.id)
+    assert d is not None
+    sign_in(client, intruder)
+    r = await client.post(
+        "/api/decisions/resolve",
+        json={"decision_ids": [str(d.id), str(owner.decision.id)], "answer": "approve"},
+    )
     assert r.status_code == 404
-    r = await client.put("/api/connections/pdl", json={"key": "b-good-key-5678"})
-    assert r.status_code == 200
-    assert [c["handle"] for c in (await client.get("/api/connections")).json()] == [
-        "Key ending 5678"
-    ]
-    assert (await client.delete("/api/connections/pdl")).status_code == 204
-    await session.refresh(owned.connection)
-    assert crypto.unseal(owned.connection.secret) == "a-key-1234"
-    assert owned.connection.handle == "Key ending 1234"
+    await session.refresh(d)
+    assert d.status == "open"

@@ -1,25 +1,25 @@
-/* A candidate's outreach, from `GET /api/messages?candidate={id}`: the drafts still waiting (shown
-   as draft cards in the candidate sheet) and what has already gone back and forth. */
+/* A person's timeline across searches, from `GET /api/people/{id}/timeline`: everything sent,
+   received and scheduled, oldest first, and what's still waiting on the recruiter. */
 
-import type { Message } from "@/lib/api/conversation";
+import type { Schema } from "@/lib/api/client";
 
-const OUTBOUND_WAITING = new Set(["draft", "failed", "approved"]);
+export type TimelineMessage = Schema<"MessageOut">;
+export type TimelineItem = Schema<"TimelineItem">;
 
-function outbound(m: Message): boolean {
-  return (m.channel === "email" || m.channel === "linkedin") && m.speaker !== "candidate" && m.speaker !== "user";
+const WAITING = new Set(["draft", "failed", "approved", "sending"]);
+
+/** Outbound messages not sent yet: drafts, approved ones waiting for their time, failed sends. */
+export function waitingDrafts(items: readonly TimelineItem[]): TimelineItem[] {
+  return items.filter((i) => i.message.direction === "out" && WAITING.has(i.message.status));
 }
 
-/** Drafts, failed sends and approved messages not yet sent, oldest first, as their card refs. */
-export function waitingDrafts(messages: readonly Message[]): Message[] {
-  return messages.filter((m) => outbound(m) && OUTBOUND_WAITING.has(m.status ?? "") && !m.sent_at);
+/** The person's latest reply, whose reply card sits under the timeline; null before they reply. */
+export function latestReply(items: readonly TimelineItem[]): TimelineItem | null {
+  const replies = items.filter((i) => i.message.direction === "in");
+  return replies.length ? replies[replies.length - 1]! : null;
 }
 
-/** Sent messages and the candidate's replies, oldest first. */
-export function history(messages: readonly Message[]): Message[] {
-  return messages.filter((m) => (m.channel === "email" || m.channel === "linkedin") && (m.speaker === "candidate" || (outbound(m) && (m.status === "sent" || !!m.sent_at))));
-}
-
-/** "Nov 20" (or "Nov 20, 2025" in another year) for a history row. */
+/** "Nov 20" (or "Nov 20, 2025" in another year). */
 export function shortDate(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return "";
   const date = new Date(iso);
@@ -29,13 +29,50 @@ export function shortDate(iso: string | null | undefined, now: Date = new Date()
   return date.toLocaleDateString("en-US", opts);
 }
 
-/** The one line a history row shows: the subject, or the start of the body. */
-export function historyLine(m: Pick<Message, "subject" | "body">, max = 90): string {
+/** "Thu 9:00 AM" for a time this week, otherwise "Nov 20, 9:00 AM". */
+export function whenLabel(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const days = Math.abs(date.getTime() - now.getTime()) / 86_400_000;
+  if (days < 6) return `${date.toLocaleDateString("en-US", { weekday: "short" })} ${time}`;
+  return `${shortDate(iso, now)}, ${time}`;
+}
+
+/** The one line a row shows: the subject, or the start of the body. */
+export function historyLine(m: Pick<TimelineMessage, "subject" | "body">, max = 90): string {
   const text = m.subject?.trim() || m.body.replace(/\s+/g, " ").trim();
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
-/** "You", "Maya" or "Parley" beside a history row. Sent messages read as the recruiter's own. */
-export function historyWho(m: Pick<Message, "speaker">, candidateFirstName: string): string {
-  return m.speaker === "candidate" ? candidateFirstName || "Them" : "You";
+/** Who a row is from: the person's first name for a reply, Parley or "You" for what was sent. */
+export function historyWho(m: Pick<TimelineMessage, "direction" | "author">, firstName: string): string {
+  if (m.direction === "in") return firstName || "They";
+  return m.author === "you" ? "You" : "Parley";
+}
+
+/** Where a message stands, in a few words: "Sent Nov 20", "Sends Thu 9:00 AM", "Draft". */
+export function statusLine(m: TimelineMessage, now: Date = new Date()): string {
+  switch (m.status) {
+    case "received":
+      return `Replied ${shortDate(m.sent_at ?? m.created_at, now)}`;
+    case "sent":
+      return `Sent ${shortDate(m.sent_at ?? m.created_at, now)}`;
+    case "approved":
+      return m.due_at ? `Sends ${whenLabel(m.due_at, now)}` : "Approved, sending soon";
+    case "sending":
+      return "Sending";
+    case "draft":
+      return "Draft, waiting for you";
+    case "failed":
+      return "Didn't send";
+    case "cancelled":
+      return "Cancelled";
+  }
+}
+
+/** When a row happened, for ordering: sent or received, then due, then created. */
+export function timeOf(m: Pick<TimelineMessage, "sent_at" | "due_at" | "created_at">): string {
+  return m.sent_at ?? m.due_at ?? m.created_at;
 }

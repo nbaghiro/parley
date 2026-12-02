@@ -11,9 +11,9 @@ describe("ThemeSwitch", () => {
   });
   afterEach(cleanup);
 
-  it("starts on system and switches the document theme", () => {
+  it("starts on light and switches the document theme", () => {
     render(<ThemeSwitch />);
-    expect(screen.getByRole("button", { name: "System" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Light" }).getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(screen.getByRole("button", { name: "Dark" }));
     expect(document.documentElement.dataset.theme).toBe("dark");

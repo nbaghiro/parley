@@ -2,12 +2,14 @@ import { expect, test, type Page } from "@playwright/test";
 
 import {
   API_URL,
-  MARKETING_HEADING,
   demoAccounts,
+  followSystemTheme,
+  MARKETING_HEADING,
   newAccount,
   openAs,
   openDemoAccounts,
   searchesOf,
+  signOutFromSettings,
   signUpWithCode,
   todayHeading,
   uniqueEmail,
@@ -16,7 +18,7 @@ import {
 /** The status the search's top bar chip shows beside its name. */
 const STATUS_LABEL: Record<string, string> = {
   draft: "Draft",
-  live: "Live",
+  running: "Running",
   paused: "Paused",
   closed: "Closed",
 };
@@ -24,6 +26,24 @@ const STATUS_LABEL: Record<string, string> = {
 /* Every sign-in path the dev adapter offers, against the real API and its dev issuer: the
    "Sign in as" list, any other address, sign-up, the page a signed-out visitor asked for,
    staying signed in across a reload, signing out, and a token the API refuses. */
+
+test("Option+Shift+D opens the demo accounts on sign-in and sign-up, even from the email field", async ({ page, request }) => {
+  const [account] = await demoAccounts(request);
+  if (!account) throw new Error("no demo accounts");
+  for (const [path, field] of [
+    ["/signin", "Email"],
+    ["/signup", "Work email"],
+  ] as const) {
+    await page.goto(path);
+    await page.getByLabel(field, { exact: true }).click();
+    await page.keyboard.press("Alt+Shift+KeyD");
+    const dialog = page.getByRole("dialog", { name: "Demo accounts" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(account.name, { exact: false }).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
+});
 
 test("each demo account signs in and lands on the right screen", async ({ page, request }) => {
   const accounts = await demoAccounts(request);
@@ -41,14 +61,14 @@ test("each demo account signs in and lands on the right screen", async ({ page, 
       if (!only) throw new Error("no search");
       await expect(page).toHaveURL(new RegExp(`/searches/${encodeURIComponent(only.id)}$`));
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(only.title);
-      await expect(page.locator("main header").getByText(STATUS_LABEL[only.status] ?? "", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("status-line")).toHaveText(new RegExp(`^${STATUS_LABEL[only.status] ?? ""}`));
       await expect(page.getByRole("navigation", { name: "Searches" }).getByRole("link")).toHaveCount(1);
     } else {
       await expect(todayHeading(page, account.name)).toBeVisible();
       await expect(page).toHaveURL(/\/$/);
     }
     await expect(page.getByRole("complementary", { name: "Sidebar" })).toContainText(account.email);
-    await page.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Sign out" }).click();
+    await signOutFromSettings(page);
     await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
   }
 });
@@ -162,7 +182,7 @@ test("a session survives a reload, and signing out ends it", async ({ page, requ
   await page.reload();
   await expect(todayHeading(page, account.name)).toBeVisible();
 
-  await page.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Sign out" }).click();
+  await signOutFromSettings(page);
   await expect(page).toHaveURL(/\/signin$/);
   await page.goto("/settings");
   await expect(page).toHaveURL(/\/signin\?next=%2Fsettings$/);
@@ -272,6 +292,7 @@ test("the offline page names a database that's down, and says when the API answe
 
 test("the offline and sign-in unavailable pages follow a dark system theme", async ({ page, request }) => {
   await page.emulateMedia({ colorScheme: "dark" });
+  await followSystemTheme(page);
   const account = await newAccount(request, "new");
   await openAs(page, account, "/signin");
   await expect(todayHeading(page, account.name)).toBeVisible();

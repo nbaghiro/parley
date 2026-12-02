@@ -1,19 +1,18 @@
-/* The thread (plan 3.3, d2): day dividers, the recruiter's bubbles on the right, and Parley's
-   messages with the mark, the role in small type, the time, prose and cards. */
+/* The thread (d2): day dividers, the recruiter's bubbles on the right, and Parley's turns with
+   the mark, the time, prose and cards. What Parley posts on its own (a sourcing round, a
+   hand-off, a proposal) is an update: it's marked as one and set apart from replies. */
 
 import type { ReactNode } from "react";
 
 import { FileChip } from "@/cards/FileCard";
 import { ThreadCard } from "@/cards/registry";
-import type { CardRef, Message, Upload } from "@/lib/api/conversation";
+import type { CardRef, Turn, Upload } from "@/lib/api/conversation";
 import { Button } from "@/ui/Button";
 import { Mark } from "@/ui/Mark";
 
 import { groupByDay, timeLabel } from "./days";
 import { Prose } from "./Prose";
-import { roleLabel } from "./days";
 import type { Outgoing, StreamingReply } from "./useConversation";
-
 
 export function DayDivider({ label }: { label: string }) {
   return (
@@ -24,30 +23,44 @@ export function DayDivider({ label }: { label: string }) {
 }
 
 export function ParleyMessage({
-  speaker,
   time,
   text,
   cards,
   children,
+  update = false,
   busy = false,
 }: {
-  speaker: string;
   time?: string;
   text: string;
   cards: CardRef[];
   children?: ReactNode;
+  /** Posted by Parley on its own, not a reply to the recruiter. */
+  update?: boolean;
   busy?: boolean;
 }) {
-  const role = roleLabel(speaker);
   return (
-    <article aria-label={`Parley${role ? `, ${role}` : ""}`} aria-busy={busy || undefined} className="mb-7 animate-rise" data-speaker={speaker}>
+    <article
+      aria-label={update ? "Parley, update" : "Parley"}
+      aria-busy={busy || undefined}
+      className={update ? "mb-7 animate-rise border-l-2 border-line2 pl-3.5" : "mb-7 animate-rise"}
+      data-speaker="parley"
+      data-kind={update ? "update" : "message"}
+    >
       <div className="mb-1.5 flex items-center gap-2 text-[13px]">
         <Mark size={20} fg="var(--ink)" />
         <b className="font-semibold">Parley</b>
-        {role ? <span className="text-mute">{role}</span> : null}
+        {update ? <span className="text-mute">Update</span> : null}
         {time ? <time className="ml-auto font-mono text-xs text-faint">{time}</time> : null}
       </div>
-      {text ? <Prose text={text} /> : null}
+      {text ? (
+        update ? (
+          <div className="text-mute">
+            <Prose text={text} />
+          </div>
+        ) : (
+          <Prose text={text} />
+        )
+      ) : null}
       {cards.map((c) => (
         <ThreadCard key={`${c.type}:${c.ref}`} type={c.type} cardRef={c.ref} />
       ))}
@@ -72,7 +85,7 @@ export function RecruiterBubble({
   pending?: boolean;
 }) {
   return (
-    <article aria-label={`${name}, you`} className="mb-7 flex animate-rise flex-col items-end" data-speaker="user">
+    <article aria-label={`${name}, you`} className="mb-7 flex animate-rise flex-col items-end" data-speaker="you">
       {text ? (
         <div className="max-w-[80%] rounded-[18px_18px_6px_18px] bg-soft px-[15px] py-2.5 text-[14.5px] leading-[1.55] whitespace-pre-wrap max-md:max-w-[92%]">
           {text}
@@ -109,7 +122,7 @@ export function Typing({ label }: { label: string | null }) {
 }
 
 type ThreadProps = {
-  messages: Message[];
+  turns: Turn[];
   recruiterName: string;
   outgoing: Outgoing | null;
   reply: StreamingReply | null;
@@ -122,7 +135,7 @@ type ThreadProps = {
 };
 
 export function Thread({
-  messages,
+  turns,
   recruiterName,
   outgoing,
   reply,
@@ -133,7 +146,7 @@ export function Thread({
   onLoadEarlier,
   now = new Date(),
 }: ThreadProps) {
-  const groups = groupByDay(messages, now);
+  const groups = groupByDay(turns, now);
   const first = recruiterName.trim().split(/\s+/)[0] || "You";
   const lastDay = groups[groups.length - 1]?.label;
 
@@ -156,11 +169,11 @@ export function Thread({
           <DayDivider label={group.label} />
           {group.items.map((m) => {
             const time = timeLabel(new Date(m.created_at));
-            if (m.speaker === "user") {
+            if (m.speaker === "you") {
               const fileCards = m.cards.filter((c) => c.type === "file");
               return <RecruiterBubble key={m.id} name={first} time={time} text={m.body} fileCards={fileCards} />;
             }
-            return <ParleyMessage key={m.id} speaker={m.speaker} time={time} text={m.body} cards={m.cards} />;
+            return <ParleyMessage key={m.id} time={time} text={m.body} cards={m.cards} update={m.kind === "update"} />;
           })}
         </section>
       ))}
@@ -171,9 +184,9 @@ export function Thread({
         </>
       ) : null}
       {reply ? (
-        <ParleyMessage speaker={reply.speaker} text={reply.text} cards={reply.cards} busy={sending}>
+        <ParleyMessage text={reply.text} cards={reply.cards} busy={sending}>
           {sending && !reply.error && (reply.status || !reply.text) ? <Typing label={reply.status} /> : null}
-          {reply.error && !reply.noticed ? (
+          {reply.error ? (
             <p role="alert" className="mt-2 mb-0 rounded-[10px] border border-line bg-soft px-3 py-2.5 text-[13.5px] text-mute">
               {reply.error}
             </p>

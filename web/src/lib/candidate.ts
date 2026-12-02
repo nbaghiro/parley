@@ -1,5 +1,6 @@
-/* The candidate sheet's place in the URL: `?candidate=<id>` on whatever page is open, so the
-   sheet opens over the thread, survives a reload, and Back closes it. */
+/* The person sheet's place in the URL: `?candidate=<id>` on whatever page is open, so the sheet
+   opens over the thread, survives a reload, and Back closes it. The id is the person's place in
+   one search; the sheet shows the person across all of them. */
 
 import { navigate } from "@/lib/router";
 
@@ -33,7 +34,7 @@ export function closeCandidate(): void {
   navigate(withCandidate(current(), null), { replace: true });
 }
 
-/** Where a candidate's conversation opens (the email and LinkedIn history, M5). */
-export function conversationPath(candidateId: string): string {
-  return `/candidates/${encodeURIComponent(candidateId)}`;
+/** A shareable link to one person: the People page with their sheet open. */
+export function personPath(candidateId: string): string {
+  return `/people?${CANDIDATE_PARAM}=${encodeURIComponent(candidateId)}`;
 }

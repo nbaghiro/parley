@@ -47,7 +47,9 @@ export function FileCard({ card, act }: CardProps) {
         </p>
       ) : null}
       {file.preview ? (
-        <Button variant="ghost" size="sm" className="mt-1 -ml-2.5" aria-expanded={open} busy={busy} onClick={() => void toggle()}>
+        <Button variant="ghost" size="sm" className="mt-1 -ml-2.5" aria-expanded={open} busy={busy} onClick={() => {
+toggle().catch(() => undefined);
+}}>
           {open ? "Show less" : busy ? "Opening" : "Open"}
         </Button>
       ) : null}

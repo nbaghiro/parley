@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { API_URL, signedInAt } from "./helpers";
+import { API_URL, followSystemTheme, signedInAt } from "./helpers";
 
 /* Settings on the real stack: the footer and the summary time save through PUT /api/settings
    and come back after a reload, invalid values are refused with a reason under each field, the
@@ -28,7 +28,7 @@ test("the footer and the summary time save, and Ground rules' fields are left as
   await expect(page.getByLabel("Postal address")).toHaveValue("100 King St W, Toronto ON");
   await expect(page.getByLabel("Write my summary of the day at")).toHaveValue("06:45");
   const after = (await (await request.get(`${API_URL}/api/settings`, { headers: { Authorization: `Bearer ${account.token}` } })).json()) as Record<string, unknown>;
-  expect(after).toMatchObject({ approval: before.approval, daily_limit: before.daily_limit, handoff: before.handoff, brief_at: "06:45" });
+  expect(after).toMatchObject({ autonomy: before.autonomy, daily_limit: before.daily_limit, handoff: before.handoff, brief_at: "06:45" });
 
   // Today's top bar names the new time and links back here.
   await page.getByRole("link", { name: "Today", exact: true }).first().click();
@@ -68,6 +68,15 @@ test("signing out from Settings returns to sign in", async ({ page, request }) =
   await signedInAt(page, request, "new", "/settings");
   await page.getByRole("main").getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/signin$/);
+});
+
+test("with no theme picked the app stays light under a dark system, like the public site", async ({ page, request }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await signedInAt(page, request, "new", "/settings");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.getByRole("button", { name: "Light" })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("the theme switch overrides the system and is remembered", async ({ page, request }) => {
@@ -142,6 +151,7 @@ test("an API refusal of the summary time is shown under the field", async ({ pag
 for (const scheme of ["light", "dark"] as const) {
   test(`Settings follows a ${scheme} system theme`, async ({ page, request }) => {
     await page.emulateMedia({ colorScheme: scheme });
+    await followSystemTheme(page);
     await signedInAt(page, request, "new", "/settings");
     await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
