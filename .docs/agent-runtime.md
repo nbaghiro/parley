@@ -1,8 +1,8 @@
 # Parley: agent runtime
 
 How Parley's agents run in the final product, written 2026-12-01. It builds on
-`product-vision.md` (what the recruiter sees) and `data-model.md` (the tables). It replaces the
-polling worker in `api/app/worker.py` and section 7 and 8 of `plan.md`.
+`product-vision.md` (what the recruiter sees) and `data-model.md` (the tables). It's built: the
+Temporal worker in `api/app/worker.py` replaced the MVP's polling worker in commit `b26fb07`.
 
 Agents run on Temporal, in Python, with Postgres as the product's source of truth. Each agent
 talks to a model through one interface with three implementations: Claude, Gemini and the
@@ -33,7 +33,8 @@ The rules that keep this simple:
   row is written through one function that takes the thread's lock (section 3.4). Workers never
   write turns.
 
-The agent architecture is option 3 of `reports/Agent architectures for Parley.md`: one
+The agent architecture is option 3 of
+[`research/agent-architectures/report.md`](research/agent-architectures/report.md): one
 conversational agent, workflows in code deciding what runs next, narrow workers in clean
 contexts, and a Guard that checks outbound text.
 
@@ -51,7 +52,9 @@ history stays small. Signals that carry meaning (`send_now`, a send held by the 
 `rubric_changed`, `find_more`) are kept in the workflow's input, so they survive it.
 
 A start or signal the API couldn't deliver (Temporal briefly unreachable) is logged and dropped.
-To recover, the worker reconciles as it starts and hourly: it starts a `SearchWorkflow` for every
+A waiting workflow also re-reads Postgres every six hours (`recheck` in
+`app/workflows/shared.py`), so a lost signal delays it rather than stranding it. To recover
+workflows that never started, the worker reconciles as it starts and hourly: it starts a `SearchWorkflow` for every
 running or paused search, a `CandidateWorkflow` for every working candidate whose workflow hasn't
 finished (`next_step` isn't `none`), and a `MailboxWorkflow` for every Gmail connection, all with
 Temporal's use-existing policy (`app/reconcile.py`). `make e2e` turns this off
@@ -307,15 +310,17 @@ The voice of Parley in chat, and the author of the morning brief.
 
 | Tool | Effects | Does |
 |---|---|---|
-| `read_search`, `read_pipeline`, `read_person`, `read_activity`, `read_decisions` | read | Look things up beyond what the context holds |
+| `read_search`, `read_pipeline`, `read_person`, `read_activity`, `read_decisions`, `read_stats` | read | Look things up beyond what the context holds |
+| `write_brief` | write | Draft every section of the brief from a job description, creating the search if there's none |
 | `set_brief_section` | write, signal | Edit the role, criteria, rubric, fit line or standing guidance |
 | `set_rules` | write, signal | Change autonomy, target, sequence, answers or hand-off triggers for a search |
 | `start_search`, `pause`, `resume`, `close_search` | write, signal | Control a search |
 | `decide` | write, signal | Resolve open decisions the recruiter named |
 | `find_more` | signal | Ask the search to source another round now |
+| `import_people` | write | Turn pasted text, a LinkedIn PDF or an export into people |
 | `rewrite_draft` | write | Run the Writer inline on one draft, with a narrowed tool set |
 | `propose` | write | Create a `proposal` decision |
-| `show_plan`, `show_people`, `show_person`, `show_draft`, `show_reply`, `show_stats` | none | Attach a card to the turn |
+| `show_plan`, `show_people`, `show_person`, `show_draft`, `show_reply`, `show_stats`, `show_needs` | none | Attach a card to the turn |
 
 ### 4.2 Sourcer
 
@@ -323,7 +328,7 @@ Runs inside `SearchWorkflow` activities. It has no chat of its own.
 
 | Tool | Effects | Does |
 |---|---|---|
-| `search_people` | external, spend | Query People Data Labs and Apollo in parallel on the recruiter's keys |
+| `search_people` | external, spend | Query People Data Labs, then Apollo, on the recruiter's keys, stopping once it has enough people |
 | `import_people` | write | Turn pasted text, a LinkedIn PDF or an export into people |
 | `enrich_profile` | external, spend | Fill in a profile |
 | `find_email`, `verify_email` | external, spend | Findymail, then MillionVerifier |
@@ -332,15 +337,18 @@ Runs inside `SearchWorkflow` activities. It has no chat of its own.
 
 ### 4.3 Writer
 
-Runs inside `CandidateWorkflow` activities, and inline from the Planner for rewrites.
+Runs inside `CandidateWorkflow` activities. For a rewrite asked for in chat, the Planner runs a
+narrower `rewrite` role inline, with the Writer's prompt and only `read_thread`,
+`draft_message`, `draft_answer`, `show_draft` and `show_reply` (`api/app/agents/roles.py`).
 
 | Tool | Effects | Does |
 |---|---|---|
 | `read_thread` | read | Everything sent and received with this person |
+| `find_email`, `verify_email` | external, spend | Find and check the address when the Sourcer didn't |
 | `draft_message` | write | Write the draft for step `n` |
 | `draft_answer` | write | Write an answer to a reply, with a confidence |
 | `classify_reply` | none | Intent, a one-line summary and whether a hand-off trigger matched (a structured call) |
-| `show_draft`, `show_reply` | none | Cards, when run inline from chat |
+| `show_draft`, `show_reply` | none | Cards, in the inline `rewrite` role only |
 
 ### 4.4 Single calls
 
@@ -366,8 +374,8 @@ their model.
 - At most 12 steps, 50,000 tokens and 90 seconds per chat turn. Activities get their own limits:
   a sourcing round can take several minutes, and Temporal's heartbeat timeout covers it.
 - A daily token allowance per recruiter, summed from `activity.data`.
-- Provider credits per search: the round stops when the search's allowance is spent and writes a
-  `proposal` asking to raise it.
+- Provider credits per search: `rules.credits`, 500 by default and overridable per search. The
+  round stops when the allowance is spent and writes a `proposal` asking to raise it.
 
 ## 5. Models
 

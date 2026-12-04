@@ -1,5 +1,17 @@
 # Backend core: research and design
 
+> **Status, 2026-12-04.** Historical research. Parts are superseded:
+>
+> - The runtime in section 3 and the runtime parts of sections 4 and 6: Temporal was chosen, as
+>   described in `../agent-runtime.md`.
+> - The schema in section 1.1: `../data-model.md`.
+> - Findymail and MillionVerifier in section 1.2: `email-data/`.
+> - Whether PDL can run on our key: `competitors/vendors.md`. Section 1.2 already notes that
+>   PDL's agreement (§2.2.1) allows display to our customers' own users, with conditions.
+>
+> The open legal questions, the sourcing work not yet built, and the Gmail and LinkedIn findings
+> are listed in `../plan.md` section 15.
+
 Research for the next stage of Parley's backend: people search across providers, outreach from
 the recruiter's own accounts, and the agent runtime. Written 2026-11-30 against the code on
 `main` at `f7a4105` and the plan in `plan.md` (final version 2026-11-27, decisions to

@@ -1,36 +1,26 @@
 # Parley
 
 Parley is a recruiting assistant for one recruiter working alone. The recruiter pastes a job
-description, Parley turns it into a search plan, scores candidates against it, drafts outreach
-from the recruiter's Gmail and handles replies, and the recruiter approves each step. The
-implementation plan is in `.docs/plan.md`.
+description, Parley turns it into a search plan, sources and scores candidates against it,
+writes outreach from the recruiter's Gmail and handles replies. The recruiter chooses how much
+it does alone: approve every send, approve only the first message to each person, or autopilot.
+Everything that needs them collects in Needs you.
 
-This repository is at milestone M6. The database has the seven tables from the plan, sign-in
-runs through Neon Auth, and a recruiter can edit their rules. M2 added the conversation: the
-recruiter pastes or attaches a job description, the Planner drafts a plan from it, and the
-recruiter changes the plan in chat or on its card and starts the search. M3 adds candidates:
-people come in from LinkedIn (a pasted profile, profile URLs, the profile PDF or a Recruiter or
-Sales Navigator CSV) or from People Data Labs and Apollo on the recruiter's own key, each person
-is scored against the rubric with reasons, and the recruiter approves or skips them on the
-people card or the candidate's sheet. M4 adds outreach: the recruiter connects their Gmail,
-approving a candidate gets an intro drafted (Parley finds and verifies a work email first), the
-recruiter approves the draft, and the worker sends it from their Gmail once the send checks pass,
-with follow-ups drafted on schedule and an unsubscribe link in every email. M5 adds replies: the
-worker reads the recruiter's Gmail every two minutes, a reply stops the follow-ups and the Writer
-reads it and drafts an answer on a reply card, which the recruiter sends, edits, takes over or
-closes. Bounces block the address. What needs you collects everything waiting across searches.
-M6 adds Today and the pilot tooling: each morning the Planner writes a two-sentence summary into
-the Today conversation with the needs and stats cards, Ground rules shows today's usage and the
-recent decisions from the log, `make eval` runs the eval set against Claude, and the API and the
-worker write structured logs and report errors to Sentry when a DSN is set.
+The MVP milestones M0 to M6 are built, and the agents now run on Temporal: a workflow per
+search, per candidate in outreach, per Gmail mailbox, and a daily schedule per recruiter. The
+database has nine tables, sign-in runs through Neon Auth, and each agent role can run on Claude
+or Gemini. [`.docs/README.md`](.docs/README.md) lists the docs; the main ones are the product
+vision, the data model, the agent runtime and the plan, which keeps the decisions and launch
+blockers.
 
 ## Layout
 
-- `api/` is the FastAPI app and the worker (Python, managed with uv).
+- `api/` is the FastAPI app and the Temporal worker (Python, managed with uv).
 - `web/` is the React app (Vite, TypeScript, Tailwind, managed with npm).
-- `docker-compose.yml` runs Postgres 18 for local development.
+- `docker-compose.yml` runs Postgres 18 and the Temporal dev server for local development.
 - `scripts/e2e.sh` runs the end-to-end stack behind `make e2e`.
-- `.docs/` holds the plan and the design references.
+- `.docs/` holds the product and architecture docs, the design references and research
+  ([`.docs/README.md`](.docs/README.md)).
 
 ## Running it locally
 
@@ -70,7 +60,7 @@ make api worker web     # the API, the Temporal worker and the web app; Ctrl-C s
 ```
 
 - **Temporal.** Locally it's the dev server from `docker-compose.yml`, in the `default`
-  namespace on the `parley` task queue. Its UI on http://localhost:8037 shows every running
+  namespace on the `parley` task queue. Its UI on http://parley.localhost/temporal shows every running
   search, candidate, mailbox and day workflow and its history. Production needs
   `TEMPORAL_ADDRESS` pointed at Temporal Cloud and `TEMPORAL_API_KEY`.
 - **The worker.** `make worker` runs `python -m app.worker`. As it starts it sets each

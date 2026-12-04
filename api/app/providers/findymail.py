@@ -1,5 +1,7 @@
 """Findymail: find a candidate's work email (plan section 9). A platform key,
-`FINDYMAIL_API_KEY`; its plans allow resale and embedding.
+`FINDYMAIL_API_KEY`. Whether its terms allow this embedded use is under review: its pricing
+page allows embedding on credit plans, but its acceptable use policy bans use for a third
+party's benefit (`.docs/research/email-data/`).
 
 - By LinkedIn profile, `POST /api/search/linkedin {linkedin_url}`, when the candidate has one.
 - Otherwise by name and company, `POST /api/search/name {name, domain}`. Findymail takes a

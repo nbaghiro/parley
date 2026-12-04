@@ -5,8 +5,9 @@ our discussion of the same date: Parley runs each search end to end, the recruit
 much it does alone, and everything that needs the recruiter collects in Needs you. Agents run on
 Temporal, in Python.
 
-This replaces section 4 of `plan.md` once it's built. The schema in the code today is the one in
-`plan.md`; section 8 below lists what changes.
+It's built: the baseline migration `api/migrations/versions/20261201_0001_baseline.py` creates
+these tables, and `api/app/tables.py` and `api/app/shapes.py` match this doc. It replaces section 4
+of `plan.md`. Section 8 lists what changed from the MVP's schema.
 
 ## 1. Where things live
 
@@ -28,6 +29,7 @@ column stores them:
 |---|---|---|
 | Search | `search:{search_id}` | From Start to Close: keeps the pipeline at its target, rescores when the rubric changes, pauses and closes |
 | Candidate | `candidate:{candidate_id}` | From approval to a final stage: the sequence, replies, answers and the hand-off |
+| Mailbox | `mailbox:{connection_id}` | While a Gmail connection exists: reads new mail for replies, bounces and complaints |
 | Day | `user:{user_id}:day` | On a schedule: the morning brief, the digest, checks for searches that have gone quiet |
 
 ## 2. Tables
@@ -368,7 +370,8 @@ The recruiter's defaults, plus settings that only exist at account level:
   "quiet_hours": {"from": "19:00", "to": "08:00", "tz": "America/Toronto"},
   "exclude": {"companies": ["Acme"], "domains": ["acme.com"]},
   "footer": {"name": "Avery Chen", "address": "100 King St W, Toronto ON"},
-  "brief_at": "07:00"
+  "brief_at": "07:00",
+  "credits": 500
 }
 ```
 
@@ -379,18 +382,20 @@ The recruiter's defaults, plus settings that only exist at account level:
 - `target` is how many people Parley keeps in outreach for a search.
 - `answers` lists the reply intents Parley may answer alone under `intros` and `autopilot`.
   Interest always becomes a hand-off, and so does anything that matches `handoff`.
+- `credits` is how many provider credits a search may spend (people searched, enriched, emails
+  found and verified). A sourcing round that reaches it stops and proposes raising it.
 - Account-level only: `daily_limit`, `quiet_hours`, `exclude`, `footer` and `brief_at`. The daily
   limit and quiet hours belong to the mailbox, so a search can't raise them.
 
 ### 3.2 `search.rules`
 
-Any of `autonomy`, `target`, `sequence`, `answers` and `handoff`. A key that's absent uses the
+Any of `autonomy`, `target`, `sequence`, `answers`, `handoff` and `credits`. A key that's absent uses the
 recruiter's default. The effective rules are `user.rules` merged with `search.rules`, computed
 in one function.
 
 ### 3.3 `search.brief`
 
-As today, without `sequence` and `handoff`, which move to `rules`, and with a new `guidance`
+The MVP's brief without `sequence` and `handoff`, which moved to `rules`, and with a `guidance`
 section: standing instructions from the recruiter ("never mention the salary range", "lead with
 the remote policy") that the Writer and the Guard read. Each section records who
 last changed it:
@@ -426,6 +431,7 @@ company, detail}]}`.
 ```
 
 - `kind` is one of `paste`, `pdf`, `export`, `pdl` or `apollo`.
+- `key_owner` is `recruiter` or `parley`: whose provider key fetched the person.
 - `file` holds the R2 object for `pdf` and `export`.
 
 ### 3.5 `candidate.next_step`
@@ -543,13 +549,14 @@ A row holds the key and the name: `search.brief.source.file`, `person.origin.fil
 The day job's retention sweep removes a search's prefix 30 days after the search closed (once,
 recorded as a `search.files_removed` activity row), instead of an R2 lifecycle rule, so the
 rule lives in code with the rest of retention. It deletes a person's prefix when it deletes the
-person. Production refuses to start unless `STORAGE_URL` is `r2://{bucket}` with its R2
+person. Production refuses to start unless `STORAGE_URL` is `r2://{bucket}` (or another S3-compatible `s3://` bucket) with its
 credentials set.
 
 ## 6. Retention and deletion
 
-The numbers are the ones proposed in `backend-core-research.md` section 1.3, still to be
-confirmed (decision 4 in its section 6).
+The numbers are the ones proposed in
+[`research/backend-core-2026-11-30.md`](research/backend-core-2026-11-30.md) section 1.3, still
+to be confirmed (decision 4 in its section 6).
 
 - **Unengaged people.** A person sourced from a provider gets `delete_after` set to 90 days
   ahead. The day job deletes them, and their R2 prefix, when it passes. Approving them in any
@@ -582,9 +589,12 @@ confirmed (decision 4 in its section 6).
 | Spend against budget | Sums over `activity.data` |
 | A person's timeline | Their candidates' messages across searches |
 
-## 8. Changes from today's schema
+## 8. Changes from the MVP's schema
 
-| Today | Final |
+The MVP had seven tables (`user`, `connection`, `search`, `candidate`, `message`, `log`,
+`block`). The baseline migration replaced them with the nine above:
+
+| MVP | Now |
 |---|---|
 | `candidate` is the human and their place in a search | Split into `person` and `candidate` |
 | `message` holds chat and correspondence | Chat moves to `turn`; `message` is correspondence only, with `direction` and `key` |
@@ -599,7 +609,7 @@ confirmed (decision 4 in its section 6).
 | Email status from the latest log row | `person.email_status` and `email_checked_at` |
 | Fit derived on read | `candidate.fit`, stored and recomputed |
 
-There's no production data yet, so this lands as a fresh baseline migration rather than a chain
+There was no production data, so this landed as a fresh baseline migration rather than a chain
 of changes.
 
 ## 9. Open points
@@ -607,5 +617,7 @@ of changes.
 - **Retention periods.** 30 and 90 days, as proposed in the research doc, until confirmed.
 - **Calendar connection.** The `calendar` provider is reserved for call booking, which follows
   launch.
+- **Provider-side work not built yet.** No cache of provider responses, and PDL's
+  subject-request opt-outs aren't acted on (see `plan.md` section 15).
 - **Teams.** Everything is scoped by `user_id`. Teams would add an organisation to `user` and
   change the scoping, which this model doesn't do yet.

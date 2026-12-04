@@ -1,5 +1,10 @@
 # Launch QA
 
+> **Archived 2026-12-04.** A QA pass written at M4 against the MVP's polling worker, seven-table
+> schema and approval modes. Most of its "Not built yet" items were built in M5, M6 and the
+> Temporal move, and several of the test files it cites no longer exist. Kept for its ticket
+> format and walk structure, which a fresh pre-launch checklist can reuse.
+
 The launch QA plan for Parley: a pass across every product surface of the recruiter's web app, its sign-in, the API and the worker, as 9 areas and 31 tickets. Parley is part way through its MVP. Milestones M0 to M4 of `plan.md` are built: the schema and the shell (M1), sign-in through Neon Auth (M1a), the conversation, the Planner and the plan card (M2), candidate imports, People Data Labs and Apollo, scoring and the people and person cards (M3), and outreach from the recruiter's Gmail with the send checks, unsubscribe and the never-contact list (M4). M4 is in the code and the README but wasn't committed when this plan was written. Replies, hand-offs and Needs you (M5) and Today's conversation, the morning summary, Ground rules, the eval set and error reporting (M6) are still to build, and nothing is deployed. Each ticket is one outcome a recruiter can rely on, and it passes when its QA steps pass locally and on production. Each lists the tests that prove it, the tests still to write and what only a person can check.
 
 This file is the ticket plan. The facts behind it are in `plan.md` (the decisions, the data model, the cards, the worker, the integrations and the milestones; its section 15 wins over the sections above it) and the repository's `README.md`, which describes what each milestone built. The layout and copy follow `design/d2-parley-focus.html`, with colour and type from `design/d8-parley-topbar.html`. Where this file and one of those disagree about how something works, that document wins and this file is corrected.
