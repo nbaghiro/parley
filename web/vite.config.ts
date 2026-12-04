@@ -7,6 +7,9 @@ import { defineConfig } from "vite";
 
 // Parley's fixed local ports: web 8030, API 8031.
 const apiTarget = process.env.API_URL ?? "http://localhost:8031";
+// The Temporal dev server's UI (docker-compose.yml) serves under /temporal, so it opens at
+// http://parley.localhost/temporal as well as on its own port.
+const temporalUiTarget = process.env.TEMPORAL_UI_URL ?? "http://localhost:8037";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -24,6 +27,7 @@ export default defineConfig({
     proxy: {
       "/api": { target: apiTarget, changeOrigin: false },
       "/u/": { target: apiTarget, changeOrigin: false },
+      "/temporal": { target: temporalUiTarget, changeOrigin: true, ws: true },
     },
   },
   preview: {

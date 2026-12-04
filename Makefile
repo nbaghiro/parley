@@ -14,7 +14,7 @@ NPM ?= npm
 
 help:
 	@echo "up          start Postgres 18 and the Temporal dev server (docker compose), then apply"
-	@echo "            migrations; Temporal's UI is on http://localhost:8037"
+	@echo "            migrations; Temporal's UI is on http://parley.localhost/temporal"
 	@echo "down        stop it"
 	@echo "install     install backend (uv) and frontend (npm) dependencies, and Chromium for e2e"
 	@echo "api         run the API on :8031 with reload"

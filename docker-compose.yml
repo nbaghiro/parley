@@ -23,8 +23,9 @@ services:
       retries: 30
 
   # Temporal's dev server for the workflows (.docs/agent-runtime.md): gRPC on 8036, the web UI on
-  # 8037. State is in memory, so a restart starts with no workflows; the worker sets every
-  # recruiter's daily schedule again as it starts. `make e2e` uses its own `e2e` namespace.
+  # 8037 under /temporal, so the web dev server can proxy it at http://parley.localhost/temporal.
+  # State is in memory, so a restart starts with no workflows; the worker sets every recruiter's
+  # daily schedule again as it starts. `make e2e` uses its own `e2e` namespace.
   temporal:
     image: temporalio/temporal:1.5.1
     command:
@@ -36,6 +37,8 @@ services:
       - "7233"
       - --ui-port
       - "8233"
+      - --ui-public-path
+      - /temporal
       - --namespace
       - default
       - --namespace
