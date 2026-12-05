@@ -1,38 +1,33 @@
-"""People search on the recruiter's own key (plan sections 2 and 9): People Data Labs and Apollo.
+"""People search on Parley's own People Data Labs key (`.docs/connections.md` section 3).
 
-Both adapters (`app.providers.pdl`, `app.providers.apollo`, ported from Sourcewell's
-`ext/pdl.py` and `ext/apollo.py`) speak the same small contract:
+The adapter (`app.providers.pdl`, ported from Sourcewell's `ext/pdl.py`) speaks a small
+contract:
 
 - `search(query, limit, cursor)` returns a page of `PersonHit`s and the cursor for the next one;
-- `enrich(linkedin=, email=, name=, company=, provider_id=)` fills in one person, or None;
-- `verify_key()` says whether the provider accepts the key, when it's saved in Settings.
+- `enrich(linkedin=, email=, name=, company=, provider_id=)` fills in one person, or None.
 
 A failure raises `ProviderError`, never an empty page: "the provider is down" and "nobody
-matched" must not look the same. `rejected` marks a key the provider refused (401 or 403), which
-the caller records on the connection so Settings can show it.
+matched" must not look the same. `rejected` marks a key PDL refused (401 or 403), which is
+Parley's problem to fix, not the recruiter's, so it's logged as an error and the round treats
+it like an outage.
 
-`providers_for(session, user)` builds the adapters for the recruiter's working connections, in
-a fixed order (People Data Labs, then Apollo). With `FAKE_PROVIDERS=true` (tests and `make e2e`)
-the adapters are `app.providers.fake_people.FakePeople`, which never touches the network.
+`people_search(user)` is the adapter every search uses, or None when `PDL_API_KEY` isn't set
+(then sourcing only scores the people a recruiter imports). With `FAKE_PROVIDERS=true` (tests
+and `make e2e`) it's `app.providers.fake_people.FakePeople`, switched on per account through
+`/api/dev/people-search`, which never touches the network.
 """
 
 import re
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app import crypto
 from app.settings import get_settings
 from app.shapes import Brief, CareerItem
-from app.tables import Connection, User
+from app.tables import User
 
-SearchProvider = Literal["pdl", "apollo"]
-SEARCH_PROVIDERS: tuple[SearchProvider, ...] = ("pdl", "apollo")
+SearchProvider = Literal["pdl"]
 NAMES: dict[str, str] = {
     "pdl": "People Data Labs",
-    "apollo": "Apollo",
     "findymail": "Findymail",
     "millionverifier": "MillionVerifier",
     "gmail": "Gmail",
@@ -114,8 +109,6 @@ class PeopleProvider(Protocol):
         provider_id: str | None = None,
     ) -> PersonHit | None: ...
 
-    async def verify_key(self) -> bool: ...
-
 
 def excluded(hit: PersonHit, exclude: list[str]) -> bool:
     """Whether the hit works at a company the brief excludes, compared case-insensitively and
@@ -163,50 +156,20 @@ def query_from_brief(brief: Brief) -> Query:
     )
 
 
-# --- the recruiter's providers ---------------------------------------------------------------
+# --- the provider -------------------------------------------------------------------------
 
 
-def adapter(provider: SearchProvider, key: str) -> PeopleProvider:
-    if get_settings().fake_providers:
-        from app.providers.fake_people import FakePeople
+def people_search(user: User) -> PeopleProvider | None:
+    """The people search for this recruiter's searches: People Data Labs on Parley's key, or
+    None when it isn't configured."""
+    settings = get_settings()
+    if settings.fake_providers:
+        from app.providers.fake_people import FakePeople, mode_for
 
-        return FakePeople(provider, key)
-    if provider == "pdl":
-        from app.providers.pdl import PDLProvider
+        mode = mode_for(user.id)
+        return None if mode == "off" else FakePeople(mode)
+    if not settings.pdl_api_key:
+        return None
+    from app.providers.pdl import PDLProvider
 
-        return PDLProvider(key)
-    from app.providers.apollo import ApolloProvider
-
-    return ApolloProvider(key)
-
-
-async def connections_for(session: AsyncSession, user: User) -> list[Connection]:
-    """The recruiter's search connections that are working, People Data Labs first."""
-    rows = (
-        await session.scalars(
-            select(Connection).where(
-                Connection.user_id == user.id,
-                Connection.provider.in_(SEARCH_PROVIDERS),
-                Connection.status == "ok",
-            )
-        )
-    ).all()
-    return sorted(rows, key=lambda c: SEARCH_PROVIDERS.index(c.provider))
-
-
-async def providers_for(
-    session: AsyncSession, user: User
-) -> list[tuple[Connection, PeopleProvider]]:
-    out: list[tuple[Connection, PeopleProvider]] = []
-    for connection in await connections_for(session, user):
-        try:
-            key = crypto.unseal(connection.secret)
-        except crypto.Unsealable:
-            continue
-        out.append((connection, adapter(connection.provider, key)))  # type: ignore[arg-type]
-    return out
-
-
-def hint(key: str) -> str:
-    """How a saved key is labelled in Settings: never the key, only its last four characters."""
-    return f"Key ending {key[-4:]}" if len(key) >= 8 else "Key saved"
+    return PDLProvider(settings.pdl_api_key)

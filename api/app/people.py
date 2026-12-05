@@ -32,7 +32,7 @@ from app.tables import Candidate, Message, Person, Search
 DoNotContact = Literal["opted_out", "bounced", "complained", "by_you"]
 UNENGAGED_DAYS = 90
 CLOSED_DAYS = 30
-PROVIDER_KINDS = ("pdl", "apollo")
+PROVIDER_KINDS = ("pdl",)
 WAITING = ("draft", "approved")
 
 
@@ -180,7 +180,7 @@ async def upsert(
                 kind=incoming.kind,
                 fetched_at=at,
                 provider_id=incoming.provider_id,
-                key_owner="recruiter" if incoming.kind in PROVIDER_KINDS else None,
+                key_owner="parley" if incoming.kind in PROVIDER_KINDS else None,
                 file=incoming.file,
             )
         ),

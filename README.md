@@ -165,36 +165,33 @@ streams, so it's complete in the thread even if the page closes mid-reply.
   or provider id) is skipped, and only work email addresses are kept. When the parser can't
   read a pasted profile or a PDF, the model reads it once with structured output. A CSV is
   shown to the model as a preview; the tool reads the whole file.
-- **People search keys.** Settings saves the recruiter's own People Data Labs or Apollo key
-  with `PUT /api/connections/{provider} {key}`. The key is checked with the provider, sealed in
-  the database and never returned; Settings sees the provider, its status and the key's last
-  four characters. A key a provider later refuses is marked `failed` and a notice with Open
-  Settings explains it.
+- **People search.** Every search runs on Parley's own People Data Labs key (`PDL_API_KEY`),
+  charged to the search's credit allowance, so there's no key for the recruiter to enter. A key
+  PDL refuses is logged as an error for us to fix; the recruiter isn't asked to do anything.
 - **Scoring.** Each person is scored in one structured-output request that returns `met`,
   `partial` or `missed` with evidence for every rubric line (`api/app/agents/scorer.py`). The
   fit score, whether someone is proposed (still new and at or above the bar) and the one-line
   reason are derived from those verdicts and the brief (`api/app/scoring.py`), so editing the
   rubric or the bar changes them without rescoring.
-- **The Sourcer and the source job.** The worker claims each live search once a day (and right
-  after it starts, or when the recruiter asks Parley to find more people), moves it to 05:00
-  the next morning in the recruiter's time zone, and runs the Sourcer: it scores anyone waiting,
-  searches People Data Labs or Apollo with the brief's titles, locations and must-haves, scores
-  who it found and posts the proposed people in the search's conversation. Without a people
-  search connected it says so once, with Open Settings, and makes no model call.
+- **The Sourcer.** Each running search's `SearchWorkflow` runs a sourcing round when it starts,
+  when the recruiter asks for more people, and then daily while the pipeline is under its
+  target. The Sourcer scores anyone waiting, searches People Data Labs with the brief's titles,
+  locations and must-haves, scores who it found and posts the proposed people in the search's
+  conversation. Without `PDL_API_KEY` it only scores imported people.
 - **Cards.** The `people` card (`people:search:<id>[:<filter>[:<limit>]]`, filters `proposed`,
   `new`, `approved`, `skipped`, `contacted`, `declined` and `all`) lists people best fit first,
   with counts for every filter, and takes `approve`, `skip`, `undo` and `open` for one person or
   several. The `person` card (`person:candidate:<id>`) is the candidate's sheet: profile,
   career, every rubric line with its weight, verdict and evidence, and where they came from.
-  Every decision goes through `set_stage` and writes a `stage.changed` log row, which `GET
-  /api/log?search=<id>` returns with the rest of the search's activity.
+  Every decision goes through `set_stage` and writes a `candidate.<stage>` activity row, which
+  the Activity screen shows with the rest of the search's activity.
 
 Tests and `make e2e` use `FakeLLM` (`LLM=fake`), which plays the Planner and the Sourcer for
 the cases the specs drive, reads job descriptions with simple patterns, and scores a profile by
 checking each rubric line against its words, years, seniority and location. With
-`FAKE_PROVIDERS=true` People Data Labs and Apollo answer from a pool of invented people
-(`api/app/providers/fake_people.py`): any key is accepted except one starting with `bad`, a key
-containing `unreachable` fails every search, and one containing `empty` finds nobody. Neither
+`FAKE_PROVIDERS=true` People Data Labs answers from a pool of invented people
+(`api/app/providers/fake_people.py`), switched per account with `PUT /api/dev/people-search
+{mode}`: `on`, `off`, `refused`, `unreachable`, `empty` or `slow`. Neither
 fake calls Anthropic or a provider. Four phrases in a message reach the states that are
 otherwise hard to produce: "simulate an error", "simulate a long run", "simulate the daily
 limit" and "simulate a slow reply".

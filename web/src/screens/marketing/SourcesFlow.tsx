@@ -16,7 +16,6 @@ import "./flow.css";
 const SOURCE_LOGOS: Record<string, () => ReactElement> = {
   Gmail,
   "People Data Labs": () => <Lettermark text="pdl" bg="#1b1b1a" fg="#fff" size={8.5} />,
-  Apollo: () => <Lettermark text="A" bg="#FFD23F" fg="#1b1b1a" size={13} />,
   "LinkedIn Recruiter exports": LinkedIn,
   "Sales Navigator exports": SalesNavigator,
   "LinkedIn profile PDFs": ProfilePdf,

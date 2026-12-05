@@ -71,7 +71,7 @@ async def test_the_active_account_has_work_waiting(client: AsyncClient) -> None:
     [plan] = (await client.get("/api/cards", params={"ref": f"plan:search:{closed['id']}"})).json()
     assert (plan["status"], plan["can_start"]) == ("closed", False)
     me = (await client.get("/api/me")).json()
-    assert {c["provider"] for c in me["connections"]} == {"gmail", "pdl"}
+    assert {c["provider"] for c in me["connections"]} == {"gmail"}
     never = (await client.get("/api/never-contact")).json()
     assert {e["reason"] for e in never} == {"opted_out", "bounced"}
 
@@ -90,7 +90,7 @@ async def test_seeding_again_replaces_the_accounts(
         for table in (User, Search, Person, Candidate, Connection, Decision)
     }
     assert again == counts
-    assert counts["user"] == 7 and counts["search"] == 10 and counts["connection"] == 5
+    assert counts["user"] == 7 and counts["search"] == 10 and counts["connection"] == 4
     # Ines is one person in two of the outreach account's searches.
     people, in_searches = counts["person"] or 0, counts["candidate"] or 0
     assert in_searches > people - 2

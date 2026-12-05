@@ -109,7 +109,7 @@ async def test_provider_people_get_the_retention_clock_until_they_engage(
     [c] = found.candidates
     person = await session.get(Person, c.person_id)
     assert person is not None and person.delete_after is not None
-    assert person.origin["key_owner"] == "recruiter" and person.origin["provider_id"] == "pdl-1"
+    assert person.origin["key_owner"] == "parley" and person.origin["provider_id"] == "pdl-1"
     await candidates.decide(session, a, [(c, person)], "approve", actor="you", why="Good")
     assert person.delete_after is None
 

@@ -1,12 +1,8 @@
-"""Connections: the recruiter's Gmail, and their own People Data Labs and Apollo keys.
+"""Connections: the recruiter's Gmail. People Data Labs, Findymail and MillionVerifier run on
+Parley's own keys, so they're never connected here.
 
 - `GET /api/connections` lists what's connected: the provider, its status, a label (the Gmail
-  address, or `Key ending 7f2a`, never the key) and when it was connected.
-- `PUT /api/connections/{provider} {key}` checks the key with the provider, seals it
-  (`app.crypto.seal`) and saves it, replacing any earlier key. A key the provider refuses
-  answers 422 `invalid_key`; a provider that can't be reached answers 502
-  `provider_unavailable`, and nothing is saved. It takes `pdl` and `apollo`. Findymail and
-  MillionVerifier run on Parley's own keys, so they're never connected here.
+  address) and when it was connected.
 - `DELETE /api/connections/{provider}` removes the connection and its sealed secret. For Gmail
   it also asks Google to revoke the grant (best effort).
 
@@ -58,29 +54,24 @@ from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.providers import gmail
-from app.providers.people import NAMES, ProviderError, SearchProvider, adapter, hint
 from app.tables import Activity, Connection, User
 
 log = logging.getLogger("parley.connections")
 
 router = APIRouter(prefix="/api", tags=["connections"], responses=UNAUTHENTICATED)
 
-Provider = Literal["gmail", "linkedin", "calendar", "pdl", "apollo", "findymail", "millionverifier"]
+Provider = Literal["gmail", "linkedin", "calendar", "findymail", "millionverifier"]
 
 
 class ConnectionOut(BaseModel):
     provider: Provider
     status: Literal["ok", "failed"]
-    # A label for Settings: the Gmail address, or the last four characters of a key.
+    # A label for Settings: the Gmail address.
     handle: str
     # Why it stopped working, in words for the recruiter; null while it works.
     failure: str | None
     checked_at: datetime | None
     created_at: datetime
-
-
-class KeyIn(BaseModel):
-    key: str = Field(min_length=8, max_length=400)
 
 
 def _out(c: Connection) -> ConnectionOut:
@@ -100,45 +91,6 @@ async def list_connections(user: CurrentUser, session: Session) -> list[Connecti
         select(Connection).where(Connection.user_id == user.id).order_by(Connection.provider)
     )
     return [_out(c) for c in rows.all()]
-
-
-@router.put("/connections/{provider}", response_model=ConnectionOut, responses=errors(422, 502))
-async def save_key(
-    provider: SearchProvider, body: KeyIn, user: CurrentUser, session: Session
-) -> ConnectionOut:
-    key = body.key.strip()
-    name = NAMES[provider]
-    try:
-        accepted = await adapter(provider, key).verify_key()
-    except ProviderError:
-        raise problem(
-            502,
-            "provider_unavailable",
-            f"Parley couldn't reach {name} to check the key. Try again in a minute.",
-        ) from None
-    if not accepted:
-        raise problem(422, "invalid_key", f"{name} didn't accept that key. Check it and try again.")
-    row = await session.scalar(
-        select(Connection).where(Connection.user_id == user.id, Connection.provider == provider)
-    )
-    replaced = row is not None
-    if row is None:
-        row = Connection(user_id=user.id, provider=provider, handle="", secret=b"")
-        session.add(row)
-    row.handle = hint(key)
-    row.secret = crypto.seal(key)
-    row.status = "ok"
-    row.failure = None
-    await session.flush()
-    await session.refresh(row)
-    await record(
-        session,
-        user_id=user.id,
-        actor="you",
-        verb="connection.connected",
-        data={"provider": provider, "replaced": replaced},
-    )
-    return _out(row)
 
 
 @router.delete("/connections/{provider}", status_code=204, responses=errors(404))

@@ -1,13 +1,12 @@
-/* The connection card: Gmail or a provider key that stopped working, why, and the fix. For Gmail
-   the fix leaves for Google's consent screen, which comes back to this page. A provider key is
-   replaced in Settings. */
+/* The connection card: a Gmail that stopped working, why, and the fix, which leaves for Google's
+   consent screen and comes back to this page. Gmail is the only connection a recruiter makes;
+   People Data Labs and the email checks run on Parley's own keys. */
 
 import { useState } from "react";
 
 import type { Schema } from "@/lib/api/client";
 import { startGmail } from "@/lib/api/gmail";
 import { describeError } from "@/lib/api/http";
-import { navigate } from "@/lib/router";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
 import { Icon } from "@/ui/Icon";
@@ -29,21 +28,17 @@ export function ConnectionCard({ card, act }: CardProps) {
   const [error, setError] = useState<string | null>(null);
   if (!connection) return <UnknownCard card={card} />;
   const failed = connection.status === "failed";
-  const gmail = connection.provider === "gmail";
 
   async function fix() {
     setBusy(true);
     setError(null);
     try {
       await act("reconnect");
-      if (gmail) {
-        // The page leaves for Google, so the button stays busy until it does.
-        window.location.assign(await startGmail(window.location.pathname + window.location.search));
-        return;
-      }
-      navigate("/settings");
+      // The page leaves for Google, so the button stays busy until it does.
+      window.location.assign(await startGmail(window.location.pathname + window.location.search));
+      return;
     } catch (e) {
-      setError(describeError(e, gmail ? "Gmail couldn't be reconnected. Try again from Settings." : "That didn't work. Try again from Settings."));
+      setError(describeError(e, "Gmail couldn't be reconnected. Try again from Settings."));
     }
     setBusy(false);
   }
@@ -58,7 +53,7 @@ export function ConnectionCard({ card, act }: CardProps) {
           <b className="font-semibold">{failed ? `${connection.name} stopped working` : `${connection.name} is connected`}</b>
           <div className="mt-0.5 text-[13.5px] text-mute">
             {failed
-              ? `${connection.failure || "Parley couldn't use it."} ${gmail ? "Nothing sends until you reconnect." : "Sourcing with it is on hold until you replace the key."}`
+              ? `${connection.failure || "Parley couldn't use it."} Nothing sends until you reconnect.`
               : connection.handle}
           </div>
           {error ? (
@@ -75,7 +70,7 @@ export function ConnectionCard({ card, act }: CardProps) {
               fix().catch(() => undefined);
             }}
           >
-            {gmail ? "Reconnect Gmail" : "Replace the key"}
+            Reconnect {connection.name}
           </Button>
         ) : null}
       </div>

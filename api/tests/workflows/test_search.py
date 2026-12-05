@@ -8,8 +8,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import WorkflowExecutionStatus
 
-from app import candidates, crypto, decisions, searches, signals
-from app.tables import Candidate, Connection, Decision, Person, Search, Turn
+from app import candidates, decisions, searches, signals
+from app.providers import fake_people
+from app.tables import Candidate, Decision, Person, Search, Turn
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.workflows.conftest import GRACE, Flow, eventually, fetch, fetch_all
@@ -18,16 +19,9 @@ DAY = timedelta(days=1)
 
 
 async def ready(session: AsyncSession, make_user: MakeUser, **rules: Any) -> outreach.Setup:
-    """A recruiter with a People Data Labs key and a draft search, ready to start."""
+    """A recruiter with people search on and a draft search, ready to start."""
     setup = await outreach.ready(session, make_user, **rules)
-    session.add(
-        Connection(
-            user_id=setup.user.id,
-            provider="pdl",
-            handle="Key ending 7f2a",
-            secret=crypto.seal("pdl-test-key-7f2a"),
-        )
-    )
+    fake_people.set_mode(setup.user.id, "on")
     setup.search.status = "draft"
     setup.search.started_at = None
     await session.commit()

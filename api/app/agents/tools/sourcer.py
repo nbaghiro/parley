@@ -6,14 +6,17 @@ Each tool is a thin wrapper over the domain functions (`app.people`, `app.candid
 sourcing round are stored, de-duplicated against the recruiter's people, and scored the same
 way. The Planner shares `import_people`.
 
-`search_people` only reads the providers: what it finds waits in the run (`ctx.inputs["hits"]`)
-until `add_candidates` merges the chosen hits into `person` rows and creates candidates. Every
-record a provider returns, and every enrichment, is charged to the search's provider credits.
+`search_people` only reads People Data Labs: what it finds waits in the run
+(`ctx.inputs["hits"]`) until `add_candidates` merges the chosen hits into `person` rows and
+creates candidates. Every record PDL returns, and every enrichment that matches, is charged to
+the search's provider credits.
 
-The Sourcer never writes in a thread. Provider failures and what the round found go back to the
-activity in `ctx.inputs` (`provider_errors`, `rejected`, `scored`), which decides what to post.
+The Sourcer never writes in a thread. What the round found goes back to the activity in
+`ctx.inputs` (`scored`), which decides what to post; a PDL failure is logged, and the model
+reads it from the tool's result.
 """
 
+import logging
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,18 +31,19 @@ from app.imports import Imported
 from app.people import Incoming
 from app.providers import storage
 from app.providers.people import (
-    NAMES,
     PeopleProvider,
     PersonHit,
     ProviderError,
     excluded,
-    providers_for,
+    people_search,
     query_from_brief,
 )
-from app.shapes import Brief, FileRef, OriginKind, Profile
-from app.tables import Candidate, Connection, Person, Search
+from app.shapes import Brief, FileRef, Profile
+from app.tables import Candidate, Person, Search
 
-# People one search_people call adds at most, and pages it reads from each provider.
+log = logging.getLogger("parley.agents")
+
+# People one search_people call adds at most, and pages it reads.
 SEARCH_LIMIT = 25
 MAX_PAGES = 3
 ENRICH_ON_IMPORT = 10
@@ -228,15 +232,15 @@ async def import_people(ctx: RunContext, args: ImportInput) -> JsonObject:
             or "The latest message has no profile, LinkedIn URL, profile PDF or CSV to import."
         )
 
-    # A paste of bare profile URLs has nothing to score yet: fill those in first when a people
-    # search is connected, before matching, so someone already pasted without their URL is
-    # found again rather than added twice.
+    # A paste of bare profile URLs has nothing to score yet: fill those in first when people
+    # search is on, before matching, so someone already pasted without their URL is found again
+    # rather than added twice.
     enriched = 0
+    provider = people_search(ctx.user)
     bare_urls = [i for i in found if i.linkedin and not i.profile.title]
-    connected_now = await providers_for(ctx.session, ctx.user) if bare_urls else []
-    for item in bare_urls[:ENRICH_ON_IMPORT] if connected_now else []:
+    for item in bare_urls[:ENRICH_ON_IMPORT] if provider else []:
         ctx.status(f"Filling in {item.name}'s profile")
-        if await _enrich_incoming(ctx, item, connected_now):
+        if provider and await _enrich_incoming(ctx, item, provider):
             enriched += 1
 
     ctx.status(f"Adding {_people(len(found))}")
@@ -247,12 +251,10 @@ async def import_people(ctx: RunContext, args: ImportInput) -> JsonObject:
     already = result.already
 
     bare = [(c, p) for c, p in added if not p.profile.get("title") and p.linkedin]
-    if bare:
-        connected = await providers_for(ctx.session, ctx.user)
-        for _, p in bare[:ENRICH_ON_IMPORT] if connected else []:
-            ctx.status(f"Filling in {p.name}'s profile")
-            if await _enrich(ctx, p, connected):
-                enriched += 1
+    for _, p in bare[:ENRICH_ON_IMPORT] if provider else []:
+        ctx.status(f"Filling in {p.name}'s profile")
+        if provider and await _enrich(ctx, p, provider):
+            enriched += 1
 
     if added:
         ctx.status(f"Scoring {_people(len(added[: scorer.BATCH]))}")
@@ -298,40 +300,24 @@ def _profile(hit: PersonHit) -> Profile:
 
 
 def _hit(hit: PersonHit) -> Incoming:
-    kind: OriginKind = "apollo" if hit.provider == "apollo" else "pdl"
     return Incoming(
         name=hit.name,
         email=hit.email,
         linkedin=hit.linkedin,
         profile=_profile(hit),
-        kind=kind,
+        kind="pdl",
         provider_id=hit.provider_id,
     )
 
 
-def _provider_down(ctx: RunContext, connection_provider: str) -> None:
-    """A provider that couldn't be reached, with the key still good: the connection stays `ok`,
-    and the round tries again next time."""
-    ctx.inputs.setdefault("provider_errors", []).append(connection_provider)
-
-
-async def _key_refused(ctx: RunContext, connection_provider: str, search: Search) -> None:
-    """The provider refused the key: the connection is marked failed, which shows in Needs you
-    with its fix."""
-    from app.sending import mark_connection_failed
-
-    row = await ctx.session.scalar(
-        select(Connection).where(
-            Connection.user_id == ctx.user.id, Connection.provider == connection_provider
-        )
-    )
-    if row is None:
-        return
-    name = NAMES[connection_provider]
-    await mark_connection_failed(
-        ctx.session, row, f"{name} refused your key. Check it in Settings."
-    )
-    ctx.inputs.setdefault("rejected", []).append(connection_provider)
+def _provider_failed(ctx: RunContext, error: ProviderError) -> None:
+    """People Data Labs failed. A refused key is Parley's to fix, so it's logged as an error
+    (and reaches Sentry); an outage is a warning. Either way the next round tries again."""
+    extra = {"run_id": str(ctx.run_id), "status": error.status}
+    if error.rejected:
+        log.error("People Data Labs refused Parley's key: %s", error, extra=extra)
+    else:
+        log.warning("People Data Labs failed: %s", error, extra=extra)
 
 
 def _hit_view(hit_id: str, hit: PersonHit) -> JsonObject:
@@ -359,11 +345,11 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
 
     left = await credits.remaining(ctx)
     limit = max(1, min(SEARCH_LIMIT, args.limit, left if left is not None else SEARCH_LIMIT))
-    connected = await providers_for(ctx.session, ctx.user)
-    if not connected:
+    provider = people_search(ctx.user)
+    if provider is None:
         raise ToolFailed(
-            "No people search is connected. The recruiter can add a People Data Labs or Apollo "
-            "key in Settings, or add people from LinkedIn in this conversation."
+            "People search isn't available. The recruiter can add people from LinkedIn in this "
+            "conversation."
         )
     query = query_from_brief(Brief.model_validate(search.brief))
     if not query.titles and not query.keywords:
@@ -381,55 +367,49 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     fresh: list[tuple[str, PersonHit]] = []
     errors: list[str] = []
     searched: list[str] = []
-    for connection, provider in connected:
-        if len(fresh) >= limit:
-            break
-        ctx.status(f"Searching {provider.name}")
-        cursor: str | None = None
-        try:
-            for _ in range(MAX_PAGES):
-                page = await provider.search(query, limit=limit, cursor=cursor)
-                ctx.charge(len(page.hits))
-                for hit in page.hits:
-                    marks = {m for m in (hit.linkedin, hit.email, hit.provider_id) if m}
-                    if (
-                        not hit.name
-                        # The providers are asked to leave these out; this holds when one
-                        # doesn't (a renamed company, a provider that ignores the filter).
-                        or excluded(hit, query.exclude)
-                        or marks & seen
-                    ):
-                        continue
-                    seen |= marks
-                    known = await people.find(
-                        ctx.session,
-                        ctx.user.id,
-                        email=hit.email,
-                        linkedin=hit.linkedin,
-                        provider_id=hit.provider_id,
-                        name=hit.name,
-                        company=hit.company,
-                    )
-                    if known is not None and known.id in in_search:
-                        continue
-                    hit_id = f"h{len(hits) + 1}"
-                    hits[hit_id] = hit
-                    fresh.append((hit_id, hit))
-                    if len(fresh) >= limit:
-                        break
-                cursor = page.cursor
-                if len(fresh) >= limit or not cursor:
+    ctx.status(f"Searching {provider.name}")
+    cursor: str | None = None
+    try:
+        for _ in range(MAX_PAGES):
+            page = await provider.search(query, limit=limit, cursor=cursor)
+            ctx.charge(len(page.hits))
+            for hit in page.hits:
+                marks = {m for m in (hit.linkedin, hit.email, hit.provider_id) if m}
+                if (
+                    not hit.name
+                    # The providers are asked to leave these out; this holds when one
+                    # doesn't (a renamed company, a provider that ignores the filter).
+                    or excluded(hit, query.exclude)
+                    or marks & seen
+                ):
+                    continue
+                seen |= marks
+                known = await people.find(
+                    ctx.session,
+                    ctx.user.id,
+                    email=hit.email,
+                    linkedin=hit.linkedin,
+                    provider_id=hit.provider_id,
+                    name=hit.name,
+                    company=hit.company,
+                )
+                if known is not None and known.id in in_search:
+                    continue
+                hit_id = f"h{len(hits) + 1}"
+                hits[hit_id] = hit
+                fresh.append((hit_id, hit))
+                if len(fresh) >= limit:
                     break
-            searched.append(provider.name)
-        except ProviderError as e:
-            errors.append(str(e))
-            if e.rejected:
-                await _key_refused(ctx, connection.provider, search)
-            else:
-                _provider_down(ctx, connection.provider)
+            cursor = page.cursor
+            if len(fresh) >= limit or not cursor:
+                break
+        searched.append(provider.name)
+    except ProviderError as e:
+        errors.append(str(e))
+        _provider_failed(ctx, e)
 
-    # A failed provider isn't a failed tool: what it wrote (a refused key marked on the
-    # connection) has to stay, and the model reads the errors from the result.
+    # A failed provider isn't a failed tool: what was found before it failed stays, and the
+    # model reads the error from the result.
     return {
         "found": [_hit_view(hit_id, hit) for hit_id, hit in fresh],
         "searched": searched,
@@ -481,57 +461,49 @@ async def _email_taken(ctx: RunContext, p: Person, email: str) -> bool:
     return other is not None
 
 
-async def _enrich_incoming(
-    ctx: RunContext, item: Incoming, connected: list[tuple[Connection, PeopleProvider]]
-) -> bool:
-    """Fill in a pasted profile URL from the first people search that knows it."""
-    for _, provider in connected:
-        try:
-            hit = await provider.enrich(
-                linkedin=item.linkedin, email=item.email, name=None, company=None, provider_id=None
-            )
-        except ProviderError:
-            continue
-        ctx.charge(1)
-        if hit is None:
-            continue
-        item.profile = people.merge_profile(item.profile, _profile(hit))
-        item.email = item.email or (hit.email.lower() if hit.email else None)
-        if hit.name and imports.name_from_slug(item.linkedin or "") == item.name:
-            item.name = hit.name
-        return True
-    return False
+async def _enrich_incoming(ctx: RunContext, item: Incoming, provider: PeopleProvider) -> bool:
+    """Fill in a pasted profile URL from People Data Labs."""
+    try:
+        hit = await provider.enrich(
+            linkedin=item.linkedin, email=item.email, name=None, company=None, provider_id=None
+        )
+    except ProviderError as e:
+        _provider_failed(ctx, e)
+        return False
+    if hit is None:
+        return False
+    ctx.charge(1)
+    item.profile = people.merge_profile(item.profile, _profile(hit))
+    item.email = item.email or (hit.email.lower() if hit.email else None)
+    if hit.name and imports.name_from_slug(item.linkedin or "") == item.name:
+        item.name = hit.name
+    return True
 
 
-async def _enrich(
-    ctx: RunContext, p: Person, connected: list[tuple[Connection, PeopleProvider]]
-) -> bool:
+async def _enrich(ctx: RunContext, p: Person, provider: PeopleProvider) -> bool:
     profile = Profile.model_validate(p.profile)
-    for _, provider in connected:
-        try:
-            hit = await provider.enrich(
-                linkedin=p.linkedin,
-                email=p.email,
-                name=p.name if profile.company else None,
-                company=profile.company or None,
-                provider_id=p.origin.get("provider_id")
-                if p.origin.get("kind") == provider.key
-                else None,
-            )
-        except ProviderError:
-            continue
-        ctx.charge(1)
-        if hit is None:
-            continue
-        merged = people.merge_profile(profile, _profile(hit))
-        p.profile = merged.model_dump(mode="json", by_alias=True)
-        if not p.email and hit.email and not await _email_taken(ctx, p, hit.email):
-            p.email = hit.email.lower()
-        if hit.name and not profile.title and imports.name_from_slug(p.linkedin or "") == p.name:
-            p.name = hit.name
-        await ctx.session.flush()
-        return True
-    return False
+    try:
+        hit = await provider.enrich(
+            linkedin=p.linkedin,
+            email=p.email,
+            name=p.name if profile.company else None,
+            company=profile.company or None,
+            provider_id=p.origin.get("provider_id") if p.origin.get("kind") == "pdl" else None,
+        )
+    except ProviderError as e:
+        _provider_failed(ctx, e)
+        return False
+    if hit is None:
+        return False
+    ctx.charge(1)
+    merged = people.merge_profile(profile, _profile(hit))
+    p.profile = merged.model_dump(mode="json", by_alias=True)
+    if not p.email and hit.email and not await _email_taken(ctx, p, hit.email):
+        p.email = hit.email.lower()
+    if hit.name and not profile.title and imports.name_from_slug(p.linkedin or "") == p.name:
+        p.name = hit.name
+    await ctx.session.flush()
+    return True
 
 
 async def enrich_profile(ctx: RunContext, args: EnrichInput) -> JsonObject:
@@ -540,12 +512,12 @@ async def enrich_profile(ctx: RunContext, args: EnrichInput) -> JsonObject:
         [(c, p)] = await candidates.in_search(ctx.session, search, [uuid.UUID(args.candidate_id)])
     except (ValueError, CardNotFound):
         raise ToolFailed(f"{args.candidate_id} isn't a candidate in this search.") from None
-    connected = await providers_for(ctx.session, ctx.user)
-    if not connected:
-        raise ToolFailed("No people search is connected, so there's nothing to enrich from.")
+    provider = people_search(ctx.user)
+    if provider is None:
+        raise ToolFailed("People search isn't available, so there's nothing to enrich from.")
     ctx.status(f"Filling in {p.name}'s profile")
-    if not await _enrich(ctx, p, connected):
-        raise ToolFailed(f"Neither provider had more on {p.name}.")
+    if not await _enrich(ctx, p, provider):
+        raise ToolFailed(f"People Data Labs had nothing more on {p.name}.")
     return {"id": str(c.id), "name": p.name, "profile": p.profile, "email": p.email}
 
 
@@ -589,9 +561,9 @@ TOOLS = [
     IMPORT,
     Tool(
         "search_people",
-        "Search People Data Labs or Apollo on the recruiter's key with the brief's titles, "
-        "locations and must-haves. Returns people not in the search yet, each with a hit id for "
-        "add_candidates. Every record returned uses a provider credit.",
+        "Search People Data Labs with the brief's titles, locations and must-haves. Returns "
+        "people not in the search yet, each with a hit id for add_candidates. Every record "
+        "returned uses a provider credit.",
         SearchInput,
         search_people,
         SPEND,
@@ -608,8 +580,8 @@ TOOLS = [
     ),
     Tool(
         "enrich_profile",
-        "Fill in a candidate's thin profile (title, career, skills, work email) from the "
-        "connected people search, by their LinkedIn URL or email. Uses a provider credit.",
+        "Fill in a candidate's thin profile (title, career, skills, work email) from People "
+        "Data Labs, by their LinkedIn URL or email. Uses a provider credit when it matches.",
         EnrichInput,
         enrich_profile,
         frozenset({"write", "external", "spend"}),

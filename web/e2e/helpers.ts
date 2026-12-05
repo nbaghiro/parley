@@ -184,9 +184,12 @@ export async function changeRules(request: APIRequestContext, account: Token, ch
   return rules;
 }
 
-/** Adds a People Data Labs key (the fake provider accepts any key not starting with "bad"). */
-export async function addPeopleKey(request: APIRequestContext, account: Token, key = "pdl-e2e-key"): Promise<void> {
-  await apiSend(request, account, "PUT", "/api/connections/pdl", { key });
+/** How the fake People Data Labs answers this account's searches (api/app/providers/fake_people.py). */
+export type PeopleSearchMode = "off" | "on" | "refused" | "unreachable" | "empty" | "slow";
+
+/** Turns people search on for the account, through the dev route that switches the fake PDL. */
+export async function turnOnPeopleSearch(request: APIRequestContext, account: Token, mode: PeopleSearchMode = "on"): Promise<void> {
+  await apiSend(request, account, "PUT", "/api/dev/people-search", { mode });
 }
 
 /** Connects Gmail through the real start and callback routes, with the fake Gmail's `code`. */
@@ -221,7 +224,7 @@ export const INTRO_AND_FOLLOW_UP = [
     search isn't started. */
 export async function readyRecruiter(request: APIRequestContext, setup: SearchSetup = {}): Promise<{ account: SeededAccount; search: SearchSummary }> {
   const account = await newAccount(request, "drafting", { brief: false });
-  await addPeopleKey(request, account);
+  await turnOnPeopleSearch(request, account);
   await connectGmail(request, account);
   await changeRules(request, account, (r) => ({
     ...r,

@@ -146,7 +146,7 @@ export function NewSearchVideo() {
           </Parley>
         </Reveal>
         <Reveal on={during(t, 14200, 16000)}>
-          <Status>Searching People Data Labs and Apollo</Status>
+          <Status>Searching People Data Labs</Status>
         </Reveal>
         <Reveal on={at(16000)}>
           <Parley role="Sourcer" time="9:44 AM">
@@ -413,7 +413,7 @@ const SHORTLIST = [
     role: "Design Systems Lead at Lumen · 8 yrs · Vancouver",
     fit: 91,
     hue: 160,
-    source: "Apollo",
+    source: "People Data Labs",
   },
   {
     initials: "MH",
@@ -429,7 +429,7 @@ const SHORTLIST = [
     role: "Product Designer II at Bramble · 6 yrs · Remote, BC",
     fit: 86,
     hue: 280,
-    source: "Apollo",
+    source: "People Data Labs",
   },
   {
     initials: "TB",

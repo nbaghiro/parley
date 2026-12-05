@@ -4,21 +4,21 @@ credit allowance per search."""
 import uuid
 from typing import Any
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, crypto
+from app import candidates
 from app.agents import work
 from app.agents.fake import FakeLLM, text_turn, tool_turn
-from app.agents.roles import PLANNER, SOURCER, WRITER, Role
+from app.agents.roles import PLANNER, WRITER, Role
 from app.agents.runtime import (
     JsonObject,
     RunContext,
-    RunFinished,
     ToolResults,
-    UserText,
     run_agent,
 )
+from app.providers import fake_people
 from app.tables import Activity, Candidate, Connection, Decision, Search, Turn, User
 from tests import outreach
 from tests.conftest import MakeUser
@@ -141,23 +141,16 @@ async def test_tools_need_their_scope(session: AsyncSession, make_user: MakeUser
     assert not failed and out["candidate"] == "Maya Okafor"
 
 
-async def connect_pdl(session: AsyncSession, setup: outreach.Setup) -> None:
-    session.add(
-        Connection(
-            user_id=setup.user.id,
-            provider="pdl",
-            handle="Key ending 7f2a",
-            secret=crypto.seal("pdl-test-key-7f2a"),
-        )
-    )
-    await session.commit()
+def connect_pdl(setup: outreach.Setup, mode: fake_people.Mode = "on") -> None:
+    """Turns the fake People Data Labs on for this recruiter."""
+    fake_people.set_mode(setup.user.id, mode)
 
 
 async def test_provider_credits_are_charged_and_capped_per_search(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user)
-    await connect_pdl(session, setup)
+    connect_pdl(setup)
 
     # A round charges every record the provider returned to the search.
     await work.source_round(setup.search.id, llm=FakeLLM())
@@ -195,47 +188,17 @@ async def test_provider_credits_are_charged_and_capped_per_search(
     )
 
 
-async def test_a_rejected_key_is_posted_by_the_round_not_the_sourcer(
-    session: AsyncSession, make_user: MakeUser
+async def test_a_refused_key_is_logged_for_parley_not_posted_to_the_recruiter(
+    session: AsyncSession, make_user: MakeUser, caplog: pytest.LogCaptureFixture
 ) -> None:
     setup = await outreach.ready(session, make_user)
-    await connect_pdl(session, setup)
-    connection = await session.scalar(select(Connection).where(Connection.provider == "pdl"))
-    assert connection is not None
-    connection.secret = crypto.seal("pdl-key-revoked")
-    await session.commit()
+    connect_pdl(setup, "refused")
 
-    # The Sourcer's tools write no turn: they leave what happened for the activity.
-    ctx = RunContext(
-        session=session,
-        user=setup.user,
-        search=setup.search,
-        run_id=uuid.uuid4(),
-        role=SOURCER.name,
-        llm=FakeLLM(),
-    )
-    trigger = work.source_trigger(setup.search, ["People Data Labs"], [])
-    events = [
-        e
-        async for e in run_agent(
-            ctx, system=[], history=[UserText(trigger)], tools=list(SOURCER.tools), effort="low"
-        )
-    ]
-    assert isinstance(events[-1], RunFinished)
+    # PDL refusing Parley's key is Parley's to fix: an error in the logs (and Sentry), no turn
+    # in the recruiter's thread and nothing in Needs you.
+    with caplog.at_level("ERROR", logger="parley.agents"):
+        posted = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:x:1")
+    assert posted is None
     assert await session.scalar(select(func.count()).select_from(Turn)) == 0
-    assert ctx.inputs.get("rejected") == ["pdl"]
-    search_id = setup.search.id
-    await session.rollback()
-
-    # The round's activity posts it once, with the connection card to fix it.
-    connection = await session.scalar(select(Connection).where(Connection.provider == "pdl"))
-    assert connection is not None
-    connection.status = "ok"
-    await session.commit()
-    posted = await work.source_round(search_id, llm=FakeLLM(), key="round:x:1")
-    turn = await session.get(Turn, posted)
-    assert turn is not None and turn.kind == "update" and turn.key == "round:x:1:rejected:pdl"
-    assert "People Data Labs refused your key" in turn.body
-    assert turn.cards == [{"type": "connection", "ref": "connection:pdl"}]
-    await session.refresh(connection)
-    assert connection.status == "failed"
+    assert await session.scalar(select(func.count()).select_from(Connection)) == 1  # Gmail
+    assert any("refused Parley's key" in r.getMessage() for r in caplog.records)

@@ -1,21 +1,20 @@
-"""The People Data Labs and Apollo adapters, against `respx` (plan section 12), the query built
-from a brief, and the in-process fake used by tests and `make e2e`. Nothing calls a provider."""
+"""The People Data Labs adapter, against `respx` (plan section 12), the query built from a
+brief, and the in-process fake used by tests and `make e2e`. Nothing calls a provider."""
 
 import json
+import uuid
 
 import pytest
 import respx
 from httpx import Response
 
-from app.providers import apollo, fake_people, pdl
+from app.providers import fake_people, pdl
 from app.providers.fake_people import POOL, FakePeople
-from app.providers.people import ProviderError, Query, adapter, hint, query_from_brief
+from app.providers.people import ProviderError, Query, people_search, query_from_brief
 from app.shapes import Brief, Criteria, Role, Section
 
 PDL_SEARCH = "https://api.peopledatalabs.com/v5/person/search"
 PDL_ENRICH = "https://api.peopledatalabs.com/v5/person/enrich"
-APOLLO_SEARCH = "https://api.apollo.io/api/v1/mixed_people/api_search"
-APOLLO_MATCH = "https://api.apollo.io/api/v1/people/match"
 
 QUERY = Query(
     titles=["Senior Backend Engineer"],
@@ -101,7 +100,7 @@ async def test_pdl_failures_raise_rather_than_look_like_no_one() -> None:
 
 
 @respx.mock
-async def test_pdl_enrich_and_key_check() -> None:
+async def test_pdl_enrich() -> None:
     route = respx.get(PDL_ENRICH).mock(return_value=Response(200, json={"data": PDL_RECORD}))
     hit = await pdl.PDLProvider("k").enrich(linkedin="https://www.linkedin.com/in/janedoe")
     assert hit is not None and hit.name == "Jane Doe"
@@ -109,86 +108,6 @@ async def test_pdl_enrich_and_key_check() -> None:
     respx.get(PDL_ENRICH).mock(return_value=Response(404))
     assert await pdl.PDLProvider("k").enrich(email="x@y.example") is None
     assert await pdl.PDLProvider("k").enrich() is None
-
-    respx.get("https://api.peopledatalabs.com/v5/autocomplete").mock(
-        side_effect=[Response(200, json={"data": []}), Response(401)]
-    )
-    assert await pdl.PDLProvider("k").verify_key() is True
-    assert await pdl.PDLProvider("bad").verify_key() is False
-
-
-APOLLO_PERSON = {
-    "id": "ap-1",
-    "first_name": "Sam",
-    "last_name_obfuscated": "Pa***l",
-    "title": "Senior Backend Engineer",
-    "organization": {"name": "Quill"},
-    "city": "Montreal",
-    "state": "Quebec",
-    "country": "Canada",
-}
-
-
-@respx.mock
-async def test_apollo_search_pages_and_maps_people() -> None:
-    route = respx.post(APOLLO_SEARCH).mock(
-        return_value=Response(
-            200,
-            json={
-                "people": [APOLLO_PERSON],
-                "pagination": {"total_entries": 120, "total_pages": 3},
-            },
-        )
-    )
-    page = await apollo.ApolloProvider("k").search(QUERY, limit=25)
-    [hit] = page.hits
-    assert (hit.name, hit.company, hit.location) == (
-        "Sam Pa***l",
-        "Quill",
-        "Montreal, Quebec, Canada",
-    )
-    assert hit.email is None and hit.linkedin is None
-    assert (page.total, page.cursor) == (120, "2")
-    request = route.calls[0].request
-    assert request.headers["x-api-key"] == "k"
-    sent = json.loads(request.content)
-    assert sent["person_titles"] == ["Senior Backend Engineer"]
-    assert sent["person_locations"] == ["Toronto"]
-    assert sent["q_keywords"] == "payments" and sent["page"] == 1
-    # The brief's excluded companies are left out at Apollo, as People Data Labs' must_not does.
-    assert sent["organization_not_names"] == ["Acme"]
-    await apollo.ApolloProvider("k").search(QUERY, limit=25, cursor="3")
-    assert json.loads(route.calls[1].request.content)["page"] == 3
-
-
-@respx.mock
-async def test_apollo_enrich_failures_and_key_check() -> None:
-    full = {
-        **APOLLO_PERSON,
-        "last_name": "Patel",
-        "email": "sam@quill.example",
-        "linkedin_url": "http://www.linkedin.com/in/sam-patel",
-    }
-    respx.post(APOLLO_MATCH).mock(return_value=Response(200, json={"person": full}))
-    hit = await apollo.ApolloProvider("k").enrich(provider_id="ap-1")
-    assert hit is not None and hit.name == "Sam Patel" and hit.email == "sam@quill.example"
-    assert hit.linkedin == "https://www.linkedin.com/in/sam-patel"
-
-    respx.post(APOLLO_SEARCH).mock(return_value=Response(403))
-    with pytest.raises(ProviderError) as refused:
-        await apollo.ApolloProvider("k").search(QUERY, limit=5)
-    assert refused.value.rejected
-
-    respx.get("https://api.apollo.io/api/v1/auth/health").mock(
-        side_effect=[
-            Response(200, json={"healthy": True, "is_logged_in": True}),
-            Response(401),
-            Response(200, json={"healthy": True, "is_logged_in": False}),
-        ]
-    )
-    assert await apollo.ApolloProvider("k").verify_key() is True
-    assert await apollo.ApolloProvider("k").verify_key() is False
-    assert await apollo.ApolloProvider("k").verify_key() is False
 
 
 def test_the_query_comes_from_the_brief() -> None:
@@ -215,8 +134,8 @@ def test_the_query_comes_from_the_brief() -> None:
     assert q.exclude == ["Acme"]
 
 
-async def test_the_fake_ranks_pages_and_steers_by_key() -> None:
-    fake = FakePeople("pdl", "a-good-key")
+async def test_the_fake_ranks_pages_and_steers_by_mode() -> None:
+    fake = FakePeople("on")
     first = await fake.search(QUERY, limit=3)
     assert len(first.hits) == 3 and first.cursor == "3"
     assert all(h.provider == "pdl" for h in first.hits)
@@ -225,36 +144,51 @@ async def test_the_fake_ranks_pages_and_steers_by_key() -> None:
     assert not {h.provider_id for h in first.hits} & {h.provider_id for h in second.hits}
     assert all((h.email or "").endswith(".example") for h in POOL if h.email)
 
-    assert await FakePeople("pdl", "bad-key-123").verify_key() is False
     with pytest.raises(ProviderError) as refused:
-        await FakePeople("apollo", "bad-key-123").search(QUERY, limit=3)
+        await FakePeople("refused").search(QUERY, limit=3)
     assert refused.value.rejected
-    assert await FakePeople("pdl", "unreachable-key").verify_key() is True
-    with pytest.raises(ProviderError):
-        await FakePeople("pdl", "unreachable-key").search(QUERY, limit=3)
-    assert (await FakePeople("pdl", "empty-key-123").search(QUERY, limit=3)).hits == []
+    with pytest.raises(ProviderError) as down:
+        await FakePeople("unreachable").enrich(linkedin="https://www.linkedin.com/in/x")
+    assert not down.value.rejected
+    assert (await FakePeople("empty").search(QUERY, limit=3)).hits == []
     no_lumen = await fake.search(Query(titles=["Staff Engineer"], exclude=["LUMEN PAY"]), limit=20)
     assert no_lumen.hits and all(h.company != "Lumen Pay" for h in no_lumen.hits)
     enriched = await fake.enrich(linkedin="https://www.linkedin.com/in/ada-lovelace")
     assert enriched is not None and enriched.name == "Ada Lovelace"
 
 
-async def test_a_slow_key_waits_before_every_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_slow_mode_waits_before_every_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     waits: list[float] = []
 
     async def wait(seconds: float) -> None:
         waits.append(seconds)
 
     monkeypatch.setattr("app.providers.fake_people.asyncio.sleep", wait)
-    slow = FakePeople("pdl", "e2e-pdl-slow-key")
+    slow = FakePeople("slow")
     assert (await slow.search(QUERY, limit=3)).hits
     assert await slow.enrich(linkedin="https://www.linkedin.com/in/ada-lovelace") is not None
-    assert await slow.verify_key() is True
-    await FakePeople("pdl", "a-good-key").search(QUERY, limit=3)
+    await FakePeople("on").search(QUERY, limit=3)
     assert waits == [fake_people.SLOW_SECONDS, fake_people.SLOW_SECONDS]
 
 
-def test_tests_get_the_fake_and_keys_are_labelled_by_their_end() -> None:
-    assert isinstance(adapter("pdl", "k"), FakePeople)
-    assert hint("sk-live-abcd1234") == "Key ending 1234"
-    assert hint("short") == "Key saved"
+def test_the_fake_is_switched_per_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.settings import get_settings
+
+    class Someone:
+        id = uuid.uuid4()
+
+    user = Someone()
+    assert people_search(user) is None  # type: ignore[arg-type]
+    fake_people.set_mode(user.id, "empty")
+    found = people_search(user)  # type: ignore[arg-type]
+    assert isinstance(found, FakePeople) and found.mode == "empty"
+    fake_people.set_mode(user.id, "off")
+    assert people_search(user) is None  # type: ignore[arg-type]
+
+    # Without the fakes it's PDL on Parley's key, or nothing when the key isn't set.
+    settings = get_settings()
+    monkeypatch.setattr(settings, "fake_providers", False)
+    monkeypatch.setattr(settings, "pdl_api_key", "")
+    assert people_search(user) is None  # type: ignore[arg-type]
+    monkeypatch.setattr(settings, "pdl_api_key", "platform-key")
+    assert isinstance(people_search(user), pdl.PDLProvider)  # type: ignore[arg-type]

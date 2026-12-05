@@ -148,8 +148,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Save Key */
-        put: operations["save_key"];
+        put?: never;
         post?: never;
         /** Remove Connection */
         delete: operations["remove_connection"];
@@ -344,6 +343,23 @@ export interface paths {
         /** Dev Outbox */
         get: operations["dev_outbox"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dev/people-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Dev People Search */
+        put: operations["dev_people_search"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1083,7 +1099,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "gmail" | "linkedin" | "calendar" | "pdl" | "apollo" | "findymail" | "millionverifier";
+            provider: "gmail" | "linkedin" | "calendar" | "findymail" | "millionverifier";
             /**
              * Status
              * @enum {string}
@@ -1099,7 +1115,7 @@ export interface components {
              * Provider
              * @enum {string}
              */
-            provider: "gmail" | "linkedin" | "calendar" | "pdl" | "apollo" | "findymail" | "millionverifier";
+            provider: "gmail" | "linkedin" | "calendar" | "findymail" | "millionverifier";
             /**
              * Status
              * @enum {string}
@@ -1561,11 +1577,6 @@ export interface components {
             /** Candidate Id */
             candidate_id?: string | null;
             /**
-             * Catch Up
-             * @default false
-             */
-            catch_up: boolean;
-            /**
              * Kind
              * @default reply
              * @enum {string}
@@ -1600,11 +1611,6 @@ export interface components {
         Jwks: {
             /** Keys */
             keys: components["schemas"]["Jwk"][];
-        };
-        /** KeyIn */
-        KeyIn: {
-            /** Key */
-            key: string;
         };
         /** Me */
         Me: {
@@ -1843,7 +1849,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "paste" | "pdf" | "export" | "pdl" | "apollo";
+            kind: "paste" | "pdf" | "export" | "pdl";
             /** Provider Id */
             provider_id: string | null;
         };
@@ -1985,6 +1991,14 @@ export interface components {
             stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
             /** Title */
             title: string;
+        };
+        /** PeopleSearchMode */
+        PeopleSearchMode: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "off" | "on" | "refused" | "unreachable" | "empty" | "slow";
         };
         /** PersonCard */
         PersonCard: {
@@ -3524,65 +3538,12 @@ export interface operations {
             };
         };
     };
-    save_key: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                provider: "pdl" | "apollo";
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["KeyIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConnectionOut"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Unprocessable Content */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     remove_connection: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                provider: "gmail" | "linkedin" | "calendar" | "pdl" | "apollo" | "findymail" | "millionverifier";
+                provider: "gmail" | "linkedin" | "calendar" | "findymail" | "millionverifier";
             };
             cookie?: never;
         };
@@ -4124,6 +4085,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    dev_people_search: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PeopleSearchMode"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeopleSearchMode"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

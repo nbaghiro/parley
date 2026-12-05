@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
     findymail_api_key: str = ""
+    # People Data Labs, the people search every recruiter's searches run on
+    # (`.docs/connections.md` section 3). Unset, sourcing only scores imported people.
+    pdl_api_key: str = ""
     millionverifier_api_key: str = ""
 
     # Neon Auth (plan section 13, M1a). The API verifies the bearer JWTs it issues against
@@ -77,7 +80,7 @@ class Settings(BaseSettings):
     auth_dev_issuer: bool = False
 
     # The model provider. `fake` swaps both for the scripted FakeLLM, and `fake_providers`
-    # swaps Gmail, People Data Labs, Apollo, Findymail and MillionVerifier for in-process fakes.
+    # swaps Gmail, People Data Labs, Findymail and MillionVerifier for in-process fakes.
     # The end-to-end stack (`make e2e`) runs with both; production refuses either.
     llm: LLMProvider = "anthropic"
     fake_providers: bool = False
@@ -191,6 +194,8 @@ class Settings(BaseSettings):
             errors.append("TEMPORAL_ADDRESS must point at Temporal Cloud, not a local dev server")
         elif not self.temporal_api_key:
             errors.append("TEMPORAL_API_KEY must be set to reach Temporal Cloud")
+        if not self.pdl_api_key:
+            errors.append("PDL_API_KEY must be set: every search finds people on People Data Labs")
         if not self.millionverifier_api_key:
             errors.append(
                 "MILLIONVERIFIER_API_KEY must be set: every email is verified before it's sent"

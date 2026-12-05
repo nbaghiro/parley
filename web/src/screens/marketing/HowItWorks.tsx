@@ -79,7 +79,6 @@ function RoleArt() {
 function FindArt() {
   const sources: { name: string; logo: ReactNode }[] = [
     { name: "People Data Labs", logo: <Lettermark text="pdl" bg="#1b1b1a" fg="#fff" size={8.5} /> },
-    { name: "Apollo", logo: <Lettermark text="A" bg="#FFD23F" fg="#1b1b1a" size={13} /> },
     { name: "Recruiter export", logo: <LinkedIn /> },
     { name: "Sales Navigator", logo: <SalesNavigator /> },
     { name: "Profile PDF", logo: <ProfilePdf /> },
@@ -281,7 +280,7 @@ const STEPS: Step[] = [
     title: "Parley finds people",
     body: "Once the search is live, Parley looks for people every day and adds anyone you bring yourself.",
     points: [
-      "People Data Labs or Apollo, on your own key",
+      "People Data Labs, included in your plan",
       "LinkedIn Recruiter, Sales Navigator and connections exports, profile PDFs and pasted profiles",
       "Duplicates skipped, and every person's source recorded",
     ],

@@ -119,7 +119,7 @@ const SECTIONS: Section[] = [
     points: [
       {
         icon: "lock",
-        text: "Your Gmail grant, LinkedIn connection and People Data Labs or Apollo key are encrypted before they're stored.",
+        text: "Your Gmail grant and LinkedIn connection are encrypted before they're stored.",
       },
       {
         icon: "eyeOff",
@@ -139,7 +139,7 @@ const SECTIONS: Section[] = [
     points: [
       {
         icon: "layers",
-        text: "Every candidate records where they came from: an import, a pasted profile, People Data Labs or Apollo.",
+        text: "Every candidate records where they came from: an import, a pasted profile or People Data Labs.",
       },
       { icon: "mail", text: "Emails go only to work addresses, and each one is checked before sending." },
       {

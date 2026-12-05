@@ -1,6 +1,6 @@
 /* Small marks for the services and files Parley takes candidates from, drawn at 24px for the
    home page's sources flow. Gmail, LinkedIn and Sales Navigator follow their public marks in
-   simplified form; People Data Labs and Apollo are lettermarks until we add the official logos
+   simplified form; People Data Labs is a lettermark until we add the official logos
    from their press kits. */
 
 export function Gmail() {

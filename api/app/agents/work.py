@@ -4,7 +4,7 @@
 - `source_round(search_id)`: the Sourcer finds and scores people for one round; each new
   candidate at or above the fit line is asked about or approved (`app.candidates.propose`).
   The Sourcer never writes in the thread: this function posts one templated update when the
-  round found people above the line, a provider refused the key, or the credits ran out.
+  round found people above the line or the credits ran out.
 - `write_step(candidate_id)`: the Writer drafts the candidate's next step (keyed `step:{n}`),
   and the gate asks the recruiter or approves it (`app.drafts.gate`).
 - `read_reply(reply_id)`: the reply is classified (a structured call), a question or not-now
@@ -45,11 +45,10 @@ from app.agents.runtime import (
     daily_tokens,
     run_agent,
 )
-from app.cards import connection as connection_card
 from app.cards import people as people_card
 from app.cards import proposal as proposal_card
 from app.db import get_sessionmaker
-from app.providers.people import NAMES, connections_for
+from app.providers.people import people_search
 from app.replies import Thread
 from app.settings import get_settings
 from app.shapes import (
@@ -137,9 +136,9 @@ async def _run(
 def source_trigger(search: Search, connected: list[str], backlog: list[str]) -> str:
     lines = [f'Look for people for the search "{search.title}" and score them.']
     if connected:
-        lines.append(f"People search: connected ({', '.join(connected)}).")
+        lines.append(f"People search: available ({', '.join(connected)}).")
     else:
-        lines.append("People search: not connected, so only score the people listed below.")
+        lines.append("People search: not available, so only score the people listed below.")
     if backlog:
         lines.append(f"Not scored yet: {', '.join(backlog)}")
     else:
@@ -207,21 +206,6 @@ async def post_round(
             run_id=ctx.run_id,
         )
         posted = round_turn.id
-    for provider in ctx.inputs.get("rejected", []):
-        name = NAMES.get(provider, provider)
-        turn = await turns.write_turn(
-            session,
-            user_id=search.user_id,
-            search_id=search.id,
-            speaker="parley",
-            kind="update",
-            body=f"{name} refused your key, so I couldn't look for people there. Reconnect it "
-            "in Settings and I'll try again on the next round.",
-            cards=[CardRef(type=connection_card.TYPE, ref=connection_card.ref_of(provider))],
-            key=f"{key}:rejected:{provider}" if key else None,
-            run_id=ctx.run_id,
-        )
-        posted = posted or turn.id
     for decision_id in ctx.inputs.get("proposals", []):
         d = await session.get(Decision, uuid.UUID(decision_id))
         if d is None:
@@ -259,7 +243,7 @@ async def source_round(
         if await daily_tokens(session, user, tz) >= get_settings().daily_tokens:
             return None
         waiting = await unscored(session, search, BATCH)
-        connected = [NAMES[c.provider] for c in await connections_for(session, user)]
+        connected = ["People Data Labs"] if people_search(user) else []
         if not connected and not waiting:
             return None
         run_id = uuid.uuid4()

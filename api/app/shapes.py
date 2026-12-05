@@ -269,7 +269,7 @@ class Profile(Shape):
     career: list[CareerItem] = Field(default_factory=list)
 
 
-OriginKind = Literal["paste", "pdf", "export", "pdl", "apollo"]
+OriginKind = Literal["paste", "pdf", "export", "pdl"]
 
 
 class Origin(Shape):

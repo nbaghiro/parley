@@ -1202,7 +1202,7 @@ def _results(history: list[Msg], name: str) -> list[JsonObject]:
 def sourcer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
     trigger = _trigger(history)
     step = sum(1 for m in history if isinstance(m, ToolResults))
-    connected = "People search: connected" in trigger
+    connected = "People search: available" in trigger
     backlog = _BACKLOG.search(trigger)
     searched = _called(history, "search_people")
     scored = [s for r in _results(history, "score") for s in r.get("scored", [])]

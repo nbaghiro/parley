@@ -53,11 +53,8 @@ const SECTIONS: LegalSection[] = [
         <P>
           <B>Candidate information.</B> Names, job titles, employers, work history, locations, profile links and work
           email addresses, along with fit scores and the messages exchanged with them. This comes from files and text
-          users import, from People Data Labs or Apollo when a user searches them with their own key, and from our email
+          users import, from People Data Labs when Parley searches for a user, and from our email
           finding and verification providers. Parley records where each candidate came from.
-        </P>
-        <P>
-          <B>Provider keys.</B> People Data Labs or Apollo keys you add, stored encrypted.
         </P>
         <P>
           <B>Billing information.</B> Your plan and billing history. Card details are collected and held by our payment
@@ -148,7 +145,7 @@ const SECTIONS: LegalSection[] = [
               <B>MillionVerifier</B>: checking email addresses before sending
             </>,
             <>
-              <B>People Data Labs</B> and <B>Apollo</B>: candidate searches, only when you add your own key
+              <B>People Data Labs</B>: candidate searches
             </>,
             <>
               <B>Stripe</B>: billing and payments

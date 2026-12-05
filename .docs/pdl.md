@@ -116,11 +116,13 @@ retry, so a 429 should back off and retry, not fail the round.
   United States;
 - pages with `scroll_token`, at most 100 per page;
 - enriches by LinkedIn URL, email, or name and company;
-- maps only the work email, ignoring personal addresses and photos;
-- checks a key with a one-result autocomplete call.
+- maps only the work email, ignoring personal addresses and photos.
 
-It runs on the recruiter's own key today (`providers_for`). Moving to the platform key means
-reading one key from settings (`PDL_API_KEY`) and removing the `pdl` connection.
+Since 2026-12-05 it runs on Parley's own key (`PDL_API_KEY`, read by `people_search` in
+`api/app/providers/people.py`), the `pdl` connection and Apollo are gone (migration `0002`),
+and Settings no longer asks for a key. A key PDL refuses is logged as an error, not shown to
+the recruiter. Charges follow PDL's billing: one credit per record a search returns, and one per
+enrichment that matches.
 
 ## 6. How Parley should spend credits
 
@@ -167,7 +169,7 @@ reading one key from settings (`PDL_API_KEY`) and removing the `pdl` connection.
    in section 3.
 2. Counsel on California broker status, the Delete Act and the FCRA, before launch.
 3. Choose the plan, and set the people allowance per Parley plan from the price.
-4. Move to the platform key and remove the `pdl` connection and Apollo.
+4. Move to the platform key and remove the `pdl` connection and Apollo. Done 2026-12-05.
 5. Build the credit rules in section 6, with PDL's `work_email` as the first step of the
    contact waterfall (`connections.md` section 3).
 6. Read the Subject Request API from the DayWorkflow, and publish an opt-out page.

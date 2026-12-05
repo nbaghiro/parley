@@ -97,52 +97,12 @@ describe("Settings", () => {
     expect(screen.queryByLabelText(/password/i)).toBeNull();
   });
 
-  it("connects a People Data Labs key, shows it connected and removes it", async () => {
-    start(AVERY.rules, {}, {
-      "PUT /api/connections/pdl": (body) =>
-        (body as { key: string }).key === "pdl_live_0123456789abcdef"
-          ? { body: { provider: "pdl", status: "ok", handle: "key ending cdef" } }
-          : { status: 422, body: { detail: { code: "bad_key", message: "People Data Labs didn't accept that key." } } },
-      "DELETE /api/connections/pdl": { status: 204 },
-    });
-    const pdl = await screen.findByRole("region", { name: "People Data Labs" });
-    expect(within(pdl).getByTestId("pdl-status").textContent).toBe("Not connected");
-    const box = within(pdl).getByLabelText("People Data Labs API key");
-    expect((within(pdl).getByRole("button", { name: "Save key" }) as HTMLButtonElement).disabled).toBe(true);
-
-    fireEvent.change(box, { target: { value: "short" } });
-    fireEvent.click(within(pdl).getByRole("button", { name: "Save key" }));
-    expect(within(pdl).getByRole("alert").textContent).toBe("That looks too short for an API key. Check that the whole key was copied.");
-    expect(calls.some((c) => c.path === "/api/connections/pdl")).toBe(false);
-
-    fireEvent.change(box, { target: { value: "pdl_live_0123456789abcdee" } });
-    fireEvent.click(within(pdl).getByRole("button", { name: "Save key" }));
-    expect((await within(pdl).findByRole("alert")).textContent).toBe("People Data Labs didn't accept that key.");
-
-    fireEvent.change(box, { target: { value: "  pdl_live_0123456789abcdef " } });
-    fireEvent.click(within(pdl).getByRole("button", { name: "Save key" }));
-    await within(pdl).findByText("People Data Labs is connected.");
-    expect(within(pdl).getByTestId("pdl-status").textContent).toBe("Connected, key ending cdef");
-    expect(calls.filter((c) => c.method === "PUT" && c.path === "/api/connections/pdl").at(-1)?.body).toEqual({ key: "pdl_live_0123456789abcdef" });
-    expect(within(pdl).queryByLabelText("People Data Labs API key")).toBeNull();
-
-    fireEvent.click(within(pdl).getByRole("button", { name: "Remove" }));
-    await within(pdl).findByText("People Data Labs is disconnected. Searches no longer use it.");
-    expect(within(pdl).getByTestId("pdl-status").textContent).toBe("Not connected");
-  });
-
-  it("shows a key that stopped working and says when connections can't be loaded", async () => {
-    start(AVERY.rules, {}, { "GET /api/connections": { body: [{ provider: "apollo", status: "failed", handle: "key ending 9a1b" }] } });
-    const apollo = await screen.findByRole("region", { name: "Apollo" });
-    await waitFor(() => expect(within(apollo).getByTestId("apollo-status").textContent).toBe("The key stopped working. Paste a new one."));
-    expect(within(apollo).getByLabelText("Apollo API key")).toBeTruthy();
-    cleanup();
-    restore?.();
-    undo?.();
-
+  it("says when connections can't be loaded, and asks for no provider keys", async () => {
     start(AVERY.rules, {}, { "GET /api/connections": { status: 500, body: { detail: "boom" } } });
-    // The provider keys and the Gmail card each offer Try again.
-    expect((await screen.findAllByText(/Try again/)).length).toBe(2);
+    // The Gmail card offers Try again.
+    expect((await screen.findAllByText(/Try again/)).length).toBe(1);
+    expect(screen.queryByRole("region", { name: "People Data Labs" })).toBeNull();
+    expect(screen.queryByText(/API key/)).toBeNull();
   });
 
   it("connects Gmail through Google and says how it went when the page comes back", async () => {

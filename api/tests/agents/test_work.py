@@ -4,33 +4,26 @@ round, drafting a step, reading a reply, and importing people in chat."""
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto
 from app.agents import work
 from app.agents.fake import FakeLLM
+from app.providers import fake_people
 from app.signals import RecordingClient
-from app.tables import Activity, Candidate, Connection, Decision, Message, Person, Turn
+from app.tables import Activity, Candidate, Decision, Message, Person, Turn
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import send, sign_in
 
 
-async def connect_pdl(session: AsyncSession, setup: outreach.Setup) -> None:
-    session.add(
-        Connection(
-            user_id=setup.user.id,
-            provider="pdl",
-            handle="Key ending 7f2a",
-            secret=crypto.seal("pdl-test-key-7f2a"),
-        )
-    )
-    await session.commit()
+def connect_pdl(setup: outreach.Setup, mode: fake_people.Mode = "on") -> None:
+    """Turns the fake People Data Labs on for this recruiter."""
+    fake_people.set_mode(setup.user.id, mode)
 
 
 async def test_a_sourcing_round_finds_scores_and_proposes(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user)
-    await connect_pdl(session, setup)
+    connect_pdl(setup)
     turn_id = await work.source_round(setup.search.id, llm=FakeLLM())
     assert turn_id is not None
     found = (await session.scalars(select(Candidate))).all()
@@ -52,7 +45,7 @@ async def test_a_sourcing_round_finds_scores_and_proposes(
 
 async def test_a_paused_search_isnt_sourced(session: AsyncSession, make_user: MakeUser) -> None:
     setup = await outreach.ready(session, make_user)
-    await connect_pdl(session, setup)
+    connect_pdl(setup)
     setup.search.status = "paused"
     await session.commit()
     assert await work.source_round(setup.search.id, llm=FakeLLM()) is None

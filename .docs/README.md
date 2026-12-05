@@ -22,8 +22,8 @@ Not adopted yet. Each says what would change in the current docs and the code if
 
 | Doc | Status | What it covers |
 |---|---|---|
-| [connections.md](connections.md) | Proposal, 2026-12-02, revised 2026-12-05 | Every outside service on Parley's own accounts, so the recruiter connects only their mailbox: PDL as a platform account, Apollo dropped, a two-vendor email waterfall, web evidence and ATS rediscovery, and the open questions in order |
-| [pdl.md](pdl.md) | Proposal, 2026-12-02, revised 2026-12-05 | People Data Labs as the platform people source: the contract to ask for, plans and prices, the APIs, how to spend credits, and privacy |
+| [connections.md](connections.md) | Proposal, partly adopted 2026-12-05 | Every outside service on Parley's own accounts, so the recruiter connects only their mailbox: PDL as a platform account, Apollo dropped, a two-vendor email waterfall, web evidence and ATS rediscovery, and the open questions in order |
+| [pdl.md](pdl.md) | Current for the code, open for the contract, 2026-12-05 | People Data Labs as the platform people source: the contract to ask for, plans and prices, the APIs, how to spend credits, and privacy |
 | [linkedin.md](linkedin.md) | Checklist, 2026-12-02, revised 2026-12-05 | Registering with LinkedIn and applying for Sign In, the Messages API and Recruiter System Connect, and why LinkedIn-derived vendor data isn't a workaround |
 
 ## Design

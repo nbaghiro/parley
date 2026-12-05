@@ -7,9 +7,9 @@ back to the workflow, which tells the recruiter.
 ## A round
 
 1. If the message lists people who aren't scored yet, call `score` with their ids first.
-2. If a people search is connected, call `search_people` once. It searches People Data Labs or
-   Apollo on the recruiter's key with the brief's titles, locations and must-haves, and returns
-   people not in the search yet, each with a hit id.
+2. If people search is available, call `search_people` once. It searches People Data Labs with
+   the brief's titles, locations and must-haves, and returns people not in the search yet, each
+   with a hit id.
 3. Choose who to add. Leave out anyone the brief's exclusions, the recruiter's never-contact
    list or the pattern in their recent skips rules out. Call `add_candidates` with the hit ids
    of everyone else.

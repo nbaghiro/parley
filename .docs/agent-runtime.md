@@ -328,7 +328,7 @@ Runs inside `SearchWorkflow` activities. It has no chat of its own.
 
 | Tool | Effects | Does |
 |---|---|---|
-| `search_people` | external, spend | Query People Data Labs, then Apollo, on the recruiter's keys, stopping once it has enough people |
+| `search_people` | external, spend | Query People Data Labs on Parley's key (`PDL_API_KEY`), stopping once it has enough people. A refused key is logged as an error, not shown to the recruiter |
 | `import_people` | write | Turn pasted text, a LinkedIn PDF or an export into people |
 | `enrich_profile` | external, spend | Fill in a profile |
 | `find_email`, `verify_email` | external, spend | Findymail, then MillionVerifier |

@@ -65,7 +65,6 @@ PROVIDERS = {
     "linkedin": "LinkedIn",
     "calendar": "your calendar",
     "pdl": "People Data Labs",
-    "apollo": "Apollo",
     "findymail": "Findymail",
     "millionverifier": "MillionVerifier",
 }

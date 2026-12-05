@@ -39,6 +39,9 @@ include them either way. With the flag on:
 - `POST /api/dev/day` (signed in) sets the signed-in recruiter's daily schedule in Temporal and
   triggers it now, so the worker runs their DayWorkflow as it would at `brief_at`: the morning
   brief, the digest, and the quiet-search and skip-pattern proposals.
+- `PUT /api/dev/people-search {mode}` (signed in) sets how the fake People Data Labs answers
+  the signed-in recruiter's searches (`off`, `on`, `refused`, `unreachable`, `empty`, `slow`;
+  see `app.providers.fake_people`). Only with `FAKE_PROVIDERS=true`.
 """
 
 import secrets
@@ -57,6 +60,7 @@ from app.checks import gmail_connection
 from app.db import Session
 from app.errors import errors, not_found, problem
 from app.outreach import header_id, render
+from app.providers import fake_people
 from app.settings import get_settings
 from app.shapes import Rules
 from app.tables import Activity, Candidate, Message, Person
@@ -474,3 +478,15 @@ async def dev_day(user: auth.CurrentUser) -> DayStarted:
     schedule_id = day_workflow(user.id)
     await client.get_schedule_handle(schedule_id).trigger()
     return DayStarted(schedule_id=schedule_id)
+
+
+class PeopleSearchMode(BaseModel):
+    mode: fake_people.Mode
+
+
+@router.put("/people-search", response_model=PeopleSearchMode, dependencies=[DevOnly])
+async def dev_people_search(body: PeopleSearchMode, user: auth.CurrentUser) -> PeopleSearchMode:
+    if not get_settings().fake_providers:
+        raise problem(409, "real_provider", "People search is the real People Data Labs here.")
+    fake_people.set_mode(user.id, body.mode)
+    return body

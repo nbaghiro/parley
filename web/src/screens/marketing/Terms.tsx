@@ -66,10 +66,6 @@ const SECTIONS: LegalSection[] = [
               <B>Price changes.</B> We'll tell you by email at least 30 days before a price change applies to you, and
               it takes effect from your next renewal.
             </>,
-            <>
-              <B>Third-party costs.</B> If you connect People Data Labs, Apollo or another provider with your own key,
-              that provider bills you directly under its own terms.
-            </>,
           ]}
         />
       </>
@@ -138,7 +134,7 @@ const SECTIONS: LegalSection[] = [
     title: "Third-party services",
     body: (
       <P>
-        Parley works with services such as Gmail, LinkedIn, People Data Labs and Apollo. Your use of them is governed by
+        Parley works with services such as Gmail, LinkedIn and People Data Labs. Your use of them is governed by
         their own terms, and you're responsible for complying with them, including any limits on how their data can be
         used and on automated activity. LinkedIn and other services may limit or restrict accounts they believe break
         their rules. We aren't responsible for those services, for actions they take on your account or for changes to

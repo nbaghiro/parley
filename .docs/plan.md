@@ -34,8 +34,8 @@ sections 12 and 15 still hold.
 1. **Plan.** The recruiter pastes or attaches a job description. The Planner replies with a
    `plan` card. The recruiter edits it in chat or on the card, then starts the search.
 2. **Candidates.** The recruiter adds people from LinkedIn (pasted profile text, the profile PDF
-   LinkedIn generates, or a Recruiter export), and the Sourcer can search People Data Labs or
-   Apollo on the recruiter's own key. Each candidate is scored against the rubric, with reasons.
+   LinkedIn generates, or a Recruiter export), and the Sourcer searches People Data Labs on
+   Parley's own key. Each candidate is scored against the rubric, with reasons.
 3. **Approve and draft.** The recruiter approves people from a `people` card. Parley finds and
    verifies a work email and the Writer drafts the intro.
 4. **Send.** The recruiter approves the `draft` card. The worker sends it from Gmail after the
@@ -168,8 +168,7 @@ footer and an unsubscribe link.
 | Gmail API | Send and read replies | Recruiter OAuth | Scopes `gmail.send` and `gmail.readonly`. The read scope is restricted: unverified apps work for up to 100 named test users whose sign-in lasts seven days. Google's verification and security assessment are still to do. |
 | Findymail | Find a work email | Platform | Under review. Its pricing page allows embedding, but its acceptable use policy bans use for a third party's benefit ([`research/email-data/`](research/email-data/README.md)). |
 | MillionVerifier | Verify before sending | Platform | Under review ([`research/email-data/`](research/email-data/README.md)) |
-| People Data Labs | Search and profile enrichment | Recruiter's key | Optional. Running it on our own key needs a PDL agreement ([`research/competitors/`](research/competitors/README.md)). |
-| Apollo | Search | Recruiter's key | Optional |
+| People Data Labs | Search and profile enrichment | Platform (`PDL_API_KEY`) | Every search runs on Parley's key, within the search's credit allowance. Showing PDL people to customers needs a PDL agreement ([`pdl.md`](pdl.md) section 2). Apollo was dropped 2026-12-05. |
 | Neon Auth | Sign-up, sign-in, one-time codes, Google sign-in, and their mail | Platform | The `parley` Neon project: the `dev` branch for local work and tests, `main` for production |
 | Object storage | Uploaded files | Platform | A local folder in development, Cloudflare R2 in production ([`data-model.md`](data-model.md) section 5) |
 
@@ -222,7 +221,7 @@ The root `README.md` covers the layout, the `make` targets and the local ports.
   the dev adapter offers, every screen in the router, every card type and each of its actions, the
   candidate sheet, Settings and Ground rules, keyboard shortcuts, empty, loading and error states,
   and both themes where the screen follows the theme. `make e2e` starts a `parley_e2e_test`
-  database, the API with `AUTH_DEV_ISSUER=true`, `FakeLLM` and fake Gmail, PDL, Apollo,
+  database, the API with `AUTH_DEV_ISSUER=true`, `FakeLLM` and fake Gmail, PDL,
   Findymail and MillionVerifier, the worker, and the web with `VITE_AUTH_PROVIDER=dev`, plus a
   second copy on :8034 with `VITE_AUTH_PROVIDER=fake-neon` (a stand-in for Neon Auth behind the
   production sign-in screens, minting from the dev issuer; specs in `web/e2e/neon/`) and a
@@ -301,8 +300,8 @@ is built in M1a.
 6. **Pricing.** One plan: $99 per recruiter per month, or $990 a year, in USD with taxes added.
    A 14-day trial starts at sign-up and includes everything. When it ends without a plan chosen,
    searches pause and nothing more is sent; data stays until the account is deleted. Cancelling
-   keeps access to the end of the paid period. People Data Labs and Apollo stay on the
-   recruiter's own key and are billed by them. Decided 2026-11-29.
+   keeps access to the end of the paid period. Decided 2026-11-29. People search is included,
+   on Parley's own People Data Labs key, and Apollo is dropped (2026-12-05, `connections.md`).
 7. **Company.** Parley is operated by GalleoApp, Inc. (Vancouver, BC). The Privacy Policy and Terms
    name it, with British Columbia law.
 
@@ -359,7 +358,7 @@ newer doc covers yet:
   consumer for employment", which an AI-ranked shortlist may fall under. Apollo's standard terms
   limit it to internal use. CASL implied consent and GDPR Article 14 notices for sourced
   candidates. (Sections 1.2 and 1.8 of the research.)
-- **Sourcing work not built.** Querying PDL and Apollo in parallel, excluding people we already
+- **Sourcing work not built.** Excluding people we already
   hold from PDL queries, a 24-hour cache of provider responses, and acting on PDL's
   subject-request opt-outs.
 - **Gmail and LinkedIn.** Google's CASA assessment for the restricted read scope, and LinkedIn's

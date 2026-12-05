@@ -8,6 +8,10 @@ Updated 2026-12-05 after the competitor research in `research/people-data/report
 layer becomes a two-vendor waterfall, a web-evidence step and ATS rediscovery are added, and
 the sources we won't use are listed.
 
+> **Status, 2026-12-05.** Partly adopted: People Data Labs runs on Parley's own key and Apollo is
+> gone (migration `0002`; `pdl.md` section 5). The email waterfall, web evidence, ATS
+> rediscovery and the LinkedIn levels are still proposals.
+
 ## 1. The short version
 
 The recruiter connects one thing: the mailbox they send from. Everything else runs on Parley's

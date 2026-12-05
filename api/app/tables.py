@@ -29,7 +29,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 
 PLANS = ("trial", "monthly", "annual", "ended")
-PROVIDERS = ("gmail", "linkedin", "calendar", "pdl", "apollo", "findymail", "millionverifier")
+PROVIDERS = ("gmail", "linkedin", "calendar", "findymail", "millionverifier")
 CONNECTION_STATUSES = ("ok", "failed")
 SEARCH_STATUSES = ("draft", "running", "paused", "closed")
 CLOSED_REASONS = ("filled", "cancelled")

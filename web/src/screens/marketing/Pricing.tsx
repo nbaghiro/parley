@@ -10,7 +10,7 @@ const INCLUDED = [
   "Unlimited searches, each with its own conversation and plan",
   "Search plans, fit scores and the reasons behind each score",
   "Imports from LinkedIn Recruiter, Sales Navigator, your connections export and profile PDFs",
-  "People Data Labs and Apollo searches on your own key",
+  "People search on People Data Labs, within each search's allowance",
   "Work email finding and verification before every send",
   "Intros and follow-ups sent from your Gmail, up to 200 a day",
   "Connection requests and messages from your own LinkedIn account",
@@ -32,8 +32,8 @@ const FAQ = [
     a: "Yes. Connect your LinkedIn account in Settings and Parley drafts connection requests and messages for you to approve, sent from your own account, with replies coming back into the search. You can also bring people in from LinkedIn Recruiter, Sales Navigator and profile PDFs.",
   },
   {
-    q: "Do I need a People Data Labs or Apollo account?",
-    a: "No. You can add people from LinkedIn exports, profile PDFs or pasted profile text. If you have a People Data Labs or Apollo plan, add its key in Settings and Parley searches it for you. Those providers bill you directly.",
+    q: "Do I need a People Data Labs account?",
+    a: "No. Parley searches People Data Labs on its own account, and each search has an allowance of lookups you can raise. You can also add people from LinkedIn exports, profile PDFs or pasted profile text.",
   },
   {
     q: "Is email finding and verification extra?",
@@ -98,13 +98,6 @@ export function Pricing() {
                 </li>
               ))}
             </ul>
-            <div className="mt-8 border-t border-line pt-6">
-              <p className="m-0 mb-2 text-[14px] font-semibold">Not included</p>
-              <p className="m-0 text-[14.5px] leading-[1.6] text-mute">
-                A People Data Labs or Apollo subscription, if you want Parley to search them. You bring your own key and
-                the provider bills you.
-              </p>
-            </div>
           </div>
         </div>
       </section>

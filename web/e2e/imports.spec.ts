@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
-import { API_URL, apiGet, candidateRow, newAccount, openAs, peopleIn, personSheet, send, thread, type SearchSummary } from "./helpers";
+import { API_URL, apiGet, candidateRow, newAccount, openAs, peopleIn, personSheet, send, thread, turnOnPeopleSearch, type SearchSummary } from "./helpers";
 
 /* Adding people to a live search (plan 2, M3) on the real stack, from the search's composer: a
    pasted LinkedIn profile, LinkedIn profile URLs (with and without a people search to fill them
@@ -188,13 +188,9 @@ test("pasted profile URLs without a people search come in by name, to be filled 
   await expect(reach.getByRole("link", { name: "Open profile" })).toHaveAttribute("href", "https://www.linkedin.com/in/jordan-blake-e2e");
 });
 
-test("pasted profile URLs are filled in from People Data Labs when a key is connected", async ({ page, request }) => {
+test("pasted profile URLs are filled in from People Data Labs", async ({ page, request }) => {
   const { account, search } = await onStartedSearch(page, request);
-  const connected = await request.put(`${API_URL}/api/connections/pdl`, {
-    headers: { Authorization: `Bearer ${account.token}` },
-    data: { key: "e2e-pdl-key-7f2a" },
-  });
-  expect(connected.ok(), await connected.text()).toBe(true);
+  await turnOnPeopleSearch(request, account);
   await send(page, "https://www.linkedin.com/in/amara-osei-fake\nhttps://www.linkedin.com/in/jordan-blake-e2e");
 
   const card = peopleCard(page, "2 new people");
@@ -206,31 +202,6 @@ test("pasted profile URLs are filled in from People Data Labs when a key is conn
   const rows = await waiting(request, account, search.id);
   expect(rows.find((r) => r.name === "Amara Osei")?.title).toBe("Staff Engineer, Payments");
 
-  const reach = await reachOf(page, card, "Amara Osei");
-  await expect(reach).toContainText("amara@lumenpay.example");
-  await expect(reach).toContainText("Pasted profile");
-});
-
-test("pasted profile URLs are filled in from Apollo when it's the only key connected", async ({ page, request }) => {
-  const { account, search } = await onStartedSearch(page, request);
-  const connected = await request.put(`${API_URL}/api/connections/apollo`, {
-    headers: { Authorization: `Bearer ${account.token}` },
-    data: { key: "e2e-apollo-key-3c4d" },
-  });
-  expect(connected.ok(), await connected.text()).toBe(true);
-  await send(page, "https://www.linkedin.com/in/amara-osei-fake\nhttps://www.linkedin.com/in/jordan-blake-e2e");
-
-  const card = peopleCard(page, "2 new people");
-  await expect(card).toBeVisible(REPLY_WAIT);
-  const amara = row(card, "Amara Osei");
-  await expect(amara).toContainText("Staff Engineer, Payments at Lumen Pay");
-  await expect(amara.getByLabel(FIT)).toBeVisible();
-  await expect(row(card, "Jordan Blake")).toContainText("Senior Software Engineer at Example Systems");
-  const rows = await waiting(request, account, search.id);
-  expect(rows.find((r) => r.name === "Amara Osei")?.title).toBe("Staff Engineer, Payments");
-
-  // Filled in by Apollo, they stay pasted profiles: enrichment doesn't change where a person
-  // came from.
   const reach = await reachOf(page, card, "Amara Osei");
   await expect(reach).toContainText("amara@lumenpay.example");
   await expect(reach).toContainText("Pasted profile");
@@ -250,12 +221,8 @@ test("while an import runs, the reply says who Parley is scoring", async ({ page
 
 test("while a pasted URL is filled in, the reply says whose profile Parley is reading", async ({ page, request }) => {
   const { account, search } = await onStartedSearch(page, request);
-  // A "slow" key makes the fake People Data Labs take a couple of seconds over each lookup.
-  const connected = await request.put(`${API_URL}/api/connections/pdl`, {
-    headers: { Authorization: `Bearer ${account.token}` },
-    data: { key: "e2e-pdl-slow-key-9d0e" },
-  });
-  expect(connected.ok(), await connected.text()).toBe(true);
+  // In "slow" mode the fake People Data Labs takes a couple of seconds over each lookup.
+  await turnOnPeopleSearch(request, account, "slow");
   // The name comes from the address until the profile is filled in.
   await send(page, "https://www.linkedin.com/in/jordan-blake-4c2d9e10");
   const busy = thread(page).locator('article[aria-busy="true"]');
@@ -287,11 +254,7 @@ test("a profile pasted without a URL, then pasted as a URL, stays one person wit
   const [pasted] = await waiting(request, account, search.id);
   expect(pasted!.name).toBe("Amara Osei");
 
-  const connected = await request.put(`${API_URL}/api/connections/pdl`, {
-    headers: { Authorization: `Bearer ${account.token}` },
-    data: { key: "e2e-pdl-key-7f2a" },
-  });
-  expect(connected.ok(), await connected.text()).toBe(true);
+  await turnOnPeopleSearch(request, account);
   await send(page, "https://www.linkedin.com/in/amara-osei-fake");
   await expect(lastReply(page)).toContainText("Everyone there is already in this search, so I didn't add anyone.", REPLY_WAIT);
 

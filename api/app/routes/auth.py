@@ -40,9 +40,7 @@ class UserOut(BaseModel):
 class ConnectionSummary(BaseModel):
     """Only the provider and status are ever returned (plan section 10)."""
 
-    provider: Literal[
-        "gmail", "linkedin", "calendar", "pdl", "apollo", "findymail", "millionverifier"
-    ]
+    provider: Literal["gmail", "linkedin", "calendar", "findymail", "millionverifier"]
     status: Literal["ok", "failed"]
 
 

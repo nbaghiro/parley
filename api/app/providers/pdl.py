@@ -1,9 +1,9 @@
-"""People Data Labs on the recruiter's key. Ported from Sourcewell's `ext/pdl.py`.
+"""People Data Labs on Parley's key (`PDL_API_KEY`). Ported from Sourcewell's `ext/pdl.py`.
 
 - Person Search, `POST /v5/person/search`, with an Elasticsearch bool query built from the
   brief, limited to Canada and the United States. The next page is PDL's `scroll_token`.
-- Person Enrichment, `GET /v5/person/enrich`, by LinkedIn URL, email, or name and company.
-- The key check is a one-result autocomplete request, `GET /v5/autocomplete`.
+- Person Enrichment, `GET /v5/person/enrich`, by PDL id, LinkedIn URL, email, or name and
+  company.
 
 Only the work email is mapped (`work_email`); personal addresses PDL may hold are ignored, and
 no photo is mapped. A response at 400 or above raises `ProviderError` with its status.
@@ -189,13 +189,3 @@ class PDLProvider:
             raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
         record = _json(resp).get("data")
         return normalize(record) if isinstance(record, dict) and record else None
-
-    async def verify_key(self) -> bool:
-        resp = await self._request(
-            "GET", "/autocomplete", params={"field": "skill", "text": "go", "size": 1}
-        )
-        if resp.status_code in (401, 403):
-            return False
-        if resp.status_code >= 400:
-            raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
-        return True

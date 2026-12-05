@@ -11,6 +11,8 @@ from app import auth, demo
 from app.routes import dev
 from app.settings import Settings
 from app.tables import Search, User
+from tests.conftest import MakeUser
+from tests.helpers import sign_in
 
 
 async def test_jwks_publishes_the_key_tokens_are_signed_with(client: AsyncClient) -> None:
@@ -136,6 +138,7 @@ async def test_every_dev_route_is_404_when_the_issuer_is_off(
         ("POST", "/api/dev/gmail/inbox", {"kind": "reply"}),
         ("POST", "/api/dev/brief", None),
         ("POST", "/api/dev/day", None),
+        ("PUT", "/api/dev/people-search", {"mode": "on"}),
     ]
     paths = {p for p in app.openapi()["paths"] if p.startswith("/api/dev/")}
     assert paths == {path for _, path, _ in calls}
@@ -160,3 +163,18 @@ def test_the_demo_stages_and_the_route_agree() -> None:
         "replies",
         "wrapped",
     ]
+
+
+async def test_people_search_is_switched_per_account(
+    client: AsyncClient, make_user: MakeUser
+) -> None:
+    from app.providers import fake_people
+
+    user = await make_user()
+    sign_in(client, user)
+    assert fake_people.mode_for(user.id) == "off"
+    r = await client.put("/api/dev/people-search", json={"mode": "slow"})
+    assert r.status_code == 200 and r.json() == {"mode": "slow"}
+    assert fake_people.mode_for(user.id) == "slow"
+    r = await client.put("/api/dev/people-search", json={"mode": "loud"})
+    assert r.status_code == 422

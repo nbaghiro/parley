@@ -52,4 +52,4 @@ async def test_creates_migrates_and_seeds(
         assert await c.scalar(select(func.count()).select_from(User)) == 0
         version = await c.scalar(text("select version_num from alembic_version"))
     await engine.dispose()
-    assert version == "0001"
+    assert version == "0002"

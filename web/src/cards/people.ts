@@ -421,7 +421,6 @@ const ORIGIN_LABELS: Record<string, string> = {
   pdf: "LinkedIn profile PDF",
   export: "LinkedIn CSV export",
   pdl: "People Data Labs",
-  apollo: "Apollo",
 };
 
 export function originLabel(origin: Origin, now: Date = new Date()): string {

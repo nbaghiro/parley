@@ -51,7 +51,6 @@ export const CONTROLS: { title: string; body: string; icon: IconName }[] = [
 export const SOURCES = [
   "Gmail",
   "People Data Labs",
-  "Apollo",
   "LinkedIn Recruiter exports",
   "Sales Navigator exports",
   "LinkedIn profile PDFs",

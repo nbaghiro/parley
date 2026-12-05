@@ -51,10 +51,10 @@ from typing import Any, Literal
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto, outreach, scoring, signals
+from app import outreach, scoring, signals
 from app.auth import dev_sub
 from app.db import dispose_engine, get_sessionmaker
-from app.providers import gmail, storage
+from app.providers import fake_people, gmail, storage
 from app.settings import get_settings
 from app.shapes import (
     Brief,
@@ -877,18 +877,9 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
     )
     user = await _user(session, account, rules=rules)
     seed = Seed(session, user)
-    # Fake credentials, sealed like real ones. Nothing calls a provider with them.
-    session.add_all(
-        [
-            _gmail(user, account.email),
-            Connection(
-                user_id=user.id,
-                provider="pdl",
-                handle="People Data Labs key ending 7f2a",
-                secret=crypto.seal("demo-not-a-real-key"),
-            ),
-        ]
-    )
+    session.add(_gmail(user, account.email))
+    # With FAKE_PROVIDERS, this account's searches find people in the fake pool.
+    fake_people.set_mode(user.id, "on")
     payments = await seed.search(
         "Senior Backend Engineer, Payments",
         _payments_brief(),

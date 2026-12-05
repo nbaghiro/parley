@@ -1,6 +1,6 @@
-/* Settings (M1, keys in M3, Gmail in M4, split in M6): the Gmail Parley sends from, the email
-   footer, when the morning summary is written, the recruiter's People Data Labs and Apollo keys,
-   the theme and the account. What Parley may do on its own (approval, limits, quiet hours,
+/* Settings (M1, Gmail in M4, split in M6): the Gmail Parley sends from, the email footer, when
+   the morning summary is written, the theme and the account. People search runs on Parley's
+   own People Data Labs key, so there's no key to enter. What Parley may do on its own (approval, limits, quiet hours,
    hand-off rules, never contact) lives on Ground rules. Both save the rules through
    PUT /api/settings (lib/useRulesForm.ts). */
 
@@ -18,7 +18,6 @@ import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
 
 import { GmailConnection } from "./GmailConnection";
-import { ProviderKeys } from "./ProviderKeys";
 import { Section, Sentence, inlineInput } from "./RulesParts";
 
 export function Settings() {
@@ -105,10 +104,6 @@ rules.save().catch(() => undefined);
               </Sentence>
             </Card>
             <p className="m-0 mt-2.5 text-[12.5px] text-mute">It opens Today, with what needs you underneath.</p>
-          </Section>
-
-          <Section title="People search" sub="Your own keys, saved as soon as you add them">
-            <ProviderKeys />
           </Section>
 
           <Section title="Appearance">

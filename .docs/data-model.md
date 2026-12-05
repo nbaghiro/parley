@@ -91,8 +91,8 @@ create table connection (
   id          uuid primary key default uuidv7(),
   user_id     uuid not null references "user" on delete cascade,
   provider    text not null check (provider in
-              ('gmail','linkedin','calendar','pdl','apollo','findymail','millionverifier')),
-  handle      text not null,                    -- the address, profile or key label shown in Settings
+              ('gmail','linkedin','calendar','findymail','millionverifier')),
+  handle      text not null,                    -- the address or profile shown in Settings
   secret      bytea not null,                   -- sealed token or key
   status      text not null default 'ok' check (status in ('ok','failed')),
   failure     text,                             -- why it failed, in words for the recruiter
@@ -423,15 +423,17 @@ company, detail}]}`.
 {
   "kind": "pdl",
   "provider_id": "...",
-  "key_owner": "recruiter",
+  "key_owner": "parley",
   "fetched_at": "...",
   "file": null,
   "basis": "legitimate_interest"
 }
 ```
 
-- `kind` is one of `paste`, `pdf`, `export`, `pdl` or `apollo`.
-- `key_owner` is `recruiter` or `parley`: whose provider key fetched the person.
+- `kind` is one of `paste`, `pdf`, `export` or `pdl`.
+- `key_owner` is `recruiter` or `parley`: whose provider key fetched the person. New people
+  from PDL are `parley`; `recruiter` remains on people found before migration `0002`, when
+  recruiters entered their own keys.
 - `file` holds the R2 object for `pdf` and `export`.
 
 ### 3.5 `candidate.next_step`

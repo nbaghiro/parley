@@ -1,41 +1,58 @@
-"""An in-process stand-in for People Data Labs and Apollo (`FAKE_PROVIDERS=true`).
+"""An in-process stand-in for People Data Labs (`FAKE_PROVIDERS=true`).
 
-Tests and `make e2e` use it in place of the real adapters; it never touches the network. It
+Tests and `make e2e` use it in place of the real adapter; it never touches the network. It
 holds a fixed pool of invented people (every address is on an `.example` domain, so nothing can
 reach a real person) and answers searches from it, most relevant first, a page at a time.
 
-Keys steer it into the states that are otherwise hard to reach:
+Parley's PDL key is one for everyone, so the fake is switched per account instead, with a mode
+kept in a file under the storage folder (`<STORAGE_URL>/fake-people/`), which the API and the
+worker share. `PUT /api/dev/people-search {mode}` sets it, and the demo seed turns it on for the
+accounts that search. The modes steer it into the states that are otherwise hard to reach:
 
-- a key starting with `bad` or `invalid` is refused (`verify_key` is False, and a search raises
-  a 401 `ProviderError`, as a revoked key would);
-- a key containing `revoked` is accepted when saved, then refused (401) when a search runs,
-  as a key revoked after it was saved would be;
-- a key containing `unreachable` is accepted when saved, but every search fails as if the
-  provider were down;
-- a key containing `empty` finds nobody;
-- a key containing `slow` answers every search and lookup after `SLOW_SECONDS`, so the status
-  line Parley shows while it waits ("Searching People Data Labs", "Filling in <name>'s
-  profile") stays up long enough for a browser test to read it;
-- a key containing `short` finds only the `SHORT` most relevant people, so a search runs on to
-  the next provider (which, holding the same pool, returns those people again first).
+- `off` (the default): no people search, as when `PDL_API_KEY` isn't set;
+- `on`: searches and lookups answer from the pool;
+- `refused`: every search and lookup is refused (401), as if PDL had revoked Parley's key;
+- `unreachable`: every search and lookup fails as if PDL were down;
+- `empty`: searches find nobody;
+- `slow`: every search and lookup answers after `SLOW_SECONDS`, so the status line Parley shows
+  while it waits ("Searching People Data Labs", "Filling in <name>'s profile") stays up long
+  enough for a browser test to read it.
 
-Like People Data Labs (`must_not`) and Apollo (`organization_not_names`), a search leaves out
-people at the brief's excluded companies.
+Like People Data Labs (`must_not`), a search leaves out people at the brief's excluded
+companies.
 """
 
 import asyncio
 import re
+import uuid
 from dataclasses import replace
+from pathlib import Path
+from typing import Final, Literal, get_args
 
-from app.providers.people import (
-    PersonHit,
-    ProviderError,
-    Query,
-    SearchPage,
-    SearchProvider,
-    excluded,
-)
+from app.providers import storage
+from app.providers.people import PersonHit, ProviderError, Query, SearchPage, excluded
 from app.shapes import CareerItem
+
+Mode = Literal["off", "on", "refused", "unreachable", "empty", "slow"]
+MODES: tuple[Mode, ...] = get_args(Mode)
+
+
+def _mode_path(user_id: uuid.UUID) -> Path:
+    return storage.local_root() / "fake-people" / str(user_id)
+
+
+def mode_for(user_id: uuid.UUID) -> Mode:
+    try:
+        value = _mode_path(user_id).read_text(encoding="utf-8").strip()
+    except OSError:
+        return "off"
+    return value if value in MODES else "off"
+
+
+def set_mode(user_id: uuid.UUID, mode: Mode) -> None:
+    path = _mode_path(user_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(mode, encoding="utf-8")
 
 
 def _person(
@@ -269,35 +286,32 @@ def _relevance(person: PersonHit, query: Query) -> int:
     return score
 
 
-# How many people a `short` key finds.
-SHORT = 4
-# How long a `slow` key takes to answer.
+# How long a `slow` search takes to answer.
 SLOW_SECONDS = 2.0
 
 
 class FakePeople:
-    def __init__(self, provider: SearchProvider, api_key: str) -> None:
-        self.key = provider
-        self.name = "People Data Labs" if provider == "pdl" else "Apollo"
-        self._api_key = api_key.lower()
+    key: Final = "pdl"
+    name: Final = "People Data Labs"
+
+    def __init__(self, mode: Mode = "on") -> None:
+        self.mode = mode
 
     async def _check(self) -> None:
-        if "slow" in self._api_key:
+        if self.mode == "slow":
             await asyncio.sleep(SLOW_SECONDS)
-        if self._api_key.startswith(("bad", "invalid")) or "revoked" in self._api_key:
+        if self.mode == "refused":
             raise ProviderError(self.key, "answered 401", status=401)
-        if "unreachable" in self._api_key:
+        if self.mode == "unreachable":
             raise ProviderError(self.key, "couldn't be reached (ConnectError)")
 
     async def search(self, query: Query, *, limit: int, cursor: str | None = None) -> SearchPage:
         await self._check()
-        if "empty" in self._api_key:
+        if self.mode == "empty":
             return SearchPage(hits=[], total=0)
         pool = [p for p in POOL if not excluded(p, query.exclude)]
         ranked = sorted(pool, key=lambda p: (-_relevance(p, query), p.provider_id or ""))
         relevant = [p for p in ranked if _relevance(p, query) > 0] or ranked
-        if "short" in self._api_key:
-            relevant = relevant[:SHORT]
         start = int(cursor) if cursor and cursor.isdigit() else 0
         page = [replace(p, provider=self.key) for p in relevant[start : start + limit]]
         end = start + len(page)
@@ -342,6 +356,3 @@ class FakePeople:
                 summary="Backend engineer.",
             )
         return None
-
-    async def verify_key(self) -> bool:
-        return not self._api_key.startswith(("bad", "invalid"))
