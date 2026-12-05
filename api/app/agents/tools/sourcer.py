@@ -344,6 +344,8 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     from app.agents import credits
 
     left = await credits.remaining(ctx)
+    if left is not None:
+        left -= credits.reserve(left)
     limit = max(1, min(SEARCH_LIMIT, args.limit, left if left is not None else SEARCH_LIMIT))
     provider = people_search(ctx.user)
     if provider is None:

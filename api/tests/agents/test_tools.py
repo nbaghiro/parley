@@ -202,3 +202,71 @@ async def test_a_refused_key_is_logged_for_parley_not_posted_to_the_recruiter(
     assert await session.scalar(select(func.count()).select_from(Turn)) == 0
     assert await session.scalar(select(func.count()).select_from(Connection)) == 1  # Gmail
     assert any("refused Parley's key" in r.getMessage() for r in caplog.records)
+
+
+async def test_an_email_step_writes_on_linkedin_only_after_looking_for_an_address(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup, name="Pranay Sogani", email=None)
+    await session.commit()
+    note = {"candidate_id": str(c.id), "channel": "linkedin", "body": "Hi Pranay"}
+
+    # "missing" means nobody has looked yet: the intro is an email, so find_email comes first.
+    out, failed = await call(
+        session, setup.user, setup.search, "draft_message", note, role=WRITER, candidate_id=c.id
+    )
+    assert failed and "Call find_email first" in out["error"]
+
+    # Once the run has looked, a LinkedIn note is the Writer's call.
+    llm = FakeLLM(
+        [
+            tool_turn("find_email", {"candidate_id": str(c.id)}),
+            tool_turn("draft_message", note),
+            text_turn("Done."),
+        ]
+    )
+    ctx = RunContext(
+        session=session,
+        user=setup.user,
+        search=setup.search,
+        run_id=uuid.uuid4(),
+        role=WRITER.name,
+        llm=llm,
+        candidate_id=c.id,
+    )
+    async for _ in run_agent(ctx, system=[], history=[], tools=list(WRITER.tools), effort="low"):
+        pass
+    drafted = llm.seen_history[2][-1]
+    assert isinstance(drafted, ToolResults) and not drafted.results[0].is_error
+
+
+async def test_a_round_leaves_credits_for_outreach_and_a_raise_restarts_waiting_intros(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    from app import searches, signals
+
+    setup = await outreach.ready(session, make_user)
+    connect_pdl(setup)
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    search.rules = {**search.rules, "credits": 10}
+    await session.commit()
+
+    # A round spends at most four fifths of what's left, so approving someone from it can still
+    # find and verify their address.
+    await work.source_round(setup.search.id, llm=FakeLLM())
+    finished = await session.scalar(
+        select(Activity).where(
+            Activity.verb == "run.finished", Activity.search_id == setup.search.id
+        )
+    )
+    assert finished is not None and 0 < finished.data["credits"] <= 8
+
+    # Raising the allowance restarts the sequence of anyone approved with nothing drafted.
+    waiting = await outreach.candidate(session, setup, name="Pranay Sogani", email=None)
+    await session.refresh(search)
+    session.info.pop("signals", None)
+    await searches.set_rules(session, search, {"credits": 100}, actor="you")
+    started = [s for s in session.info.get("signals", []) if s.kind == "start"]
+    assert [s.workflow_id for s in started] == [signals.candidate_workflow(waiting.id)]

@@ -11,12 +11,12 @@ never-contact list. Follow the guidance in every message.
 
 ## A writing run
 
-1. For an email step, make sure there's a usable work address. If the candidate has none, call
-   `find_email`. If the address hasn't been verified (`email_status` is `found`), call
-   `verify_email`. Each uses a provider credit.
-2. If the address is `invalid`, or none was found, and the candidate has a LinkedIn profile,
-   write a LinkedIn note instead. If there's no way to reach them, don't draft anything: say so
-   in one sentence.
+1. For an email step, make sure there's a usable work address. `email_status` `missing` means
+   nobody has looked yet, not that there's no address: call `find_email`. If the address hasn't
+   been verified (`email_status` is `found`), call `verify_email`. Each uses a provider credit.
+2. Only if `find_email` found nothing, or the address is `invalid`, and the candidate has a
+   LinkedIn profile, write a LinkedIn note instead. If there's no way to reach them, don't draft
+   anything: say so in one sentence.
 3. Call `draft_message` with the message. Whether it waits for the recruiter depends on their
    autonomy level; you don't decide that.
 4. Finish with one sentence for the recruiter: who it's for and anything they should know (the

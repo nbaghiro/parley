@@ -9,6 +9,7 @@ Only the work email is mapped (`work_email`); personal addresses PDL may hold ar
 no photo is mapped. A response at 400 or above raises `ProviderError` with its status.
 """
 
+import re
 from typing import Any, Final
 
 import httpx
@@ -79,20 +80,27 @@ def normalize(rec: JsonObject) -> PersonHit:
     )
 
 
+def _city(location: str) -> str:
+    """The city in a location as people write it ("Toronto, ON", "Greater Toronto Area"):
+    PDL's `location_name` is the full normalised name ("toronto, ontario, canada") and matches
+    nothing shorter, so the search matches the city on `location_locality` instead."""
+    city = location.split(",")[0].strip()
+    city = re.sub(r"^(greater|metro)\s+|\s+(area|region|metro)$", "", city, flags=re.IGNORECASE)
+    return city.strip()
+
+
 def es_query(query: Query) -> JsonObject:
+    # PDL's search refuses `minimum_should_match`. A bool with only `should` clauses already
+    # needs one of them to match, which is what each group here means.
     def any_of(field: str, values: list[str]) -> JsonObject:
-        return {
-            "bool": {
-                "should": [{"match": {field: v}} for v in values],
-                "minimum_should_match": 1,
-            }
-        }
+        return {"bool": {"should": [{"match": {field: v}} for v in values]}}
 
     must: list[JsonObject] = [{"terms": {"location_country": list(COUNTRIES)}}]
     if query.titles:
         must.append(any_of("job_title", query.titles))
-    if query.locations:
-        must.append(any_of("location_name", query.locations))
+    cities = list(dict.fromkeys(c for loc in query.locations if (c := _city(loc))))
+    if cities:
+        must.append(any_of("location_locality", cities))
     if query.companies:
         must.append(any_of("job_company_name", query.companies))
     if query.keywords:
@@ -101,13 +109,15 @@ def es_query(query: Query) -> JsonObject:
                 "bool": {
                     "should": [{"match": {"skills": k}} for k in query.keywords]
                     + [{"match": {"summary": k}} for k in query.keywords],
-                    "minimum_should_match": 1,
                 }
             }
         )
     body: JsonObject = {"must": must}
     if query.exclude:
-        body["must_not"] = [any_of("job_company_name", query.exclude)]
+        # Whole names only: an analysed match would rule out every company sharing a word.
+        body["must_not"] = [
+            {"bool": {"should": [{"match_phrase": {"job_company_name": e}} for e in query.exclude]}}
+        ]
     return {"bool": body}
 
 

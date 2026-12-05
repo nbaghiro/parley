@@ -5,6 +5,10 @@ email) charge the run (`RunContext.charge`), and the run's `run.finished` row re
 spent. A search may spend its effective `rules.credits`. Once it has, the runtime refuses the
 next `spend` tool and asks a `proposal` decision to raise the allowance, keyed by the allowance
 so it's asked once per level.
+
+A sourcing round leaves a fifth of what's left (`reserve`) for finding and verifying the
+addresses of the people the recruiter approves from it. Raising the allowance restarts the
+sequence of anyone approved who is still waiting for their intro.
 """
 
 import uuid
@@ -37,6 +41,11 @@ def allowance(user: User, search: Search) -> int:
     return effective_rules(user.rules, search.rules).credits
 
 
+def reserve(left: int) -> int:
+    """Credits a sourcing round leaves for the outreach to the people it finds."""
+    return max(0, left) // 5
+
+
 def raised(current: int) -> int:
     return min(CEILING, max(100, current * 2))
 
@@ -61,8 +70,9 @@ async def ask_to_raise(session: AsyncSession, user: User, search: Search) -> Dec
         payload={
             "change": {"credits": new},
             "why": (
-                f"{search.title} has used its {current} provider credits, so Parley stopped "
-                f"looking for people. Raise the allowance to {new} to keep sourcing."
+                f"{search.title} has used its {current} provider credits, so Parley can't look "
+                f"for more people or find and verify email addresses for it. Raise the "
+                f"allowance to {new} to carry on."
             ),
         },
     )

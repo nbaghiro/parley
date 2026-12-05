@@ -25,6 +25,7 @@ from app.providers.findymail import email_finder
 from app.providers.millionverifier import email_verifier
 from app.providers.people import ProviderError
 from app.replies import Thread
+from app.shapes import effective_rules
 from app.tables import Candidate, Message, Person, Search
 
 
@@ -112,6 +113,7 @@ async def find_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
         )
     ctx.status(f"Looking for {_first(p.name)}'s work email")
     ctx.charge(1)
+    ctx.looked_up.add(p.id)
     try:
         email = await outreach.find_email(ctx.session, p, finder)
     except ProviderError as e:
@@ -173,12 +175,29 @@ async def _rewritten(
     return m
 
 
+async def _email_tried_first(
+    ctx: RunContext, search: Search, c: Candidate, p: Person, channel: str
+) -> None:
+    """An email step falls back to LinkedIn only once Parley has looked for an address: a
+    person with no address yet ("missing") hasn't been looked for, and PDL rarely has one."""
+    if channel != "linkedin" or p.email or p.id in ctx.looked_up or email_finder() is None:
+        return
+    rules = effective_rules(ctx.user.rules, search.rules)
+    step = outreach.step_info(rules.sequence, await outreach.sent_steps(ctx.session, c.id))
+    if step is not None and step.channel == "email":
+        raise ToolFailed(
+            f"This step is an email and {_first(p.name)} has no address yet. Call find_email "
+            "first, and write on LinkedIn only if it finds nothing."
+        )
+
+
 async def draft_message(ctx: RunContext, args: DraftInput) -> JsonObject:
     search = _search(ctx)
     c, p = await _candidate(ctx, args.candidate_id)
     rewritten = await _rewritten(ctx, c, p, args.subject, args.body)
     if rewritten is not None:
         return {"message_id": str(rewritten.id), "status": rewritten.status, "rewritten": True}
+    await _email_tried_first(ctx, search, c, p, args.channel)
     try:
         message = await drafts.draft_step(
             ctx.session,

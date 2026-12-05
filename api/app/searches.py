@@ -30,7 +30,7 @@ from app.shapes import (
     dump,
     search_rules_dump,
 )
-from app.tables import Candidate, Search, User
+from app.tables import Candidate, Message, Search, User
 
 SEARCH_WORKFLOW = "SearchWorkflow"
 # Sections the recruiter and the Planner can edit. `source` is the description itself.
@@ -171,7 +171,31 @@ async def set_rules(
             run_id=run_id,
         )
         signals.queue(session, signals.search_workflow(search.id), "rules_changed")
+    if "credits" in changed:
+        await _restart_waiting_intros(session, search)
     return rules
+
+
+async def _restart_waiting_intros(session: AsyncSession, search: Search) -> None:
+    """Restart the sequence of everyone approved who has nothing drafted yet: a Writer that ran
+    out of credits gave up on them, and a raised allowance lets it try again. A sequence still
+    running is left as it is."""
+    from app.candidates import CANDIDATE_WORKFLOW
+
+    waiting = await session.scalars(
+        select(Candidate.id).where(
+            Candidate.search_id == search.id,
+            Candidate.stage == "approved",
+            ~select(Message.id).where(Message.candidate_id == Candidate.id).exists(),
+        )
+    )
+    for candidate_id in waiting.all():
+        signals.start(
+            session,
+            CANDIDATE_WORKFLOW,
+            signals.candidate_workflow(candidate_id),
+            {"candidate_id": str(candidate_id)},
+        )
 
 
 async def start(

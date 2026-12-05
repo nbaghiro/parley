@@ -69,8 +69,10 @@ async def test_pdl_search_maps_records_and_sends_the_query() -> None:
     assert must[0] == {"terms": {"location_country": ["canada", "united states"]}}
     assert {"match": {"job_title": "Senior Backend Engineer"}} in must[1]["bool"]["should"]
     assert sent["query"]["bool"]["must_not"][0]["bool"]["should"] == [
-        {"match": {"job_company_name": "Acme"}}
+        {"match_phrase": {"job_company_name": "Acme"}}
     ]
+    # PDL refuses minimum_should_match anywhere in the query.
+    assert "minimum_should_match" not in json.dumps(sent)
 
     await pdl.PDLProvider("k").search(QUERY, limit=10, cursor="next-1")
     assert json.loads(route.calls[1].request.content)["scroll_token"] == "next-1"
@@ -187,8 +189,21 @@ def test_the_fake_is_switched_per_account(monkeypatch: pytest.MonkeyPatch) -> No
 
     # Without the fakes it's PDL on Parley's key, or nothing when the key isn't set.
     settings = get_settings()
-    monkeypatch.setattr(settings, "fake_providers", False)
+    monkeypatch.setattr(settings, "fake_providers", frozenset())
     monkeypatch.setattr(settings, "pdl_api_key", "")
     assert people_search(user) is None  # type: ignore[arg-type]
     monkeypatch.setattr(settings, "pdl_api_key", "platform-key")
     assert isinstance(people_search(user), pdl.PDLProvider)  # type: ignore[arg-type]
+
+
+def test_locations_match_the_city_on_pdl() -> None:
+    q = Query(titles=["Engineer"], locations=["Toronto, ON", "Greater Toronto Area", "Waterloo"])
+    must = pdl.es_query(q)["bool"]["must"]
+    assert must[2] == {
+        "bool": {
+            "should": [
+                {"match": {"location_locality": "Toronto"}},
+                {"match": {"location_locality": "Waterloo"}},
+            ]
+        }
+    }

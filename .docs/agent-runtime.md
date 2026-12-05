@@ -374,8 +374,11 @@ their model.
 - At most 12 steps, 50,000 tokens and 90 seconds per chat turn. Activities get their own limits:
   a sourcing round can take several minutes, and Temporal's heartbeat timeout covers it.
 - A daily token allowance per recruiter, summed from `activity.data`.
-- Provider credits per search: `rules.credits`, 500 by default and overridable per search. The
-  round stops when the allowance is spent and writes a `proposal` asking to raise it.
+- Provider credits per search: `rules.credits`, 500 by default and overridable per search. A
+  sourcing round leaves a fifth of what's left for finding and verifying the addresses of the
+  people approved from it. Once the allowance is spent, the next `spend` tool is refused and a
+  `proposal` asks to raise it. Raising it restarts the sequence of anyone approved who is still
+  waiting for their intro.
 
 ## 5. Models
 

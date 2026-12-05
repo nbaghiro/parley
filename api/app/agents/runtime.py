@@ -263,6 +263,8 @@ class RunContext:
     # Searches a chat turn changed, with a short line each, so a turn on Today can tell each
     # search's own thread what changed there.
     changed: dict[uuid.UUID, list[str]] = field(default_factory=dict)
+    # People the run has looked for a work address for (`find_email`), found or not.
+    looked_up: set[uuid.UUID] = field(default_factory=set)
 
     def note_change(self, search: Search, line: str) -> None:
         lines = self.changed.setdefault(search.id, [])
@@ -432,6 +434,8 @@ async def _run_tool(ctx: RunContext, by_name: dict[str, Tool], call: ToolCall) -
     except ToolFailed as e:
         return ToolResult(call.id, {"error": str(e)}, True)
     except Exception as e:
+        # A bug, not a refusal: the model hears about it, and so do the logs and Sentry.
+        log.exception("tool %s failed in a %s run", call.name, ctx.role)
         return ToolResult(call.id, {"error": f"{type(e).__name__}: {e}"}, True)
     return ToolResult(call.id, result)
 
