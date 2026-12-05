@@ -114,6 +114,7 @@ def production(**overrides: str) -> Settings:
         "auth_dev_issuer": "false",
         "fake_providers": "false",
         "millionverifier_api_key": "mv-key",
+        "pdl_api_key": "pdl-key",
         "google_client_id": "client-id",
         "google_client_secret": "client-secret",
         "llm": "anthropic",

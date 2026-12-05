@@ -10,7 +10,7 @@ NPM ?= npm
 
 .PHONY: help up down install api worker web run-api run-worker run-web \
 	test test-api test-web lint lint-api lint-web fmt typecheck typecheck-api typecheck-web \
-	gen-api migrate revision e2e e2e-stack check seed eval smoke-llm
+	gen-api migrate revision e2e e2e-live e2e-stack check seed eval smoke-llm
 
 help:
 	@echo "up          start Postgres 18 and the Temporal dev server (docker compose), then apply"
@@ -30,6 +30,8 @@ help:
 	@echo "e2e         Playwright against the real API, worker, Temporal and a fresh parley_e2e_test"
 	@echo "            database"
 	@echo "            (dev issuer, FakeLLM, fake providers); pass specs with ARGS=\"e2e/shell.spec.ts\""
+	@echo "e2e-live    the live suite (web/e2e/live): real model and People Data Labs, fake Gmail;"
+	@echo "            costs tokens and PDL credits, so run by hand"
 	@echo "e2e-stack   start that API (:8033) and worker and wait, for playwright --ui"
 	@echo "seed        recreate the demo accounts, one per recruiter stage (app/demo.py)"
 	@echo "eval        run the eval set (api/evals/) against Claude: brief quality, scoring agreement,"
@@ -117,6 +119,9 @@ revision:
 
 e2e:
 	./scripts/e2e.sh $(ARGS)
+
+e2e-live:
+	./scripts/e2e.sh --live $(ARGS)
 
 e2e-stack:
 	./scripts/e2e.sh --stack

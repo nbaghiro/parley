@@ -85,7 +85,7 @@ class FindymailProvider:
 
 def email_finder() -> EmailFinder | None:
     settings = get_settings()
-    if settings.fake_providers:
+    if settings.fakes("findymail"):
         from app.providers.fake_outreach import FakeFindymail
 
         return FakeFindymail()

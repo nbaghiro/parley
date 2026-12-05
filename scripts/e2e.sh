@@ -24,8 +24,16 @@
 # Every port is the e2e one, so a dev stack (web :8030, API :8031, its worker) keeps running.
 # Only the processes this script starts are stopped.
 #
-# Usage: scripts/e2e.sh [--stack] [playwright args...]. With arguments only the app suite runs,
-# unless they name e2e/neon-sdk.
+# Usage: scripts/e2e.sh [--stack] [--live] [playwright args...]. With arguments only the app
+# suite runs, unless they name e2e/neon-sdk.
+#
+# --live (`make e2e-live`) runs the live suite instead (web/e2e/live/): the same stack, but with
+# the real model (LLM from the environment, else anthropic) and the real People Data Labs, on
+# the ANTHROPIC_API_KEY, GEMINI_API_KEY and PDL_API_KEY in the repository's .env. Gmail,
+# Findymail and MillionVerifier stay fake, so every address is invented and nothing is sent
+# outside the fake mailboxes. It costs model tokens and PDL credits on every run, so it's run by
+# hand, never in CI. Waits are scaled by 60 rather than 14400, so a search doesn't run a new
+# (paid) sourcing round every 42 seconds.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,9 +45,29 @@ LOGS="$ROOT/.e2e"
 PY="$ROOT/api/.venv/bin/python"
 
 STACK_ONLY=0
-if [[ "${1:-}" == "--stack" ]]; then
-  STACK_ONLY=1
+LIVE=0
+while [[ "${1:-}" == "--stack" || "${1:-}" == "--live" ]]; do
+  [[ "$1" == "--stack" ]] && STACK_ONLY=1
+  [[ "$1" == "--live" ]] && LIVE=1
   shift
+done
+
+# The live suite's keys, read from the repository's .env without printing them.
+env_value() { grep -E "^$1=" "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' \r"; }
+if [[ "$LIVE" == 1 ]]; then
+  LIVE_ANTHROPIC_API_KEY="$(env_value ANTHROPIC_API_KEY)"
+  LIVE_GEMINI_API_KEY="$(env_value GEMINI_API_KEY)"
+  LIVE_PDL_API_KEY="$(env_value PDL_API_KEY)"
+  LIVE_LLM="${LLM:-anthropic}"
+  [[ "$LIVE_LLM" == "fake" ]] && LIVE_LLM=anthropic
+  if [[ -z "$LIVE_PDL_API_KEY" ]]; then
+    echo "The live suite needs PDL_API_KEY in .env." >&2
+    exit 1
+  fi
+  if [[ "$LIVE_LLM" == "anthropic" && -z "$LIVE_ANTHROPIC_API_KEY" ]] || [[ "$LIVE_LLM" == "gemini" && -z "$LIVE_GEMINI_API_KEY" ]]; then
+    echo "The live suite needs the $LIVE_LLM key in .env." >&2
+    exit 1
+  fi
 fi
 
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -89,8 +117,15 @@ export RECONCILE_WORKFLOWS=false
 export APP_URL="http://localhost:$WEB_PORT"
 export API_URL="http://localhost:$API_PORT"
 export STORAGE_URL="$LOGS/storage"
-export ANTHROPIC_API_KEY= GEMINI_API_KEY= GOOGLE_CLIENT_ID= GOOGLE_CLIENT_SECRET= FINDYMAIL_API_KEY= MILLIONVERIFIER_API_KEY=
+export ANTHROPIC_API_KEY= GEMINI_API_KEY= GOOGLE_CLIENT_ID= GOOGLE_CLIENT_SECRET= FINDYMAIL_API_KEY= MILLIONVERIFIER_API_KEY= PDL_API_KEY=
 export LLM_CHAT= LLM_SOURCE= LLM_WRITE= LLM_CALLS=
+if [[ "$LIVE" == 1 ]]; then
+  export LLM="$LIVE_LLM" FAKE_PROVIDERS=gmail,findymail,millionverifier
+  export ANTHROPIC_API_KEY="$LIVE_ANTHROPIC_API_KEY" GEMINI_API_KEY="$LIVE_GEMINI_API_KEY" PDL_API_KEY="$LIVE_PDL_API_KEY"
+  # A day lasts 24 minutes, a send's grace period two seconds, a mailbox poll two seconds, and a
+  # running search tops itself up every 2.8 hours, so only Start and Find more run a round.
+  export TIME_SCALE=60 SEND_GRACE_SECONDS=120 SEND_RETRY_SECONDS=60 MAIL_POLL_SECONDS=120 SOURCE_EVERY_HOURS=168
+fi
 
 UV="${UV:-uv}"
 (cd "$ROOT/api" && "$UV" sync --quiet && "$UV" run --no-sync python -m app.e2e)
@@ -124,7 +159,7 @@ if ! curl -fsS "http://127.0.0.1:$API_PORT/api/health" >/dev/null 2>&1; then
   tail -n 50 "$LOGS/api.log" >&2
   exit 1
 fi
-echo "e2e API on :$API_PORT, worker on Temporal ($TEMPORAL_NAMESPACE), logs in .e2e/"
+echo "e2e API on :$API_PORT, worker on Temporal ($TEMPORAL_NAMESPACE), LLM=$LLM, FAKE_PROVIDERS=$FAKE_PROVIDERS, logs in .e2e/"
 
 # What the web app and the specs read.
 export VITE_AUTH_PROVIDER=dev
@@ -140,6 +175,10 @@ fi
 
 cd "$ROOT/web"
 status=0
+if [[ "$LIVE" == 1 ]]; then
+  E2E_SUITE=live npx playwright test "$@" || status=$?
+  exit "$status"
+fi
 if [[ "$*" != *neon-sdk* ]]; then
   npx playwright test "$@" || status=$?
 fi

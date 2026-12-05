@@ -362,6 +362,7 @@ make lint         # ruff check and format check, ESLint
 make typecheck    # mypy strict, tsc --noEmit
 make gen-api      # regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema
 make e2e          # Playwright against the real API, worker and Postgres
+make e2e-live     # one recruiter's journey on the real model and People Data Labs, by hand
 make eval         # the eval set against Claude, by hand (ARGS="--llm fake" for a dry run)
 ```
 
@@ -397,6 +398,27 @@ running in parallel never share rows. Server logs go to `.e2e/`.
 The web ports are fixed, so stop `make web` before running it. `make e2e ARGS="e2e/shell.spec.ts"`
 runs one spec, and `make e2e-stack` starts only the API and the worker, for
 `npx playwright test --ui`.
+
+### The live suite
+
+`make e2e-live` runs `web/e2e/live/` on the same stack, but with the real model and the real
+People Data Labs. It reads `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `PDL_API_KEY` from `.env`,
+uses `LLM=anthropic` unless `LLM` names another provider, and keeps Gmail, Findymail and
+MillionVerifier fake (`FAKE_PROVIDERS=gmail,findymail,millionverifier`), so every address is
+invented and every email lands in the fake mailbox. Waits are scaled by 60 rather than 14400, so
+a running search doesn't start a new sourcing round every few seconds.
+
+The spec walks one new recruiter through their first search, in order: connecting Gmail and
+setting the footer in Settings, pasting a job description, changing the plan in chat, a sourcing
+round on PDL with the scores and evidence on the person sheet, approving someone, the Writer's
+intro and a rewrite from chat, sending it, a question and then interest in reply, the morning
+brief, People, Activity and Ground rules, and pausing, resuming and closing the search from chat.
+The model words things differently on every run, so the checks are on what it did (the plan's
+fields, the rules it set, the drafts, decisions and stages), not on its sentences.
+
+A run takes about three minutes and costs model tokens and up to 10 PDL credits (the free plan
+has 100 a month), so it isn't part of `make e2e` or CI. `make e2e-live ARGS="--headed"` shows
+the browser.
 
 CI runs the same checks on every push, with Postgres as a service, and fails if the generated
 API types in `web/` are out of date.

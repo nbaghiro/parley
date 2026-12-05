@@ -93,7 +93,7 @@ class MillionVerifierProvider:
 
 def email_verifier() -> EmailVerifier | None:
     settings = get_settings()
-    if settings.fake_providers:
+    if settings.fakes("millionverifier"):
         from app.providers.fake_outreach import FakeMillionVerifier
 
         return FakeMillionVerifier()

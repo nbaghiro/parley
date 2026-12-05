@@ -8,16 +8,18 @@ defaults (see `production_errors`).
 import logging
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEV_SECRET_KEY = "dev-only-secret-key-do-not-use-in-production"
 
 LLMProvider = Literal["anthropic", "gemini", "fake"]
+FakeProvider = Literal["gmail", "pdl", "findymail", "millionverifier"]
+FAKE_PROVIDERS: tuple[FakeProvider, ...] = ("gmail", "pdl", "findymail", "millionverifier")
 LLMRole = Literal["chat", "source", "write", "calls"]
 LLM_ROLES: tuple[LLMRole, ...] = ("chat", "source", "write", "calls")
 
@@ -80,10 +82,12 @@ class Settings(BaseSettings):
     auth_dev_issuer: bool = False
 
     # The model provider. `fake` swaps both for the scripted FakeLLM, and `fake_providers`
-    # swaps Gmail, People Data Labs, Findymail and MillionVerifier for in-process fakes.
+    # swaps Gmail, People Data Labs, Findymail and MillionVerifier for in-process fakes: `true`
+    # for all four, or a comma-separated list of them (`make e2e-live` fakes everything but
+    # `pdl`, so searches are real and nothing can be sent to a real person).
     # The end-to-end stack (`make e2e`) runs with both; production refuses either.
     llm: LLMProvider = "anthropic"
-    fake_providers: bool = False
+    fake_providers: Annotated[frozenset[FakeProvider], NoDecode] = frozenset()
     # Per-role overrides of `llm`: chat (the Planner), source (the Sourcer), write (the Writer)
     # and calls (single structured calls: brief parsing, scoring, classification, summaries).
     llm_chat: LLMProvider | None = None
@@ -93,6 +97,24 @@ class Settings(BaseSettings):
 
     anthropic_model: str = "claude-opus-5-5"
     gemini_model: str = "gemini-3.5-flash-lite"
+
+    @field_validator("fake_providers", mode="before")
+    @classmethod
+    def _fake_list(cls, value: object) -> object:
+        if isinstance(value, bool):
+            return frozenset(FAKE_PROVIDERS) if value else frozenset()
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in ("", "false", "0", "no", "off"):
+                return frozenset()
+            if text in ("true", "1", "yes", "on"):
+                return frozenset(FAKE_PROVIDERS)
+            return frozenset(part.strip() for part in text.split(",") if part.strip())
+        return value
+
+    def fakes(self, provider: FakeProvider) -> bool:
+        """Whether `provider` is the in-process fake (`FAKE_PROVIDERS`)."""
+        return provider in self.fake_providers
 
     @field_validator("llm_chat", "llm_source", "llm_write", "llm_calls", mode="before")
     @classmethod

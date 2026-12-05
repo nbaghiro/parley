@@ -163,7 +163,7 @@ def people_search(user: User) -> PeopleProvider | None:
     """The people search for this recruiter's searches: People Data Labs on Parley's key, or
     None when it isn't configured."""
     settings = get_settings()
-    if settings.fake_providers:
+    if settings.fakes("pdl"):
         from app.providers.fake_people import FakePeople, mode_for
 
         mode = mode_for(user.id)

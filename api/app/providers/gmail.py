@@ -582,7 +582,7 @@ def _find_sent_query(rfc_id: str) -> str:
 
 def gmail_client() -> Gmail | None:
     settings = get_settings()
-    if settings.fake_providers:
+    if settings.fakes("gmail"):
         from app.providers.fake_outreach import FakeGmail
 
         return FakeGmail()

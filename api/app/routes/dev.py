@@ -363,8 +363,8 @@ async def dev_gmail_inbox(
     from app import mail
     from app.providers import fake_outreach
 
-    if not get_settings().fake_providers:
-        raise problem(409, "not_fake", "The fake inbox needs FAKE_PROVIDERS=true.")
+    if not get_settings().fakes("gmail"):
+        raise problem(409, "not_fake", "The fake inbox needs the fake Gmail (FAKE_PROVIDERS).")
     connection = await gmail_connection(session, user.id)
     if connection is None:
         raise problem(409, "no_gmail", "Connect Gmail first.")
@@ -486,7 +486,7 @@ class PeopleSearchMode(BaseModel):
 
 @router.put("/people-search", response_model=PeopleSearchMode, dependencies=[DevOnly])
 async def dev_people_search(body: PeopleSearchMode, user: auth.CurrentUser) -> PeopleSearchMode:
-    if not get_settings().fake_providers:
+    if not get_settings().fakes("pdl"):
         raise problem(409, "real_provider", "People search is the real People Data Labs here.")
     fake_people.set_mode(user.id, body.mode)
     return body

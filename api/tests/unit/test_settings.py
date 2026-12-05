@@ -21,6 +21,7 @@ def production(**overrides: str) -> Settings:
         "fake_providers": "false",
         "millionverifier_api_key": "mv-key",
         "findymail_api_key": "fm-key",
+        "pdl_api_key": "pdl-key",
         "google_client_id": "client-id",
         "google_client_secret": "client-secret",
         "temporal_address": "parley.a1b2c.tmprl.cloud:7233",
@@ -103,9 +104,13 @@ def test_env_is_accepted_as_the_environment_name(monkeypatch: pytest.MonkeyPatch
 
 def test_production_refuses_to_send_unverified_or_without_gmail() -> None:
     found = production(
-        millionverifier_api_key="", google_client_id="", google_client_secret=""
+        millionverifier_api_key="",
+        google_client_id="",
+        google_client_secret="",
+        pdl_api_key="",
     ).production_errors()
     assert any("MILLIONVERIFIER_API_KEY" in e for e in found)
+    assert any("PDL_API_KEY" in e for e in found)
     assert any("GOOGLE_CLIENT_ID" in e for e in found)
     assert production(google_client_secret="").production_errors() != []
 
@@ -141,3 +146,17 @@ def test_production_needs_r2_storage() -> None:
     missing = production(r2_secret_access_key="").production_errors()
     assert any("R2_SECRET_ACCESS_KEY" in e for e in missing)
     assert production().production_errors() == []
+
+
+def test_fake_providers_takes_all_none_or_a_list() -> None:
+    assert Settings(fake_providers="true").fake_providers == {
+        "gmail",
+        "pdl",
+        "findymail",
+        "millionverifier",
+    }
+    assert Settings(fake_providers="").fake_providers == set()
+    live = Settings(fake_providers="gmail, findymail,millionverifier")
+    assert live.fakes("gmail") and not live.fakes("pdl")
+    with pytest.raises(ValueError):
+        Settings(fake_providers="gmail,apollo")
