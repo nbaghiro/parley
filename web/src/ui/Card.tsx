@@ -59,14 +59,6 @@ export function CardHeader({
   );
 }
 
-export function CardBody({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cx("px-4 pt-1 pb-4", className)}>{children}</div>;
-}
-
-export function CardRow({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cx("border-t border-line px-4 py-[11px] first:border-t-0", className)}>{children}</div>;
-}
-
 export function CardFooter({ note, children }: { note?: ReactNode; children?: ReactNode }) {
   return (
     <footer className="flex items-center gap-2 border-t border-line py-2.5 pr-3 pl-4">

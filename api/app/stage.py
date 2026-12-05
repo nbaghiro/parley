@@ -44,7 +44,6 @@ MOVES: dict[str, frozenset[str]] = {
     "declined": frozenset(),
 }
 assert set(MOVES) == set(STAGES)
-FINAL = frozenset({"declined"})
 
 
 class StageError(ValueError):

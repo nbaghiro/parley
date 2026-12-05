@@ -56,8 +56,6 @@ export async function connectGmail(returnTo: string, go: (url: string) => void =
   go(await startGmail(returnTo));
 }
 
-export type GmailFinish = { outcome: "connected" | "denied" | "failed"; reason: string | null; location: string };
-
 /** Where to go after a failed callback that couldn't reach the API at all. */
 export const FINISH_FAILED = "/settings?gmail=failed";
 

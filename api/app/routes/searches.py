@@ -47,7 +47,6 @@ router = APIRouter(prefix="/api", tags=["searches"], responses=UNAUTHENTICATED)
 
 SearchStatus = Literal["draft", "running", "paused", "closed"]
 NOT_FOUND = errors(404)
-PIPELINE = ("new", "approved", "contacted", "replied", "interested", "handed_off")
 
 
 class SearchSummary(BaseModel):

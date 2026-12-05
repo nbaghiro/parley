@@ -1,7 +1,7 @@
 """Today: `GET /api/today`.
 
 What the Today screen opens on: the recruiter's name for the question ("What should we work
-on, Avery?"), this morning's summary once the brief job has written it, how much is waiting,
+on, Avery?"), this morning's summary once the day's run has written it, how much is waiting,
 and the keys of the `needs` and `stats` cards to load with `GET /api/cards`.
 
 `started` is true once the recruiter has written in the Today conversation today (their time
@@ -10,7 +10,7 @@ at the bottom instead of the centered prompt. The summary is the first message o
 that conversation, so it stays in the thread either way.
 
 The day boundary and the summary's time are worked out here, in the recruiter's time zone
-(`rules.quiet_hours.tz`), the same way the brief job does, so the browser's own clock and zone
+(`rules.quiet_hours.tz`), the same way the day's run does, so the browser's own clock and zone
 never decide which day it is.
 """
 
@@ -43,7 +43,7 @@ class Today(BaseModel):
     first_name: str
     # Today's date in the recruiter's time zone.
     date: date
-    # This morning's summary, or null before the brief job has written it (or when there's
+    # This morning's summary, or null before the day's run has written it (or when there's
     # nothing to summarise: no open search yet).
     summary: TodaySummary | None
     # Everything waiting on the recruiter, the same total as GET /api/needs/count.

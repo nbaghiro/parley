@@ -5,7 +5,7 @@ The action resolves the decision, applies the change and writes the activity row
 caller's transaction; the `decided` signal goes after the commit.
 """
 
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +16,6 @@ from app.tables import Decision, User
 Answer = Literal[
     "approve", "skip", "discard", "send", "take_over", "not_now", "handled", "accept", "dismiss"
 ]
-ANSWER_WORDS: tuple[str, ...] = get_args(Answer)
 
 # What each answer does on each kind of decision: the card action the button runs.
 VERBS: dict[str, dict[str, str]] = {

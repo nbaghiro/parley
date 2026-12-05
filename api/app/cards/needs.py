@@ -25,7 +25,6 @@ from app.tables import Candidate, Decision, Person, Search, User
 TYPE = "needs"
 Group = decisions.Group
 NAMES_SHOWN = 3
-LINE_MAX = 140
 
 
 class NeedLine(BaseModel):

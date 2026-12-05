@@ -106,11 +106,6 @@ export function toPlanData(data: unknown, ref: string): PlanData {
   };
 }
 
-/** A rule's value as Parley uses it on this search. */
-export function ruleValue(plan: PlanData, key: RuleKey): Rules[RuleKey] {
-  return plan.effective[key];
-}
-
 /** Whether the search sets this rule itself, rather than using the recruiter's default. */
 export function overrides(plan: PlanData, key: RuleKey): boolean {
   const value = plan.rules[key];

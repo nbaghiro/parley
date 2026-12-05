@@ -279,7 +279,6 @@ _SHOW_PEOPLE = re.compile(
 _REWRITE = re.compile(
     r"\b(rewrite|redraft|re-draft|shorter|another version|different version)\b", re.I
 )
-_ANSWER = re.compile(r"\b(answers?|repl(?:y|ies)|response)\b", re.I)
 
 
 def _named(text: str, candidates: list[Any]) -> JsonObject | None:
@@ -1749,7 +1748,7 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
     if failed:
         if call.name in ("find_email", "verify_email") and linkedin:
             return draft("linkedin")
-        # Asked again after the address couldn't be checked: the send job checks it again
+        # Asked again after the address couldn't be checked: the send activity checks it again
         # before the email goes, so the draft can use it.
         if call.name == "verify_email" and email and asked.get("after_failure"):
             return draft("email")

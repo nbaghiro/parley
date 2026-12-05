@@ -9,7 +9,7 @@ A browser test can change the code in that URL to reach other states:
 - a code containing `bad` is refused when it's exchanged (the callback answers `gmail=failed`);
 - a code containing `noscope` grants only the read scope (`gmail=denied`);
 - a code containing `revoked` connects, then every send is refused as a revoked grant would be,
-  so the connection is marked failed and a `reconnect_gmail` notice appears (reading the
+  so the connection is marked failed and shows in Needs you (reading the
   mailbox fails the same way, unless the code also contains `on-send`: then only the send is
   refused, so a test can approve a draft before the grant goes bad);
 - a code containing `unreachable` connects, then every send fails as if Gmail couldn't be
@@ -24,7 +24,7 @@ Every message sent is kept in `FakeGmail.sent` (this process only), for backend 
 to-end specs read what was sent through `GET /api/dev/outbox`, which renders it from the
 database the same way.
 
-**The mailbox (M5).** Each connected address has a mailbox the mail job reads, kept as a JSON
+**The mailbox.** Each connected address has a mailbox the mailbox sync reads, kept as a JSON
 file under the storage folder (`<STORAGE_URL>/fake-gmail/`), so the API and the worker, which
 are separate processes in `make e2e`, see the same one. Every message sent goes into the
 sender's mailbox with the `SENT` label, as Gmail does, and `deliver` adds an incoming one (the

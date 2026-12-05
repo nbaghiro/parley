@@ -1,9 +1,9 @@
 """Gmail: the recruiter's own mailbox, for sending approved email (plan sections 8 and 9).
 
 Connecting is Google's OAuth consent screen, a grant of its own, separate from signing in. The
-scopes are `gmail.send` and `gmail.readonly` (the mail job reads replies and bounces with it);
-the read scope is restricted, so until Google verifies the app it works for up to 100 named test
-users.
+scopes are `gmail.send` and `gmail.readonly` (the mailbox workflow reads replies and bounces
+with it); the read scope is restricted, so until Google verifies the app it works for up to 100
+named test users.
 
 - `authorize_url(state, login_hint)`: the consent screen, asking for offline access so Google
   returns a refresh token. `prompt=consent` makes it return one on every connect, not only the
@@ -15,7 +15,7 @@ users.
   and kept in memory until shortly before they expire.
 - `revoke(refresh_token)`: best effort, when the recruiter disconnects.
 
-Reading, for the mail job (`app.mail`, M5). Each takes the mailbox's address as well, which the
+Reading, for the mailbox sync (`app.mail`). Each takes the mailbox's address as well, which the
 Google adapter only uses in error messages and the fake uses to find its mailbox:
 
 - `history_id(refresh_token, mailbox=)`: where the mailbox's history stands now
@@ -41,7 +41,7 @@ status; only a 403 with a permission reason (or none) is an `auth` failure.
 
 `unconfirmed` marks a send whose request may have reached Gmail with no answer
 Parley can trust (a read or write timeout, a connection dropped mid-answer, a 5xx, an answer it
-can't read): Gmail may have taken it, so it's never retried. The send job fails it for the
+can't read): Gmail may have taken it, so it's never retried. The send activity fails it for the
 recruiter to check their Sent folder, the same as a send that stopped mid-way.
 
 The grant is stored sealed (`app.crypto.seal(..., purpose="oauth")`) as JSON

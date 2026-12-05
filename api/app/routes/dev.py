@@ -13,7 +13,7 @@ include them either way. With the flag on:
 - `POST /api/dev/accounts {stage, brief?}` creates a fresh account at one of those stages under
   a new address and returns a token for it, so each Playwright spec gets rows of its own. With
   `brief: false` the account gets no seeded morning summary (and no record of today's), so the
-  worker's brief job writes it once `brief_at` has passed.
+  day's run writes it once `brief_at` has passed.
 - `GET /api/dev/outbox` (signed in) lists the emails sent for the signed-in recruiter, newest
   first, rendered as Gmail was given them: the body with the footer and the unsubscribe link.
   The end-to-end specs read the link from here and follow it.
@@ -28,8 +28,7 @@ include them either way. With the flag on:
   `unrelated` email nobody at Parley should touch. With `sync` (the default) the mailbox is
   read straight away, by catching up on the last week of Parley's threads, so the reply is
   recorded before the call returns (and anything recorded before isn't recorded again); the
-  reply is then read as it would be for a real one. `catch_up` is accepted for older specs and
-  reads the same way.
+  reply is then read as it would be for a real one.
 - `POST /api/dev/brief {allowance_spent?}` (signed in) writes the signed-in recruiter's
   morning brief now, as the day's run does once `brief_at` has passed, whatever the time and
   even if today's was already written. It records today's request first, so the worker doesn't
@@ -120,7 +119,7 @@ class DemoAccount(BaseModel):
 
 class NewAccount(BaseModel):
     stage: Stage
-    # False: no seeded morning summary, so the brief job writes today's.
+    # False: no seeded morning summary, so the day's run writes today's.
     brief: bool = True
 
 
@@ -254,15 +253,12 @@ class InboxRequest(BaseModel):
     # the thread (a colleague, someone copied in). The candidate's own address by default.
     sender: EmailField | None = None
     sync: bool = True
-    # Make the sync catch up (relist the last week) rather than read the history since the last
-    # one, so a spec can see that what's listed again isn't recorded again.
-    catch_up: bool = False
 
 
 class InboxDelivered(BaseModel):
     gmail_id: str
     thread_id: str
-    # The replies the mail job recorded (with `sync`), and how many people bounced.
+    # The replies the mailbox sync recorded (with `sync`), and how many people bounced.
     replies: list[str]
     bounces: int
     # The sync caught up, relisting the last week, rather than reading new history.

@@ -17,7 +17,6 @@ export type Author = "you" | "parley";
 
 /** One turn in a thread. `kind` is "update" for something Parley posted on its own. */
 export type Turn = Schema<"TurnOut">;
-export type Speaker = Turn["speaker"];
 
 /** `{type, ref}` on a turn: what the web app asks GET /api/cards for. */
 export type CardRef = { type: string; ref: string };

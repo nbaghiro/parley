@@ -35,7 +35,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, outreach, signals
 from app.activity import Actor, record
-from app.checks import Context
 from app.people import engaged, stop_contact
 from app.refusals import ActionRefused, BadArgs
 from app.shapes import Intent, NextStep, Rules, dump, effective_rules
@@ -43,7 +42,6 @@ from app.stage import MOVES, set_stage
 from app.tables import Candidate, Decision, Message, Person, Search, User
 
 ReplyState = Literal["open", "answered", "taken_over", "not_now", "closed"]
-REPLY_CHANNELS = ("email", "linkedin")
 # Who can have a reply recorded: someone Parley has written to.
 REPLYABLE_STAGES = ("contacted", "replied", "interested", "handed_off")
 REPLY_MAX = 10_000
@@ -528,7 +526,3 @@ async def mark_handoff_done(session: AsyncSession, user: User, c: Candidate, p: 
         candidate_id=c.id,
         data={"name": p.name},
     )
-
-
-def context_for(t: Thread, user: User, answer: Message) -> Context:
-    return Context(answer, t.candidate, t.person, t.search, user)

@@ -332,7 +332,7 @@ Runs inside `SearchWorkflow` activities. It has no chat of its own.
 | `import_people` | write | Turn pasted text, a LinkedIn PDF or an export into people |
 | `enrich_profile` | external, spend | Fill in a profile |
 | `find_email`, `verify_email` | external, spend | Findymail, then MillionVerifier |
-| `score` | none | Score a candidate against the rubric (a structured call; the result is written by the activity) |
+| `score` | write | Score people against every rubric line, up to 25 at a time (a structured call), and propose those who reach the line |
 | `add_candidates` | write | Merge people and create candidates |
 
 ### 4.3 Writer

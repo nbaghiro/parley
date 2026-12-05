@@ -34,10 +34,3 @@ export function getTimeline(personId: string, signal?: AbortSignal): Promise<Tim
   return unwrap(api.GET("/api/people/{person_id}/timeline", { params: { path: { person_id: personId } }, signal }));
 }
 
-export function neverContactPerson(personId: string): Promise<PersonDetail> {
-  return unwrap(api.POST("/api/people/{person_id}/never-contact", { params: { path: { person_id: personId } } }));
-}
-
-export function candidateAction(candidateId: string, action: CandidateAction): Promise<Schema<"PersonCard">> {
-  return unwrap(api.POST("/api/candidates/{candidate_id}/{action}", { params: { path: { candidate_id: candidateId, action } } }));
-}

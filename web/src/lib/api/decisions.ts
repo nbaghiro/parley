@@ -21,10 +21,6 @@ export async function listDecisions(
   return { decisions: page.decisions, before: page.before };
 }
 
-export function resolveDecision(id: string, answer: DecisionAnswer, args: Record<string, unknown> = {}): Promise<Schema<"DecisionDetail">> {
-  return unwrap(api.POST("/api/decisions/{decision_id}/resolve", { params: { path: { decision_id: id } }, body: { answer, args } }));
-}
-
 /** Answer several decisions the same way, all or none. */
 export function resolveDecisions(ids: readonly string[], answer: DecisionAnswer): Promise<Schema<"Resolved">> {
   return unwrap(api.POST("/api/decisions/resolve", { body: { decision_ids: [...ids], answer } }));

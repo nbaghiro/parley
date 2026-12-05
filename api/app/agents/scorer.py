@@ -32,7 +32,7 @@ from app.tables import Candidate, Person, Search, User
 
 PROMPT = (Path(__file__).parent / "prompts" / "score.md").read_text(encoding="utf-8")
 CONCURRENCY = 6
-# The most people one tool call scores. A larger import leaves the rest for the source job.
+# The most people one tool call scores. A larger import leaves the rest for the next sourcing round.
 BATCH = 25
 
 

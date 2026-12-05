@@ -202,7 +202,7 @@ def _recipient(value: str) -> str | None:
 
 
 def read(fetched: Fetched, mailbox: str) -> Read:
-    """What one fetched message is, for the mail job."""
+    """What one fetched message is, for the mailbox sync."""
     msg = BytesParser(policy=policy.default).parsebytes(fetched.raw)
     assert isinstance(msg, EmailMessage)
     sender = _addr(str(msg.get("From", "")))

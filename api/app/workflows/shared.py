@@ -14,31 +14,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-# Every signal a workflow takes. Each one wakes the workflow, which re-reads Postgres.
-SEARCH_SIGNALS = (
-    "find_more",
-    "rubric_changed",
-    "rules_changed",
-    "pause",
-    "resume",
-    "close",
-    "pipeline_changed",
-    "decided",
-)
-CANDIDATE_SIGNALS = (
-    "decided",
-    "edit",
-    "send_now",
-    "cancel",
-    "take_over",
-    "stop",
-    "reply_received",
-    "pause",
-    "resume",
-    "rules_changed",
-)
-MAILBOX_SIGNALS = ("reconnected", "stop")
-
 # How long a workflow waiting on the recruiter goes before it looks at Postgres again, in case a
 # signal was lost. Nothing acts on this timeout: the workflow only re-reads.
 RECHECK = timedelta(hours=6)

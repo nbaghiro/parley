@@ -469,4 +469,3 @@ export const JOB_DESCRIPTION = [
 export const JOB_TITLE = "Staff Data Engineer";
 
 /** The search the drafting demo account starts with (api/app/demo.py). */
-export const PAYMENTS_TITLE = "Senior Backend Engineer, Payments";

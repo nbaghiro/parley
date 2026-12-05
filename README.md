@@ -384,11 +384,12 @@ service.
 `make e2e` runs the Playwright specs in `web/e2e/` against the real stack. It rebuilds a
 `parley_e2e_test` database from the migrations and seeds the demo accounts, starts the API on
 port 8033 with the development issuer, the scripted FakeLLM and fake providers, starts the
-Temporal worker in its own `e2e` namespace with `TIME_SCALE=14400`, and then runs Playwright, which serves the web app on 8030 with `VITE_AUTH_PROVIDER=dev`
-and a second copy on 8034 with `VITE_AUTH_PROVIDER=fake-neon`. The second copy renders the
+Temporal worker in its own `e2e` namespace with `TIME_SCALE=14400`, and then runs Playwright,
+which serves the web app on 8034 with `VITE_AUTH_PROVIDER=dev` and a second copy on 8035 with
+`VITE_AUTH_PROVIDER=fake-neon`. The second copy renders the
 production sign-in screens (email and a one-time code, or Google) over a stand-in for Neon Auth
 that mints its tokens from the dev issuer, so the specs in `web/e2e/neon/` cover those screens
-without calling Neon. A third copy on 8035 uses the real Neon Auth adapter and SDK, with
+without calling Neon. A separate run on 8035 uses the real Neon Auth adapter and SDK, with
 `VITE_NEON_AUTH_URL` pointed at an address only the specs answer: `web/e2e/neon-sdk/` serves
 Neon's endpoints there with Better Auth shaped answers, so the requests the SDK sends, the JWT it
 reads back, its errors, the Google redirect, sign-out and the token refresh are all checked

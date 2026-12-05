@@ -1,4 +1,4 @@
-"""Reading mail for the mail job (plan section 8, M5): replies, bounces and complaints, from
+"""Reading mail for the mailbox sync (plan section 8, M5): replies, bounces and complaints, from
 sample messages shaped the way Gmail, Outlook and a feedback loop write them."""
 
 import uuid

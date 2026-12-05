@@ -1,4 +1,4 @@
-"""`GET /api/cards` and `POST /api/act` for the M2 cards: plan, file and notice."""
+"""`GET /api/cards` and `POST /api/act` for the plan, file and proposal cards."""
 
 import uuid
 
