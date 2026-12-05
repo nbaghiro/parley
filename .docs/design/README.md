@@ -1,6 +1,6 @@
 # Design references
 
-The two mockups the web app was built from. Open them at http://gallery.parley.localhost, or as
+The two mockups the web app was built from, plus two later references below. Open them at http://gallery.parley.localhost, or as
 files in a browser. Both load `data.js`, the invented sample data they share, so keep the three
 files together.
 
@@ -13,3 +13,11 @@ The shipped app has moved on in places neither mockup shows: the sidebar collaps
 rail, there's a phone layout, and screens such as People and Activity were designed in code.
 `data.js` still names three agents and reads `window.SW`, left from an earlier direction; it's
 sample data only.
+
+Later references:
+
+- `app-explorer.html` (2026-12-02): a standalone page for comparing layout options on the
+  app's tokens: navigation (sidebar, rail or top bar), column width, how a person opens, the
+  search and Needs you views, density, and light or dark.
+- `reference/wrangle/README.md` (2026-12-02): notes on wrangle.ai's design language and how it
+  could map to Parley. The screenshots it lists were never saved, so only the notes are here.
