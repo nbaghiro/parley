@@ -1,0 +1,134 @@
+# Render blueprint for the hosted pilot, in the Galleo workspace beside the other products.
+# Postgres and sign-in are Neon's main branch (AWS us-east-2, next to Render's Ohio region),
+# workflows run on Temporal Cloud (parley.kq4es, us-east-2), and files go to Cloudflare R2.
+#
+# The services are created with the Render CLI from this file, the way lingercam's were, so
+# Render doesn't sync it: a change here is applied with `render services update` too.
+# Secrets marked sync: false are entered in the dashboard or by the CLI, never committed.
+# The steps are in .docs/deploy.md.
+
+envVarGroups:
+  - name: parley-backend
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: APP_URL
+        value: https://parley-web.onrender.com
+      - key: API_URL
+        value: https://parley-api.onrender.com
+      # Neon main: the direct connection string (the host without "-pooler"), sslmode=require.
+      # NEON_AUTH_DATABASE_URL is left unset, so account deletion and the unproven-password
+      # cleanup go through this one; its role needs DELETE and UPDATE on the neon_auth tables.
+      - key: DATABASE_URL
+        sync: false
+      # Neon Auth on main. A public URL, not a secret.
+      - key: NEON_AUTH_URL
+        value: https://ep-broad-sound-be9vgz2a.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth
+      # The sign-in rate limits key on this header, which Cloudflare (in front of every Render
+      # service) overwrites. Not X-Forwarded-For: Render appends to the caller's own. Check the
+      # header reaches the API, through the web origin's /api rewrite too, after the first
+      # deploy; without it the limits fall back to the connection's peer, Render's proxy.
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      - key: TEMPORAL_ADDRESS
+        value: parley.kq4es.tmprl.cloud:7233
+      - key: TEMPORAL_NAMESPACE
+        value: parley.kq4es
+      - key: TEMPORAL_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PDL_API_KEY
+        sync: false
+      - key: FINDYMAIL_API_KEY
+        sync: false
+      - key: MILLIONVERIFIER_API_KEY
+        sync: false
+      # The Gmail OAuth client (send and read scopes), separate from sign-in with Google.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: STORAGE_URL
+        value: r2://parley
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      # Optional: errors go to the logs only until the DSN is set.
+      - key: SENTRY_DSN
+        sync: false
+
+services:
+  # Requests only. One instance while the sign-in rate limits and caches live in memory.
+  - type: web
+    name: parley-api
+    runtime: docker
+    region: ohio
+    plan: starter
+    rootDir: api
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Runs before the new deploy takes traffic; a failed migration leaves the old one live.
+    preDeployCommand: alembic upgrade head
+    healthCheckPath: /api/health
+    maxShutdownDelaySeconds: 30
+    envVars:
+      - fromGroup: parley-backend
+
+  # The Temporal worker: the search, candidate, mailbox and day workflows and every agent run.
+  - type: worker
+    name: parley-worker
+    runtime: docker
+    region: ohio
+    plan: starter
+    rootDir: api
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.worker
+    # Lets a running activity finish before the old instance stops.
+    maxShutdownDelaySeconds: 300
+    envVars:
+      - fromGroup: parley-backend
+
+  # The web app and the public site. /api goes to the API on the same origin, which keeps the
+  # sign-in cookie first-party.
+  - type: web
+    name: parley-web
+    runtime: static
+    rootDir: web
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: VITE_SUPPORT_EMAIL
+        value: support@galleo.app
+      - key: VITE_PRIVACY_EMAIL
+        value: privacy@galleo.app
+    routes:
+      - type: rewrite
+        source: /api/*
+        destination: https://parley-api.onrender.com/api/*
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
