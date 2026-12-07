@@ -4,6 +4,7 @@
 #
 # The services are created with the Render CLI from this file, the way lingercam's were, so
 # Render doesn't sync it: a change here is applied with `render services update` too.
+# Render added the -ne1w and -enjx suffixes to the hostnames when the services were created.
 # Secrets marked sync: false are entered in the dashboard or by the CLI, never committed.
 # The steps are in .docs/deploy.md.
 
@@ -15,9 +16,9 @@ envVarGroups:
       - key: SECRET_KEY
         generateValue: true
       - key: APP_URL
-        value: https://parley-web.onrender.com
+        value: https://parley-web-ne1w.onrender.com
       - key: API_URL
-        value: https://parley-api.onrender.com
+        value: https://parley-api-enjx.onrender.com
       # Neon main: the direct connection string (the host without "-pooler"), sslmode=require.
       # NEON_AUTH_DATABASE_URL is left unset, so account deletion and the unproven-password
       # cleanup go through this one; its role needs DELETE and UPDATE on the neon_auth tables.
@@ -115,7 +116,7 @@ services:
     routes:
       - type: rewrite
         source: /api/*
-        destination: https://parley-api.onrender.com/api/*
+        destination: https://parley-api-enjx.onrender.com/api/*
       - type: rewrite
         source: /*
         destination: /index.html
