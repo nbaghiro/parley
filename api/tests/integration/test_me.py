@@ -109,7 +109,9 @@ async def test_signed_in_helper(client: AsyncClient, make_user: MakeUser) -> Non
     assert (await client.get("/api/me")).json()["user"]["id"] == str(user.id)
 
 
-async def test_an_unreachable_neon_key_set_answers_503(client: AsyncClient) -> None:
+async def test_a_neon_token_sent_as_a_bearer_is_refused(client: AsyncClient) -> None:
+    """Neon's JWTs come only through the session cookie now; as a bearer they're refused
+    before the key set is even fetched."""
     issuer = auth.neon_issuer()
     token = jwt.encode(
         {"iss": issuer, "aud": issuer, "sub": "neon-1", "exp": 2_000_000_000},
@@ -118,10 +120,11 @@ async def test_an_unreachable_neon_key_set_answers_503(client: AsyncClient) -> N
         headers={"kid": "k1"},
     )
     with respx.mock(assert_all_called=False) as mock:
-        mock.get(auth.neon_jwks().url).mock(return_value=httpx.Response(503))
+        jwks = mock.get(auth.neon_jwks().url).mock(return_value=httpx.Response(503))
         r = await client.get("/api/me", headers={"Authorization": f"Bearer {token}"})
-    assert r.status_code == 503
-    assert r.json()["detail"]["code"] == "auth_unavailable"
+    assert r.status_code == 401
+    assert r.json()["detail"]["code"] == "unauthenticated"
+    assert not jwks.called
 
 
 async def test_deleting_the_account_removes_everything_and_stops_its_workflows(

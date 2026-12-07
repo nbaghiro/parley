@@ -277,3 +277,41 @@ def test_the_dev_key_is_stable_and_published_as_a_jwk() -> None:
     found = jwt.PyJWK.from_dict(key)
     token = auth.mint_dev_token("sam@example.com")
     jwt.decode(token, found.key, algorithms=["EdDSA"], audience=auth.DEV_ISSUER)
+
+
+async def test_stand_in_tokens_are_accepted_only_with_the_stand_in_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import identity
+
+    stand_in = identity.StandIn()
+    await stand_in.send_code("jo@example.com", "sign-in")
+    new = await stand_in.sign_in_with_code("jo@example.com", identity.STAND_IN_CODE)
+    state = await stand_in.session(new.token)
+    assert state is not None
+
+    monkeypatch.setattr(get_settings(), "auth_stand_in", False)
+    with pytest.raises(auth.InvalidToken):
+        await auth.verify_token(state.jwt)
+    monkeypatch.setattr(get_settings(), "auth_stand_in", True)
+    claims = await auth.verify_token(state.jwt)
+    assert claims.sub.startswith(identity.STAND_IN_PREFIX)
+    assert claims.email == "jo@example.com"
+
+
+async def test_a_neon_token_can_not_speak_for_a_stand_in_user(
+    neon: tuple[Neon, respx.Route],
+) -> None:
+    fake, _ = neon
+    with pytest.raises(auth.InvalidToken):
+        await auth.verify_token(fake.token(sub="stand-in:0b0d6a2c"))
+
+
+async def test_only_development_tokens_are_accepted_as_a_bearer(
+    neon: tuple[Neon, respx.Route],
+) -> None:
+    fake, _ = neon
+    with pytest.raises(auth.InvalidToken):
+        await auth.verify_bearer(fake.token())
+    claims = await auth.verify_bearer(auth.mint_dev_token("sam@example.com"))
+    assert claims.sub == "dev:sam@example.com"

@@ -8,7 +8,7 @@ import { api, type Schema } from "./client";
 import { unwrap } from "./http";
 
 /** The signed-in recruiter. Sign-in belongs to Neon Auth, so the user row carries no
-    verification state of its own; the email is copied from the token. */
+    verification state of its own; the email is copied from the session's token. */
 export type User = Omit<Schema<"UserOut">, "verified">;
 export type ConnectionSummary = Schema<"ConnectionSummary">;
 export type Me = Omit<Schema<"Me">, "user"> & { user: User };
@@ -21,9 +21,15 @@ export function totalNeeds(searches: readonly SearchSummary[]): number {
 
 /* ---------- session ---------- */
 
-/** The recruiter behind the bearer token. The API creates the row on the first request. */
+/** The recruiter behind the session. The API creates the row on the first request. */
 export function getMe(): Promise<Me> {
   return unwrap(api.GET("/api/me"));
+}
+
+/** Deletes the account: Parley's rows, files and workflows, the Gmail grant, and the sign-in
+    account at Neon Auth. The API clears the session cookie too. */
+export async function deleteAccount(): Promise<void> {
+  await unwrap(api.DELETE("/api/me"));
 }
 
 /* ---------- app ---------- */

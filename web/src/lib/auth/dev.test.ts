@@ -1,12 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeApi } from "@/test/fakeApi";
 import { jwt } from "@/test/jwt";
 
-import { DEV_SESSION_KEY, createDevAuth, mintDevToken } from "./dev";
-import { FAKE_GOOGLE_FAILS_KEY, FAKE_NEON_CODE, FAKE_NEON_SESSION_KEY, createFakeNeonAuth } from "./fakeNeon";
-import { createAuth, providerFromEnv } from "./index";
-import { describeAuthError } from "./neon";
+import { DEV_GOOGLE_ACCOUNT, DEV_SESSION_KEY, asPasswordClient, createDevAuth, mintDevToken } from "./dev";
 import { AuthFailure } from "./types";
 
 let restore: (() => void) | undefined;
@@ -26,8 +23,10 @@ describe("the dev adapter", () => {
     restore = api.restore;
     const auth = createDevAuth();
     expect(await auth.getToken()).toBeNull();
+    expect(await auth.hasSession()).toBe(false);
     await auth.signInAs({ email: "demo.fresh@example.com", name: "Avery Chen" });
     expect(await auth.getToken()).toBe(token);
+    expect(await auth.hasSession()).toBe(true);
     expect(api.calls[0]?.body).toEqual({ email: "demo.fresh@example.com", name: "Avery Chen" });
     expect(JSON.parse(localStorage.getItem(DEV_SESSION_KEY)!)).toMatchObject({ email: "demo.fresh@example.com", token });
 
@@ -64,52 +63,43 @@ describe("the dev adapter", () => {
   });
 });
 
-describe("choosing the auth client", () => {
-  it("uses the dev adapter only when asked", () => {
-    expect(providerFromEnv("dev")).toBe("dev");
-    expect(providerFromEnv(" DEV ")).toBe("dev");
-    expect(providerFromEnv(undefined)).toBe("neon");
-    expect(providerFromEnv("neon")).toBe("neon");
-    expect(providerFromEnv("fake-neon")).toBe("fake-neon");
-    expect(createAuth("fake-neon", undefined).kind).toBe("neon");
-    expect(createAuth("dev", undefined).kind).toBe("dev");
-    expect(createAuth("neon", "").kind).toBe("neon");
-  });
-});
-
-describe("Neon Auth errors", () => {
-  it("maps Better Auth codes to copy", () => {
-    expect(describeAuthError({ code: "INVALID_OTP" }, "x")).toMatch(/^That code isn't right/);
-    expect(describeAuthError({ code: "OTP_EXPIRED" }, "x")).toBe("That code has expired. Send a new one.");
-    expect(describeAuthError({ status: 429 }, "x")).toMatch(/^Too many attempts/);
-    expect(describeAuthError({ code: "SOMETHING_ELSE" }, "Fallback.")).toBe("Fallback.");
-    expect(describeAuthError(null, "Fallback.")).toBe("Fallback.");
-  });
-});
-
-describe("the fake Neon adapter", () => {
-  it("signs in with the fixed code and refuses others the way Neon does", async () => {
+describe("the production screens on the dev issuer", () => {
+  it("signs up with the name given, once any six digits arrive", async () => {
     const token = jwt({ sub: "dev|a", exp: future() });
     const api = fakeApi({ "POST /api/dev/token": { body: { token } } });
     restore = api.restore;
-    const auth = createFakeNeonAuth();
-    if (auth.kind !== "neon") throw new Error("expected a Neon client");
-    await auth.sendCode("Avery@Example.com");
-    await expect(auth.verifyCode({ email: "avery@example.com", code: "111111" })).rejects.toThrow(/isn't right/);
-    await expect(auth.verifyCode({ email: "avery@example.com", code: "000000" })).rejects.toThrow(/expired/);
-    await auth.verifyCode({ email: "avery@example.com", code: FAKE_NEON_CODE, name: "Avery Chen" });
+    const auth = asPasswordClient(createDevAuth());
+    await expect(auth.signUp({ name: " Avery Chen ", email: "avery@example.com", password: "anything" })).resolves.toBe("code");
+    await expect(auth.verifyEmail({ email: "avery@example.com", code: "12" })).rejects.toThrow(/isn't right/);
+    await auth.verifyEmail({ email: "avery@example.com", code: "123456" });
     expect(await auth.getToken()).toBe(token);
-    expect(api.calls[0]?.body).toEqual({ email: "avery@example.com", name: "Avery Chen" });
-    expect(localStorage.getItem(FAKE_NEON_SESSION_KEY)).not.toBeNull();
-    await auth.signOut();
-    expect(await auth.getToken()).toBeNull();
+    expect(api.calls.map((c) => c.body)).toEqual([{ email: "avery@example.com", name: "Avery Chen" }]);
   });
 
-  it("answers rate limits and outages by address", async () => {
-    const auth = createFakeNeonAuth();
-    if (auth.kind !== "neon") throw new Error("expected a Neon client");
-    await expect(auth.sendCode("a+ratelimited@example.com")).rejects.toThrow(/^Too many attempts/);
-    await expect(auth.sendCode("a+unreachable@example.com")).rejects.toThrow(/can't be reached/);
+  it("takes any password, code or reset, naming the account from its address", async () => {
+    const token = jwt({ sub: "dev|a", exp: future() });
+    const api = fakeApi({ "POST /api/dev/token": { body: { token } } });
+    restore = api.restore;
+    const auth = asPasswordClient(createDevAuth());
+    await expect(auth.signIn({ email: "riley.park@example.com", password: "x" })).resolves.toBe("signed-in");
+    await auth.sendCode("riley.park@example.com");
+    await auth.signInWithCode({ email: "riley.park@example.com", code: "000000" });
+    await auth.requestReset("riley.park@example.com");
+    await expect(auth.resetPassword({ email: "riley.park@example.com", code: "000000", password: "new one" })).resolves.toBe(
+      "signed-in",
+    );
+    expect(api.calls.map((c) => c.body)).toEqual(Array(3).fill({ email: "riley.park@example.com", name: "Riley Park" }));
+  });
+
+  it("signs in as the local Google account", async () => {
+    const token = jwt({ sub: "dev|g", exp: future() });
+    const api = fakeApi({ "POST /api/dev/token": { body: { token } } });
+    restore = api.restore;
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, origin: window.location.origin });
+    await asPasswordClient(createDevAuth()).google("/settings");
+    expect(api.calls[0]?.body).toEqual(DEV_GOOGLE_ACCOUNT);
+    expect(assign).toHaveBeenCalledWith("/settings");
   });
 
   it("the dev adapter mints an unconfirmed token for a +unverified address", async () => {
@@ -123,33 +113,5 @@ describe("the fake Neon adapter", () => {
       { email: "una+unverified@example.com", name: "Una", verified: false },
       { email: "una@example.com", name: "Una" },
     ]);
-  });
-
-  it("refuses a second code for a +resendfails address", async () => {
-    const auth = createFakeNeonAuth();
-    if (auth.kind !== "neon") throw new Error("expected a Neon client");
-    await auth.sendCode("r+resendfails@example.com");
-    await expect(auth.sendCode("R+resendfails@example.com")).rejects.toThrow(/^Too many attempts/);
-    await auth.sendCode("other@example.com");
-    await auth.sendCode("other@example.com");
-  });
-
-  it("fails as many Google clicks as are queued, then lets the next through", async () => {
-    localStorage.setItem(FAKE_GOOGLE_FAILS_KEY, "1");
-    const auth = createFakeNeonAuth();
-    if (auth.kind !== "neon") throw new Error("expected a Neon client");
-    await expect(auth.google("/")).rejects.toThrow("Google sign-in couldn't start. Try again.");
-    expect(localStorage.getItem(FAKE_GOOGLE_FAILS_KEY)).toBeNull();
-  });
-
-  it("asks for an unconfirmed address's token for a +unverified address", async () => {
-    const token = jwt({ sub: "dev|u", exp: future() });
-    const api = fakeApi({ "POST /api/dev/token": { body: { token } } });
-    restore = api.restore;
-    const auth = createFakeNeonAuth();
-    if (auth.kind !== "neon") throw new Error("expected a Neon client");
-    await auth.sendCode("una+unverified@example.com");
-    await auth.verifyCode({ email: "una+unverified@example.com", code: FAKE_NEON_CODE, name: "Una" });
-    expect(api.calls[0]?.body).toEqual({ email: "una+unverified@example.com", name: "Una", verified: false });
   });
 });

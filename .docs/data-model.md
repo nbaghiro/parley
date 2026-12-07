@@ -84,6 +84,21 @@ create table "user" (
 for the whole account (section 3.1). Billing is four columns because there is one plan; Stripe
 holds invoices and payment methods.
 
+Parley has no table for passwords or sessions. Neon Auth keeps them in the `neon_auth` schema of
+the branch `NEON_AUTH_URL` points at, and `auth_id` is the id of the account there. The browser
+holds Neon's session token in the API's first-party `parley_session` cookie; the API exchanges it
+with Neon for a short-lived JWT, which it verifies and caches in memory until a minute before it
+expires ([`neon-auth-plan.md`](neon-auth-plan.md) section 4). A session lasts seven days and
+renews while it's used. The first verified sign-in creates the `user` row, and later requests copy
+the email from the JWT onto it.
+
+Parley writes to `neon_auth` in two cases, through `NEON_AUTH_DATABASE_URL` (or `DATABASE_URL`
+when that's the branch Neon Auth runs on). Deleting an account deletes its row in
+`neon_auth."user"`, which takes its sessions and linked accounts with it, because Neon's own
+`delete-user` isn't enabled. And the first sign-in by code or Google on an address with no
+`user` row yet removes any password set before the address was proven: the `credential` row in
+`neon_auth.account`, every other session in `neon_auth.session`, and the name sign-up chose.
+
 ### 2.2 `connection`
 
 ```sql
@@ -573,9 +588,13 @@ to be confirmed (decision 4 in its section 6).
   - deletes the `u/{user_id}/` prefix in R2;
   - terminates the recruiter's search, candidate and mailbox workflows and deletes their daily
     schedule;
-  - revokes the Gmail grant with Google.
+  - revokes the Gmail grant with Google;
+  - deletes the Neon Auth account and its sessions (section 2.1), and clears the
+    `parley_session` cookie.
 
-  Signing in again with the same Neon Auth account starts a new, empty account.
+  If Neon Auth's database can't be reached, the Parley account is still deleted and the API logs
+  that the Neon account is left behind. Signing in again with that account starts a new, empty
+  one.
 
 ## 7. Derived, not stored
 

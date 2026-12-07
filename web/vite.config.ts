@@ -13,7 +13,7 @@ const temporalUiTarget = process.env.TEMPORAL_UI_URL ?? "http://localhost:8037";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  // VITE_* settings (VITE_NEON_AUTH_URL, VITE_AUTH_PROVIDER) live in the repository's .env with
+  // VITE_* settings (VITE_AUTH_PROVIDER) live in the repository's .env with
   // the API's, so one file configures both.
   envDir: "..",
   resolve: {

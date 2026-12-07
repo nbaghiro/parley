@@ -1,5 +1,5 @@
 # Parley development commands. Ports: web 8030, API 8031, Postgres 8032, and for e2e the API on
-# 8033, the fake-Neon web app on 8034 and the Neon SDK web app on 8035. Temporal's dev server
+# 8033, the web app on 8034 and the production sign-in screens on 8035. Temporal's dev server
 # listens on 8036 (gRPC) with its web UI on 8037.
 #
 # `make up api web` starts Postgres, then runs the API and the web app side by side in this
@@ -10,7 +10,7 @@ NPM ?= npm
 
 .PHONY: help up down install api worker web run-api run-worker run-web \
 	test test-api test-web lint lint-api lint-web fmt typecheck typecheck-api typecheck-web \
-	gen-api migrate revision e2e e2e-live e2e-stack check seed eval smoke-llm
+	gen-api migrate revision e2e e2e-live e2e-stack neon-check check seed eval smoke-llm
 
 help:
 	@echo "up          start Postgres 18 and the Temporal dev server (docker compose), then apply"
@@ -33,6 +33,9 @@ help:
 	@echo "e2e-live    the live suite (web/e2e/live): real model and People Data Labs, fake Gmail;"
 	@echo "            costs tokens and PDL credits, so run by hand"
 	@echo "e2e-stack   start that API (:8033) and worker and wait, for playwright --ui"
+	@echo "neon-check  live check of the API's Neon Auth provider against the dev branch: sign-up,"
+	@echo "            codes, sign-in, reset, sessions, Google's start and delete, on a throwaway"
+	@echo "            address it removes; needs the neon CLI signed in and network access"
 	@echo "seed        recreate the demo accounts, one per recruiter stage (app/demo.py)"
 	@echo "eval        run the eval set (api/evals/) against Claude: brief quality, scoring agreement,"
 	@echo "            draft quality, reply classification; ARGS=\"--llm gemini\" for Gemini,"
@@ -125,6 +128,11 @@ e2e-live:
 
 e2e-stack:
 	./scripts/e2e.sh --stack
+
+# Opt-in and live: drives app/identity.py's Neon provider against Neon Auth on the dev branch
+# (.docs/neon-auth-plan.md section 9). ARGS="--json PATH" writes the checks and notes.
+neon-check:
+	cd api && $(UV) run python ../scripts/neon_auth_check.py $(ARGS)
 
 seed:
 	cd api && $(UV) run python -m app.demo

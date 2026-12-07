@@ -163,7 +163,8 @@ test("sign-up fits a phone, and creating an account lands on Today", async ({ pa
   await expectNoSideScroll(page);
   await page.getByLabel("Name").fill("Riley Park");
   await page.getByLabel("Work email").fill(uniqueEmail("phone.signup"));
-  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Password").fill("a phone password");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByLabel("Code").fill("123456");
   const create = page.getByRole("button", { name: "Create account" });
   await expectInsideWidth(create);

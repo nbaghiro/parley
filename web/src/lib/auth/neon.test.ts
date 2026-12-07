@@ -1,137 +1,136 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { setFetcher } from "@/lib/api/http";
+import { fakeApi } from "@/test/fakeApi";
+
+import { createNeonAuth, describeAuthError } from "./neon";
 import { AuthFailure } from "./types";
 
-/* The real adapter over a mocked SDK client. The e2e specs in e2e/neon-sdk/ run the real SDK
-   against Neon-shaped HTTP answers; this pins the calls the adapter makes and how it reads what
-   the SDK returns or throws. */
-
-const client = {
-  getSession: vi.fn(),
-  signOut: vi.fn(),
-  emailOtp: { sendVerificationOtp: vi.fn() },
-  signIn: { emailOtp: vi.fn(), social: vi.fn() },
-};
-const createAuthClient = vi.fn((url: string) => {
-  void url;
-  return client;
+let restore: (() => void) | undefined;
+afterEach(() => {
+  restore?.();
+  restore = undefined;
 });
 
-vi.mock("@neondatabase/neon-js/auth", () => ({ createAuthClient: (url: string) => createAuthClient(url) }));
-
-const { createNeonAuth, jwtFrom, refusalFrom } = await import("./neon");
-
-function jwt(claims: Record<string, unknown>): string {
-  const part = (value: unknown) => btoa(JSON.stringify(value)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
-  return `${part({ alg: "EdDSA" })}.${part(claims)}.c2ln`;
+function refused(status: number, code: string, message = "x", headers: Record<string, string> = {}) {
+  return { status, body: { detail: { code, message } }, headers };
 }
 
-/** What the SDK (0.9.0-beta) throws for a non-2xx answer: an AuthApiError with these fields. */
-function thrown(status: number, message: string, code: string): Error {
-  return Object.assign(new Error(message), { name: "AuthApiError", status, code });
-}
-
-const ok = <T,>(data: T) => Promise.resolve({ data, error: null });
-
-beforeEach(() => {
-  for (const fn of [client.getSession, client.signOut, client.emailOtp.sendVerificationOtp, client.signIn.emailOtp, client.signIn.social]) {
-    fn.mockReset();
+async function failureOf(run: Promise<unknown>): Promise<AuthFailure> {
+  try {
+    await run;
+  } catch (error) {
+    if (error instanceof AuthFailure) return error;
+    throw error;
   }
-  createAuthClient.mockClear();
-});
+  throw new Error("expected the call to fail");
+}
 
-describe("the Neon adapter's calls", () => {
-  it("builds the client from the auth URL", () => {
-    createNeonAuth("https://auth.example.test/neondb/auth");
-    expect(createAuthClient).toHaveBeenCalledWith("https://auth.example.test/neondb/auth");
-  });
-
-  it("asks for a sign-in code", async () => {
-    client.emailOtp.sendVerificationOtp.mockReturnValue(ok({ success: true }));
-    await createNeonAuth("u").sendCode("avery@example.com");
-    expect(client.emailOtp.sendVerificationOtp).toHaveBeenCalledWith({ email: "avery@example.com", type: "sign-in" });
-  });
-
-  it("signs in with the code, sending a name only when there is one", async () => {
-    client.signIn.emailOtp.mockReturnValue(ok({ token: "opaque", user: {} }));
-    const auth = createNeonAuth("u");
-    await auth.verifyCode({ email: "a@example.com", code: "424242", name: "Avery Chen" });
-    await auth.verifyCode({ email: "a@example.com", code: "424242" });
-    expect(client.signIn.emailOtp.mock.calls).toEqual([
-      [{ email: "a@example.com", otp: "424242", name: "Avery Chen" }],
-      [{ email: "a@example.com", otp: "424242" }],
+describe("the sign-in client", () => {
+  it("signs up, then confirms the address with the code", async () => {
+    const api = fakeApi({
+      "POST /api/auth/sign-up": { body: { next: "code" } },
+      "POST /api/auth/verify": { body: { next: "signed-in", user: { email: "a@b.co", name: "A" } } },
+    });
+    restore = api.restore;
+    const auth = createNeonAuth();
+    await expect(auth.signUp({ name: "Avery", email: "a@b.co", password: "long enough" })).resolves.toBe("code");
+    await auth.verifyEmail({ email: "a@b.co", code: "000000" });
+    expect(api.calls.map((c) => [c.method, c.path, c.body])).toEqual([
+      ["POST", "/api/auth/sign-up", { name: "Avery", email: "a@b.co", password: "long enough" }],
+      ["POST", "/api/auth/verify", { email: "a@b.co", code: "000000" }],
     ]);
+    // No bearer: the session is the cookie.
+    expect(api.calls.every((c) => !("authorization" in c.headers))).toBe(true);
   });
 
-  it("starts Google with an absolute callback on this site", async () => {
-    client.signIn.social.mockReturnValue(ok({ url: "https://accounts.google.com/", redirect: true }));
-    await createNeonAuth("u").google("/settings");
-    expect(client.signIn.social).toHaveBeenCalledWith({ provider: "google", callbackURL: `${window.location.origin}/settings` });
+  it("passes on what sign-in and reset lead to", async () => {
+    let next = "signed-in";
+    restore = fakeApi({
+      "POST /api/auth/sign-in": () => ({ body: { next } }),
+      "POST /api/auth/reset": (body) =>
+        (body as { code?: string }).code ? { body: { next } } : { status: 202, body: { next: "code" } },
+    }).restore;
+    const auth = createNeonAuth();
+    await expect(auth.signIn({ email: "a@b.co", password: "pw" })).resolves.toBe("signed-in");
+    next = "verify";
+    await expect(auth.signIn({ email: "a@b.co", password: "pw" })).resolves.toBe("verify");
+    await expect(auth.requestReset("a@b.co")).resolves.toBeUndefined();
+    await expect(auth.resetPassword({ email: "a@b.co", code: "000000", password: "new password" })).resolves.toBe("verify");
   });
 
-  it("reads the JWT from the session, reuses it while fresh, and forgets it on sign-out", async () => {
-    const token = jwt({ sub: "u1", exp: Math.floor(Date.now() / 1000) + 900 });
-    client.getSession.mockReturnValue(ok({ session: { token }, user: {} }));
-    client.signOut.mockReturnValue(ok({ success: true }));
-    const auth = createNeonAuth("u");
-    expect(await auth.getToken()).toBe(token);
-    expect(await auth.getToken()).toBe(token);
-    expect(client.getSession).toHaveBeenCalledTimes(1);
-    await auth.signOut();
-    expect(client.signOut).toHaveBeenCalledTimes(1);
-    client.getSession.mockReturnValue(ok(null));
-    expect(await auth.getToken()).toBeNull();
+  it("turns the API's refusals into the form's lines, keeping the code", async () => {
+    restore = fakeApi({
+      "POST /api/auth/sign-in": refused(401, "wrong_password"),
+      "POST /api/auth/code/sign-in": refused(400, "code_expired"),
+      "POST /api/auth/verify": refused(400, "too_many_attempts"),
+      "POST /api/auth/code": refused(429, "rate_limited", "x", { "Retry-After": "60" }),
+      "POST /api/auth/sign-up": refused(503, "auth_unavailable"),
+      "POST /api/auth/reset": refused(422, "weak_password"),
+    }).restore;
+    const auth = createNeonAuth();
+    const wrong = await failureOf(auth.signIn({ email: "a@b.co", password: "nope" }));
+    expect([wrong.message, wrong.code]).toEqual(["That email and password don't match.", "wrong_password"]);
+    expect((await failureOf(auth.signInWithCode({ email: "a@b.co", code: "111111" }))).message).toBe(
+      "That code has expired. Send a new one.",
+    );
+    expect((await failureOf(auth.verifyEmail({ email: "a@b.co", code: "111111" }))).message).toBe(
+      "Too many wrong codes. Send a new one and try again.",
+    );
+    expect((await failureOf(auth.sendCode("a@b.co"))).message).toBe("Too many attempts. Wait a few minutes, then try again.");
+    expect((await failureOf(auth.signUp({ name: "A", email: "a@b.co", password: "long enough" }))).message).toBe(
+      "Sign-in is unavailable right now. Try again in a minute.",
+    );
+    expect((await failureOf(auth.resetPassword({ email: "a@b.co", code: "000000", password: "x".repeat(8) }))).message).toBe(
+      "That password isn't accepted. Please choose a different one.",
+    );
   });
 
-  it("never hands the API Better Auth's opaque session token", async () => {
-    client.getSession.mockReturnValue(ok({ session: { token: "opaque-session-token" }, user: {} }));
-    expect(await createNeonAuth("u").getToken()).toBeNull();
+  it("explains a field the API rejected, and a server it can't reach", async () => {
+    restore = fakeApi({
+      "POST /api/auth/code": { status: 422, body: { detail: [{ msg: "Value error, Enter a valid email address" }] } },
+    }).restore;
+    const auth = createNeonAuth();
+    expect((await failureOf(auth.sendCode("a@b"))).message).toBe("Enter a valid email address.");
+    restore();
+    restore = setFetcher(() => Promise.reject(new TypeError("Failed to fetch")));
+    const down = await failureOf(auth.signIn({ email: "a@b.co", password: "pw" }));
+    expect([down.message, down.code]).toEqual(["Parley's server can't be reached. Check your connection and try again.", "network"]);
   });
 
-  it("signs out locally even when Neon can't be reached", async () => {
-    client.signOut.mockRejectedValue(new TypeError("Failed to fetch"));
-    await expect(createNeonAuth("u").signOut()).resolves.toBeUndefined();
+  it("reads the session from the API, and throws when it can't say", async () => {
+    let reply: { status?: number; body: unknown } = { body: { user: { email: "a@b.co", name: "A" }, expired: false } };
+    restore = fakeApi({ "GET /api/auth/session": () => reply }).restore;
+    const auth = createNeonAuth();
+    await expect(auth.hasSession()).resolves.toBe(true);
+    await expect(auth.getToken()).resolves.toBeNull();
+    reply = { body: { user: null, expired: true } };
+    await expect(auth.hasSession()).resolves.toBe(false);
+    reply = refused(503, "auth_unavailable");
+    await expect(auth.hasSession()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("signs out even when the server can't be reached", async () => {
+    const api = fakeApi({ "POST /api/auth/sign-out": { status: 204 } });
+    restore = api.restore;
+    await createNeonAuth().signOut();
+    expect(api.calls.map((c) => c.path)).toEqual(["/api/auth/sign-out"]);
+    restore();
+    restore = setFetcher(() => Promise.reject(new TypeError("Failed to fetch")));
+    await expect(createNeonAuth().signOut()).resolves.toBeUndefined();
+  });
+
+  it("sends the browser to the API's Google route with the page to come back to", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, origin: window.location.origin });
+    await createNeonAuth().google("/settings?tab=1");
+    expect(assign).toHaveBeenCalledWith("/api/auth/google?return=%2Fsettings%3Ftab%3D1");
   });
 });
 
-describe("the Neon adapter's errors", () => {
-  it("reads a thrown refusal as Neon's reason, not an outage", async () => {
-    const auth = createNeonAuth("u");
-    client.signIn.emailOtp.mockRejectedValue(thrown(400, "Invalid OTP", "validation_failed"));
-    await expect(auth.verifyCode({ email: "a@example.com", code: "111111" })).rejects.toThrow(/^That code isn't right/);
-    client.signIn.emailOtp.mockRejectedValue(thrown(400, "OTP expired", "validation_failed"));
-    await expect(auth.verifyCode({ email: "a@example.com", code: "000000" })).rejects.toThrow("That code has expired. Send a new one.");
-    client.signIn.emailOtp.mockRejectedValue(thrown(403, "Too many attempts", "feature_not_supported"));
-    await expect(auth.verifyCode({ email: "a@example.com", code: "1" })).rejects.toThrow(/^Too many wrong codes/);
-    client.emailOtp.sendVerificationOtp.mockRejectedValue(thrown(429, "Too many requests. Please try again later.", "over_request_rate_limit"));
-    await expect(auth.sendCode("a@example.com")).rejects.toThrow(/^Too many attempts\. Wait a minute/);
-    client.emailOtp.sendVerificationOtp.mockRejectedValue(thrown(400, "Invalid email address", "email_address_invalid"));
-    await expect(auth.sendCode("nope")).rejects.toThrow(/^Enter a valid email address/);
-  });
-
-  it("falls back to the call's own line for a refusal it doesn't know", async () => {
-    client.emailOtp.sendVerificationOtp.mockRejectedValue(thrown(500, "boom", "unexpected_failure"));
-    await expect(createNeonAuth("u").sendCode("a@example.com")).rejects.toThrow("The code couldn't be sent. Try again.");
-  });
-
-  it("calls a failure with no answer unreachable", async () => {
-    client.emailOtp.sendVerificationOtp.mockRejectedValue(new TypeError("Failed to fetch"));
-    const failure = await createNeonAuth("u").sendCode("a@example.com").catch((e: unknown) => e);
-    expect(failure).toBeInstanceOf(AuthFailure);
-    expect((failure as AuthFailure).code).toBe("network");
-    expect((failure as AuthFailure).message).toMatch(/can't be reached/);
-  });
-
-  it("still reads an error returned as { error }", async () => {
-    client.signIn.emailOtp.mockReturnValue(Promise.resolve({ data: null, error: { code: "INVALID_OTP", status: 400 } }));
-    await expect(createNeonAuth("u").verifyCode({ email: "a@example.com", code: "1" })).rejects.toThrow(/^That code isn't right/);
-  });
-
-  it("pulls status, message and code out of what the SDK throws", () => {
-    expect(refusalFrom(thrown(400, "Invalid OTP", "validation_failed"))).toEqual({ status: 400, message: "Invalid OTP", code: "INVALID_OTP" });
-    expect(refusalFrom(new TypeError("Failed to fetch"))).toBeNull();
-    expect(refusalFrom(null)).toBeNull();
-    expect(jwtFrom({ token: "a.b" })).toBeNull();
-    expect(jwtFrom(null)).toBeNull();
+describe("describeAuthError", () => {
+  it("keeps an AuthFailure's own line and falls back for anything unknown", () => {
+    expect(describeAuthError(new AuthFailure("Already said."), "fallback")).toBe("Already said.");
+    expect(describeAuthError(new Error("boom"), "Try again.")).toBe("Try again.");
   });
 });

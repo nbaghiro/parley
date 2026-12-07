@@ -312,3 +312,20 @@ def test_events_lose_the_unsubscribe_token_from_url_transaction_and_breadcrumbs(
     cleaned = json.dumps(observability.private_event(event, None))  # type: ignore[arg-type]
     assert "abc" not in cleaned
     assert "https://api.example/u/{token}" in cleaned
+
+
+def test_the_google_verifier_never_reaches_a_log_line() -> None:
+    """httpx logs every URL it fetches, and finishing Google fetches one with Neon's verifier."""
+    record = logging.LogRecord(
+        "httpx",
+        logging.INFO,
+        __file__,
+        1,
+        'HTTP Request: GET %s "HTTP/1.1 200 OK"',
+        ("https://neon.example/auth/get-session?neon_auth_session_verifier=s3cr3t-v",),
+        None,
+    )
+    for formatter in (observability.JsonFormatter(), observability.TextFormatter()):
+        line = formatter.format(record)
+        assert "s3cr3t-v" not in line
+        assert "neon_auth_session_verifier={redacted}" in line

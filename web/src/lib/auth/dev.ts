@@ -5,8 +5,7 @@
    expiry.
 
    An address whose local part ends in +unverified gets a token for an unconfirmed address, which
-   the API refuses with a 401, so e2e specs can reach that refusal on the real stack. The fake
-   Neon client follows the same rule. */
+   the API refuses with a 401, so e2e specs can reach that refusal on the real stack. */
 
 import { send } from "@/lib/api/http";
 
@@ -113,7 +112,7 @@ function writeStored(value: Stored | null): void {
 }
 
 /** Mints a token for the address. The route answers `{token}`. `verified: false` mints one for an
-    unconfirmed address, which the API's private routes refuse (the fake Neon client uses it). */
+    unconfirmed address, which the API's private routes refuse. */
 export async function mintDevToken(email: string, name: string, verified = true): Promise<string> {
   let response: Response;
   try {
@@ -163,6 +162,7 @@ export function createDevAuth(): DevAuthClient {
     kind: "dev",
     loadAccounts: () => fetchDemoAccounts(),
     getToken: () => keeper.get(),
+    hasSession: async () => (await keeper.get()) !== null,
     async signOut() {
       keeper.clear();
       writeStored(null);
@@ -184,20 +184,49 @@ function nameFromEmail(email: string): string {
   return words.length ? words.map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") : email;
 }
 
-/** The production sign-in screens (Google, or an email and a one-time code) on top of the dev
-    issuer, so a local build looks and behaves like the real thing. No email is sent: any six
-    digits sign in as the address entered, and Google signs in as DEV_GOOGLE_ACCOUNT. */
-export function asCodeClient(dev: DevAuthClient): NeonAuthClient {
+function checkCode(code: string): void {
+  if (!/^\d{6}$/.test(code)) throw new AuthFailure("That code isn't right. Check it and try again.", "wrong_code");
+}
+
+/** The production sign-in screens (password, code, reset and Google) on top of the dev issuer, so
+    a local build looks and behaves like the real thing. No email is sent and nothing is stored:
+    any password signs in as the address entered, any six digits pass as a code, and Google signs
+    in as DEV_GOOGLE_ACCOUNT. */
+export function asPasswordClient(dev: DevAuthClient): NeonAuthClient {
+  // The name from sign-up, kept until the code arrives.
+  const names = new Map<string, string>();
+  const signInAs = (email: string) => dev.signInAs({ email, name: names.get(email) ?? nameFromEmail(email) });
   return {
     kind: "neon",
     getToken: () => dev.getToken(),
+    hasSession: () => dev.hasSession(),
     signOut: () => dev.signOut(),
+    async signUp({ name, email }) {
+      names.set(email, name.trim() || nameFromEmail(email));
+      return "code";
+    },
+    async verifyEmail({ email, code }) {
+      checkCode(code);
+      await signInAs(email);
+    },
+    async signIn({ email }) {
+      await signInAs(email);
+      return "signed-in";
+    },
     async sendCode() {
       // Nothing to send locally; the code screen says any six digits will do.
     },
-    async verifyCode({ email, code, name }) {
-      if (!/^\d{6}$/.test(code)) throw new AuthFailure("That code isn't right. Check it and try again.");
-      await dev.signInAs({ email, name: name?.trim() || nameFromEmail(email) });
+    async signInWithCode({ email, code }) {
+      checkCode(code);
+      await signInAs(email);
+    },
+    async requestReset() {
+      // As for sendCode.
+    },
+    async resetPassword({ email, code }) {
+      checkCode(code);
+      await signInAs(email);
+      return "signed-in";
     },
     async google(returnTo) {
       await dev.signInAs(DEV_GOOGLE_ACCOUNT);

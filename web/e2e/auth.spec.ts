@@ -107,12 +107,15 @@ test("any other address signs in from the sign-in page", async ({ page }) => {
 
 test("the forms say what's missing before anything is sent", async ({ page }) => {
   await page.goto("/signup");
-  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByText("Enter your name. It signs the emails Parley drafts for you.")).toBeVisible();
   await expect(page.getByText("Enter your email address.")).toBeVisible();
+  await expect(page.getByText("Choose a password.")).toBeVisible();
   await page.getByLabel("Name").fill("Riley Park");
   await page.getByLabel("Work email").fill("riley");
-  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Password").fill("short");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByText("Use at least 8 characters.")).toBeVisible();
   await expect(page.getByText("Enter a valid email address, like avery@company.com.")).toBeVisible();
   await expect(page).toHaveURL(/\/signup$/);
 });

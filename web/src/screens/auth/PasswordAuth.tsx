@@ -1,0 +1,519 @@
+/* Signing in, signing up and resetting a password (.docs/neon-auth-plan.md, section 4). The
+   three pages share one layout and two steps:
+
+   - the form: email and password for sign-in, with Google, "Email me a code instead" and
+     "Forgot password?"; name, email and a new password for sign-up; the email alone for a reset.
+   - the code step, once a six-digit code has been emailed. What the code does depends on how the
+     step was reached: it confirms the address (after sign-up, or a sign-in to an address that
+     was never confirmed), signs in (the code instead of a password), or, with a new password,
+     resets it.
+
+   The autocomplete attributes (email, current-password, new-password, one-time-code) are what
+   password managers and the OS's code autofill look for, so they're part of the design. A
+   refusal shows the API's reason (lib/auth/neon.ts), never whether an address has an account. */
+
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+
+import { describeAuthError, type NeonAuthClient } from "@/lib/auth";
+import { PLAN } from "@/lib/site";
+import { navigate, useLocation } from "@/lib/router";
+import {
+  CODE_LENGTH,
+  PASSWORD_MIN,
+  checkCode,
+  checkEmail,
+  checkName,
+  checkNewPassword,
+  checkPassword,
+  cleanCode,
+  collect,
+  cooldownLeft,
+  type FieldErrors,
+} from "@/lib/validate";
+import { Button } from "@/ui/Button";
+import { Field, FormNote } from "@/ui/Field";
+import { Link } from "@/ui/Link";
+
+import { AuthLayout, linkClass } from "./AuthLayout";
+import { useFinishSignIn } from "./finish";
+import { GoogleButton, OrDivider } from "./GoogleButton";
+import { ACCOUNT_EXISTS } from "./passwordClient";
+
+export type Mode = "signin" | "signup" | "reset";
+/** What the code on the code step is for. */
+type Purpose = "verify" | "sign-in" | "reset";
+type Fields = "name" | "email" | "password" | "code" | "newPassword";
+
+/** Where Google's return leg can send the browser back with ?error= (api/app/routes/auth.py). */
+const RETURN_ERRORS: Record<string, string> = {
+  google_cancelled: "Google sign-in was cancelled. Try again, or sign in with your email.",
+  google_failed: "Google sign-in didn't finish. Try again, or sign in with your email.",
+  auth_unavailable: "Sign-in is unavailable right now. Try again in a minute.",
+  rate_limited: "Too many attempts. Wait a few minutes, then try again.",
+};
+
+/** When the last code went out, and a clock that ticks every second until another can be
+    sent, so the countdown stays current. */
+function useCooldown() {
+  const [sentAt, setSentAt] = useState<number | null>(null);
+  const [now, setNow] = useState(0);
+  const wait = cooldownLeft(sentAt, now);
+  useEffect(() => {
+    if (wait <= 0) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [wait]);
+  const markSent = () => {
+    const at = Date.now();
+    setSentAt(at);
+    setNow(at);
+  };
+  return { wait, markSent };
+}
+
+function LocalNote({ children }: { children: ReactNode }) {
+  return (
+    <span className="mt-2 block rounded-lg border border-hl-line bg-hl px-2.5 py-1.5 text-[12.5px] text-hl-ink">{children}</span>
+  );
+}
+
+const plainButton = `${linkClass} cursor-pointer border-0 bg-transparent p-0`;
+
+/** A sign-in page's address, keeping the page the recruiter was heading to. */
+function authPath(path: string, params: Record<string, string>, next: string | null): string {
+  const query = new URLSearchParams(params);
+  if (next) query.set("next", next);
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+export function PasswordAuth({ mode, auth, local = false }: { mode: Mode; auth: NeonAuthClient; local?: boolean }) {
+  const { search } = useLocation();
+  const next = search.get("next");
+  const finish = useFinishSignIn();
+  const [step, setStep] = useState<"form" | "code">("form");
+  const [purpose, setPurpose] = useState<Purpose>(mode === "reset" ? "reset" : "verify");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState(search.get("email") ?? "");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [errors, setErrors] = useState<FieldErrors<Fields>>({});
+  const [problem, setProblem] = useState<string | null>(() =>
+    mode === "signin" ? (RETURN_ERRORS[search.get("error") ?? ""] ?? null) : null,
+  );
+  const [notice, setNotice] = useState<string | null>(() =>
+    mode === "signin" && search.get("account") === "exists" ? ACCOUNT_EXISTS : null,
+  );
+  const [busy, setBusy] = useState<"submit" | "code" | "resend" | null>(null);
+  const { wait, markSent } = useCooldown();
+  const codeRef = useRef<HTMLInputElement>(null);
+  // The API has opened the session but couldn't load the recruiter (it was down, or couldn't
+  // check the session). A code is used up by then, so trying again skips straight to loading.
+  const signedIn = useRef(false);
+
+  const address = email.trim();
+
+  function begin(which: "submit" | "code" | "resend") {
+    setBusy(which);
+    setProblem(null);
+    setNotice(null);
+  }
+
+  /** The session is open: load the recruiter and go on, or say why not. */
+  async function enter() {
+    signedIn.current = true;
+    const trouble = await finish();
+    if (trouble) {
+      setProblem(trouble);
+      setBusy(null);
+    }
+  }
+
+  function toCode(kind: Purpose) {
+    markSent();
+    setPurpose(kind);
+    setCode("");
+    setErrors({});
+    setStep("code");
+  }
+
+  async function attempt(which: "submit" | "code" | "resend", run: () => Promise<void>, fallback: string) {
+    begin(which);
+    try {
+      await run();
+    } catch (error) {
+      setProblem(describeAuthError(error, fallback));
+      setBusy(null);
+    }
+  }
+
+  async function submitForm(event: FormEvent) {
+    event.preventDefault();
+    if (signedIn.current) {
+      begin("submit");
+      await enter();
+      return;
+    }
+    const found = collect<Fields>({
+      name: mode === "signup" ? checkName(name) : undefined,
+      email: checkEmail(email),
+      password: mode === "signin" ? checkPassword(password) : mode === "signup" ? checkNewPassword(password) : undefined,
+      code: undefined,
+      newPassword: undefined,
+    });
+    setErrors(found);
+    if (Object.keys(found).length) return;
+
+    if (mode === "signup") {
+      await attempt(
+        "submit",
+        async () => {
+          const outcome = await auth.signUp({ name: name.trim(), email: address, password });
+          if (outcome === "sign-in") {
+            navigate(authPath("/signin", { email: address, account: "exists" }, next));
+            return;
+          }
+          toCode("verify");
+          setBusy(null);
+        },
+        "Your account couldn't be created. Try again.",
+      );
+      return;
+    }
+    if (mode === "reset") {
+      await attempt(
+        "submit",
+        async () => {
+          await auth.requestReset(address);
+          toCode("reset");
+          setBusy(null);
+        },
+        "The code couldn't be sent. Try again.",
+      );
+      return;
+    }
+    await attempt(
+      "submit",
+      async () => {
+        const outcome = await auth.signIn({ email: address, password });
+        if (outcome === "verify") {
+          toCode("verify");
+          setBusy(null);
+          return;
+        }
+        await enter();
+      },
+      "Signing in didn't work. Try again.",
+    );
+  }
+
+  /** "Email me a code instead": only the address is needed. */
+  async function codeInstead() {
+    const found = collect<Fields>({ name: undefined, email: checkEmail(email), password: undefined, code: undefined, newPassword: undefined });
+    setErrors(found);
+    if (Object.keys(found).length) return;
+    await attempt(
+      "code",
+      async () => {
+        await auth.sendCode(address);
+        toCode("sign-in");
+        setBusy(null);
+      },
+      "The code couldn't be sent. Try again.",
+    );
+  }
+
+  async function submitCode(event: FormEvent) {
+    event.preventDefault();
+    if (signedIn.current) {
+      begin("submit");
+      await enter();
+      return;
+    }
+    const found = collect<Fields>({
+      name: undefined,
+      email: undefined,
+      password: undefined,
+      code: checkCode(code),
+      newPassword: purpose === "reset" ? checkNewPassword(newPassword) : undefined,
+    });
+    setErrors(found);
+    if (Object.keys(found).length) return;
+    const input = { email: address, code: cleanCode(code) };
+    await attempt(
+      "submit",
+      async () => {
+        if (purpose === "verify") await auth.verifyEmail(input);
+        else if (purpose === "sign-in") await auth.signInWithCode(input);
+        else {
+          const outcome = await auth.resetPassword({ ...input, password: newPassword });
+          if (outcome === "verify") {
+            // The password is set, but the address was never confirmed, so a confirmation
+            // code went out instead of a session.
+            setPassword(newPassword);
+            setNewPassword("");
+            toCode("verify");
+            setNotice("Your new password is set. Enter the code we just sent to confirm your address.");
+            setBusy(null);
+            return;
+          }
+        }
+        await enter();
+      },
+      "Signing in didn't work. Try again.",
+    );
+  }
+
+  async function resend() {
+    await attempt(
+      "resend",
+      async () => {
+        if (purpose === "sign-in") await auth.sendCode(address);
+        else if (purpose === "reset") await auth.requestReset(address);
+        // A confirmation code is sent again by signing in with the password, which answers
+        // `verify` and emails a fresh one while the address is unconfirmed.
+        else if ((await auth.signIn({ email: address, password })) === "signed-in") {
+          await enter();
+          return;
+        }
+        markSent();
+        setCode("");
+        setNotice(`A new code is on its way to ${address}.`);
+        setBusy(null);
+        codeRef.current?.focus();
+      },
+      "The code couldn't be sent. Try again.",
+    );
+  }
+
+  function changeAddress() {
+    signedIn.current = false;
+    setStep("form");
+    setProblem(null);
+    setNotice(null);
+    setErrors({});
+  }
+
+  if (step === "code") {
+    const shown = <b className="font-medium text-ink">{address}</b>;
+    const action =
+      purpose === "reset"
+        ? "choose a new password"
+        : purpose === "sign-in"
+          ? "sign in"
+          : mode === "signup"
+            ? "create your account"
+            : "confirm your address and sign in";
+    const [label, working] =
+      purpose === "reset"
+        ? ["Set password and sign in", "Setting your password"]
+        : mode === "signup"
+          ? ["Create account", "Creating your account"]
+          : ["Sign in", "Signing in"];
+    return (
+      <AuthLayout
+        title="Check your email"
+        lede={
+          <p className="m-0">
+            {purpose === "verify" && mode === "signin" ? "This address hasn't been confirmed yet. " : null}
+            We sent a {CODE_LENGTH}-digit code to {shown}. Enter it below to {action}. It expires in a few minutes.
+            {local ? <LocalNote>Local build: no email is sent. Any six digits sign you in.</LocalNote> : null}
+          </p>
+        }
+        footer={
+          <>
+            Wrong address?{" "}
+            <button type="button" className={plainButton} onClick={changeAddress}>
+              Use a different email
+            </button>
+          </>
+        }
+      >
+        <form noValidate onSubmit={(e) => void submitCode(e)} className="flex flex-col gap-4">
+          {problem ? <FormNote>{problem}</FormNote> : null}
+          {notice ? <FormNote tone="good">{notice}</FormNote> : null}
+          {/* The address, for a password manager saving the new password against it. */}
+          {purpose === "reset" ? (
+            <input type="email" name="email" autoComplete="username" value={address} readOnly hidden />
+          ) : null}
+          <Field
+            ref={codeRef}
+            label="Code"
+            name="code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            autoFocus
+            maxLength={CODE_LENGTH + 4}
+            value={code}
+            error={errors.code}
+            onChange={(e) => setCode(e.target.value)}
+            className="[&_input]:font-mono [&_input]:text-[18px] [&_input]:tracking-[0.3em]"
+          />
+          {purpose === "reset" ? (
+            <Field
+              label="New password"
+              name="new-password"
+              type="password"
+              autoComplete="new-password"
+              value={newPassword}
+              error={errors.newPassword}
+              hint={`At least ${PASSWORD_MIN} characters.`}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+          ) : null}
+          <Button type="submit" variant="primary" size="lg" busy={busy === "submit"} className="mt-1 w-full">
+            {busy === "submit" ? working : label}
+          </Button>
+        </form>
+        <div className="mt-4 flex items-center gap-2 text-[13px] text-mute">
+          <span>Didn't get it?</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            busy={busy === "resend"}
+            disabled={wait > 0}
+            onClick={() => {
+              resend().catch(() => undefined);
+            }}
+          >
+            {wait > 0 ? `Send a new code in ${wait}s` : "Send a new code"}
+          </Button>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  const footer: ReactNode =
+    mode === "signup" ? (
+      <>
+        Already have an account?{" "}
+        <Link to={authPath("/signin", {}, next)} className={linkClass}>
+          Sign in
+        </Link>
+      </>
+    ) : mode === "reset" ? (
+      <>
+        Remembered it?{" "}
+        <Link to={authPath("/signin", address ? { email: address } : {}, next)} className={linkClass}>
+          Back to sign in
+        </Link>
+      </>
+    ) : (
+      <>
+        New to Parley?{" "}
+        <Link to={authPath("/signup", {}, next)} className={linkClass}>
+          Create an account
+        </Link>
+      </>
+    );
+
+  const title = mode === "signup" ? "Create your account" : mode === "reset" ? "Reset your password" : "Sign in";
+  const lede =
+    mode === "signup"
+      ? `Start your ${PLAN.trialDays}-day trial with Google or your work email.`
+      : mode === "reset"
+        ? "Enter the email you sign in with. We'll send you a code, then you can choose a new password."
+        : "Welcome back. Continue with Google, or sign in with your email and password.";
+
+  return (
+    <AuthLayout title={title} lede={lede} footer={footer}>
+      {problem || notice ? (
+        <div className="mb-4 flex flex-col gap-2">
+          {problem ? <FormNote>{problem}</FormNote> : null}
+          {notice ? <FormNote tone="neutral">{notice}</FormNote> : null}
+        </div>
+      ) : null}
+      {mode === "reset" ? null : (
+        <>
+          <GoogleButton auth={auth} onProblem={setProblem} />
+          <OrDivider />
+        </>
+      )}
+      <form noValidate onSubmit={(e) => void submitForm(e)} className="flex flex-col gap-4">
+        {mode === "signup" ? (
+          <Field
+            label="Name"
+            name="name"
+            autoComplete="name"
+            value={name}
+            error={errors.name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        ) : null}
+        <Field
+          label={mode === "signup" ? "Work email" : "Email"}
+          name="email"
+          type="email"
+          autoComplete={mode === "reset" ? "username" : "email"}
+          value={email}
+          error={errors.email}
+          hint={mode === "signup" ? "We'll email a code to confirm it." : undefined}
+          onChange={(e) => setEmail(e.target.value)}
+        />
+        {mode === "reset" ? null : (
+          <Field
+            label="Password"
+            name="password"
+            type="password"
+            autoComplete={mode === "signup" ? "new-password" : "current-password"}
+            value={password}
+            error={errors.password}
+            hint={mode === "signup" ? `At least ${PASSWORD_MIN} characters.` : undefined}
+            aside={
+              mode === "signin" ? (
+                <Link
+                  to={authPath("/reset-password", address ? { email: address } : {}, next)}
+                  className="text-[12.5px] text-mute underline decoration-line2 underline-offset-2 hover:text-ink"
+                >
+                  Forgot password?
+                </Link>
+              ) : undefined
+            }
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        )}
+        <Button type="submit" variant="primary" size="lg" busy={busy === "submit"} className="mt-1 w-full">
+          {mode === "signup"
+            ? busy === "submit"
+              ? "Sending the code"
+              : "Continue"
+            : mode === "reset"
+              ? busy === "submit"
+                ? "Sending the code"
+                : "Email me a code"
+              : busy === "submit"
+                ? "Signing in"
+                : "Sign in"}
+        </Button>
+        {mode === "signin" ? (
+          <Button
+            variant="ghost"
+            size="lg"
+            busy={busy === "code"}
+            className="w-full"
+            onClick={() => {
+              codeInstead().catch(() => undefined);
+            }}
+          >
+            {busy === "code" ? "Sending the code" : "Email me a code instead"}
+          </Button>
+        ) : null}
+        {local && mode === "signin" ? <LocalNote>Local build: any password signs you in.</LocalNote> : null}
+        {mode === "signup" ? (
+          <p className="m-0 text-center text-[12.5px] leading-[1.5] text-faint">
+            By creating an account you agree to the{" "}
+            <Link to="/terms" className="text-mute underline decoration-line2 underline-offset-2 hover:text-ink">
+              Terms of Service
+            </Link>{" "}
+            and{" "}
+            <Link to="/privacy" className="text-mute underline decoration-line2 underline-offset-2 hover:text-ink">
+              Privacy Policy
+            </Link>
+            .
+          </p>
+        ) : null}
+      </form>
+    </AuthLayout>
+  );
+}

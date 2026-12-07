@@ -98,11 +98,13 @@ export async function openDemoAccounts(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Demo accounts" })).toBeVisible();
 }
 
-/** Signs up through the production screens on the dev adapter: name and address, then any code. */
+/** Signs up through the production screens on the dev adapter: name, address and any password,
+    then any code. */
 export async function signUpWithCode(page: Page, account: { name: string; email: string }): Promise<void> {
   await page.getByLabel("Name").fill(account.name);
   await page.getByLabel("Work email").fill(account.email);
-  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Password").fill("any local password");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByLabel("Code").fill("123456");
   await page.getByRole("button", { name: "Create account" }).click();
 }

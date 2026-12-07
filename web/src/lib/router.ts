@@ -7,6 +7,7 @@ export type Route =
   | { name: "today" }
   | { name: "signin" }
   | { name: "signup" }
+  | { name: "reset" }
   | { name: "settings" }
   | { name: "rules" }
   | { name: "needs" }
@@ -39,12 +40,13 @@ export const SITE_ROUTES: ReadonlySet<RouteName> = new Set([
 
 /** Routes a signed-out visitor can open. Everything else sends them to sign in. /videos is a
     hidden page of product videos, not linked from the site. */
-export const PUBLIC_ROUTES: ReadonlySet<RouteName> = new Set(["signin", "signup", "videos", ...SITE_ROUTES]);
+export const PUBLIC_ROUTES: ReadonlySet<RouteName> = new Set(["signin", "signup", "reset", "videos", ...SITE_ROUTES]);
 
 const STATIC: Record<string, Route> = {
   "/": { name: "today" },
   "/signin": { name: "signin" },
   "/signup": { name: "signup" },
+  "/reset-password": { name: "reset" },
   "/settings": { name: "settings" },
   "/rules": { name: "rules" },
   "/needs": { name: "needs" },
@@ -91,7 +93,7 @@ export function safeNext(next: string | null | undefined): string {
   // A path that still reads as protocol-relative would leave the site if used as a base again.
   if (path.startsWith("//") || path.startsWith("/\\")) return "/";
   const name = matchRoute(url.pathname).name;
-  return name === "signin" || name === "signup" ? "/" : path;
+  return name === "signin" || name === "signup" || name === "reset" ? "/" : path;
 }
 
 /** Where a signed-out visitor goes: sign in, remembering the page they asked for. */

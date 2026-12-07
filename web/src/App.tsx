@@ -17,6 +17,7 @@ import { Search } from "@/screens/Search";
 import { NotYet } from "@/screens/NotYet";
 import { Settings } from "@/screens/Settings";
 import { Today } from "@/screens/Today";
+import { ResetPassword } from "@/screens/auth/ResetPassword";
 import { SignIn } from "@/screens/auth/SignIn";
 import { SignUp } from "@/screens/auth/SignUp";
 import { Landing, SitePage } from "@/screens/marketing/Landing";
@@ -65,6 +66,8 @@ function Router() {
       return <SignIn />;
     case "signup":
       return <SignUp />;
+    case "reset":
+      return <ResetPassword />;
     case "gmailCallback":
       return <GmailCallback />;
     default:

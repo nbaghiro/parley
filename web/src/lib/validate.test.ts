@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { checkCode, checkEmail, checkName, cleanCode, collect, cooldownLeft } from "./validate";
+import { checkCode, checkEmail, checkName, checkNewPassword, checkPassword, cleanCode, collect, cooldownLeft } from "./validate";
 
 describe("auth form checks", () => {
   it("checkEmail", () => {
@@ -12,6 +12,19 @@ describe("auth form checks", () => {
   it("checkName", () => {
     expect(checkName("  ")).toBeDefined();
     expect(checkName("Avery")).toBeUndefined();
+  });
+
+  it("asks for a password to sign in with, whatever its length", () => {
+    expect(checkPassword("")).toBe("Enter your password.");
+    expect(checkPassword("short")).toBeUndefined();
+  });
+
+  it("checks a new password against the API's bounds", () => {
+    expect(checkNewPassword("")).toBe("Choose a password.");
+    expect(checkNewPassword("1234567")).toBe("Use at least 8 characters.");
+    expect(checkNewPassword("12345678")).toBeUndefined();
+    expect(checkNewPassword("        ")).toBeUndefined();
+    expect(checkNewPassword("x".repeat(201))).toBe("Use 200 characters or fewer.");
   });
 
   it("cleans and checks a one-time code", () => {

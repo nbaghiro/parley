@@ -76,10 +76,50 @@ class Settings(BaseSettings):
     # `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the default is the
     # `dev` branch of the `parley` Neon project, and production points at `main`.
     neon_auth_url: str = NEON_DEV_AUTH_URL
+    # The database of the branch NEON_AUTH_URL belongs to, where Neon keeps its `neon_auth`
+    # tables (`app.identity.neon_auth_engine`). Empty means DATABASE_URL, which is right in
+    # production. Locally DATABASE_URL is docker's Postgres while sign-in runs on the `dev`
+    # branch, so set this to `dev`'s connection string, or deleting an account leaves its Neon
+    # user behind and a first sign-in by code or Google skips removing a password set before
+    # the address was proven (`app.routes.auth._proven`; production refuses the sign-in).
+    neon_auth_database_url: str = ""
+
+    # Where the caller's address comes from for the sign-in rate limits (`app.limits`). Empty
+    # means the connection's peer. Behind a proxy, name a header the edge overwrites, never
+    # X-Forwarded-For, whose left end the caller writes: on Render, `CF-Connecting-IP`.
+    client_ip_header: str = ""
 
     # Trust JWTs signed by a local Ed25519 key as well, and serve `/api/dev/*` to mint them. For
     # backend tests, Playwright and local demos only; production refuses to start with it on.
     auth_dev_issuer: bool = False
+
+    # Swap Neon Auth for the in-memory stand-in (`app.identity.StandIn`): any address, the code
+    # is always 000000, and Google is a page the API serves. For tests and Playwright's sign-in
+    # specs; production refuses to start with it on.
+    auth_stand_in: bool = False
+
+    # The `parley_session` cookie's `Secure` flag. Unset, it follows APP_URL: on for https, off
+    # for http://localhost, where a browser wouldn't send a Secure cookie back. Production
+    # refuses `false`.
+    session_cookie_secure: bool | None = None
+
+    # Origins besides APP_URL's that may send a request carrying `parley_session` (the CSRF
+    # check in `app.auth.SessionCookies`), comma-separated: `http://parley.localhost` when the
+    # web app is opened through the local proxy while APP_URL names localhost:8030.
+    trusted_origins: Annotated[tuple[str, ...], NoDecode] = ()
+
+    @field_validator("trusted_origins", mode="before")
+    @classmethod
+    def _origin_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(part.strip().rstrip("/") for part in value.split(",") if part.strip())
+        return value
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return self.app_url.startswith("https://")
 
     # The model provider. `fake` swaps both for the scripted FakeLLM, and `fake_providers`
     # swaps Gmail, People Data Labs, Findymail and MillionVerifier for in-process fakes: `true`
@@ -198,6 +238,15 @@ class Settings(BaseSettings):
             )
         if self.auth_dev_issuer:
             errors.append("AUTH_DEV_ISSUER must be off: it lets anyone mint a sign-in token")
+        if self.auth_stand_in:
+            errors.append(
+                "AUTH_STAND_IN must be off: its code is always 000000, so anyone could sign in "
+                "as any address"
+            )
+        if self.session_cookie_secure is False:
+            errors.append("SESSION_COOKIE_SECURE must not be false: sessions are https only")
+        if any(not o.startswith("https://") for o in self.trusted_origins):
+            errors.append("TRUSTED_ORIGINS must all use https")
         providers = self.providers()
         if "fake" in providers:
             errors.append(

@@ -1,132 +1,113 @@
-/* Neon Auth (Neon's managed Better Auth) through @neondatabase/neon-js. The client keeps the
-   session in Neon's cookie on the auth domain. getSession() calls GET /get-session, whose
-   `set-auth-jwt` response header carries the JWT the API verifies; the SDK copies that header
-   into `session.token`, over Better Auth's own opaque session token.
+/* Signing in through the API's routes (/api/auth/*, .docs/neon-auth-plan.md section 4). The API
+   talks to Neon Auth and keeps the session in the `parley_session` cookie, which is HttpOnly and
+   on this site's own origin, so the browser holds no token: every request to /api carries the
+   cookie on its own, and there is nothing here to refresh.
 
-   Two things about the SDK (0.9.0-beta) this file relies on, both covered by the e2e specs in
-   e2e/neon-sdk/, which run this adapter against a stand-in for Neon's endpoints:
-   - It doesn't return Better Auth errors as `{ error }`. Its fetch throws on any non-2xx answer
-     with an AuthApiError carrying the HTTP status, the server's message and Neon's own error
-     code; Better Auth's code (INVALID_OTP and so on) is dropped. So a refusal is read from the
-     thrown error, and only a failure with no status counts as the service being unreachable.
-   - Without the header, `session.token` is the opaque session token, a credential for Neon
-     rather than a JWT. That is never sent to the API. */
+   Each call goes through `send` (lib/api/http.ts) rather than the typed client's
+   `authorizedSend`, so a refused password never reads as a session that ended. The API answers
+   a refusal with a problem response, `{detail: {code, message}}`, and `describeAuthError` turns
+   its code into the line the form shows. The routes never say whether an address has an
+   account: a wrong password and an unknown address get the same answer, and asking for a code
+   always succeeds. */
 
-import { createAuthClient } from "@neondatabase/neon-js/auth";
+import createClient from "openapi-fetch";
 
-import { TokenKeeper, readClaims } from "./token";
-import { AuthFailure, type NeonAuthClient } from "./types";
+import { ApiError, describeError, errorCode, send, unwrap } from "@/lib/api/http";
+import type { paths } from "@/lib/api/schema";
 
-type BetterAuthError = { message?: string; code?: string; status?: number } | null | undefined;
+import { AuthFailure, type NeonAuthClient, type SignInNext } from "./types";
 
+const authApi = createClient<paths>({
+  baseUrl: typeof window === "undefined" ? "http://localhost:8030" : window.location.origin,
+  fetch: (request) => send(request),
+});
+
+/** The API's codes for a refused sign-in, and what the form says for each. Codes not listed
+    here (auth_unavailable, a rate limit, a field the API rejected) fall back to describeError. */
 const CODES: Record<string, string> = {
-  INVALID_OTP: "That code isn't right. Check the email and try again, or send a new code.",
-  OTP_EXPIRED: "That code has expired. Send a new one.",
-  TOO_MANY_ATTEMPTS: "Too many wrong codes. Send a new one and try again.",
-  INVALID_EMAIL: "Enter a valid email address, like avery@company.com.",
+  wrong_password: "That email and password don't match.",
+  wrong_code: "That code isn't right. Check the email and try again, or send a new code.",
+  code_expired: "That code has expired. Send a new one.",
+  too_many_attempts: "Too many wrong codes. Send a new one and try again.",
+  weak_password: "That password isn't accepted. Please choose a different one.",
+  rate_limited: "Too many attempts. Wait a few minutes, then try again.",
+  bad_origin: "This page couldn't reach sign-in. Reload it and try again.",
 };
 
-/** Copy for a Better Auth error. Unknown codes fall back to `fallback`. */
-export function describeAuthError(error: BetterAuthError, fallback: string): string {
-  if (!error) return fallback;
-  if (error.status === 429) return "Too many attempts. Wait a minute, then try again.";
-  const known = error.code ? CODES[error.code] : undefined;
-  return known ?? fallback;
+/** The line to show for a failed auth call. */
+export function describeAuthError(error: unknown, fallback: string): string {
+  if (error instanceof AuthFailure) return error.message;
+  const code = errorCode(error);
+  const known = code ? CODES[code] : undefined;
+  return known ?? describeError(error, fallback);
 }
 
-/* Better Auth's codes for the messages it sends with them. The SDK keeps the message and drops
-   the code, so the code is recovered from the message. */
-const MESSAGE_CODES: Record<string, string> = {
-  "invalid otp": "INVALID_OTP",
-  "otp expired": "OTP_EXPIRED",
-  "too many attempts": "TOO_MANY_ATTEMPTS",
-  "invalid email": "INVALID_EMAIL",
-};
-
-/* Neon's own codes, for the ones the SDK replaces Better Auth's code and message with. */
-const NEON_CODES: Record<string, string> = {
-  email_address_invalid: "INVALID_EMAIL",
-};
-
-/**
- * The refusal in an error the SDK threw, or null when it threw without an HTTP status (the
- * request never got an answer).
- */
-export function refusalFrom(thrown: unknown): BetterAuthError {
-  if (!thrown || typeof thrown !== "object") return null;
-  const { status, message, code } = thrown as { status?: unknown; message?: unknown; code?: unknown };
-  if (typeof status !== "number" || status <= 0) return null;
-  const text = typeof message === "string" ? message.trim().toLowerCase() : "";
-  const known = MESSAGE_CODES[text] ?? (typeof code === "string" ? NEON_CODES[code] : undefined);
-  return { status, message: typeof message === "string" ? message : undefined, code: known ?? (typeof code === "string" ? code : undefined) };
-}
-
-/** The JWT in a session, or null when what's there isn't one. */
-export function jwtFrom(session: { token?: unknown } | null | undefined): string | null {
-  const token = session?.token;
-  return typeof token === "string" && readClaims(token) !== null ? token : null;
-}
-
-function fail(error: BetterAuthError, fallback: string): never {
-  throw new AuthFailure(describeAuthError(error, fallback), error?.code ?? undefined);
-}
-
-const UNREACHABLE = "The sign-in service can't be reached. Check your connection and try again.";
-
-async function call<T>(run: () => Promise<{ data: T | null; error: BetterAuthError }>, fallback: string): Promise<T | null> {
-  let outcome: { data: T | null; error: BetterAuthError };
+/** Run a call and turn any failure into an AuthFailure carrying the copy and the API's code. */
+async function call<T>(run: () => Promise<{ data?: T; error?: unknown; response: Response }>, fallback: string): Promise<T> {
   try {
-    outcome = await run();
-  } catch (thrown) {
-    const refusal = refusalFrom(thrown);
-    if (refusal) fail(refusal, fallback);
-    throw new AuthFailure(UNREACHABLE, "network");
+    return await unwrap(run());
+  } catch (error) {
+    const code = error instanceof ApiError ? (errorCode(error) ?? (error.status === 0 ? "network" : undefined)) : undefined;
+    throw new AuthFailure(describeAuthError(error, fallback), code);
   }
-  if (outcome.error) fail(outcome.error, fallback);
-  return outcome.data;
 }
 
-export function createNeonAuth(url: string): NeonAuthClient {
-  const client = createAuthClient(url);
-  const keeper = new TokenKeeper(async () => {
-    try {
-      const { data } = await client.getSession();
-      return jwtFrom(data?.session);
-    } catch {
-      return null;
-    }
-  });
+const SIGN_IN_FAILED = "Signing in didn't work. Try again.";
+const CODE_FAILED = "The code couldn't be sent. Try again.";
 
+export function createNeonAuth(): NeonAuthClient {
   return {
     kind: "neon",
-    getToken: () => keeper.get(),
+    getToken: () => Promise.resolve(null),
+    async hasSession() {
+      // Throws the ApiError, so SessionProvider can tell an outage from being signed out.
+      const { user } = await unwrap(authApi.GET("/api/auth/session"));
+      return user !== null;
+    },
     async signOut() {
-      keeper.clear();
       try {
-        await client.signOut();
+        await send(new Request(new URL("/api/auth/sign-out", window.location.origin), { method: "POST" }));
       } catch {
-        // The local session is gone either way; the cookie expires on its own.
+        // The API clears the cookie when it hears from the browser; until then nothing else
+        // can use it, and the page forgets the recruiter either way.
       }
     },
+    async signUp(body) {
+      const { next } = await call(
+        () => authApi.POST("/api/auth/sign-up", { body }),
+        "Your account couldn't be created. Try again.",
+      );
+      return next;
+    },
+    async verifyEmail(body) {
+      await call(() => authApi.POST("/api/auth/verify", { body }), SIGN_IN_FAILED);
+    },
+    async signIn(body): Promise<SignInNext> {
+      const { next } = await call(() => authApi.POST("/api/auth/sign-in", { body }), SIGN_IN_FAILED);
+      return next;
+    },
     async sendCode(email) {
-      await call(
-        () => client.emailOtp.sendVerificationOtp({ email, type: "sign-in" }),
-        "The code couldn't be sent. Try again.",
-      );
+      await call(() => authApi.POST("/api/auth/code", { body: { email } }), CODE_FAILED);
     },
-    async verifyCode({ email, code, name }) {
-      await call(
-        () => client.signIn.emailOtp({ email, otp: code, ...(name ? { name } : {}) }),
-        "Signing in didn't work. Try again.",
-      );
-      keeper.clear();
+    async signInWithCode(body) {
+      await call(() => authApi.POST("/api/auth/code/sign-in", { body }), SIGN_IN_FAILED);
     },
-    async google(returnTo) {
-      const callbackURL = new URL(returnTo, window.location.origin).toString();
-      await call(
-        () => client.signIn.social({ provider: "google", callbackURL }),
-        "Google sign-in couldn't start. Try again.",
+    async requestReset(email) {
+      await call(() => authApi.POST("/api/auth/reset", { body: { email } }), CODE_FAILED);
+    },
+    async resetPassword(body): Promise<SignInNext> {
+      const { next } = await call(
+        () => authApi.POST("/api/auth/reset", { body }),
+        "Your password couldn't be changed. Try again.",
       );
+      // `code` only answers a request without one, which this never sends.
+      return next === "verify" ? "verify" : "signed-in";
+    },
+    google(returnTo) {
+      // A full page load: the API sends the browser on to Google by way of Neon, and its
+      // callback comes back to `returnTo`, or to /signin?error=... when it can't.
+      window.location.assign(`/api/auth/google?${new URLSearchParams({ return: returnTo }).toString()}`);
+      return Promise.resolve();
     },
   };
 }

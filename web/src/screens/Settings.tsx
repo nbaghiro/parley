@@ -1,5 +1,5 @@
 /* Settings (M1, Gmail in M4, split in M6): the Gmail Parley sends from, the email footer, when
-   the morning summary is written, the theme and the account. People search runs on Parley's
+   the morning summary is written, the theme, the account, and deleting it. People search runs on Parley's
    own People Data Labs key, so there's no key to enter. What Parley may do on its own (approval, limits, quiet hours,
    hand-off rules, never contact) lives on Ground rules. Both save the rules through
    PUT /api/settings (lib/useRulesForm.ts). */
@@ -17,6 +17,7 @@ import { ThemeSwitch } from "@/ui/ThemeSwitch";
 import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
 
+import { DeleteAccount } from "./DeleteAccount";
 import { GmailConnection } from "./GmailConnection";
 import { Section, Sentence, inlineInput } from "./RulesParts";
 
@@ -124,8 +125,14 @@ rules.save().catch(() => undefined);
                 </dd>
               </dl>
               <p className="m-0 border-t border-line px-4 py-2.5 text-[12.5px] text-mute">
-                This is the address you sign in with. You sign in with a one-time code or Google, so there's no
-                password to change here.
+                This is the address you sign in with.{" "}
+                <Link
+                  to={`/reset-password?${new URLSearchParams({ email: me.user.email }).toString()}`}
+                  className="font-medium text-ink underline underline-offset-[3px]"
+                >
+                  Change your password
+                </Link>{" "}
+                with a code sent to it.
               </p>
               <div className="flex justify-end border-t border-line px-4 py-2.5">
                 <Button size="sm" onClick={() => {
@@ -135,6 +142,10 @@ signOut().catch(() => undefined);
                 </Button>
               </div>
             </Card>
+          </Section>
+
+          <Section title="Delete account">
+            <DeleteAccount />
           </Section>
 
           <div className="mt-8 flex items-center justify-end gap-3">

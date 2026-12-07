@@ -1,6 +1,7 @@
-/* The signed-in recruiter. The auth client (Neon Auth, or the dev adapter in tests) owns the
-   session and hands out a JWT; every API call carries it as a bearer header, and GET /api/me
-   turns it into the recruiter, creating the row on the first visit. */
+/* The signed-in recruiter. The auth client says whether there is a session: in production the
+   API's `parley_session` cookie, which every API call carries on its own; with the dev adapter a
+   bearer token the API client adds. GET /api/me then turns the session into the recruiter,
+   creating the row on the first visit. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -15,23 +16,25 @@ import { SessionContext, type Session, type SessionStatus } from "@/lib/session"
 
 type Outcome = { me: Me } | { status: Exclude<SessionStatus, "loading" | "authed">; error: unknown };
 
+/** Only a refusal means signed out: the session may still be good when the API can't check it
+    (auth_unavailable) or is down (no answer, any other 5xx), and sending the recruiter to sign in
+    again then would only fail. A 401, or anything unexpected, counts as signed out, so the page
+    never hangs on a loader. */
+function failed(error: unknown): Outcome {
+  if (isAuthUnavailable(error)) return { status: "unavailable", error };
+  return { status: isUnreachable(error) ? "offline" : "anon", error };
+}
+
 async function load(): Promise<Outcome> {
-  let token: string | null;
   try {
-    token = await getAuth().getToken();
+    if (!(await getAuth().hasSession())) return { status: "anon", error: null };
   } catch (error) {
-    return { status: "anon", error };
+    return failed(error);
   }
-  if (!token) return { status: "anon", error: null };
   try {
     return { me: await getMe() };
   } catch (error) {
-    // Only a refusal means signed out: the Neon session may still be good when the API can't
-    // check it (auth_unavailable) or is down (no answer, any other 5xx), and sending the
-    // recruiter to sign in again then would only fail. A 401, or anything unexpected, counts as
-    // signed out, so the page never hangs on a loader.
-    if (isAuthUnavailable(error)) return { status: "unavailable", error };
-    return { status: isUnreachable(error) ? "offline" : "anon", error };
+    return failed(error);
   }
 }
 
@@ -72,8 +75,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const unsetToken = setTokenSource(() => getAuth().getToken());
-    // A 401 on a request that carried a token: the session ended under us. Back to sign in,
-    // remembering the page.
+    // A 401 while signed in: the session ended under us. Back to sign in, remembering the page.
     const unsetHandler = setUnauthorizedHandler(() => {
       if (statusRef.current !== "authed") return;
       end(signInPath(window.location.pathname + window.location.search)).catch(() => undefined);
@@ -95,7 +97,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setMe((current) => (current ? { ...current, user: { ...current.user, paused_at: pausedAt } } : current));
   }, []);
 
-  const signOut = useCallback(() => end("/signin"), [end]);
+  const signOut = useCallback((to = "/signin") => end(to), [end]);
 
   const value = useMemo<Session>(
     () => ({ status, me, refresh, setRules, setPaused, signOut }),

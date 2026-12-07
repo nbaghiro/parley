@@ -1,6 +1,7 @@
 /* Typed API client. Paths and shapes come from schema.d.ts, generated from the API's OpenAPI
    schema with `make gen-api`. Requests go to the same origin (Vite proxies /api to the API on
-   port 8031 in development) and carry the auth session's JWT as a bearer header. */
+   port 8031 in development) and carry the `parley_session` cookie, or with the dev adapter a
+   bearer token. */
 
 import createClient from "openapi-fetch";
 

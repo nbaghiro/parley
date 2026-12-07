@@ -41,6 +41,21 @@ OWN_ONLY = {
     "POST /api/never-contact",
 }
 
+# Signing in: these act on no recruiter's rows. They take an address, never an id, and answer
+# for the session cookie the caller holds (`test_sign_in_routes_reach_no_one_elses_account`).
+ANONYMOUS = {
+    "POST /api/auth/sign-up",
+    "POST /api/auth/verify",
+    "POST /api/auth/sign-in",
+    "POST /api/auth/code",
+    "POST /api/auth/code/sign-in",
+    "POST /api/auth/reset",
+    "GET /api/auth/session",
+    "POST /api/auth/sign-out",
+    "GET /api/auth/google",
+    "GET /api/auth/google/callback",
+}
+
 # Checked below with the owner's ids (404) or as lists (the owner's rows left out).
 CHECKED = {
     "GET /api/searches",
@@ -85,8 +100,9 @@ def test_every_route_is_checked() -> None:
         for method in ops
         if not path.startswith("/api/dev/")
     }
-    assert routes - OWN_ONLY - CHECKED == set()
+    assert routes - OWN_ONLY - CHECKED - ANONYMOUS == set()
     assert CHECKED - routes == set()
+    assert ANONYMOUS - routes == set()
 
 
 class Owner:
@@ -249,3 +265,51 @@ async def test_a_batch_naming_another_recruiters_decision_changes_nothing(
     assert r.status_code == 404
     await session.refresh(d)
     assert d.status == "open"
+
+
+async def test_sign_in_routes_reach_no_one_elses_account(
+    client: AsyncClient,
+    make_user: MakeUser,
+    session: AsyncSession,
+    owner: Owner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signed in as the intruder, the sign-in routes say nothing about the owner and change
+    nothing of theirs, and a stand-in session of the intruder's own sees only their rows."""
+    from app.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "auth_stand_in", True)
+    origin = {"Origin": get_settings().app_url}
+    owner_email = owner.setup.user.email
+    await _as_intruder(client, make_user)
+
+    # The session route answers for the cookie, not the bearer.
+    r = await client.get("/api/auth/session")
+    assert r.json() == {"user": None, "expired": False}
+    r = await client.post(
+        "/api/auth/sign-in", json={"email": owner_email, "password": "guessing-1"}, headers=origin
+    )
+    assert r.status_code == 401 and r.json()["detail"]["code"] == "wrong_password"
+    for path in ("/api/auth/code", "/api/auth/reset"):
+        r = await client.post(path, json={"email": owner_email}, headers=origin)
+        assert r.status_code == 202
+    r = await client.post("/api/auth/sign-out", headers=origin)
+    assert r.status_code == 204
+
+    # A session of the intruder's own, by code: their rows only.
+    client.headers.pop("Authorization")
+    r = await client.post("/api/auth/code", json={"email": "casey@example.com"}, headers=origin)
+    r = await client.post(
+        "/api/auth/code/sign-in",
+        json={"email": "casey@example.com", "code": "000000"},
+        headers=origin,
+    )
+    assert r.status_code == 200, r.text
+    assert (await client.get("/api/searches")).json() == []
+    r = await client.get(f"/api/searches/{owner.search.id}")
+    assert r.status_code == 404
+
+    await session.refresh(owner.search)
+    assert owner.search.status == "running"
+    sign_in(client, owner.setup.user)
+    assert (await client.get("/api/needs/count")).json() == {"total": 1}

@@ -41,8 +41,8 @@ reach Postgres.
 | API | 8031 |
 | Postgres | 8032 |
 | API for `make e2e` | 8033 |
-| Web app with the fake Neon sign-in, for `make e2e` | 8034 |
-| Web app with the real Neon SDK against a stand-in for Neon, for `make e2e` | 8035 |
+| Web app with the demo accounts, for `make e2e` | 8034 |
+| Web app with the production sign-in screens against the API's stand-in, for `make e2e` | 8035 |
 
 Every setting has a local default, so a `.env` is optional. To override something, copy
 `.env.example` to `.env` at the repository root. Production refuses to start without a real
@@ -88,11 +88,32 @@ make api worker web     # the API, the Temporal worker and the web app; Ctrl-C s
 
 ## Signing in
 
-Sign-up, sign-in, email codes and password resets are handled by Neon Auth, in the `parley`
-Neon project. The web app gets a short-lived token from Neon Auth and sends it to the API as a
-bearer header. The API checks it against Neon's published keys and creates the recruiter's row
-on the first request. Local development uses the `dev` branch's auth by default
-(`NEON_AUTH_URL`), and app data stays in the Docker Postgres.
+Accounts live in Neon Auth, in the `parley` Neon project, and the browser never talks to Neon
+directly. The web app calls the API's own routes under `/api/auth` on its own origin: sign up
+with a name, email and password, verify the address with a six-digit code, sign in with the
+password or an emailed code, reset a forgotten password, or continue with Google. The API
+makes the matching calls to Neon and keeps Neon's session in a first-party `parley_session`
+cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on https). On each request it asks Neon for the
+session's short-lived JWT, checks it against Neon's published keys, and creates the recruiter's
+row on their first verified sign-in. `.docs/neon-auth-plan.md` has the design and the protocol
+notes.
+
+Because the session is a cookie, a POST, PUT, PATCH or DELETE that carries it must come from
+APP_URL's origin or one listed in `TRUSTED_ORIGINS`. The sign-in routes are rate limited per IP
+and per address. Settings has a Delete account control, which removes the Parley account and
+the Neon user.
+
+Local development uses the `dev` branch by default (`NEON_AUTH_URL`), and app data stays in the
+Docker Postgres. Deleting an account also deletes its Neon user, which is a row in the `dev`
+branch's database, so set `NEON_AUTH_DATABASE_URL` to that branch's connection string if you
+need it; without it the Neon user stays behind and the API logs it. `make neon-check` runs the
+API's Neon provider against the `dev` branch on a throwaway address (it needs the neon CLI
+signed in and network access).
+
+To try the production sign-in screens without Neon, start the API with `AUTH_STAND_IN=true`. It
+swaps Neon for an in-memory stand-in: any address works, every code is `000000`, and Continue
+with Google opens a page the API serves with Approve and Cancel. Accounts disappear when the API
+restarts. Production refuses to start with it on.
 
 To sign in without Neon, turn on the development issuer. The API then also trusts tokens signed
 by a local key and serves `/api/dev/*` to mint them, and the web app shows a "Sign in as" list
@@ -384,14 +405,12 @@ service.
 port 8033 with the development issuer, the scripted FakeLLM and fake providers, starts the
 Temporal worker in its own `e2e` namespace with `TIME_SCALE=14400`, and then runs Playwright,
 which serves the web app on 8034 with `VITE_AUTH_PROVIDER=dev` and a second copy on 8035 with
-`VITE_AUTH_PROVIDER=fake-neon`. The second copy renders the
-production sign-in screens (email and a one-time code, or Google) over a stand-in for Neon Auth
-that mints its tokens from the dev issuer, so the specs in `web/e2e/neon/` cover those screens
-without calling Neon. A separate run on 8035 uses the real Neon Auth adapter and SDK, with
-`VITE_NEON_AUTH_URL` pointed at an address only the specs answer: `web/e2e/neon-sdk/` serves
-Neon's endpoints there with Better Auth shaped answers, so the requests the SDK sends, the JWT it
-reads back, its errors, the Google redirect, sign-out and the token refresh are all checked
-against the real API, still without calling Neon.
+the production sign-in screens. The API runs with `AUTH_STAND_IN=true`, so those screens sign up,
+sign in with a password or a code, reset a password and continue with Google against the API's
+real `/api/auth` routes, backed by an in-memory stand-in for Neon Auth: every code is `000000`,
+and Google is a page the API serves with Approve and Cancel. `scripts/e2e.sh` sets
+`TRUSTED_ORIGINS` to the 8035 origin, because it isn't APP_URL's. The specs for it are in
+`web/e2e/neon/`; nothing calls Neon.
 Specs can ask `POST /api/dev/accounts {stage}` for a fresh account at any demo stage, so specs
 running in parallel never share rows. Server logs go to `.e2e/`.
 

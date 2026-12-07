@@ -57,11 +57,13 @@ test("Settings points to Ground rules for what Parley may do on its own", async 
   await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
 });
 
-test("the account shows the address from sign-in and no password", async ({ page, request }) => {
+test("the account shows the address from sign-in and links to changing the password", async ({ page, request }) => {
   const account = await signedInAt(page, request, "active", "/settings");
   await expect(page.getByTestId("account-email")).toHaveText(account.email);
-  await expect(page.getByText("there's no password to change here")).toBeVisible();
   await expect(page.getByLabel(/password/i)).toHaveCount(0);
+  await page.getByRole("link", { name: "Change your password" }).click();
+  await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+  await expect(page.getByLabel("Email", { exact: true })).toHaveValue(account.email);
 });
 
 test("signing out from Settings returns to sign in", async ({ page, request }) => {

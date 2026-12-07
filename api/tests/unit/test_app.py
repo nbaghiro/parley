@@ -27,7 +27,7 @@ async def test_cors_allows_the_web_app_with_a_bearer_header() -> None:
     assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] == origin
     assert "authorization" in r.headers["access-control-allow-headers"].lower()
-    # No cookies anywhere, so nothing is sent with credentials.
+    # The session cookie never travels cross-origin, so nothing is sent with credentials.
     assert "access-control-allow-credentials" not in r.headers
 
 

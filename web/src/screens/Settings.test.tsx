@@ -27,10 +27,12 @@ function start(
     ...extra,
   });
   restore = api.restore;
-  undo = fakeDevAuth({ signedIn: true }).restore;
+  const auth = fakeDevAuth({ signedIn: true });
+  undo = auth.restore;
   calls = api.calls;
   if (resetUrl) window.history.replaceState(null, "", "/settings");
   render(<App />);
+  return auth;
 }
 
 beforeEach(() => {
@@ -89,12 +91,42 @@ describe("Settings", () => {
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
-  it("shows the address from sign-in, with no password to change", async () => {
+  it("shows the address from sign-in, and links to changing the password with it", async () => {
     start();
     await screen.findByRole("heading", { name: "Settings" });
     expect(screen.getByTestId("account-email").textContent).toBe(AVERY.user.email);
-    expect(screen.getByText(/there's no password to change here/)).toBeTruthy();
+    const change = screen.getByRole("link", { name: "Change your password" });
+    expect(change.getAttribute("href")).toBe("/reset-password?email=avery%40northwind.example");
     expect(screen.queryByLabelText(/password/i)).toBeNull();
+  });
+
+  it("deletes the account only once the address is typed, then signs out to the home page", async () => {
+    const auth = start(AVERY.rules, {}, { "DELETE /api/me": { status: 204 } });
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    const confirm = screen.getByRole("button", { name: "Delete my account" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(`Type ${AVERY.user.email} to confirm`), { target: { value: "avery@" } });
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(`Type ${AVERY.user.email} to confirm`), { target: { value: " Avery@Northwind.example " } });
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(window.location.pathname).toBe("/"));
+    expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/api/me"]);
+    expect(auth.log.calls.map((c) => c.method)).toContain("signOut");
+  });
+
+  it("keeps the account and says why when deleting fails, and Cancel closes the form", async () => {
+    start(AVERY.rules, {}, { "DELETE /api/me": { status: 503, body: { detail: { code: "database_unavailable", message: "x" } } } });
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    fireEvent.change(screen.getByLabelText(`Type ${AVERY.user.email} to confirm`), { target: { value: AVERY.user.email } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Parley can't reach its database right now. Try again in a minute.");
+    expect(window.location.pathname).toBe("/settings");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Delete my account" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete account" })).toBeTruthy();
   });
 
   it("says when connections can't be loaded, and asks for no provider keys", async () => {

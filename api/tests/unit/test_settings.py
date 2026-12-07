@@ -16,6 +16,7 @@ def production(**overrides: str) -> Settings:
         "neon_auth_url": NEON_MAIN_AUTH_URL,
         # The test run switches these on through the environment (conftest.py).
         "auth_dev_issuer": "false",
+        "auth_stand_in": "false",
         "llm": "anthropic",
         "anthropic_api_key": "anthropic-key",
         "fake_providers": "false",
@@ -160,3 +161,30 @@ def test_fake_providers_takes_all_none_or_a_list() -> None:
     assert live.fakes("gmail") and not live.fakes("pdl")
     with pytest.raises(ValueError):
         Settings(fake_providers="gmail,apollo")
+
+
+def test_production_refuses_the_stand_in() -> None:
+    errors = production(auth_stand_in="true").production_errors()
+    assert any("AUTH_STAND_IN" in e for e in errors)
+
+
+def test_production_refuses_an_insecure_session_cookie() -> None:
+    errors = production(session_cookie_secure="false").production_errors()
+    assert any("SESSION_COOKIE_SECURE" in e for e in errors)
+
+
+def test_production_refuses_plain_http_trusted_origins() -> None:
+    errors = production(trusted_origins="http://parley.example").production_errors()
+    assert any("TRUSTED_ORIGINS" in e for e in errors)
+    assert production(trusted_origins="https://www.parley.example").production_errors() == []
+
+
+def test_the_cookie_is_secure_on_https_unless_told_otherwise() -> None:
+    assert Settings(app_url="https://parley.example").cookie_secure is True
+    assert Settings(app_url="http://localhost:8030").cookie_secure is False
+    assert Settings(app_url="http://localhost:8030", session_cookie_secure="true").cookie_secure
+
+
+def test_trusted_origins_are_a_comma_separated_list() -> None:
+    parsed = Settings(trusted_origins="http://parley.localhost/, https://a.example")
+    assert parsed.trusted_origins == ("http://parley.localhost", "https://a.example")

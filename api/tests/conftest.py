@@ -8,7 +8,8 @@ left by runs that died are dropped by the next run. The app under test is pointe
 setting `DATABASE_URL` before anything imports the settings. Provider and LLM keys are blanked
 so a developer's `.env` can never make a test call a live service, the LLM and providers are
 switched to their fakes, and the development issuer is on, so tests sign in with locally minted
-tokens and nothing calls Neon Auth.
+tokens and nothing calls Neon Auth. The sign-in routes run against the in-memory stand-in
+(`app.identity.StandIn`) or a faked Neon server.
 
 Tests that touch the database use the `db` fixture (directly or through `client` or `session`),
 which empties every table first.
@@ -37,6 +38,10 @@ os.environ.update(
         ],
         "",
     )
+)
+# Nor reach the Neon branch's own tables, or inherit the origins and proxy header it trusts.
+os.environ.update(
+    dict.fromkeys(["NEON_AUTH_DATABASE_URL", "TRUSTED_ORIGINS", "CLIENT_IP_HEADER"], "")
 )
 
 from app.settings import Settings
@@ -80,7 +85,7 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
-from app import auth, signals  # noqa: E402
+from app import auth, identity, limits, signals  # noqa: E402
 from app.agents.fake import FakeLLM  # noqa: E402
 from app.agents.llm import get_llm  # noqa: E402
 from app.db import Base, get_sessionmaker  # noqa: E402
@@ -172,10 +177,18 @@ def sent() -> Iterator[RecordingClient]:
 
 @pytest.fixture(autouse=True)
 def fresh_jwks() -> Iterator[None]:
-    """No test sees a Neon key set another test cached."""
-    auth.reset_jwks()
+    """No test sees a Neon key set, a session, a stand-in account or a rate-limit count
+    another test left behind."""
+
+    def forget() -> None:
+        auth.reset_jwks()
+        auth.reset_sessions()
+        identity.use_identity(None)
+        limits.reset()
+
+    forget()
     yield
-    auth.reset_jwks()
+    forget()
 
 
 @pytest.fixture

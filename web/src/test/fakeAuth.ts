@@ -1,6 +1,7 @@
 /* A fake auth client for component tests. It follows the dev adapter's shape (a "Sign in as"
-   list) or Neon's (email code and Google), records what was asked of it, and hands the API
-   client a fixed token while signed in. */
+   list, and a fixed bearer token while signed in) or the production client's (password, code,
+   reset and Google through the API, with the session in a cookie, so no token), and records
+   what was asked of it. */
 
 import { setTokenSource } from "@/lib/api/http";
 import { setAuth, type DemoAccount, type DevAuthClient, type NeonAuthClient } from "@/lib/auth";
@@ -15,9 +16,10 @@ export const TEST_ACCOUNTS: readonly DemoAccount[] = [
 
 type Log = { calls: { method: string; args: unknown }[]; signedIn: boolean };
 
-function common(log: Log) {
+function common(log: Log, token: string | null) {
   return {
-    getToken: () => Promise.resolve(log.signedIn ? TEST_TOKEN : null),
+    getToken: () => Promise.resolve(log.signedIn ? token : null),
+    hasSession: () => Promise.resolve(log.signedIn),
     signOut: () => {
       log.calls.push({ method: "signOut", args: null });
       log.signedIn = false;
@@ -32,7 +34,7 @@ export function fakeDevAuth(options: { signedIn?: boolean; fail?: string } = {})
   const client: DevAuthClient = {
     kind: "dev",
     loadAccounts: () => Promise.resolve(TEST_ACCOUNTS),
-    ...common(log),
+    ...common(log, TEST_TOKEN),
     signInAs: (account) => {
       log.calls.push({ method: "signInAs", args: account });
       if (options.fail) return Promise.reject(new AuthFailure(options.fail));
@@ -43,27 +45,72 @@ export function fakeDevAuth(options: { signedIn?: boolean; fail?: string } = {})
   return install(client, log);
 }
 
-/** Neon Auth with a code that is right when it equals `code`. */
-export function fakeNeonAuth(options: { signedIn?: boolean; code?: string; sendFails?: string } = {}) {
+export const WRONG_CODE = "That code isn't right. Check the email and try again, or send a new code.";
+export const WRONG_PASSWORD = "That email and password don't match.";
+
+type NeonOptions = {
+  signedIn?: boolean;
+  /** The code that works; any other is refused. */
+  code?: string;
+  /** The password that works for sign-in; any other is refused. */
+  password?: string;
+  /** Sending a code fails with this line. */
+  sendFails?: string;
+  /** What sign-up answers. */
+  signUp?: "code" | "sign-in";
+  /** Password sign-in answers `verify` (an unconfirmed address) instead of signing in. */
+  unverified?: boolean;
+};
+
+/** The production client, against the API's sign-in routes. */
+export function fakeNeonAuth(options: NeonOptions = {}) {
   const log: Log = { calls: [], signedIn: options.signedIn ?? false };
   const right = options.code ?? "123456";
+  const password = options.password ?? "correct horse";
+  const record = (method: string, args: unknown) => log.calls.push({ method, args });
+  const codeIn = (code: string) => {
+    if (code !== right) return Promise.reject(new AuthFailure(WRONG_CODE, "wrong_code"));
+    log.signedIn = true;
+    return Promise.resolve();
+  };
+  const sent = () => (options.sendFails ? Promise.reject(new AuthFailure(options.sendFails, "rate_limited")) : Promise.resolve());
   const client: NeonAuthClient = {
     kind: "neon",
-    ...common(log),
-    sendCode: (email) => {
-      log.calls.push({ method: "sendCode", args: email });
-      return options.sendFails ? Promise.reject(new AuthFailure(options.sendFails)) : Promise.resolve();
+    ...common(log, null),
+    signUp: (input) => {
+      record("signUp", input);
+      return Promise.resolve(options.signUp ?? "code");
     },
-    verifyCode: (input) => {
-      log.calls.push({ method: "verifyCode", args: input });
-      if (input.code !== right) {
-        return Promise.reject(new AuthFailure("That code isn't right. Check the email and try again, or send a new code.", "INVALID_OTP"));
-      }
+    verifyEmail: (input) => {
+      record("verifyEmail", input);
+      return codeIn(input.code);
+    },
+    signIn: (input) => {
+      record("signIn", input);
+      if (input.password !== password) return Promise.reject(new AuthFailure(WRONG_PASSWORD, "wrong_password"));
+      if (options.unverified) return Promise.resolve("verify");
       log.signedIn = true;
-      return Promise.resolve();
+      return Promise.resolve("signed-in");
+    },
+    sendCode: (email) => {
+      record("sendCode", email);
+      return sent();
+    },
+    signInWithCode: (input) => {
+      record("signInWithCode", input);
+      return codeIn(input.code);
+    },
+    requestReset: (email) => {
+      record("requestReset", email);
+      return sent();
+    },
+    resetPassword: async (input) => {
+      record("resetPassword", input);
+      await codeIn(input.code);
+      return "signed-in";
     },
     google: (returnTo) => {
-      log.calls.push({ method: "google", args: returnTo });
+      record("google", returnTo);
       return Promise.resolve();
     },
   };

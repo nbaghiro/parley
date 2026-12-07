@@ -2,7 +2,7 @@
 
 Each doc is marked **current** (describes the code or the product as it is now), **reference**
 (research or design input that still informs decisions) or **historical** (kept for the
-record, superseded in parts). Updated 2026-12-05.
+record, superseded in parts). Updated 2026-12-07.
 
 ## Current
 
@@ -24,7 +24,9 @@ Not adopted yet. Each says what would change in the current docs and the code if
 |---|---|---|
 | [connections.md](connections.md) | Proposal, partly adopted 2026-12-05 | Every outside service on Parley's own accounts, so the recruiter connects only their mailbox: PDL as a platform account, Apollo dropped, a two-vendor email waterfall, web evidence and ATS rediscovery, and the open questions in order |
 | [pdl.md](pdl.md) | Current for the code, open for the contract, 2026-12-05 | People Data Labs as the platform people source: the contract to ask for, plans and prices, the APIs, how to spend credits, and privacy |
+| [apollo.md](apollo.md) | Proposal, 2026-12-07 | Apollo as a second platform source: the reseller programme, prices and limits, how competitors use Apollo, and why it waits until PDL falls short |
 | [linkedin.md](linkedin.md) | Checklist, 2026-12-02, revised 2026-12-05 | Registering with LinkedIn and applying for Sign In, the Messages API and Recruiter System Connect, and why LinkedIn-derived vendor data isn't a workaround |
+| [neon-auth-plan.md](neon-auth-plan.md) | Built 2026-12-07, waiting for the Neon settings in its section 5 | Sign-in moved from the browser to the API: the first-party `parley_session` cookie, password sign-in alongside codes and Google, the CSRF check and limits, the stand-in for tests, account deletion at Neon, and the protocol notes from the `dev` branch |
 
 ## Design
 
@@ -36,7 +38,7 @@ http://gallery.parley.localhost.
 
 | Doc | Status | What it covers |
 |---|---|---|
-| [research/people-data/](research/people-data/report.md) | Reference, 2026-12-05 | Where competitors' people data comes from, why PDL stays the licensed base, how contact data is bought, the LinkedIn and California risks, and AI search engines like Exa |
+| [research/people-data/](research/people-data/report.md) | Reference, 2026-12-05, Apollo notes 2026-12-07 | Where competitors' people data comes from, why PDL stays the licensed base, how contact data is bought, the LinkedIn and California risks, AI search engines like Exa, and Apollo (apollo.md, apollo-competitor-use.md) |
 | [research/competitors/](research/competitors/README.md) | Reference, 2026-12-02 | How Pin, Wrangle, Metaview and Juicebox get their data and what users connect, and which vendors sit behind them |
 | [research/email-data/](research/email-data/README.md) | Reference, 2026-12-02 | Email finders and verifiers compared, why Findymail and MillionVerifier are under review, and Clay as a backend |
 | [research/agent-architectures/](research/agent-architectures/report.md) | Historical, 2026-12-01 | The six agent architectures considered; option 3 was adopted in `agent-runtime.md` |

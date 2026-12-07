@@ -20,6 +20,24 @@ export function checkName(name: string): string | undefined {
   return name.trim() ? undefined : "Enter your name. It signs the emails Parley drafts for you.";
 }
 
+/** The API's bounds for a new password (api/app/routes/auth.py). */
+export const PASSWORD_MIN = 8;
+export const PASSWORD_MAX = 200;
+
+/** The password on the sign-in form. Only its presence is checked here: an older password
+    shorter than today's minimum still signs in. */
+export function checkPassword(password: string): string | undefined {
+  return password ? undefined : "Enter your password.";
+}
+
+/** A password being chosen, at sign-up or reset. Spaces count, as they do for the API. */
+export function checkNewPassword(password: string): string | undefined {
+  if (!password) return "Choose a password.";
+  if (password.length < PASSWORD_MIN) return `Use at least ${PASSWORD_MIN} characters.`;
+  if (password.length > PASSWORD_MAX) return `Use ${PASSWORD_MAX} characters or fewer.`;
+  return undefined;
+}
+
 /** Digits only: pasted codes often arrive with spaces or a dash in the middle. */
 export function cleanCode(code: string): string {
   return code.replace(/\D/g, "").slice(0, CODE_LENGTH);

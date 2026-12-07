@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-/* Keeps the end-to-end specs on the real stack (plan section 12). Outside e2e/neon-sdk/, which
-   stands in for Neon's endpoints by design, `route.fulfill` may only inject a failure (a 4xx or
-   5xx), stub a third-party page such as linkedin.com (HTML), or edit a real answer it fetched
-   first (`{ response, ... }`). A 2xx JSON body made up in a spec would be product data the API
+/* Keeps the end-to-end specs on the real stack (plan section 12). `route.fulfill` may only
+   inject a failure (a 4xx or 5xx), stub a third-party page such as linkedin.com (HTML), or edit a
+   real answer it fetched first (`{ response, ... }`). A 2xx JSON body made up in a spec would be product data the API
    never returned, so it fails `npm run lint`.
 
    A deliberate exception carries `e2e-mocks: allow` and the reason in a comment on one of the
@@ -19,7 +18,7 @@ const ALLOW = "e2e-mocks: allow";
 function files(dir) {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) return name === "neon-sdk" ? [] : files(path);
+    if (statSync(path).isDirectory()) return files(path);
     return /\.ts$/.test(name) ? [path] : [];
   });
 }

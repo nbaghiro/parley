@@ -16,7 +16,8 @@ token and, base64 encoded, the candidate's address, so it's written as `/u/{toke
 and a signed file link `/api/files/raw/<token>` as `/api/files/raw/{token}`,
 in the request line and the error line. Both log formatters and Sentry's `before_send` and
 `before_breadcrumb` also replace any `/u/<token>` found in a message, an extra or a URL, so a
-line from another library (httpx, uvicorn) can't carry one out either.
+line from another library (httpx, uvicorn) can't carry one out either. The same goes for the
+`neon_auth_session_verifier` in the URL the API fetches to finish a Google sign-in.
 
 **Errors.** An exception no route handles becomes a 500 with the usual `{code, message}` body
 plus the `request_id`, so the recruiter can quote it, and is logged with its traceback. With
@@ -54,6 +55,9 @@ _REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,100}$")
 # signed link to a stored file (app.providers.storage, served by /api/files/raw).
 _SECRET_PATH = re.compile(r"^(/u|/api/files/raw)/[^/?#]+")
 _ANY_SECRET_PATH = re.compile(r"(/u|/api/files/raw)/[^/?#\s\"'<>]+")
+# Query parameters that carry a credential: the one-use verifier Neon hands back after Google,
+# which httpx's request log line would otherwise print with the URL.
+_SECRET_QUERY = re.compile(r"(neon_auth_session_verifier)=[^&#\s\"'<>]+")
 _STANDARD = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime"}
 # Ours, written under their own names above, and uvicorn's terminal-colour copy of the message.
 _SKIP = {"process_name", "request_id", "user_id", "color_message"}
@@ -80,7 +84,7 @@ def _scrub(text: Any) -> Any:
         return text
     # Anywhere, not only at the start: a URL has its host in front. Redacting a `/u/` segment of
     # some other path too costs nothing.
-    return _ANY_SECRET_PATH.sub(r"\1/{token}", text)
+    return _SECRET_QUERY.sub(r"\1={redacted}", _ANY_SECRET_PATH.sub(r"\1/{token}", text))
 
 
 def current() -> RequestContext | None:

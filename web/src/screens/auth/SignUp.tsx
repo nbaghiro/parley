@@ -1,17 +1,18 @@
-/* /signup: the same paths as sign-in, with the recruiter's name for the new account. */
+/* /signup: name, work email and a password, then the code that confirms the address. */
 
-import { asCodeClient, getAuth } from "@/lib/auth";
+import { getAuth } from "@/lib/auth";
 
-import { CodeAuth } from "./CodeAuth";
 import { DemoAccounts } from "./DevAuth";
+import { PasswordAuth } from "./PasswordAuth";
+import { usePasswordClient } from "./passwordClient";
 
 export function SignUp() {
   const auth = getAuth();
-  if (auth.kind !== "dev") return <CodeAuth mode="signup" auth={auth} />;
+  const { client, local } = usePasswordClient();
   return (
     <>
-      <CodeAuth mode="signup" auth={asCodeClient(auth)} local />
-      <DemoAccounts auth={auth} />
+      <PasswordAuth mode="signup" auth={client} local={local} />
+      {auth.kind === "dev" ? <DemoAccounts auth={auth} /> : null}
     </>
   );
 }

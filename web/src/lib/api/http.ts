@@ -32,7 +32,8 @@ export function send(request: Request): Promise<Response> {
 
 /** Where the bearer token comes from: the auth client, set by SessionProvider. */
 let tokenSource: () => Promise<string | null> = () => Promise.resolve(null);
-/** Called when the API answers 401 to a request that carried a token: the session has ended. */
+/** Called when the API answers 401: the session has ended, or there never was one. The handler
+    SessionProvider sets acts only while signed in. */
 let onUnauthorized: () => void = () => undefined;
 
 export function setTokenSource(source: () => Promise<string | null>): () => void {
@@ -51,12 +52,14 @@ export function setUnauthorizedHandler(handler: () => void): () => void {
   };
 }
 
-/** `send` with `Authorization: Bearer <jwt>` when there is a session. */
+/** `send` with `Authorization: Bearer <jwt>` when the auth client has a token (the dev
+    adapter). The production session is the `parley_session` cookie, which the browser adds to
+    every same-origin request without help, so a 401 counts whether or not a token went out. */
 export async function authorizedSend(request: Request): Promise<Response> {
   const token = await tokenSource().catch(() => null);
   if (token) request.headers.set("Authorization", `Bearer ${token}`);
   const response = await send(request);
-  if (response.status === 401 && token) onUnauthorized();
+  if (response.status === 401) onUnauthorized();
   return response;
 }
 

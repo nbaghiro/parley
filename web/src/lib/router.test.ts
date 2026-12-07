@@ -50,6 +50,7 @@ describe("safeNext", () => {
     expect(safeNext("//evil.example")).toBe("/");
     expect(safeNext("/\\evil.example")).toBe("/");
     expect(safeNext("/signin")).toBe("/");
+    expect(safeNext("/reset-password")).toBe("/");
     expect(safeNext("/pricing")).toBe("/pricing");
     expect(safeNext(null)).toBe("/");
   });

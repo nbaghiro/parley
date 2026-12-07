@@ -51,7 +51,7 @@ describe("endpoints", () => {
     expect(api.calls[0]?.headers.authorization).toBe("Bearer jwt-1");
   });
 
-  it("sends no Authorization header when signed out", async () => {
+  it("sends no Authorization header without a token, and still reports a 401", async () => {
     const api = fakeApi({ "GET /api/me": { status: 401, body: { detail: { code: "unauthenticated", message: "Sign in." } } } });
     restore = api.restore;
     let ended = 0;
@@ -59,8 +59,9 @@ describe("endpoints", () => {
     await expect(getMe()).rejects.toBeInstanceOf(ApiError);
     unset();
     expect(api.calls[0]?.headers.authorization).toBeUndefined();
-    // A 401 without a token is a visitor who never signed in, not a session that ended.
-    expect(ended).toBe(0);
+    // The production session is a cookie, so no token doesn't mean no session. The handler
+    // decides whether the recruiter was signed in.
+    expect(ended).toBe(1);
   });
 
   it("reports a 401 to a request that carried a token as a session that ended", async () => {

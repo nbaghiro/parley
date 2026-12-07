@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetSearches } from "@/lib/searches";
-import { fakeDevAuth, fakeNeonAuth, TEST_ACCOUNTS, TEST_TOKEN } from "@/test/fakeAuth";
+import { ACCOUNT_EXISTS } from "@/screens/auth/passwordClient";
+import { fakeDevAuth, fakeNeonAuth, TEST_ACCOUNTS, WRONG_CODE, WRONG_PASSWORD } from "@/test/fakeAuth";
 import { AVERY, fakeApi } from "@/test/fakeApi";
 
 import { App } from "./App";
@@ -140,9 +141,9 @@ describe("the session gate", () => {
   });
 });
 
-describe("sign-in with a one-time code", () => {
-  function signedInAfterCode() {
-    const auth = fakeNeonAuth();
+describe("sign-in with a password", () => {
+  function signInWith(options: Parameters<typeof fakeNeonAuth>[0] = {}) {
+    const auth = fakeNeonAuth(options);
     undo = auth.restore;
     const api = fakeApi({
       "GET /api/me": () => (auth.log.signedIn ? { body: AVERY } : SIGNED_OUT),
@@ -153,104 +154,136 @@ describe("sign-in with a one-time code", () => {
     return { auth, api };
   }
 
-  it("emails a code, signs in with it and lands on the page that was asked for", async () => {
-    const { auth, api } = signedInAfterCode();
+  async function fill(email: string, password: string) {
+    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: email } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: password } });
+  }
+
+  it("signs in with email and password and lands on the page that was asked for", async () => {
+    const { auth, api } = signInWith();
     at("/signin?next=%2Fsettings");
     render(<App />);
-    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: " avery@northwind.example " } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeTruthy();
-    expect(screen.getByText("avery@northwind.example")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123 456" } });
+    const email = await screen.findByLabelText("Email");
+    expect(email.getAttribute("autocomplete")).toBe("email");
+    expect(screen.getByLabelText("Password").getAttribute("autocomplete")).toBe("current-password");
+    await fill(" avery@northwind.example ", "correct horse");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
     expect(window.location.pathname).toBe("/settings");
-    expect(auth.log.calls).toEqual([
-      { method: "sendCode", args: "avery@northwind.example" },
-      { method: "verifyCode", args: { email: "avery@northwind.example", code: "123456" } },
-    ]);
-    expect(api.calls.find((c) => c.path === "/api/me")?.headers.authorization).toBe(`Bearer ${TEST_TOKEN}`);
+    expect(auth.log.calls).toEqual([{ method: "signIn", args: { email: "avery@northwind.example", password: "correct horse" } }]);
+    // The session is the cookie, so nothing adds a bearer header.
+    expect(api.calls.find((c) => c.path === "/api/me")?.headers.authorization).toBeUndefined();
   });
 
-  it("checks the address and the code before calling the auth service", async () => {
-    const { auth } = signedInAfterCode();
+  it("checks the address and the password before calling the API", async () => {
+    const { auth } = signInWith();
     at("/signin");
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Email me a code" }));
-    expect(await screen.findByText("Enter your email address.")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
-    expect(await screen.findByText("Enter the code from the email.")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "12" } });
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(await screen.findByText("The code has 6 digits.")).toBeTruthy();
-    expect(auth.log.calls.map((c) => c.method)).toEqual(["sendCode"]);
+    expect(await screen.findByText("Enter your email address.")).toBeTruthy();
+    expect(screen.getByText("Enter your password.")).toBeTruthy();
+    expect(auth.log.calls).toEqual([]);
   });
 
-  it("explains a wrong code and lets the recruiter try again", async () => {
-    signedInAfterCode();
+  it("explains a wrong password, and the right one still works", async () => {
+    signInWith();
     at("/signin");
     render(<App />);
-    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "000000" } });
+    await fill("avery@northwind.example", "wrong one");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/^That code isn't right/);
-    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123456" } });
+    expect((await screen.findByRole("alert")).textContent).toBe(WRONG_PASSWORD);
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
   });
 
+  it("sends an address that was never confirmed to the code step, and confirms it", async () => {
+    const { auth } = signInWith({ unverified: true });
+    at("/signin");
+    render(<App />);
+    await fill("avery@northwind.example", "correct horse");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeTruthy();
+    expect(screen.getByText(/This address hasn't been confirmed yet\./)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
+    expect(auth.log.calls[1]).toEqual({ method: "verifyEmail", args: { email: "avery@northwind.example", code: "123456" } });
+  });
+
+  it("emails a code instead, checks it, and signs in with it", async () => {
+    const { auth } = signInWith();
+    at("/signin");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Email me a code instead" }));
+    expect(await screen.findByText("Enter your email address.")).toBeTruthy();
+    // No password is needed for a code.
+    expect(screen.queryByText("Enter your password.")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "avery@northwind.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeTruthy();
+    expect(screen.getByText("avery@northwind.example")).toBeTruthy();
+    expect(screen.getByLabelText("Code").getAttribute("autocomplete")).toBe("one-time-code");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Enter the code from the email.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("The code has 6 digits.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "000000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(WRONG_CODE);
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123 456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
+    expect(auth.log.calls.map((c) => c.method)).toEqual(["sendCode", "signInWithCode", "signInWithCode"]);
+  });
+
   it("waits before another code can be sent, then sends one", async () => {
-    const { auth } = signedInAfterCode();
+    const { auth } = signInWith();
     at("/signin");
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
     const wait = await screen.findByRole("button", { name: /^Send a new code in \d+s$/ });
     expect((wait as HTMLButtonElement).disabled).toBe(true);
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await act(async () => {
       vi.advanceTimersByTime(31_000);
     });
-    const again = await screen.findByRole("button", { name: "Send a new code" });
-    fireEvent.click(again);
+    fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
     expect(await screen.findByText("A new code is on its way to avery@northwind.example.")).toBeTruthy();
     expect(auth.log.calls.map((c) => c.method)).toEqual(["sendCode", "sendCode"]);
   });
 
   it("goes back to change the address", async () => {
-    signedInAfterCode();
+    signInWith();
     at("/signin");
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use a different email" }));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("avery@northwind.example");
   });
 
   it("shows why a code couldn't be sent", async () => {
-    undo = fakeNeonAuth({ sendFails: "Too many attempts. Wait a minute, then try again." }).restore;
-    restore = fakeApi({}).restore;
+    signInWith({ sendFails: "Too many attempts. Wait a few minutes, then try again." });
     at("/signin");
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Too many attempts. Wait a minute, then try again.");
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Too many attempts. Wait a few minutes, then try again.");
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
   });
 
-  it("says so when the auth service signs in but the API refuses the session", async () => {
+  it("says so when the session opens but the API refuses it", async () => {
     const auth = fakeNeonAuth();
     undo = auth.restore;
     restore = fakeApi({ "GET /api/me": SIGNED_OUT }).restore;
     at("/signin");
     render(<App />);
-    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
-    fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
+    await fill("avery@northwind.example", "correct horse");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/^You're signed in, but Parley's server didn't accept/);
   });
@@ -266,20 +299,20 @@ describe("sign-in with a one-time code", () => {
     at("/signin");
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
     fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Sign-in is unavailable right now. Try again in a minute.");
   });
 
-  it("tries the API again without reusing a code Neon already accepted", async () => {
+  it("tries the API again without reusing a code that already signed in", async () => {
     const auth = fakeNeonAuth();
     undo = auth.restore;
     restore = fakeApi({ "GET /api/me": { status: 503, body: { detail: { code: "database_unavailable", message: "x" } } } }).restore;
     at("/signin");
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
     fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Parley can't reach its database right now. Try again in a minute.");
@@ -287,7 +320,7 @@ describe("sign-in with a one-time code", () => {
     restore = fakeApi({ "GET /api/me": { body: AVERY }, "GET /api/searches": { body: [] } }).restore;
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
-    expect(auth.log.calls.filter((c) => c.method === "verifyCode")).toHaveLength(1);
+    expect(auth.log.calls.filter((c) => c.method === "signInWithCode")).toHaveLength(1);
   });
 
   it("starts Google sign-in with the page to come back to", async () => {
@@ -299,10 +332,30 @@ describe("sign-in with a one-time code", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Continue with Google" }));
     await waitFor(() => expect(auth.log.calls).toEqual([{ method: "google", args: "/settings" }]));
   });
+
+  it("explains a Google sign-in that came back without a session", async () => {
+    undo = fakeNeonAuth().restore;
+    restore = fakeApi({}).restore;
+    at("/signin?error=google_cancelled");
+    render(<App />);
+    expect((await screen.findByRole("alert")).textContent).toBe("Google sign-in was cancelled. Try again, or sign in with your email.");
+  });
+
+  it("links to Forgot password with the address typed so far", async () => {
+    signInWith();
+    at("/signin?next=%2Fsettings");
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "avery@northwind.example" } });
+    const forgot = screen.getByRole("link", { name: "Forgot password?" });
+    expect(forgot.getAttribute("href")).toBe("/reset-password?email=avery%40northwind.example&next=%2Fsettings");
+    fireEvent.click(forgot);
+    expect(await screen.findByRole("heading", { name: "Reset your password" })).toBeTruthy();
+    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("avery@northwind.example");
+  });
 });
 
-describe("sign-up with a one-time code", () => {
-  it("asks for a name, then creates the account with the code", async () => {
+describe("sign-up with a password", () => {
+  it("asks for a name, an address and a password, then confirms the address with the code", async () => {
     const auth = fakeNeonAuth();
     undo = auth.restore;
     restore = fakeApi({
@@ -312,18 +365,90 @@ describe("sign-up with a one-time code", () => {
     at("/signup");
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Create your account" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    expect(screen.getByLabelText("Password").getAttribute("autocomplete")).toBe("new-password");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByText(/^Enter your name/)).toBeTruthy();
+    expect(screen.getByText("Choose a password.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Avery Chen" } });
     fireEvent.change(screen.getByLabelText("Work email"), { target: { value: "avery@northwind.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Use at least 8 characters.")).toBeTruthy();
+    expect(auth.log.calls).toEqual([]);
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
-    expect(auth.log.calls[1]).toEqual({
-      method: "verifyCode",
-      args: { email: "avery@northwind.example", code: "123456", name: "Avery Chen" },
+    expect(auth.log.calls).toEqual([
+      { method: "signUp", args: { name: "Avery Chen", email: "avery@northwind.example", password: "correct horse" } },
+      { method: "verifyEmail", args: { email: "avery@northwind.example", code: "123456" } },
+    ]);
+  });
+
+  it("sends an address that already has an account to sign in, keeping it", async () => {
+    const auth = fakeNeonAuth({ signUp: "sign-in" });
+    undo = auth.restore;
+    restore = fakeApi({}).restore;
+    at("/signup?next=%2Fsettings");
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Avery Chen" } });
+    fireEvent.change(screen.getByLabelText("Work email"), { target: { value: "avery@northwind.example" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(screen.getByText(ACCOUNT_EXISTS)).toBeTruthy();
+    expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("avery@northwind.example");
+    expect(new URLSearchParams(window.location.search).get("next")).toBe("/settings");
+  });
+
+  it("sends a new confirmation code by signing in with the password again", async () => {
+    const auth = fakeNeonAuth({ unverified: true });
+    undo = auth.restore;
+    restore = fakeApi({}).restore;
+    at("/signup");
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Avery Chen" } });
+    fireEvent.change(screen.getByLabelText("Work email"), { target: { value: "avery@northwind.example" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Check your email" });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await act(async () => {
+      vi.advanceTimersByTime(31_000);
     });
+    fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
+    expect(await screen.findByText("A new code is on its way to avery@northwind.example.")).toBeTruthy();
+    expect(auth.log.calls[1]).toEqual({ method: "signIn", args: { email: "avery@northwind.example", password: "correct horse" } });
+  });
+});
+
+describe("resetting a password", () => {
+  it("emails a code, then sets the new password with it and signs in", async () => {
+    const auth = fakeNeonAuth();
+    undo = auth.restore;
+    restore = fakeApi({
+      "GET /api/me": () => (auth.log.signedIn ? { body: AVERY } : SIGNED_OUT),
+      "GET /api/searches": { body: [] },
+    }).restore;
+    at("/reset-password");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Reset your password" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "avery@northwind.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeTruthy();
+    expect(screen.getByLabelText("New password").getAttribute("autocomplete")).toBe("new-password");
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Set password and sign in" }));
+    expect(await screen.findByText("Choose a password.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: "a new password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Set password and sign in" }));
+    expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
+    expect(auth.log.calls).toEqual([
+      { method: "requestReset", args: "avery@northwind.example" },
+      { method: "resetPassword", args: { email: "avery@northwind.example", code: "123456", password: "a new password" } },
+    ]);
   });
 });
 
@@ -347,7 +472,7 @@ describe("the dev sign-in", () => {
     expect(await screen.findByRole("heading", { name: "Demo accounts" })).toBeTruthy();
   });
 
-  it("signs in through the code screens on the dev issuer, with any six digits", async () => {
+  it("signs in through the production screens on the dev issuer, with any password or code", async () => {
     const auth = fakeDevAuth();
     undo = auth.restore;
     restore = fakeApi({
@@ -356,8 +481,9 @@ describe("the dev sign-in", () => {
     }).restore;
     at("/signin");
     render(<App />);
-    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "riley.park@acme.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    expect(await screen.findByText("Local build: any password signs you in.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "riley.park@acme.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
     expect(await screen.findByText(/no email is sent/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -439,7 +565,8 @@ describe("the dev sign-in", () => {
     render(<App />);
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Riley Park" } });
     fireEvent.change(screen.getByLabelText("Work email"), { target: { value: "riley@acme.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Email me a code" }));
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "any password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/dev issuer/);

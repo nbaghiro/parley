@@ -11,6 +11,8 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from pydantic.json_schema import models_json_schema
 
+from app import auth as auth_module
+from app import identity
 from app.db import dispose_engine
 from app.errors import DATABASE_DOWN, database_unavailable
 from app.observability import RequestLog, configure_errors, configure_logging, internal_error
@@ -87,6 +89,7 @@ def create_app() -> FastAPI:
             signals.use_client(TemporalClient(settings=settings))
         yield
         await dispose_engine()
+        await identity.dispose_neon_auth_engine()
 
     app = FastAPI(
         title="Parley",
@@ -95,9 +98,13 @@ def create_app() -> FastAPI:
         generate_unique_id_function=operation_id,
     )
 
-    # In development the web app proxies /api through Vite, so requests are same-origin. This
-    # covers a web app served from its own origin. Auth is a bearer header, not a cookie, so
-    # credentials stay off and only the web origin may read responses.
+    # The CSRF check for requests carrying the session cookie, and the cookie's Set-Cookie
+    # (app.auth.SessionCookies). Inside CORS, so a refusal still carries its headers.
+    app.add_middleware(auth_module.SessionCookies)
+
+    # The browser reaches the API on its own origin (Vite's proxy locally, a rewrite of /api/*
+    # when hosted), so the session cookie never travels cross-origin and credentials stay off.
+    # This only lets the web origin read responses to the development bearer header.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[settings.app_url],

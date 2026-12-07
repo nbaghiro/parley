@@ -8,7 +8,8 @@
 #      so a dev worker never picks them up.
 #   2. A fresh `parley_e2e_test` database: created if missing, rebuilt from the migrations and
 #      seeded with the demo accounts (python -m app.e2e).
-#   3. The API on :8033 with the development issuer, FakeLLM and fake providers (People Data
+#   3. The API on :8033 with the development issuer, the sign-in stand-in (AUTH_STAND_IN: every
+#      code is 000000, and Google is a page the API serves), FakeLLM and fake providers (People Data
 #      Labs and Apollo answer from an invented pool, see api/app/providers/fake_people.py; Gmail,
 #      Findymail and MillionVerifier are in api/app/providers/fake_outreach.py), and the Temporal
 #      worker, both against that database. TIME_SCALE makes a sequence day last six seconds, and
@@ -16,16 +17,14 @@
 #      link points at the web app's /connect/gmail on :8034, which posts the code to this API's
 #      callback. Its mailboxes live in the storage folder, so a spec can have a candidate reply
 #      (or an address bounce) with POST /api/dev/gmail/inbox.
-#   4. Playwright, in two suites (web/playwright.config.ts): the app suite starts the web app on
-#      :8034 with VITE_AUTH_PROVIDER=dev and on :8035 with VITE_AUTH_PROVIDER=fake-neon; the SDK
-#      suite then starts it on :8035 with the real Neon Auth SDK against a stand-in for Neon's
-#      endpoints (e2e/neon-sdk/).
+#   4. Playwright (web/playwright.config.ts) starts the web app on :8034 with
+#      VITE_AUTH_PROVIDER=dev for the product specs, and on :8035 with the production sign-in
+#      screens, whose /api/auth calls reach the stand-in (e2e/neon/).
 #
 # Every port is the e2e one, so a dev stack (web :8030, API :8031, its worker) keeps running.
 # Only the processes this script starts are stopped.
 #
-# Usage: scripts/e2e.sh [--stack] [--live] [playwright args...]. With arguments only the app
-# suite runs, unless they name e2e/neon-sdk.
+# Usage: scripts/e2e.sh [--stack] [--live] [playwright args...].
 #
 # --live (`make e2e-live`) runs the live suite instead (web/e2e/live/): the same stack, but with
 # the real model (LLM from the environment, else anthropic) and the real People Data Labs, on
@@ -91,6 +90,11 @@ rm -rf "$LOGS/storage"
 export ENVIRONMENT=local
 export DATABASE_URL="$DATABASE"
 export AUTH_DEV_ISSUER=true
+# Sign-in through /api/auth runs against an in-memory stand-in for Neon Auth, so nothing calls
+# Neon. The production screens on :8035 are another origin than APP_URL (:8034), so the session
+# cookie's Origin check has to trust it.
+export AUTH_STAND_IN=true
+export TRUSTED_ORIGINS="http://localhost:$NEON_WEB_PORT"
 export LLM=fake
 export FAKE_PROVIDERS=true
 # Temporal: the dev server from docker compose, in a namespace and task queue of the stack's own.
@@ -179,11 +183,5 @@ if [[ "$LIVE" == 1 ]]; then
   E2E_SUITE=live npx playwright test "$@" || status=$?
   exit "$status"
 fi
-if [[ "$*" != *neon-sdk* ]]; then
-  npx playwright test "$@" || status=$?
-fi
-# The SDK suite reuses :8035, so it runs after the app suite has stopped its web servers.
-if [[ $# -eq 0 || "$*" == *neon-sdk* ]]; then
-  E2E_SUITE=sdk npx playwright test "$@" || status=$?
-fi
+npx playwright test "$@" || status=$?
 exit "$status"

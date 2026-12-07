@@ -176,14 +176,20 @@ footer and an unsubscribe link.
 
 ## 10. Security and compliance
 
-- Sign-in is Neon Auth. The API takes `Authorization: Bearer <jwt>` and verifies it against
+- Sign-in is Neon Auth, reached through the API's `/api/auth` routes. The session is the
+  `parley_session` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on https). For each request the
+  API gets the session's JWT from Neon and verifies it against
   `{NEON_AUTH_URL}/.well-known/jwks.json` (EdDSA; `iss` and `aud` are the auth URL's origin; the
   key set is cached and refetched on an unknown `kid`). It requires `emailVerified`, then finds or
-  creates the `user` row by `sub`. Anything else is a 401. No cookies, so no CSRF surface; CORS
-  allows the web origin only.
-- Passwords, verification, throttling and lockout belong to Neon Auth. With `AUTH_DEV_ISSUER=true`
-  the API also trusts tokens signed by a local Ed25519 key, for tests and e2e; production refuses
-  to start with it on.
+  creates the `user` row by `sub`. A session Neon no longer knows is a 401; Neon unreachable is a
+  503. A Neon JWT sent as a bearer header is refused.
+- CSRF: a POST, PUT, PATCH or DELETE carrying the cookie needs an `Origin` of APP_URL or one of
+  `TRUSTED_ORIGINS`, or it gets 403. CORS allows the web origin only.
+- Passwords and verification belong to Neon Auth; Parley never stores or logs a password. The
+  sign-in routes have per-IP and per-address limits in front of Neon's, and wrong passwords and
+  unknown addresses get the same answer. With `AUTH_DEV_ISSUER=true` the API also trusts tokens
+  signed by a local Ed25519 key, and with `AUTH_STAND_IN=true` it swaps Neon for an in-memory
+  stand-in, both for tests and e2e; production refuses to start with either on.
 - Provider keys and OAuth tokens sealed at rest; only the provider and status are ever returned.
 - Every query is scoped by `user_id`, through the search where a row has no column of its
   own. A test walks every route with a second recruiter's ids and expects 404.
@@ -192,8 +198,9 @@ footer and an unsubscribe link.
   limited to work addresses (CASL).
 - Scores use job-related evidence only and are presented as a priority for outreach, with the
   recruiter approving.
-- Deleting the account deletes every row (cascades), the uploaded files and the workflows, and
-  revokes the Gmail grant (`DELETE /api/me`, [`data-model.md`](data-model.md) section 6).
+- Deleting the account deletes every row (cascades), the uploaded files, the workflows and the
+  Neon Auth account, and revokes the Gmail grant (`DELETE /api/me`, Settings' Delete account,
+  [`data-model.md`](data-model.md) section 6).
 
 ## 11. Repository and tooling
 
@@ -222,14 +229,13 @@ The root `README.md` covers the layout, the `make` targets and the local ports.
   candidate sheet, Settings and Ground rules, keyboard shortcuts, empty, loading and error states,
   and both themes where the screen follows the theme. `make e2e` starts a `parley_e2e_test`
   database, the API with `AUTH_DEV_ISSUER=true`, `FakeLLM` and fake Gmail, PDL,
-  Findymail and MillionVerifier, the worker, and the web with `VITE_AUTH_PROVIDER=dev`, plus a
-  second copy on :8034 with `VITE_AUTH_PROVIDER=fake-neon` (a stand-in for Neon Auth behind the
-  production sign-in screens, minting from the dev issuer; specs in `web/e2e/neon/`) and a
-  third on :8035 with the real Neon Auth SDK pointed at an address the specs answer with Better
-  Auth shaped responses (`page.route` on that origin, JWTs from the dev issuer; specs in
-  `web/e2e/neon-sdk/`), then runs the specs; CI runs the same. A milestone isn't done until the surfaces it adds or changes
-  are covered. Specs live in `web/e2e/<surface>.spec.ts`. Outside `web/e2e/neon-sdk/`, `page.route` only injects
-  failures, holds a request back to show a loading state, or stubs a third-party page;
+  Findymail and MillionVerifier, the worker, and the web on :8034 with
+  `VITE_AUTH_PROVIDER=dev`, plus a second copy on :8035 with the production sign-in screens
+  against the API's `/api/auth` routes and `AUTH_STAND_IN=true` (an in-memory stand-in for Neon
+  Auth: the code is always `000000`, and Google is a page the API serves; `TRUSTED_ORIGINS`
+  names :8035; specs in `web/e2e/neon/`), then runs the specs; CI runs the same. A milestone
+  isn't done until the surfaces it adds or changes are covered. Specs live in
+  `web/e2e/<surface>.spec.ts`. `page.route` only injects failures, holds a request back to show a loading state, or stubs a third-party page;
   `npm run lint` runs `web/scripts/check-e2e-mocks.mjs`, which fails on a `route.fulfill` that
   answers 2xx with a JSON body made up in a spec (a deliberate exception says
   `e2e-mocks: allow` and why).
@@ -272,24 +278,38 @@ billing, an official LinkedIn integration, call booking.
 ## 15. Decisions made after the plan
 
 Decided by Naib on 2026-11-27, with decisions 6 and 7 added on 2026-11-29. Decision 2 (sign-in)
-is built in M1a.
+was built in M1a and revised on 2026-12-07.
 
 1. **Name.** Parley stays. We'll pick an available domain before launch.
 2. **Sign-in.** Email and password plus Google sign-in, both through Neon Auth (Neon's managed
-   Better Auth). Its users, sessions and verification records live in the `neon_auth` schema of
-   the same Neon database.
-   - **What this replaces:** M1 built its own password hashing, verification, reset, lockout,
-     throttles and sessions. Most of that moves to Neon Auth. The `user` table keeps the Parley
-     fields and points at the Neon Auth user id. `password_hash` and `verified_at` go away.
-   - **Still to confirm before the change:** how FastAPI verifies a Neon Auth session (the
-     JWKS/JWT flow), how Neon Auth runs against the local Docker Postgres in development, and
-     which email sender it uses for verification and reset links (links need custom SMTP; Resend
-     can be that SMTP).
+   Better Auth), with an emailed code as an option. Its users, sessions and verification records
+   live in the `neon_auth` schema of the same Neon database. Revised by Naib on 2026-12-07 and
+   built the same day ([`neon-auth-plan.md`](neon-auth-plan.md)).
+   - **The API talks to Neon, not the browser.** The web app calls the API's routes under
+     `/api/auth`, and the API keeps Neon's session in a first-party `parley_session` cookie. A
+     cookie on Neon's own domain would be third-party once Parley has its own domain, and Safari
+     and Firefox block or partition those. The `@neondatabase/neon-js` SDK is gone from the web
+     app.
+   - **How people sign in.** Sign-up takes a name, email and password, and a six-digit code
+     verifies the address. After that, sign-in is email and password, an emailed code, or
+     Google. "Forgot password" sends a code and sets a new password. The first sign-in by code
+     or Google removes any password set before the address was proven, so a stranger who signed
+     up with someone else's address can't keep a way in.
+   - **What this replaced:** M1 built its own password hashing, verification, reset, lockout,
+     throttles and sessions; M1a moved them to Neon Auth with the browser holding Neon's session.
+     The `user` table keeps the Parley fields and points at the Neon Auth user id. The API adds
+     its own per-IP and per-address limits on the sign-in routes in front of Neon's.
+   - **Tests and local work.** `AUTH_STAND_IN=true` swaps Neon for an in-memory stand-in (every
+     code is `000000`), which Playwright's sign-in specs run against. The development issuer and
+     its demo accounts stay. `make neon-check` checks the real protocol against the `dev` branch.
+   - **Still to do:** Neon's settings for each branch (the application name in its emails,
+     revoking sessions on a password reset, trusted origins), our own Google OAuth client before
+     inviting partners, and Resend as custom SMTP once the domain exists
+     ([`neon-auth-plan.md`](neon-auth-plan.md) sections 5 and 6).
    - **Gmail stays separate.** Google sign-in asks only for basic profile scopes. Connecting Gmail
      for sending and reading replies is still its own OAuth grant with the restricted scopes in
      section 9, and still needs Google's verification.
-   - Neon Auth's managed SDK can't change a user's email or password through `updateUser()`, and
-     password hashes can't be migrated out later.
+   - Password hashes can't be migrated out of Neon Auth later.
 3. **Hosting.** Render for the API (web service) and the worker (background worker). The database
    is on Neon. Workflows run on Temporal Cloud. Files go to Cloudflare R2 (`data-model.md`).
 4. **Pilot users.** Solo recruiters and hiring managers. Hiring managers may want different wording
