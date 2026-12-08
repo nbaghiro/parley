@@ -1,0 +1,57 @@
+# The toolchains a job needs, with their caches: uv and Python 3.13 for api/, Node 22 for web/,
+# and Playwright's Chromium for the browser tiers. Each part is opt-in, so a job only installs
+# what it runs. Dependencies install from the lockfiles (uv sync --locked, npm ci), so a lockfile
+# that doesn't match its manifest fails here.
+name: setup
+description: Install Parley's toolchains and dependencies, with caches
+inputs:
+  api:
+    description: Install uv, Python and the API's locked dependencies
+    default: "false"
+  web:
+    description: Install Node and the web app's locked dependencies
+    default: "false"
+  playwright:
+    description: Install Playwright's Chromium (needs web), cached by the lockfile
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - if: inputs.api == 'true'
+      uses: astral-sh/setup-uv@v6
+      with:
+        python-version: "3.13"
+        enable-cache: true
+        cache-dependency-glob: api/uv.lock
+    - if: inputs.api == 'true'
+      shell: bash
+      working-directory: api
+      run: uv sync --locked
+
+    - if: inputs.web == 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+        cache: npm
+        cache-dependency-path: web/package-lock.json
+    - if: inputs.web == 'true'
+      shell: bash
+      working-directory: web
+      run: npm ci
+
+    # The browser download is cached by the lockfile (which pins Playwright's version); the
+    # system libraries it needs come from apt either way.
+    - if: inputs.playwright == 'true'
+      id: browsers
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+    - if: inputs.playwright == 'true' && steps.browsers.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: web
+      run: npx playwright install --with-deps chromium
+    - if: inputs.playwright == 'true' && steps.browsers.outputs.cache-hit == 'true'
+      shell: bash
+      working-directory: web
+      run: npx playwright install-deps chromium

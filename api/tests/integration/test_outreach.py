@@ -11,7 +11,7 @@ from app import decisions, drafts, sending
 from app import outreach as steps
 from app.cards.base import ActionRefused
 from app.providers.fake_outreach import FakeGmail
-from app.shapes import Exclude, QuietHours
+from app.shapes import Exclude, Footer, QuietHours
 from app.signals import RecordingClient
 from app.tables import Activity, Decision, Message, User
 from tests import outreach
@@ -232,6 +232,54 @@ async def test_checks_that_wait_and_checks_that_cancel(
     assert out.check.reason == "Fernpay is on your excluded companies."
     failed = await session.scalar(select(Activity).where(Activity.verb == "message.failed"))
     assert failed is not None and failed.data["check"] == "excluded"
+
+
+async def test_an_email_waits_for_a_postal_address_in_the_footer(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """CAN-SPAM and CASL: no email goes without the sender's postal address. The draft card
+    says why and where to fix it (the field is on Settings), approving is refused, and an
+    approved email that reaches the send without one fails rather than going out. Once the
+    address is there, the same draft is approved and sent."""
+    setup = await outreach.ready(session, make_user, footer=Footer(name="Avery Chen", address=" "))
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup)
+    m = await draft(session, setup, c)
+    reason = "Add your postal address to the email footer in Settings. Every email needs one."
+    key = f"draft:message:{m.id}"
+    [card] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert card["problem"] == reason and not card["can_approve"]
+    r = await client.post("/api/act", json={"verb": "approve", "ref": key})
+    assert r.status_code == 409 and reason in r.text
+
+    approved = await outreach.message(
+        session, setup, await outreach.candidate(session, setup, name="Dan Ray"), status="approved"
+    )
+    out = await sending.send_now(session, approved.id)
+    assert out.outcome == "failed" and out.check is not None and out.check.name == "footer"
+    assert out.check.reason == reason
+    await session.refresh(approved)
+    assert approved.status == "failed" and FakeGmail.sent == []
+
+    r = await client.put(
+        "/api/settings",
+        json={
+            **(await client.get("/api/settings")).json(),
+            "footer": {"name": "Avery Chen", "address": "100 King St W, Toronto ON"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    [card] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert card["problem"] == "" and card["can_approve"]
+    r = await client.post("/api/act", json={"verb": "approve", "ref": key})
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    # The request saved the rules in a session of its own.
+    message_id = m.id
+    session.expire_all()
+    out = await sending.send_now(session, message_id)
+    assert out.outcome == "ready", out.check
+    [email] = FakeGmail.sent
+    assert "100 King St W, Toronto ON" in email.text
 
 
 async def test_pause_holds_a_send(session: AsyncSession, make_user: MakeUser) -> None:

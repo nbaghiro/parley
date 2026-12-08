@@ -9,7 +9,8 @@ way. The Planner shares `import_people`.
 `search_people` only reads People Data Labs: what it finds waits in the run
 (`ctx.inputs["hits"]`) until `add_candidates` merges the chosen hits into `person` rows and
 creates candidates. Every record PDL returns, and every enrichment that matches, is charged to
-the search's provider credits.
+the search's provider credits. The account's Leave out (companies and email domains in Ground rules)
+is applied to every hit as well as the brief's own exclusions, so nobody left out is proposed.
 
 The Sourcer never writes in a thread. What the round found goes back to the activity in
 `ctx.inputs` (`scored`), which decides what to post; a PDL failure is logged, and the model
@@ -18,6 +19,7 @@ reads it from the tool's result.
 
 import logging
 import uuid
+from dataclasses import replace
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -35,10 +37,11 @@ from app.providers.people import (
     PersonHit,
     ProviderError,
     excluded,
+    excluded_domain,
     people_search,
     query_from_brief,
 )
-from app.shapes import Brief, FileRef, Profile
+from app.shapes import Brief, FileRef, Profile, effective_rules
 from app.tables import Candidate, Person, Search
 
 log = logging.getLogger("parley.agents")
@@ -46,6 +49,8 @@ log = logging.getLogger("parley.agents")
 # People one search_people call adds at most, and pages it reads.
 SEARCH_LIMIT = 25
 MAX_PAGES = 3
+# Companies left out that go to the provider with the query. The rest are still dropped here.
+PROVIDER_EXCLUDES = 25
 ENRICH_ON_IMPORT = 10
 
 
@@ -341,6 +346,12 @@ def _hits(ctx: RunContext) -> dict[str, PersonHit]:
 
 async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     search = _search(ctx)
+    if ctx.inputs.get("searched_before"):
+        # A retried round whose earlier attempt already paid for its search.
+        raise ToolFailed(
+            "This round has already searched People Data Labs. Score the people listed in the "
+            "trigger instead."
+        )
     from app.agents import credits
 
     left = await credits.remaining(ctx)
@@ -356,6 +367,11 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     query = query_from_brief(Brief.model_validate(search.brief))
     if not query.titles and not query.keywords:
         raise ToolFailed("The brief has no job titles or must-haves to search for.")
+    # Ground rules' Leave out holds for every search: its companies join the brief's, and its
+    # email domains are checked on each hit, so no one left out is ever proposed.
+    leave_out = effective_rules(ctx.user.rules, search.rules).exclude
+    companies = list(dict.fromkeys([*query.exclude, *leave_out.companies]))
+    query = replace(query, exclude=companies[:PROVIDER_EXCLUDES])
 
     in_search = set(
         (
@@ -375,13 +391,16 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
         for _ in range(MAX_PAGES):
             page = await provider.search(query, limit=limit, cursor=cursor)
             ctx.charge(len(page.hits))
+            # Kept on a sourcing round's ledger row, so a retry of the round doesn't pay again.
+            ctx.inputs["searched"] = True
             for hit in page.hits:
                 marks = {m for m in (hit.linkedin, hit.email, hit.provider_id) if m}
                 if (
                     not hit.name
                     # The providers are asked to leave these out; this holds when one
                     # doesn't (a renamed company, a provider that ignores the filter).
-                    or excluded(hit, query.exclude)
+                    or excluded(hit, companies)
+                    or excluded_domain(hit, leave_out.domains)
                     or marks & seen
                 ):
                     continue

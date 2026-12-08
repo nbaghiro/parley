@@ -86,6 +86,7 @@ async def test_starting_a_search_sources_a_round_and_proposes(
     await flow.skip(DAY + timedelta(minutes=1))
     await eventually(lambda: rounds(setup.search), lambda t: len(t) >= 1)
     assert await flow.status(wf(setup.search)) == WorkflowExecutionStatus.RUNNING
+    await flow.keep("search-rounds-and-approval", wf(setup.search))
 
 
 async def test_autopilot_approves_and_starts_each_candidate(
@@ -185,6 +186,7 @@ async def test_a_rubric_change_rescores_and_proposes_who_now_fits(
         lambda: person_decisions(setup.search),
         lambda asked: {d.candidate_id for d in asked} >= {c.id for c in below},
     )
+    await flow.keep("search-rescored", wf(setup.search))
 
 
 async def test_closing_stops_candidates_and_proposes_a_closing_note(
@@ -249,6 +251,7 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
     assert len(FakeGmail.sent) - before == len(talking)
     for candidate_id in talking:
         await flow.finished(signals.candidate_workflow(candidate_id))
+    await flow.keep("search-autopilot-closed", wf(setup.search))
 
 
 async def test_autopilot_stops_at_the_target_and_tops_up_when_someone_leaves(

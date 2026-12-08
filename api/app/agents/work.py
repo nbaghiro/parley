@@ -29,6 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import outreach, replies, scoring, signals, turns
+from app.activity import RUN_FINISHED
 from app.agents.classify import classify
 from app.agents.llm import default_llm
 from app.agents.roles import REWRITE, SOURCER, WRITER, Role
@@ -61,7 +62,7 @@ from app.shapes import (
     dump,
     effective_rules,
 )
-from app.tables import Candidate, Decision, Message, Person, Search, User
+from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
 
 log = logging.getLogger("parley.agents")
 BATCH = 25
@@ -226,11 +227,51 @@ async def post_round(
     return posted
 
 
+# What a sourcing round's run keeps on its ledger row, so a retry of the round carries on.
+ROUND_CARRY = ("round", "searched", "scored", "proposals")
+
+
+@dataclass
+class Earlier:
+    """What earlier attempts at a sourcing round got through, from their ledger rows."""
+
+    searched: bool = False
+    scored: dict[str, str] | None = None
+    proposals: list[str] | None = None
+
+
+async def earlier_attempts(session: AsyncSession, search: Search, key: str) -> Earlier:
+    """A round's activity can be retried after a run that died part way (the worker stopped,
+    the activity timed out). Every committed step of that run is on its ledger row, keyed by
+    the round."""
+    rows = await session.scalars(
+        select(Activity.data).where(
+            Activity.search_id == search.id,
+            Activity.verb == RUN_FINISHED,
+            Activity.data["round"].astext == key,
+        )
+    )
+    found = Earlier()
+    for data in rows.all():
+        found.searched = found.searched or bool(data.get("searched"))
+        if data.get("scored"):
+            found.scored = {**(found.scored or {}), **data["scored"]}
+        for decision_id in data.get("proposals") or []:
+            found.proposals = found.proposals or []
+            if decision_id not in found.proposals:
+                found.proposals.append(decision_id)
+    return found
+
+
 async def source_round(
     search_id: uuid.UUID, *, llm: AgentLLM | None = None, key: str | None = None
 ) -> uuid.UUID | None:
     """One sourcing round. Returns the id of the update it posted in the search's thread, if
-    any. `key` makes that update idempotent (the search workflow passes the round's key)."""
+    any. `key` makes the round safe to run again (the search workflow passes the round's key):
+    the update is posted once, and a retry after an attempt that died part way doesn't search
+    People Data Labs again when that attempt already had (the credits were spent and are on
+    its ledger row). It scores whoever that attempt added and left unscored, and its update
+    counts the people the earlier attempt proposed too."""
     model = llm or default_llm("source")
     async with get_sessionmaker()() as session:
         search = await session.get(Search, search_id)
@@ -242,9 +283,11 @@ async def source_round(
         tz = Rules.model_validate(user.rules).quiet_hours.tz
         if await daily_tokens(session, user, tz) >= get_settings().daily_tokens:
             return None
+        earlier = await earlier_attempts(session, search, key) if key else Earlier()
         waiting = await unscored(session, search, BATCH)
-        connected = ["People Data Labs"] if people_search(user) else []
-        if not connected and not waiting:
+        connected = ["People Data Labs"] if people_search(user) and not earlier.searched else []
+        unposted = earlier.scored or earlier.proposals
+        if not connected and not waiting and not unposted:
             return None
         run_id = uuid.uuid4()
         ctx = RunContext(
@@ -255,9 +298,19 @@ async def source_round(
             role=SOURCER.name,
             llm=model,
             commit_steps=True,
+            carry=ROUND_CARRY if key else (),
         )
-        trigger = source_trigger(search, connected, [str(c.id) for c in waiting])
-        await _run(ctx, SOURCER, user, search, trigger, list(SOURCER.tools))
+        if key:
+            ctx.inputs.update(
+                round=key, searched=earlier.searched, searched_before=earlier.searched
+            )
+        if earlier.scored:
+            ctx.inputs["scored"] = dict(earlier.scored)
+        if earlier.proposals:
+            ctx.inputs["proposals"] = list(earlier.proposals)
+        if connected or waiting:
+            trigger = source_trigger(search, connected, [str(c.id) for c in waiting])
+            await _run(ctx, SOURCER, user, search, trigger, list(SOURCER.tools))
         posted = await post_round(session, ctx, search, key)
         await session.commit()
         await signals.deliver(session)
@@ -376,7 +429,8 @@ async def write_step(
     candidate_id: uuid.UUID, *, llm: AgentLLM | None = None, instructions: str = ""
 ) -> uuid.UUID | None:
     """Draft the candidate's next step. Returns the message id, or None when nothing was
-    drafted (the sequence is done, the candidate can't be written to, or the Writer failed)."""
+    drafted (the sequence is done, the candidate can't be written to, or the Writer failed).
+    Safe to run again: a step that's already drafted is returned, not drafted twice."""
     model = llm or default_llm("write")
     async with get_sessionmaker()() as session:
         found = (
@@ -394,13 +448,13 @@ async def write_step(
         rules = effective_rules(user.rules, search.rules)
         number = await outreach.sent_steps(session, c.id)
         info = outreach.step_info(rules.sequence, number)
-        if (
-            info is None
-            or search.status != "running"
-            or c.stage not in ("approved", "contacted")
-            or await outreach.pending_for(session, c.id) is not None
-        ):
+        if info is None or search.status != "running" or c.stage not in ("approved", "contacted"):
             return None
+        pending = await outreach.pending_for(session, c.id)
+        if pending is not None:
+            # Run again after a run that drafted this step (the activity was retried after it
+            # committed): that draft is the answer, not "nothing was drafted".
+            return pending.id if pending.key == outreach.step_key(number) else None
         run_id = uuid.uuid4()
         ctx = RunContext(
             session=session,

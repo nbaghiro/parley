@@ -1,134 +1,148 @@
 name: ci
 
+# The free tiers of .docs/testing-plan.md section 2, one job each, on every push and pull request.
+# Each job runs the same make target as a local `make confirm`, so a red job reproduces with the
+# command in its last step. No job calls a live provider, Neon or the Claude API: tests use fakes,
+# and provider keys are blank. The paid tier is live.yml; flake.yml repeats the suites nightly.
+#
+# Postgres and the Temporal dev server come from docker-compose.yml, as they do locally, so the
+# ports (8032, 8036) and the `e2e` namespace are the same in both places.
+
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
-# No job calls a live provider or the Claude API: tests use fakes, and provider keys are blank.
+# A newer push to the same branch (or pull request) cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TEST_DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8032/parley_test
+
 jobs:
-  api:
+  # Tier 1: ruff, ruff format and mypy strict.
+  static-api:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: parley
-          POSTGRES_PASSWORD: parley
-          POSTGRES_DB: parley
-        ports:
-          - 8032:5432
-        options: >-
-          --health-cmd "pg_isready -U parley -d parley"
-          --health-interval 2s --health-timeout 3s --health-retries 30
-    env:
-      DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8032/parley
-      # The test suite creates this database on first use.
-      TEST_DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8032/parley_test
-    defaults:
-      run:
-        working-directory: api
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-          enable-cache: true
-      - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run mypy app tests migrations
-      - run: uv run pytest -q
+          api: "true"
+      - run: make lint-api typecheck-api
 
-  web:
+  # Tier 1: ESLint, tsc and a production build of the web app.
+  static-web:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/setup
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
+          web: "true"
+      - run: make lint-web typecheck-web
       - run: npm run build
+        working-directory: web
 
-  # Playwright against the real stack, as `make e2e` runs it locally: a fresh parley_e2e_test
-  # database, the API with the development issuer, FakeLLM and fake providers, the Temporal
-  # worker on the Temporal dev server, and the web app with VITE_AUTH_PROVIDER=dev. No Neon,
-  # Anthropic or provider call is made.
+  # Tier 1: web/src/lib/api/schema.d.ts is generated from the API (make gen-api). Fail if it's
+  # stale.
+  schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          api: "true"
+          web: "true"
+      - run: make schema-check
+
+  # Tier 2: pytest against a real Postgres (each run builds and drops its own database).
+  unit-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait postgres
+      - uses: ./.github/actions/setup
+        with:
+          api: "true"
+      - run: make test-api
+
+  # Tier 2: Vitest.
+  unit-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          web: "true"
+      - run: make test-web
+
+  # Tier 3: the workflow tests and the history replay, on Temporal's time-skipping server.
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait postgres
+      - uses: ./.github/actions/setup
+        with:
+          api: "true"
+      - run: make test-workflows
+
+  # Tier 4: alembic check, the round trip and upgrades over seeded data, each on a fresh database.
+  migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait postgres
+      - uses: ./.github/actions/setup
+        with:
+          api: "true"
+      - run: make test-migrations
+
+  # Tier 5: build the production image and boot it.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait postgres temporal
+      - uses: ./.github/actions/setup
+        with:
+          api: "true"
+          web: "true"
+      - run: make image-check
+
+  # Tier 6: Playwright against the real stack, as `make e2e` runs it locally: a fresh
+  # parley_e2e_test database, the API with the development issuer and the sign-in stand-in,
+  # FakeLLM and fake providers, the Temporal worker in the `e2e` namespace, and the web app.
   e2e:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: parley
-          POSTGRES_PASSWORD: parley
-          POSTGRES_DB: parley
-        ports:
-          - 8032:5432
-        options: >-
-          --health-cmd "pg_isready -U parley -d parley"
-          --health-interval 2s --health-timeout 3s --health-retries 30
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - run: docker compose up -d --wait postgres temporal
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-          enable-cache: true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: uv sync --locked
-        working-directory: api
-      - run: npm ci
-        working-directory: web
-      - run: npx playwright install --with-deps chromium
-        working-directory: web
-      # Temporal's dev server, as docker compose runs it locally (a service container can't be
-      # given its start-dev command).
-      - run: |
-          docker run -d --name temporal -p 8036:7233 temporalio/temporal:1.5.1 \
-            server start-dev --ip 0.0.0.0 --port 7233 --namespace e2e
-          for _ in $(seq 1 60); do
-            docker exec temporal temporal operator namespace describe --namespace e2e \
-              --address localhost:7233 >/dev/null 2>&1 && break
-            sleep 1
-          done
+          api: "true"
+          web: "true"
+          playwright: "true"
       - run: make e2e
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: playwright-traces
+          name: playwright-report
           path: |
+            web/playwright-report
             web/test-results
             .e2e/*.log
           retention-days: 7
-
-  # web/src/lib/api/schema.d.ts is generated from the API (make gen-api). Fail if it's stale.
-  schema:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          python-version: "3.13"
-          enable-cache: true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: uv sync --locked
-        working-directory: api
-      - run: npm ci
-        working-directory: web
-      - run: make gen-api
-      - run: git diff --exit-code -- web/src/lib/api/schema.d.ts

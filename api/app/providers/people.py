@@ -117,6 +117,19 @@ def excluded(hit: PersonHit, exclude: list[str]) -> bool:
     return bool(company) and any(company == _company_key(name) for name in exclude)
 
 
+def excluded_domain(hit: PersonHit, domains: list[str]) -> bool:
+    """Whether the hit's address is on one of the account's excluded email domains, or a
+    subdomain of one, the same comparison `app.people.excluded` makes before a send."""
+    if not hit.email or "@" not in hit.email:
+        return False
+    domain = hit.email.rsplit("@", 1)[1].lower()
+    for d in domains:
+        wanted = d.lower().lstrip("@").strip()
+        if wanted and (domain == wanted or domain.endswith("." + wanted)):
+            return True
+    return False
+
+
 def _company_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 

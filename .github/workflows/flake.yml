@@ -1,0 +1,71 @@
+name: flake
+
+# The nightly flake hunt (.docs/testing-plan.md section 3.1): the e2e suite three times over with
+# no retries, and the workflow tests three times, on the same fakes as ci.yml. A test that
+# failed in one run and passed in another is flaky; scripts/flake_report.py lists those (and any
+# test that failed every time) in the job summary and turns the job red. It costs nothing but
+# runner minutes, so it can also be started by hand.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+
+concurrency:
+  group: flake
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TEST_DATABASE_URL: postgresql+asyncpg://parley:parley@localhost:8032/parley_test
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait postgres temporal
+      - uses: ./.github/actions/setup
+        with:
+          api: "true"
+          web: "true"
+          playwright: "true"
+      # The suite's own exit status is ignored here and the report decides. It also fails on a
+      # missing report, on Playwright's run-level errors (a dev server that didn't start, a spec
+      # that didn't load) and on a report with no test results, so a run that never reached its
+      # tests still turns the job red.
+      - run: make e2e ARGS="--repeat-each=3 --retries=0 --reporter=list,json" || true
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/e2e.json
+      - run: python3 scripts/flake_report.py --playwright "$RUNNER_TEMP/e2e.json"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: flake-e2e
+          path: |
+            ${{ runner.temp }}/e2e.json
+            web/test-results
+            .e2e/*.log
+          retention-days: 7
+
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait postgres
+      - uses: ./.github/actions/setup
+        with:
+          api: "true"
+      - working-directory: api
+        run: |
+          for run in 1 2 3; do
+            uv run pytest tests/workflows -q -p no:cacheprovider \
+              --junitxml="$RUNNER_TEMP/workflows-$run.xml" || true
+          done
+      - run: >-
+          python3 scripts/flake_report.py --junit
+          "$RUNNER_TEMP/workflows-1.xml" "$RUNNER_TEMP/workflows-2.xml" "$RUNNER_TEMP/workflows-3.xml"

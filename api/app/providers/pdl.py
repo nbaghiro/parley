@@ -7,6 +7,11 @@
 
 Only the work email is mapped (`work_email`); personal addresses PDL may hold are ignored, and
 no photo is mapped. A response at 400 or above raises `ProviderError` with its status.
+
+`credits()` reads what the key has left this month, per credit pool (`search`, `enrich`), from
+the `x-totallimit-remaining` header PDL puts on every answer. It sends a bare `HEAD` to each
+endpoint, which PDL answers with 400 and bills nothing (`x-call-credits-spent: 0`), so the live
+suite can check its budget before it spends any (`app.pdl_credits`).
 """
 
 import re
@@ -129,6 +134,10 @@ def _json(resp: httpx.Response) -> JsonObject:
     return data if isinstance(data, dict) else {}
 
 
+# The endpoints whose credit pools `credits()` reads, by the pool PDL names.
+POOLS: Final = {"search": "/person/search", "enrich": "/person/enrich"}
+
+
 class PDLProvider:
     key: Final = "pdl"
     name: Final = "People Data Labs"
@@ -146,6 +155,25 @@ class PDLProvider:
                 return await client.request(method, BASE + path, headers=headers, **kwargs)
         except httpx.HTTPError as e:
             raise ProviderError("pdl", f"couldn't be reached ({type(e).__name__})") from e
+
+    async def credits(self) -> dict[str, int]:
+        """The credits left this month in each pool. Raises `ProviderError` when PDL refuses
+        the key or doesn't say."""
+        left: dict[str, int] = {}
+        for pool, path in POOLS.items():
+            resp = await self._request("HEAD", path)
+            if resp.status_code in (401, 403):
+                raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
+            raw = resp.headers.get("x-totallimit-remaining", "").strip()
+            if not raw.lstrip("-").isdigit():
+                raise ProviderError("pdl", f"didn't say how many {pool} credits are left")
+            spent = resp.headers.get("x-call-credits-spent", "0").strip()
+            if spent not in ("", "0"):
+                # A probe that cost something means PDL changed how HEAD is billed: say so
+                # rather than keep spending on every check.
+                raise ProviderError("pdl", f"billed {spent} credits for the {pool} check")
+            left[pool] = int(raw)
+        return left
 
     async def search(self, query: Query, *, limit: int, cursor: str | None = None) -> SearchPage:
         body: JsonObject = {"query": es_query(query), "size": max(1, min(limit, 100))}

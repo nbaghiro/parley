@@ -9,7 +9,9 @@ import { authorizedSend } from "./http";
 import type { components, paths } from "./schema";
 
 export const api = createClient<paths>({
-  baseUrl: typeof window === "undefined" ? "http://localhost:8030" : window.location.origin,
+  // Same origin. Without a window (a node test) the paths stay relative, so no localhost URL
+  // ends up in the production bundle (make image-check looks).
+  baseUrl: typeof window === "undefined" ? "" : window.location.origin,
   fetch: (request) => authorizedSend(request),
 });
 

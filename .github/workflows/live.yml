@@ -1,0 +1,183 @@
+name: live
+
+# Tier 7 of .docs/testing-plan.md: the checks that reach real services on purpose, on demand and
+# nightly, never on a push. They cost money (Claude and Gemini tokens, People Data Labs credits),
+# so each job runs only when its secrets are set and skips with a notice otherwise. Naib adds the
+# secrets in the repository's Actions settings; nothing here creates or changes them.
+#
+# Each secret is set on the steps that use it and never on a whole job, so the dependency
+# installs (npm ci, uv sync, the Playwright and neonctl installs), which run third-party code,
+# never see a key.
+#
+#   ANTHROPIC_API_KEY  e2e-live, smoke-llm, eval
+#   GEMINI_API_KEY     smoke-llm (it runs Claude alone without it)
+#   PDL_API_KEY        e2e-live
+#   NEON_API_KEY       neon-check, an API key for the `parley` Neon project, touching `dev` only
+#
+# Gmail, Findymail and MillionVerifier stay fake in every job, so nothing is sent to anyone the
+# journey finds. The one exception is opt-in: with all four of these set, e2e-live ends with the
+# live Gmail step (api/app/live_gmail.py), which sends the journey's approved intro to
+# LIVE_TEST_INBOX alone (refusing any other recipient in code) and reads the reply back. Without
+# them it says it's skipped.
+#
+#   LIVE_TEST_INBOX, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, LIVE_GMAIL_REFRESH_TOKEN
+#
+# e2e-live also refuses to start when PDL has fewer than 20 credits left this month
+# (api/app/pdl_credits.py), which fails the job so the shortfall is seen.
+#
+# The live journey spends up to 10 PDL credits a run and the free plan has 100 a month, so the
+# nightly schedule runs it only when the repository variable LIVE_E2E_NIGHTLY is `true`. Starting
+# this workflow by hand always runs it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Run one job, or all of them
+        type: choice
+        default: all
+        options:
+          - all
+          - e2e-live
+          - smoke-llm
+          - eval
+          - neon-check
+  schedule:
+    # 04:30 UTC, after the nightly flake run has started and before the working day in Europe.
+    - cron: "30 4 * * *"
+
+# One live run at a time, and a running one is never cancelled halfway through a paid journey.
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The live journey (web/e2e/live): the real model and People Data Labs, fake Gmail.
+  e2e-live:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "e2e-live"]'), inputs.only))
+      || (github.event_name == 'schedule' && vars.LIVE_E2E_NIGHTLY == 'true')
+    runs-on: ubuntu-latest
+    # The journey, plus up to ten minutes waiting on the Gmail step's reply.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - id: keys
+        run: scripts/require_secrets.sh e2e-live PDL_API_KEY ANTHROPIC_API_KEY
+        env:
+          PDL_API_KEY: ${{ secrets.PDL_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - if: steps.keys.outputs.ready == 'true'
+        run: docker compose up -d --wait postgres temporal
+      - if: steps.keys.outputs.ready == 'true'
+        uses: ./.github/actions/setup
+        with:
+          api: "true"
+          web: "true"
+          playwright: "true"
+      - if: steps.keys.outputs.ready == 'true'
+        run: make e2e-live
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PDL_API_KEY: ${{ secrets.PDL_API_KEY }}
+          LIVE_TEST_INBOX: ${{ secrets.LIVE_TEST_INBOX }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          LIVE_GMAIL_REFRESH_TOKEN: ${{ secrets.LIVE_GMAIL_REFRESH_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: live-playwright-report
+          path: |
+            web/playwright-report
+            web/test-results
+            .e2e/*.log
+          retention-days: 7
+
+  # The model adapters against real Claude and Gemini: a tool turn, a score, a reply
+  # classification and the Guard, with latency.
+  smoke-llm:
+    if: github.event_name == 'schedule' || contains(fromJSON('["all", "smoke-llm"]'), inputs.only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: keys
+        run: scripts/require_secrets.sh smoke-llm ANTHROPIC_API_KEY
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - if: steps.keys.outputs.ready == 'true'
+        uses: ./.github/actions/setup
+        with:
+          api: "true"
+      - if: steps.keys.outputs.ready == 'true'
+        run: |
+          providers=anthropic
+          if [[ -n "$GEMINI_API_KEY" ]]; then
+            providers=anthropic,gemini
+          else
+            echo "::notice title=smoke-llm::GEMINI_API_KEY isn't set, so only Claude is checked."
+          fi
+          make smoke-llm ARGS="--providers $providers"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+  # The eval set against Claude: brief quality, scoring agreement, draft quality, reply
+  # classification. Drafting uses a throwaway parley_eval_test database.
+  eval:
+    if: github.event_name == 'schedule' || contains(fromJSON('["all", "eval"]'), inputs.only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: keys
+        run: scripts/require_secrets.sh eval ANTHROPIC_API_KEY
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - if: steps.keys.outputs.ready == 'true'
+        run: docker compose up -d --wait postgres
+      - if: steps.keys.outputs.ready == 'true'
+        uses: ./.github/actions/setup
+        with:
+          api: "true"
+      - if: steps.keys.outputs.ready == 'true'
+        run: make eval
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.keys.outputs.ready == 'true'
+        with:
+          name: eval-results
+          path: api/evals/results
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The API's Neon Auth provider against the `dev` branch, on a throwaway address it deletes.
+  # The project and branch are fixed in scripts/neon_auth_check.py.
+  neon-check:
+    if: github.event_name == 'schedule' || contains(fromJSON('["all", "neon-check"]'), inputs.only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - id: keys
+        run: scripts/require_secrets.sh neon-check NEON_API_KEY
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      - if: steps.keys.outputs.ready == 'true'
+        uses: ./.github/actions/setup
+        with:
+          api: "true"
+      # The runner's own Node installs the CLI, with no key in its environment. The check runs
+      # it with NEON_API_KEY set, so it needs no sign-in.
+      - if: steps.keys.outputs.ready == 'true'
+        run: npm install --global neonctl@2.31.1
+      - if: steps.keys.outputs.ready == 'true'
+        run: make neon-check
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}

@@ -23,7 +23,11 @@ export function createAuth(kind: AuthProviderKind): AuthClient {
 let current: AuthClient | null = null;
 
 export function getAuth(): AuthClient {
-  current ??= createAuth(providerFromEnv(import.meta.env.VITE_AUTH_PROVIDER));
+  // __DEV_AUTH__ is providerFromEnv(VITE_AUTH_PROVIDER) === "dev", worked out by vite.config.ts
+  // when it builds. A build without VITE_AUTH_PROVIDER=dev sees a literal false here, so the
+  // dev adapter and its /api/dev routes drop out of the production bundle (make image-check
+  // looks for them).
+  current ??= __DEV_AUTH__ ? createDevAuth() : createNeonAuth();
   return current;
 }
 

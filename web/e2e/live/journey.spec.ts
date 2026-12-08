@@ -74,7 +74,7 @@ async function brief(request: APIRequestContext) {
   return (await searchOf(request, account, searchId)).brief;
 }
 
-test("a new recruiter connects Gmail and sets the email footer in Settings", async ({ page, request }) => {
+test("a new recruiter connects Gmail, sets the email footer and turns off quiet hours", async ({ page, request }) => {
   account = await newAccount(request, "new");
   await openAs(page, account, "/settings");
   const gmail = page.getByRole("region", { name: "Gmail" });
@@ -89,6 +89,14 @@ test("a new recruiter connects Gmail and sets the email footer in Settings", asy
   await page.getByLabel("Postal address").fill("100 King St W, Toronto ON");
   await page.getByRole("button", { name: "Save changes" }).first().click();
   await expect(page.getByRole("status").filter({ hasText: "Your rules are saved." })).toBeVisible();
+
+  // No quiet hours, so the intro goes whatever the time of day the suite runs. With the default
+  // 19:00 to 08:00 (Toronto), an evening run held the send until morning and the send step timed out.
+  await page.goto("/rules");
+  await page.getByLabel("Don't send between").fill("00:00");
+  await page.getByLabel("and", { exact: true }).fill("00:00");
+  await page.getByRole("button", { name: "Save changes" }).first().click();
+  await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
 });
 
 test("a pasted job description becomes a plan", async ({ page, request }) => {

@@ -34,13 +34,16 @@ per-address limits (`app.limits`).
 import html
 import logging
 import secrets
+import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import AfterValidator, BaseModel, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import auth, crypto, identity, limits, signals
 from app.db import Session
@@ -672,6 +675,30 @@ async def delete_identity(request: Request, auth_id: str) -> None:
         log.error("the Neon Auth account of a deleted recruiter is still there: %s", e)
 
 
+# Postgres' code for a transaction it rolled back to break a deadlock.
+DEADLOCK = "40P01"
+DELETE_ATTEMPTS = 3
+
+
+async def _delete_user(session: AsyncSession, user_id: uuid.UUID) -> None:
+    """Delete the user row, which cascades to everything they own. An activity still running
+    for them (a Writer run, a send) can hold a lock on one of their candidates or people and
+    then need one on the user row, while the cascade holds the user row and waits for it.
+    Postgres breaks the deadlock by rolling one side back; when that's this delete, it runs
+    again, by when the activity has committed. Nothing else is written before it in this
+    transaction, so the rollback loses nothing; the signals it queued are kept on the session
+    and still go after the commit."""
+    for attempt in range(DELETE_ATTEMPTS):
+        try:
+            await session.execute(delete(User).where(User.id == user_id))
+            return
+        except DBAPIError as e:
+            if getattr(e.orig, "sqlstate", None) != DEADLOCK or attempt == DELETE_ATTEMPTS - 1:
+                raise
+            log.warning("deleting an account hit a deadlock, trying again")
+            await session.rollback()
+
+
 @router.delete("/me", status_code=204, responses=UNAUTHENTICATED)
 async def delete_account(user: auth.CurrentUser, session: Session, request: Request) -> Response:
     """Delete the account (`.docs/data-model.md` section 6): every workflow and the daily
@@ -702,12 +729,11 @@ async def delete_account(user: auth.CurrentUser, session: Session, request: Requ
                 await client.revoke(token)
             except GmailError as e:
                 log.warning("revoking Gmail for a deleted account failed: %s", e.message)
-    signals.unschedule_day(session, user.id)
-    auth_id = user.auth_id
-    await session.delete(user)
-    await session.flush()
+    user_id, auth_id = user.id, user.auth_id
+    signals.unschedule_day(session, user_id)
+    await _delete_user(session, user_id)
     await delete_identity(request, auth_id)
-    storage.delete_user(user.id)
+    storage.delete_user(user_id)
     auth.sessions.forget_sub(auth_id)
     if request.cookies.get(auth.SESSION_COOKIE):
         auth.slot_of(request).clear()

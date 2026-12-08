@@ -63,8 +63,10 @@ async def test_writing_a_step_drafts_it_and_asks(
     assert m is not None and m.key == "step:0" and m.status == "draft" and m.author == "parley"
     d = await session.scalar(select(Decision))
     assert d is not None and d.kind == "message" and d.message_id == message_id
-    # Nothing more to draft while it waits.
-    assert await work.write_step(c.id, llm=FakeLLM()) is None
+    # Run again (a retried activity), it returns the same draft and writes nothing new.
+    assert await work.write_step(c.id, llm=FakeLLM()) == message_id
+    assert await session.scalar(select(func.count()).select_from(Message)) == 1
+    assert await session.scalar(select(func.count()).select_from(Decision)) == 1
 
 
 async def test_with_no_email_the_writer_writes_on_linkedin(

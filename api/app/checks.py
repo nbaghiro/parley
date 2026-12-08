@@ -236,8 +236,7 @@ def _address(ctx: Context) -> Check | None:
         if not rules.footer.address.strip():
             return Check(
                 "footer",
-                "Add your postal address to the email footer in Ground rules. Every email "
-                "needs one.",
+                "Add your postal address to the email footer in Settings. Every email needs one.",
             )
     return None
 

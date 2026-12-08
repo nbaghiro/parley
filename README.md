@@ -28,8 +28,19 @@ You need Docker, [uv](https://docs.astral.sh/uv/) and Node 22 or later.
 
 ```sh
 make install      # backend and frontend dependencies, and Chromium for the browser tests
-make up api web   # Postgres, then the API and the web app; Ctrl-C stops both
+make doctor       # checks Docker, Postgres, Temporal, ports, tools and keys, and says what to fix
+make dev          # Postgres and Temporal, migrations, then the API, worker and web app
 ```
+
+`make dev` prefixes each line of output with the process it came from (`api`, `worker`, `web`),
+and Ctrl-C stops all three; the containers keep running until `make down`. It refuses to start
+when 8030 or 8031 is taken. `make up api web` still works when you want only some of them.
+
+`make doctor` prints ok, warn or fail for each check, with the command that fixes each failure.
+A failure blocks the free test tiers (Docker down, a port held by another program, Chromium
+missing). A warning is something only an optional tier needs: a live key, the `dev` branch's
+database URL, a Gmail OAuth client, or the dev proxy behind http://parley.localhost. Keys are
+named, never shown.
 
 `make up` also applies the database migrations. The web app is on http://localhost:8030 and
 proxies `/api` to the API on http://localhost:8031. `GET /api/health` reports whether the API can
@@ -104,9 +115,20 @@ and per address. Settings has a Delete account control, which removes the Parley
 the Neon user.
 
 Local development uses the `dev` branch by default (`NEON_AUTH_URL`), and app data stays in the
-Docker Postgres. Deleting an account also deletes its Neon user, which is a row in the `dev`
-branch's database, so set `NEON_AUTH_DATABASE_URL` to that branch's connection string if you
-need it; without it the Neon user stays behind and the API logs it. `make neon-check` runs the
+Docker Postgres. Signing up and signing in through Neon work with nothing else set, from
+http://parley.localhost (the origin the `dev` branch trusts). Deleting an account also deletes
+its Neon user, which is a row in the `dev` branch's database, and a first sign-in by code or
+Google clears a password set before the address was proven, which needs the same database. For
+both, set `NEON_AUTH_DATABASE_URL` in `.env` to the `dev` branch's connection string:
+
+```sh
+neon connection-string dev --project-id patient-mode-21167986 --org-id org-square-breeze-14805789
+```
+
+Change the scheme to `postgresql+asyncpg://` and replace `?sslmode=require&channel_binding=require`
+with `?ssl=require`. The string carries a password, so it goes in `.env` only, by hand, and only
+for `dev`. Without it the Neon user stays behind and the API logs it. `make doctor` says whether
+it's set and well formed, without showing it. `make neon-check` runs the
 API's Neon provider against the `dev` branch on a throwaway address (it needs the neon CLI
 signed in and network access).
 
@@ -376,13 +398,40 @@ variables; without it nothing leaves the process, and production warns at startu
 
 ## Checks
 
+[`.docs/testing.md`](.docs/testing.md) is the guide to testing Parley: the tiers, how to run each
+and what each costs, the flow map with the spec that proves each recruiter flow, coverage, the
+workflow histories, and how the live tier stays away from real people. Start with `make doctor`
+to check the local stack, `make dev` to run it, and `make confirm` before calling something done.
+
+The checks come in tiers. Each has one make target and, for the free ones, one CI job:
+
 ```sh
-make check        # lint, typecheck and test on both sides
-make test         # pytest against Postgres (needs make up), then Vitest
+make doctor           # 0. the local stack, in seconds
+make check            # 1. lint, typecheck and the generated API schema on both sides
+make test             # 2. pytest against Postgres (needs make up), then Vitest, with coverage
+make test-workflows   # 3. the workflow tests, the resilience cases and the history replay
+make test-migrations  # 4. alembic check, a round trip and upgrades over seeded data
+make image-check      # 5. build and boot the production image, and check the web bundle
+make e2e              # 6. Playwright against the real API, worker and Postgres, on fakes
+make confirm          # 0 to 6 in order, stopping at the first failure
+```
+
+Run `make confirm` before calling something done. `make test` also runs the workflow tests,
+with everything else; `make test-workflows` runs them on their own.
+
+`make hosted-check URL=https://parley-web-ne1w.onrender.com` (tier 8) smokes the deployed app
+through its own screens: the public site, a throwaway sign-up on Neon Auth's `main` branch, a
+search's plan drafted but never started, then Delete account. It needs the neon CLI signed in.
+`.docs/testing.md` says how to run it against a local production build instead.
+
+`make test` measures branch coverage on both sides and fails below a floor a point under the
+measured totals (`api/pyproject.toml` and `web/vite.config.ts`).
+
+```sh
 make lint         # ruff check and format check, ESLint
 make typecheck    # mypy strict, tsc --noEmit
+make schema-check # fail if web/src/lib/api/schema.d.ts is stale, without rewriting it
 make gen-api      # regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema
-make e2e          # Playwright against the real API, worker and Postgres
 make e2e-live     # one recruiter's journey on the real model and People Data Labs, by hand
 make eval         # the eval set against Claude, by hand (ARGS="--llm fake" for a dry run)
 ```
@@ -397,6 +446,14 @@ an id must answer 404 for another recruiter's ids. Tests sign in with tokens fro
 issuer, so none of them call Neon. They never call Anthropic, Google or any other external
 service either: provider keys are blanked in the test setup, so a local `.env` can't reach a live
 service.
+
+### Workflow histories
+
+`make test-workflows` replays the histories in `api/tests/workflows/histories/` against the
+current workflow code, so a change that would break a search, sequence or mailbox watch already
+running fails there first. When that break is intended, guard the change with
+`workflow.patched` before running `make record-histories`. `.docs/testing.md` (Workflows) says
+when a change needs a patch and when to refresh the histories.
 
 ## End-to-end tests
 
@@ -436,11 +493,50 @@ The model words things differently on every run, so the checks are on what it di
 fields, the rules it set, the drafts, decisions and stages), not on its sentences.
 
 A run takes about three minutes and costs model tokens and up to 10 PDL credits (the free plan
-has 100 a month), so it isn't part of `make e2e` or CI. `make e2e-live ARGS="--headed"` shows
-the browser.
+has 100 a month), so it isn't part of `make e2e` or the push CI; `.github/workflows/live.yml`
+runs it on demand and, when the `LIVE_E2E_NIGHTLY` variable is `true`, nightly. Before it starts
+anything it asks PDL what's left this month (`api/app/pdl_credits.py`, a check PDL doesn't bill)
+and refuses to run on fewer than 20 credits in the search or enrichment pool.
+`make e2e-live ARGS="--headed"` shows the browser.
 
-CI runs the same checks on every push, with Postgres as a service, and fails if the generated
-API types in `web/` are out of date.
+**The live Gmail step** is opt-in. After a whole journey passes, `api/app/live_gmail.py` takes
+the intro the journey approved and sent on the fake Gmail, renders it the way a real send does,
+addresses it to `LIVE_TEST_INBOX` instead of the person, sends it through real Gmail, and waits
+up to ten minutes for the reply on that thread. Every send goes through `InboxOnly`, which reads
+the finished message's To, Cc and Bcc headers and refuses anything but that one address before
+Gmail is called. It needs four values in `.env` (or the Actions secrets):
+
+- `LIVE_TEST_INBOX`: an address you own, other than the sending mailbox;
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: the Google OAuth client;
+- `LIVE_GMAIL_REFRESH_TOKEN`: a refresh token from that client for the sending mailbox, with the
+  `gmail.send` and `gmail.readonly` scopes.
+
+Reply to the email by hand while the step waits, or turn on a vacation responder on the inbox
+(an automatic reply counts, and the step says it was one). Without the four values the step
+prints that it's skipped and which are missing, and the run still passes.
+
+## CI
+
+Three workflows in `.github/workflows/`, all checked with
+[actionlint](https://github.com/rhysd/actionlint)
+(`docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest`):
+
+- **`ci.yml`** runs on every push and pull request, one job per free tier: `static-api`,
+  `static-web` (with a production build), `schema`, `unit-api`, `unit-web`, `workflows`,
+  `migrations`, `image` and `e2e`. Each job's last step is the make target you'd run locally.
+  Postgres and Temporal come from `docker-compose.yml`, as they do locally. A newer push to the
+  same branch cancels the run it replaces. uv, npm and Playwright's browsers are cached, and a
+  failed `e2e` job uploads the Playwright report, traces and server logs. No job reaches a live
+  service.
+- **`live.yml`** is tier 7, started by hand or nightly: the live journey, `smoke-llm`, `eval`
+  and `neon-check`. It reads `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `PDL_API_KEY` and
+  `NEON_API_KEY` from the repository's Actions secrets, and a job whose secrets are missing is
+  skipped with a notice rather than failing. Gmail, Findymail and MillionVerifier stay fake. The
+  live journey spends up to 10 PDL credits a run against a free plan of 100 a month, so the
+  nightly run includes it only when the repository variable `LIVE_E2E_NIGHTLY` is `true`.
+- **`flake.yml`** runs nightly: the e2e suite with `--repeat-each=3 --retries=0`, and the
+  workflow tests three times. `scripts/flake_report.py` lists any test that both passed and
+  failed (or failed every time) in the job summary and fails the job.
 
 ## Database migrations
 

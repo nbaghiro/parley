@@ -17,6 +17,13 @@ message, and loops until the model stops or a limit trips.
   with one `run.finished` activity row carrying its tokens. A tool's own structured-output
   request (brief parsing) counts against the run's budget like a step does
   (`RunContext.spend`).
+- **The ledger row lands with each step:** a run that commits its steps (`commit_steps`) writes
+  its `run.finished` row with the first step and updates it with every later one, in the same
+  transaction as the step's writes, with status `running` until the run ends. A worker that
+  dies or an activity that times out mid-run (a `CancelledError`, which the loop doesn't catch)
+  still leaves the tokens and credits of every committed step on the ledger, so budgets and
+  credit allowances count them, and a retried activity can read what the run got through
+  (`RunContext.carry`).
 - **Tools** take a Pydantic model as input. Its JSON schema is what the model sees (sent with
   `strict: true`), and every input is validated against it before the tool runs, because
   streamed tool input can arrive truncated. Each tool runs in a savepoint, so a failed write
@@ -29,6 +36,7 @@ scripts it for tests and the end-to-end stack. Nothing here imports the Anthropi
 
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 import time
@@ -43,7 +51,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.activity import RUN_FINISHED, record, tokens_today
-from app.tables import Candidate, Decision, Message, Person, Search, User
+from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
 
 log = logging.getLogger("parley.agents")
 
@@ -265,6 +273,10 @@ class RunContext:
     changed: dict[uuid.UUID, list[str]] = field(default_factory=dict)
     # People the run has looked for a work address for (`find_email`), found or not.
     looked_up: set[uuid.UUID] = field(default_factory=set)
+    # Keys of `inputs` copied onto the run's ledger row at each committed step, so an activity
+    # retried after this run died can carry on from them (a sourcing round's `scored`). Values
+    # must be JSON.
+    carry: tuple[str, ...] = ()
 
     def note_change(self, search: Search, line: str) -> None:
         lines = self.changed.setdefault(search.id, [])
@@ -497,6 +509,8 @@ async def run_agent(
     status: RunStatus = "max_steps"
     final_text = ""
     error: str | None = None
+    # The run's ledger row, once a committed step has written it.
+    ledger: Activity | None = None
 
     async def step_log(turn: LLMTurn, calls: list[dict[str, Any]]) -> None:
         log.info(
@@ -599,6 +613,7 @@ async def run_agent(
             await step_log(turn, calls)
             history.append(ToolResults(results))
             if ctx.commit_steps:
+                ledger = await _keep_ledger(ctx, ledger, "running", steps, tokens, None)
                 await ctx.session.commit()
     except TimeoutError:
         status = "timeout"
@@ -612,24 +627,44 @@ async def run_agent(
         else:
             log.exception("agent run failed", extra=extra)
 
-    await record(
-        ctx.session,
-        user_id=ctx.user.id,
-        actor="parley",
-        verb=RUN_FINISHED,
-        search_id=ctx.search.id if ctx.search is not None else None,
-        run_id=ctx.run_id,
-        data={
-            "role": ctx.role,
-            "status": status,
-            "steps": steps,
-            "tokens": max(0, tokens + ctx.side_tokens - ctx.child_tokens),
-            "credits": ctx.credits,
-            "error": error,
-            **({"parent_run_id": str(ctx.parent_run_id)} if ctx.parent_run_id else {}),
-        },
-    )
+    await _keep_ledger(ctx, ledger, status, steps, tokens, error)
     yield RunFinished(ctx.run_id, status, final_text, tokens, steps, error)
+
+
+async def _keep_ledger(
+    ctx: RunContext,
+    row: Activity | None,
+    status: RunStatus | Literal["running"],
+    steps: int,
+    tokens: int,
+    error: str | None,
+) -> Activity:
+    """Write the run's `run.finished` row, or bring the one an earlier step wrote up to date."""
+    data: dict[str, Any] = {
+        "role": ctx.role,
+        "status": status,
+        "steps": steps,
+        "tokens": max(0, tokens + ctx.side_tokens - ctx.child_tokens),
+        "credits": ctx.credits,
+        "error": error,
+        **({"parent_run_id": str(ctx.parent_run_id)} if ctx.parent_run_id else {}),
+        # Copies: the run goes on changing its inputs in place after this step.
+        **{k: copy.deepcopy(ctx.inputs[k]) for k in ctx.carry if k in ctx.inputs},
+    }
+    if row is None:
+        return await record(
+            ctx.session,
+            user_id=ctx.user.id,
+            actor="parley",
+            verb=RUN_FINISHED,
+            search_id=ctx.search.id if ctx.search is not None else None,
+            run_id=ctx.run_id,
+            data=data,
+        )
+    # A new dict, so the JSONB column is seen as changed.
+    row.data = data
+    await ctx.session.flush()
+    return row
 
 
 # --- the daily cap ---------------------------------------------------------------------------

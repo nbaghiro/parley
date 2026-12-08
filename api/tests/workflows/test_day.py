@@ -20,14 +20,17 @@ from tests.conftest import MakeUser
 from tests.workflows.conftest import Flow, fetch, fetch_all
 
 
-async def run_day(flow: Flow, user: User) -> list[str]:
+async def run_day(flow: Flow, user: User, *, keep: str | None = None) -> list[str]:
+    workflow_id = f"{signals.day_workflow(user.id)}-{uuid.uuid4().hex[:8]}"
     result: list[str] = await flow.env.client.execute_workflow(
         "DayWorkflow",
         DayInput(user_id=str(user.id)),
-        id=f"{signals.day_workflow(user.id)}-{uuid.uuid4().hex[:8]}",
+        id=workflow_id,
         task_queue=flow.queue,
         result_type=list[str],
     )
+    if keep:
+        await flow.keep(keep, workflow_id)
     return result
 
 
@@ -39,7 +42,7 @@ async def test_the_brief_and_digest_go_once_a_day(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user)
-    assert await run_day(flow, setup.user) == []
+    assert await run_day(flow, setup.user, keep="day-brief-and-digest") == []
     briefs = await fetch_all(select(Activity).where(Activity.verb == "brief.sent"))
     assert len(briefs) == 1
     # Run again on the same day (a retried activity, or a second run), nothing more goes.

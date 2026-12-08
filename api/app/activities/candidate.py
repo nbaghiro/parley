@@ -321,10 +321,39 @@ async def guard_message(inp: AskIn) -> bool:
         return passed
 
 
+async def unwritten_check_in(session: AsyncSession, candidate_id: uuid.UUID) -> bool:
+    """A check-in was recorded and nothing was written to the person since: `check_in` gave up
+    after it moved them back to contacted and before the Writer drafted the step."""
+    checked_at = await session.scalar(
+        select(func.max(Activity.created_at)).where(
+            Activity.candidate_id == candidate_id, Activity.verb == CHECKED_IN
+        )
+    )
+    if checked_at is None:
+        return False
+    since = await session.scalar(
+        select(Message.id)
+        .where(
+            Message.candidate_id == candidate_id,
+            Message.direction == "out",
+            Message.created_at > checked_at,
+        )
+        .limit(1)
+    )
+    return since is None
+
+
 @activity.defn(name="candidate.write_step")
 async def write_step(candidate_id: str) -> str | None:
-    """The Writer drafts the next step, and the autonomy gate asks or approves it."""
-    drafted = await work.write_step(uid(candidate_id), llm=default_llm("write"))
+    """The Writer drafts the next step, and the autonomy gate asks or approves it. A step that
+    follows a check-in whose own draft failed is still written as that check-in."""
+    async with get_sessionmaker()() as session:
+        checking_in = await unwritten_check_in(session, uid(candidate_id))
+    drafted = await work.write_step(
+        uid(candidate_id),
+        llm=default_llm("write"),
+        instructions=CHECK_IN_INSTRUCTIONS if checking_in else "",
+    )
     return str(drafted) if drafted else None
 
 

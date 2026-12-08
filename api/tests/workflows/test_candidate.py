@@ -176,6 +176,7 @@ async def test_review_everything_asks_before_each_step(
         "message_id": None,
         "decision_id": None,
     }
+    await flow.keep("candidate-draft-send-follow-up", wf(c))
 
 
 async def test_approve_intros_asks_for_the_intro_only(
@@ -384,6 +385,7 @@ async def test_quiet_hours_hold_a_send_until_they_end(
     assert sent_to("maya@") == 0
     await flow.skip(timedelta(hours=3))
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    await flow.keep("candidate-held-by-quiet-hours", wf(c))
 
 
 async def test_ending_quiet_hours_sends_what_they_held(
@@ -488,6 +490,7 @@ async def test_interest_is_handed_off_posted_and_emailed(
     await flow_send(session)
     await flow.finished(wf(c))
     assert await stage_of(c) == "handed_off"
+    await flow.keep("candidate-reply-handed-off", wf(c))
 
 
 async def recruiter_emails() -> int:
@@ -534,6 +537,7 @@ async def test_not_now_is_answered_alone_and_checked_in_on_later(
     await eventually(lambda: status_of(c, "step:1"), lambda s: s in ("approved", "sent"))
     checked = await fetch(select(Activity).where(Activity.verb == "candidate.checked_in"))
     assert checked is not None and checked.data["reply_id"] == str(got.id)
+    await flow.keep("candidate-not-now-check-in", wf(c))
 
 
 async def test_a_late_reply_starts_the_finished_workflow_again(
@@ -551,8 +555,8 @@ async def test_a_late_reply_starts_the_finished_workflow_again(
     await reply(session, setup, c, "Sorry for the slow reply. Thanks, but I'm not interested.")
     await eventually(lambda: stage_of(c), lambda s: s == "declined")
 
-
-# --- duplicates and retries ------------------------------------------------------------------
+    # --- duplicates and retries ------------------------------------------------------------------
+    await flow.keep("candidate-late-reply", wf(c))
 
 
 async def test_duplicate_signals_change_nothing(
@@ -752,6 +756,7 @@ async def test_the_guard_holds_a_message_that_breaks_the_guidance(
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
     assert len(await guarded(c)) == 1
+    await flow.keep("candidate-guard-holds", wf(c))
 
 
 async def test_an_answer_sent_alone_is_checked_by_the_guard(

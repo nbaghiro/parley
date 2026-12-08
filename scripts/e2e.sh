@@ -28,11 +28,16 @@
 #
 # --live (`make e2e-live`) runs the live suite instead (web/e2e/live/): the same stack, but with
 # the real model (LLM from the environment, else anthropic) and the real People Data Labs, on
-# the ANTHROPIC_API_KEY, GEMINI_API_KEY and PDL_API_KEY in the repository's .env. Gmail,
-# Findymail and MillionVerifier stay fake, so every address is invented and nothing is sent
-# outside the fake mailboxes. It costs model tokens and PDL credits on every run, so it's run by
-# hand, never in CI. Waits are scaled by 60 rather than 14400, so a search doesn't run a new
-# (paid) sourcing round every 42 seconds.
+# the ANTHROPIC_API_KEY, GEMINI_API_KEY and PDL_API_KEY from the environment or the repository's
+# .env. Gmail, Findymail and MillionVerifier stay fake, so every address is invented and nothing
+# is sent outside the fake mailboxes. It costs model tokens and PDL credits on every run, so it's
+# run by hand or from .github/workflows/live.yml (on demand and nightly), never on a push. Waits
+# are scaled by 60 rather than 14400, so a search doesn't run a new (paid) sourcing round every
+# 42 seconds. Before anything starts, it refuses to run when PDL has fewer than 20 credits left
+# this month (api/app/pdl_credits.py). After a whole journey passes, the opt-in Gmail step
+# (api/app/live_gmail.py) sends the approved intro through real Gmail to LIVE_TEST_INBOX alone
+# and reads the reply back; without LIVE_TEST_INBOX, the Google client and a grant it says it's
+# skipped.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -51,12 +56,14 @@ while [[ "${1:-}" == "--stack" || "${1:-}" == "--live" ]]; do
   shift
 done
 
-# The live suite's keys, read from the repository's .env without printing them.
-env_value() { grep -E "^$1=" "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' \r"; }
+# The live suite's keys, from the environment (CI's live.yml passes its secrets that way) or
+# else the repository's .env, read without printing them.
+# A name .env doesn't hold reads as empty (grep's miss would otherwise end the script under -e).
+env_value() { { grep -E "^$1=" "$ROOT/.env" 2>/dev/null || true; } | tail -1 | cut -d= -f2- | tr -d "\"' \r"; }
 if [[ "$LIVE" == 1 ]]; then
-  LIVE_ANTHROPIC_API_KEY="$(env_value ANTHROPIC_API_KEY)"
-  LIVE_GEMINI_API_KEY="$(env_value GEMINI_API_KEY)"
-  LIVE_PDL_API_KEY="$(env_value PDL_API_KEY)"
+  LIVE_ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-$(env_value ANTHROPIC_API_KEY)}"
+  LIVE_GEMINI_API_KEY="${GEMINI_API_KEY:-$(env_value GEMINI_API_KEY)}"
+  LIVE_PDL_API_KEY="${PDL_API_KEY:-$(env_value PDL_API_KEY)}"
   LIVE_LLM="${LLM:-anthropic}"
   [[ "$LIVE_LLM" == "fake" ]] && LIVE_LLM=anthropic
   if [[ -z "$LIVE_PDL_API_KEY" ]]; then
@@ -67,6 +74,16 @@ if [[ "$LIVE" == 1 ]]; then
     echo "The live suite needs the $LIVE_LLM key in .env." >&2
     exit 1
   fi
+  # The opt-in Gmail step (api/app/live_gmail.py), read now because the stack's own Google
+  # client is blanked below. It runs only when all four are set.
+  LIVE_TEST_INBOX="${LIVE_TEST_INBOX:-$(env_value LIVE_TEST_INBOX)}"
+  LIVE_GMAIL_REFRESH_TOKEN="${LIVE_GMAIL_REFRESH_TOKEN:-$(env_value LIVE_GMAIL_REFRESH_TOKEN)}"
+  LIVE_GMAIL_REPLY_SECONDS="${LIVE_GMAIL_REPLY_SECONDS:-$(env_value LIVE_GMAIL_REPLY_SECONDS)}"
+  LIVE_GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-$(env_value GOOGLE_CLIENT_ID)}"
+  LIVE_GOOGLE_CLIENT_SECRET="${GOOGLE_CLIENT_SECRET:-$(env_value GOOGLE_CLIENT_SECRET)}"
+  # PDL's free plan has 100 search credits a month and a run spends up to 10: refuse to start
+  # on fewer than 20 left (api/app/pdl_credits.py). The check itself bills nothing.
+  (cd "$ROOT/api" && PDL_API_KEY="$LIVE_PDL_API_KEY" "${UV:-uv}" run --quiet python -m app.pdl_credits) || exit 1
 fi
 
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -181,6 +198,16 @@ cd "$ROOT/web"
 status=0
 if [[ "$LIVE" == 1 ]]; then
   E2E_SUITE=live npx playwright test "$@" || status=$?
+  # The Gmail step copies the journey's sent intro, so it follows a whole journey that passed.
+  if [[ "$status" == 0 && $# == 0 ]]; then
+    (cd "$ROOT/api" && LIVE_TEST_INBOX="$LIVE_TEST_INBOX" \
+      LIVE_GMAIL_REFRESH_TOKEN="$LIVE_GMAIL_REFRESH_TOKEN" \
+      LIVE_GMAIL_REPLY_SECONDS="$LIVE_GMAIL_REPLY_SECONDS" \
+      GOOGLE_CLIENT_ID="$LIVE_GOOGLE_CLIENT_ID" GOOGLE_CLIENT_SECRET="$LIVE_GOOGLE_CLIENT_SECRET" \
+      "$PY" -m app.live_gmail) || status=$?
+  elif [[ "$status" == 0 ]]; then
+    echo "Live Gmail step skipped: it runs after the whole journey, not a chosen spec."
+  fi
   exit "$status"
 fi
 npx playwright test "$@" || status=$?

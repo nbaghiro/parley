@@ -79,6 +79,8 @@ async def test_a_reply_in_gmail_is_recorded_and_read(
     got = await fetch(select(Message).where(Message.direction == "in"))
     assert got is not None and got.intent == "decline"
     await flow.finished(signals.candidate_workflow(c.id))
+    assert setup.connection is not None
+    await flow.keep("mailbox-reply", signals.mailbox_workflow(setup.connection.id))
 
 
 async def test_a_bounce_stops_contact(
@@ -127,3 +129,4 @@ async def test_a_failed_token_waits_for_reconnect_and_stop_ends_it(
     signals.queue(session, wf, "stop")
     await flow.send(session)
     await flow.finished(wf)
+    await flow.keep("mailbox-failed-reconnected-stopped", wf)

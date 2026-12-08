@@ -32,6 +32,7 @@ dev = [
     "respx>=0.21",
     "ruff>=0.8",
     "mypy>=1.13",
+    "pytest-cov>=7.1.0",
 ]
 
 [build-system]
@@ -63,3 +64,25 @@ asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
 pythonpath = ["."]
+# The migration tests build databases of their own, so they run as their own tier
+# (`make test-migrations` passes `-m migrations`, which overrides this).
+addopts = ["-m", "not migrations"]
+markers = ["migrations: the migration tier (tests/migrations), run by make test-migrations"]
+
+# Coverage for `make test-api` (.docs/testing-plan.md section 3.3). Branch coverage over app/,
+# leaving out the entry points the unit tier can't reach: the live model smoke test runs only as
+# `make smoke-llm`, and the worker's main and the schema export are booted by `make image-check`
+# and `make gen-api`. SQLAlchemy's async engine runs queries in greenlets, so coverage follows
+# them too, or every line after an `await session...` would read as missed.
+[tool.coverage.run]
+branch = true
+source = ["app"]
+omit = ["app/smoke_llm.py", "app/worker.py", "app/openapi_export.py"]
+concurrency = ["greenlet", "thread"]
+
+[tool.coverage.report]
+# A point below the 87.7% measured when the gate went in (.docs/testing.md, Coverage).
+fail_under = 86
+skip_covered = true
+show_missing = true
+sort = "Cover"

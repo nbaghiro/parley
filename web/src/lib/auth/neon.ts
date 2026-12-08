@@ -18,7 +18,9 @@ import type { paths } from "@/lib/api/schema";
 import { AuthFailure, type NeonAuthClient, type SignInNext } from "./types";
 
 const authApi = createClient<paths>({
-  baseUrl: typeof window === "undefined" ? "http://localhost:8030" : window.location.origin,
+  // Same origin. Without a window (a node test) the paths stay relative, so no localhost URL
+  // ends up in the production bundle (make image-check looks).
+  baseUrl: typeof window === "undefined" ? "" : window.location.origin,
   fetch: (request) => send(request),
 });
 

@@ -18,12 +18,23 @@ import { defineConfig, devices } from "@playwright/test";
      in e2e/live/. Model turns take seconds, so its timeouts are longer, and it runs two specs
      at a time to stay inside the providers' rate limits.
 
-   Nothing calls Neon. Browsers are installed with `npx playwright install chromium`. */
+   - the hosted smoke test (E2E_SUITE=hosted, `make hosted-check URL=...`): "hosted" against the
+     deployed app at HOSTED_URL, with no local servers. Specs in e2e/hosted/. It signs up a
+     throwaway address through Neon Auth's main branch (scripts/hosted_code.py), or the API's
+     stand-in with HOSTED_AUTH=stand-in for a local production build. One spec at a time, with
+     the live suite's patience: the hosted API runs the real model.
+
+   Only the hosted suite calls Neon. Browsers are installed with `npx playwright install
+   chromium`. */
 
 const apiUrl = process.env.E2E_API_URL ?? "http://localhost:8033";
 const DEV_WEB = "http://localhost:8034";
 const NEON_WEB = "http://localhost:8035";
 const live = process.env.E2E_SUITE === "live";
+const hosted = process.env.E2E_SUITE === "hosted";
+const HOSTED_URL = process.env.HOSTED_URL ?? "";
+if (hosted && !/^https?:\/\//.test(HOSTED_URL)) throw new Error("The hosted check needs HOSTED_URL, such as https://parley-web-ne1w.onrender.com");
+const patient = live || hosted;
 
 // Vite allows one dev server per project unless told another one is intended.
 const devServer = (port: number, env: Record<string, string>) => ({
@@ -37,20 +48,29 @@ const devServer = (port: number, env: Record<string, string>) => ({
 
 export default defineConfig({
   testDir: "e2e",
-  outputDir: live ? "test-results/live" : "test-results/app",
+  outputDir: live ? "test-results/live" : hosted ? "test-results/hosted" : "test-results/app",
   fullyParallel: true,
   // The specs share one API, worker and Temporal server, and many wait on real workflows.
-  workers: live ? 2 : 4,
+  workers: hosted ? 1 : live ? 2 : 4,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI && !live ? 1 : 0,
-  reporter: process.env.CI ? "github" : "list",
+  retries: process.env.CI && !patient ? 1 : 0,
+  // In CI the HTML report is kept too, and uploaded with the traces when a run fails.
+  reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
   // Specs wait on workflows: a sourcing round, a sequence of sends, a reply being read.
-  timeout: live ? 600_000 : 90_000,
-  expect: { timeout: live ? 120_000 : 10_000 },
+  timeout: patient ? 600_000 : 90_000,
+  expect: { timeout: patient ? 120_000 : 10_000 },
   use: {
     trace: "retain-on-failure",
   },
-  projects: live
+  projects: hosted
+    ? [
+        {
+          name: "hosted",
+          testMatch: "hosted/**/*.spec.ts",
+          use: { ...devices["Desktop Chrome"], baseURL: HOSTED_URL },
+        },
+      ]
+    : live
     ? [
         {
           name: "live",
@@ -61,7 +81,7 @@ export default defineConfig({
     : [
         {
           name: "chromium",
-          testIgnore: ["neon/**", "live/**"],
+          testIgnore: ["neon/**", "live/**", "hosted/**"],
           use: { ...devices["Desktop Chrome"], baseURL: DEV_WEB },
         },
         {
@@ -70,7 +90,9 @@ export default defineConfig({
           use: { ...devices["Desktop Chrome"], baseURL: NEON_WEB },
         },
       ],
-  webServer: live
+  webServer: hosted
+    ? []
+    : live
     ? [devServer(8034, { VITE_AUTH_PROVIDER: "dev" })]
     : [devServer(8034, { VITE_AUTH_PROVIDER: "dev" }), devServer(8035, { VITE_AUTH_PROVIDER: "neon" })],
 });

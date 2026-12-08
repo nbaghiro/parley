@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import {
+  INTRO_AND_FOLLOW_UP,
   activityOf,
   apiGet,
   candidateRow,
@@ -31,7 +32,9 @@ import {
    - an opt-out puts the person on the never-contact list;
    - interest becomes a hand-off: a Needs you card, an update in the search's thread and an
      email to the recruiter;
-   - a decline ends the sequence. */
+   - a decline ends the sequence;
+   - an out-of-office answer is dropped, so the follow-ups carry on;
+   - after any reply, the follow-ups never go. */
 
 type NeverContact = { person_id: string; reason: string };
 
@@ -137,13 +140,71 @@ test("interest becomes a hand-off: Needs you, an update in the thread, an email 
   expect((await openDecisions(request, account, { kind: "handoff" })).length).toBe(0);
 });
 
-test("a decline ends the sequence with nothing more sent", async ({ request }) => {
+test("a decline ends the sequence with nothing more sent, and the person sheet says Declined", async ({ page, request }) => {
   test.slow();
-  const { account, search, candidateId } = await contactedCandidate(request);
+  const { account, search, candidateId, name } = await contactedCandidate(request, { sequence: INTRO_AND_FOLLOW_UP });
   await deliver(request, account, candidateId, "Not interested, thanks. I'm happy where I am.");
   await waitForCandidate(request, account, search.id, candidateId, (r) => r.stage === "declined", 30_000, "declined");
   const inbound = (await messagesOf(request, account, candidateId)).filter((m) => m.direction === "in");
   expect(inbound[0]?.intent).toBe("decline");
-  expect(await sentTo(request, account, candidateId)).toHaveLength(1);
   expect((await openDecisions(request, account)).filter((d) => d.candidate_id === candidateId)).toHaveLength(0);
+
+  // What the recruiter sees: the reply on the sheet's timeline, the stage, and nothing planned.
+  await openAs(page, account, `/people?candidate=${candidateId}`);
+  const sheet = personSheet(page);
+  await expect(sheet.getByRole("heading", { name, level: 2 })).toBeVisible();
+  await expect(sheet).toContainText("Declined");
+  const timeline = sheet.getByRole("list", { name: "Sent, received and scheduled" });
+  await timeline.getByRole("button", { name: /Replied/ }).click();
+  await expect(timeline).toContainText("happy where I am");
+  await expect(sheet.getByRole("button", { name: "Send now" })).toHaveCount(0);
+
+  // The follow-up's day (18 seconds after the intro) passes and nothing more goes.
+  await page.waitForTimeout(24_000);
+  expect(await sentTo(request, account, candidateId)).toHaveLength(1);
+  await page.goto("/people?stage=declined");
+  await expect(page.getByRole("list", { name: "People" })).toContainText(name);
+});
+
+test("an out-of-office answer isn't a reply: the stage stays, nothing waits on the recruiter, and the follow-up still goes", async ({ page, request }) => {
+  test.slow();
+  const { account, search, candidateId } = await contactedCandidate(request, { sequence: INTRO_AND_FOLLOW_UP });
+  await deliver(request, account, candidateId, "I'm out of the office until Monday with limited access to email.", "auto_reply");
+
+  // The follow-up goes on its day as if nothing had arrived.
+  const [followUp] = await waitForSent(request, account, candidateId, 2, 45_000);
+  expect(followUp!.text).not.toContain("out of the office");
+  const row = await candidateRow(request, account, search.id, candidateId);
+  expect(row.stage).toBe("contacted");
+  expect((await messagesOf(request, account, candidateId)).filter((m) => m.direction === "in")).toHaveLength(0);
+  expect((await openDecisions(request, account)).filter((d) => d.candidate_id === candidateId)).toHaveLength(0);
+
+  // The sheet shows the two emails and no reply.
+  await openAs(page, account, `/people?candidate=${candidateId}`);
+  const timeline = personSheet(page).getByRole("list", { name: "Sent, received and scheduled" });
+  await expect(timeline.getByRole("button", { name: /Sent/ })).toHaveCount(2);
+  await expect(timeline.getByRole("button", { name: /Replied/ })).toHaveCount(0);
+  await page.goto("/needs?tab=replies");
+  await expect(page.getByRole("main")).not.toContainText("out of the office");
+});
+
+test("after a reply the follow-up never goes, even once its day has passed", async ({ page, request }) => {
+  test.slow();
+  const { account, search, candidateId } = await contactedCandidate(request, { sequence: INTRO_AND_FOLLOW_UP });
+  const intro = (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0");
+  await deliver(request, account, candidateId, "Thanks for writing. Where is the role based?");
+  await waitForSent(request, account, candidateId, 2);
+
+  // Day 3 is 18 seconds after the intro under TIME_SCALE; wait well past it.
+  const due = new Date(intro!.sent_at!).getTime() + 18_000;
+  await page.waitForTimeout(Math.max(0, due - Date.now()) + 10_000);
+  const sent = await sentTo(request, account, candidateId);
+  expect(sent).toHaveLength(2);
+  expect(sent[0]!.text).toContain("role is based in");
+  expect((await messagesOf(request, account, candidateId)).find((m) => m.key === "step:1")?.status ?? "none").not.toBe("sent");
+  const row = await candidateRow(request, account, search.id, candidateId);
+  expect(row.next_step?.kind ?? "none").not.toBe("send");
+
+  await openAs(page, account, `/people?candidate=${candidateId}`);
+  await expect(personSheet(page).getByTestId("next-step")).not.toContainText(/Follow-up to \S+ sends/);
 });

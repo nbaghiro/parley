@@ -461,6 +461,17 @@ class GoogleGmail:
             raise GmailError("Gmail sent an answer Parley can't read", transient=True)
         return body
 
+    async def address(self, refresh_token: str) -> str:
+        """The mailbox's own address (`users/me/profile`), for a grant held outside a
+        connection row (the live suite's Gmail step, `app.live_gmail`)."""
+        resp = await self._read(refresh_token, "/profile")
+        if resp.status_code >= 400:
+            raise _classify(resp)
+        email = self._json(resp).get("emailAddress")
+        if not isinstance(email, str) or "@" not in email:
+            raise GmailError("Gmail didn't say which address this is")
+        return email.lower()
+
     async def history_id(self, refresh_token: str, *, mailbox: str) -> str:
         resp = await self._read(refresh_token, "/profile")
         if resp.status_code >= 400:
