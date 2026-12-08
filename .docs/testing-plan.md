@@ -1,6 +1,6 @@
 # Testing plan: a confirmation layer we can trust
 
-Status: built, waiting for the CI run on GitHub. Built on 2026-12-07 by
+Status: built, and running in CI since 2026-12-08. Built on 2026-12-07 by
 `.claude/workflows/confirmation.js`; `testing.md` describes the tiers as they now stand.
 
 The goal is one answer to "does Parley work?" that holds locally and in CI. Today's test
@@ -329,14 +329,14 @@ Each was fixed in the code under test. Two tests were changed, and both are note
   `::1`. The full start and Ctrl-C haven't been run.
 - **The flake check was run as two shards** so each fit the session's 10-minute limit. Together
   they are the full suite three times over.
-- **CI's `startup_failure`** (3.1) isn't settled. actionlint finds nothing in the three workflow
-  files, which points away from the files and towards the account's Actions settings or minutes,
-  but only a run on GitHub will show it.
+- **CI's `startup_failure`** (3.1) came from a GitHub Actions incident, not the files or the
+  account: the next push ran normally. That first run failed three jobs, each fixed: the
+  OpenAPI enum order differed between Python 3.13 and 3.14 (equal `Literal`s written in two
+  orders), the closing-note test's count could trail a send already past its gate, and the
+  sourcing wait in the e2e helpers was too short for CI's runners.
 
 ### What's left for Naib
 
-- Push, and watch the first CI run. If it ends in `startup_failure` again, check the account's
-  Actions settings and minutes for private repositories.
 - Add the Actions secrets for `live.yml` (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `PDL_API_KEY`,
   `NEON_API_KEY`), and set `LIVE_E2E_NIGHTLY` to `true` if the live journey should run nightly.
 - Put the `dev` branch's `NEON_AUTH_DATABASE_URL` in `.env`.

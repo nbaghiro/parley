@@ -71,7 +71,7 @@ class DraftCard(CardData):
     subject: str
     body: str
     status: DraftStatus
-    author: Literal["parley", "you"] | None
+    author: Literal["you", "parley"] | None
     due_at: datetime | None
     sent_at: datetime | None
     # Why it can't go as things stand, or why it didn't send; empty when nothing's wrong.

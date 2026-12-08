@@ -53,7 +53,7 @@ async def draft_step(
     channel: Literal["email", "linkedin"],
     subject_line: str,
     body: str,
-    author: Literal["parley", "you"] = "parley",
+    author: Literal["you", "parley"] = "parley",
     number: int | None = None,
     run_id: uuid.UUID | None = None,
 ) -> Message:

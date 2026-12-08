@@ -372,10 +372,12 @@ export function withCode(code: string): (url: URL) => void {
 
 /* ---------- getting people into the pipeline ---------- */
 
-/** Starts the search and waits for the first sourcing round's person decisions. */
+/** Starts the search and waits for the first sourcing round's person decisions. A round that
+    proposes nine people takes about 35 seconds locally and longer on CI's runners, so the wait
+    is two minutes; it returns as soon as they're there. */
 export async function sourced(request: APIRequestContext, account: Token, searchId: string, count = 1): Promise<Decision[]> {
   await startSearch(request, account, searchId);
-  return waitForDecisions(request, account, "person", count, { search: searchId });
+  return waitForDecisions(request, account, "person", count, { search: searchId }, 120_000);
 }
 
 export type Contacted = { account: SeededAccount; search: SearchSummary; candidateId: string; name: string; personId: string };

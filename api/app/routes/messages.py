@@ -38,7 +38,7 @@ class MessageOut(BaseModel):
     direction: Direction
     # `step:0` is the intro, `answer:{id}` an answer to a reply; null for a reply.
     key: str | None
-    author: Literal["parley", "you"] | None
+    author: Literal["you", "parley"] | None
     status: MessageStatus
     intent: Intent | None
     subject: str | None

@@ -80,8 +80,10 @@ ending in the make target above, with Postgres and Temporal from `docker-compose
 `live.yml` runs tier 7 by hand and nightly, and `flake.yml` hunts for flaky tests nightly. The
 README's CI section describes the jobs, caches and secrets. All three files pass actionlint.
 
-The workflows haven't run on GitHub yet. The first push ended in `startup_failure` before any
-job started, so the next push is the first real run.
+The first push ended in `startup_failure` during a GitHub Actions incident that afternoon. The
+first real run, on 2026-12-08, passed six of nine jobs. The other three found a schema whose
+enum order depended on the Python version, a workflow test whose count could trail a send in
+flight, and an e2e wait too short for CI's runners. All three are fixed.
 
 ## Coverage
 

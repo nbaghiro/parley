@@ -1492,7 +1492,7 @@ export interface components {
         /** DraftCard */
         DraftCard: {
             /** Author */
-            author: ("parley" | "you") | null;
+            author: ("you" | "parley") | null;
             /** Body */
             body: string;
             /** Can Approve */
@@ -1834,7 +1834,7 @@ export interface components {
         /** MessageOut */
         MessageOut: {
             /** Author */
-            author: ("parley" | "you") | null;
+            author: ("you" | "parley") | null;
             /** Body */
             body: string;
             /** Candidate Id */

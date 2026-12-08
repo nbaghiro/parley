@@ -289,7 +289,7 @@ async def save_answer(
     *,
     subject_line: str | None,
     body: str | None,
-    author: Literal["parley", "you"],
+    author: Literal["you", "parley"],
 ) -> Message:
     """Write the answer to the reply: replace the text of the one waiting, or create it as a
     draft keyed `answer:{reply id}`. Raises `ActionRefused` or `BadArgs`."""

@@ -28,7 +28,7 @@ Not adopted yet. Each says what would change in the current docs and the code if
 | [apollo.md](apollo.md) | Proposal, 2026-12-07 | Apollo as a second platform source: the reseller programme, prices and limits, how competitors use Apollo, and why it waits until PDL falls short |
 | [linkedin.md](linkedin.md) | Checklist, 2026-12-02, revised 2026-12-05 | Registering with LinkedIn and applying for Sign In, the Messages API and Recruiter System Connect, and why LinkedIn-derived vendor data isn't a workaround |
 | [neon-auth-plan.md](neon-auth-plan.md) | Built 2026-12-07, waiting for the Neon settings in its section 5 | Sign-in moved from the browser to the API: the first-party `parley_session` cookie, password sign-in alongside codes and Google, the CSRF check and limits, the stand-in for tests, account deletion at Neon, and the protocol notes from the `dev` branch |
-| [testing-plan.md](testing-plan.md) | Built 2026-12-07, waiting for the CI run on GitHub | The confirmation layer: the nine test tiers, CI and the local stack, workflow replay and resilience, migrations, the production image, the flow map and the live tier, with the results of the run that built it in section 6 |
+| [testing-plan.md](testing-plan.md) | Built 2026-12-07, in CI since 2026-12-08 | The confirmation layer: the nine test tiers, CI and the local stack, workflow replay and resilience, migrations, the production image, the flow map and the live tier, with the results of the run that built it in section 6 |
 
 ## Design
 
