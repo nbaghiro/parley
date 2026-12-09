@@ -8,7 +8,7 @@ import { ControlsBlock } from "@/screens/marketing/ControlsBlock";
 import { RolesBand } from "@/screens/marketing/RolesBand";
 import { SiteLayout } from "@/screens/marketing/SiteLayout";
 import { BriefVideo, ReplyVideo, RulesVideo, ShortlistVideo } from "@/screens/videos/flows";
-import { PLAN } from "@/lib/site";
+import { PLAN, openSignup, startCta } from "@/lib/site";
 import { Link } from "@/ui/Link";
 
 const HEADLINE = "Agentic recruiting, under your rules.";
@@ -48,8 +48,8 @@ export function Home() {
           <h1 className="mx-display">{HEADLINE}</h1>
           <p className="mx-lead">{LEDE}</p>
           <div className="mx-actions">
-            <Link className="mx-btn dark lg" to="/signup">
-              Start your {PLAN.trialDays}-day trial
+            <Link className="mx-btn dark lg" to={startCta().to}>
+              {startCta().label}
             </Link>
             <Link className="mx-btn line lg" to="/how-it-works">
               How it works
@@ -136,12 +136,13 @@ export function Home() {
             Try it on a role you're hiring for now
           </h2>
           <p className="mx-lead">
-            {PLAN.trialDays} days free, then ${PLAN.monthly} per recruiter per month. Connect Gmail, describe the role,
-            and approve the first people Parley finds.
+            {openSignup()
+              ? `${PLAN.trialDays} days free, then $${PLAN.monthly} per recruiter per month. Connect Gmail, describe the role, and approve the first people Parley finds.`
+              : "Parley is invite-only while it opens to its first recruiters. Tell us about your hiring and we'll email you an invite."}
           </p>
           <div className="mx-actions">
-            <Link className="mx-btn dark lg" to="/signup">
-              Start your {PLAN.trialDays}-day trial
+            <Link className="mx-btn dark lg" to={startCta().to}>
+              {startCta().label}
             </Link>
             <Link className="mx-btn line lg" to="/pricing">
               See pricing

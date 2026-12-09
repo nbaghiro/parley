@@ -373,3 +373,24 @@ class Activity(Base):
     data: Mapped[dict[str, Any]] = _json("{}")
     run_id: Mapped[uuid.UUID | None] = mapped_column()
     created_at: Mapped[datetime] = _created_at()
+
+
+class InviteRequest(Base):
+    """Someone asking to try Parley from the public site, while sign-up is invite-only. Not owned
+    by a recruiter: the person has no account yet. Asking again with the same address updates
+    the row, so there's one per address."""
+
+    __tablename__ = "invite_request"
+
+    id: Mapped[uuid.UUID] = _id()
+    email: Mapped[str] = mapped_column(CITEXT, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    company: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    # What they hire for, in their words.
+    hiring: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    # Roughly how many hires in the next six months, one of the form's choices.
+    volume: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _created_at()
+    # When an invite went out (set by hand for now).
+    invited_at: Mapped[datetime | None] = _at()

@@ -49,6 +49,9 @@ export default defineConfig(({ mode }) => ({
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
     unstubGlobals: true,
+    unstubEnvs: true,
+    // The sign-up screens are tested open; the invite-only site switches it off per test.
+    env: { VITE_OPEN_SIGNUP: "true" },
     // `npm run coverage` (make test-web). Every source file counts, loaded by a test or not, so
     // a module no test touches shows as 0% rather than dropping out of the total. The floors
     // sit a point below the totals measured when the gate went in (.docs/testing.md).

@@ -364,6 +364,26 @@ A few rows double as idempotency records for side effects outside Postgres, keye
 retry looks in Sent before sending again), and `search.files_removed`. Those without wording
 (`recruiter.emailing`, `search.files_removed`) don't show on the Activity screen.
 
+### 2.10 `invite_request`
+
+```sql
+create table invite_request (
+  id          uuid primary key default uuidv7(),
+  email       citext not null unique,
+  name        text not null,
+  company     text not null default '',
+  hiring      text not null default '',             -- what they hire for, in their words
+  volume      text not null default '',             -- hires in the next six months: 1-2, 3-10, 11-25, 25+
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  invited_at  timestamptz                           -- set by hand when an invite goes out
+);
+```
+
+While sign-up is invite-only, the public site's request-an-invite form writes here through
+`POST /api/invites` (`api/app/routes/invites.py`). It isn't owned by a recruiter, since the person
+has no account yet. Asking again with the same address updates the row.
+
 ## 3. JSON shapes
 
 Pydantic models in `api/app/shapes.py`, validated on write. Unknown keys are refused.

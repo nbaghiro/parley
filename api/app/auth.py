@@ -67,6 +67,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app import identity
 from app.db import Session
 from app.errors import problem
+from app.invites import may_join
 from app.observability import set_user
 from app.settings import get_settings
 from app.shapes import Footer, Rules, dump
@@ -87,6 +88,16 @@ JWKS_TIMEOUT = 10.0
 
 class InvalidToken(Exception):
     """The token is missing, malformed, forged, expired, or from an issuer we don't trust."""
+
+
+class NotInvited(Exception):
+    """Sign-up is invite-only and this address has no invite (`app.invites.may_join`)."""
+
+
+NOT_INVITED = (
+    "This address hasn't been invited to Parley yet. Request an invite and we'll email you "
+    "when there's a place."
+)
 
 
 class UnverifiedEmail(Exception):
@@ -344,6 +355,8 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
     parallel both land on the same row."""
     user = await session.scalar(select(User).where(User.auth_id == claims.sub))
     if user is None:
+        if not await may_join(session, claims.email, sub=claims.sub):
+            raise NotInvited
         await session.scalar(
             insert(User)
             .values(
@@ -625,7 +638,10 @@ async def current_user(request: Request, session: Session) -> User:
         ) from None
     except AuthUnavailable:
         raise problem(503, "auth_unavailable", AUTH_UNAVAILABLE) from None
-    user = await provision(session, claims)
+    try:
+        user = await provision(session, claims)
+    except NotInvited:
+        raise problem(403, "invite_only", NOT_INVITED) from None
     set_user(user.id)
     return user
 

@@ -642,6 +642,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request Invite */
+        post: operations["request_invite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -1805,6 +1822,39 @@ export interface components {
              * @default true
              */
             sync: boolean;
+        };
+        /** InviteIn */
+        InviteIn: {
+            /**
+             * Company
+             * @default
+             */
+            company: string;
+            /** Email */
+            email: string;
+            /**
+             * Hiring
+             * @default
+             */
+            hiring: string;
+            /** Name */
+            name: string;
+            /**
+             * Volume
+             * @default
+             * @enum {string}
+             */
+            volume: "" | "1-2" | "3-10" | "11-25" | "25+";
+            /**
+             * Website
+             * @default
+             */
+            website: string;
+        };
+        /** InviteOut */
+        InviteOut: {
+            /** Ok */
+            ok: boolean;
         };
         /** Jwk */
         Jwk: {
@@ -5208,6 +5258,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    request_invite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

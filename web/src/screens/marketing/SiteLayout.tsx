@@ -5,7 +5,7 @@
 import { useEffect, type ReactNode } from "react";
 
 import { PRIMARY, SECONDARY } from "@/screens/marketing/copy";
-import { COMPANY, PLAN } from "@/lib/site";
+import { COMPANY, PLAN, openSignup, startCta } from "@/lib/site";
 import { useSession } from "@/lib/session";
 import { Link } from "@/ui/Link";
 import { MarkTile } from "@/ui/Mark";
@@ -62,8 +62,8 @@ function Header({ current }: { current?: string }) {
             <Link className="mx-btn ghost" to="/signin">
               Sign in
             </Link>
-            <Link className="mx-btn dark" to="/signup">
-              Start your {PLAN.trialDays}-day trial
+            <Link className="mx-btn dark" to={startCta().to}>
+              {startCta().label}
             </Link>
           </>
         )}
@@ -145,13 +145,15 @@ export function StartBand({
           {title}
         </h2>
         <p className="mx-auto mb-8 max-w-[540px] text-[17px] leading-[1.55] text-mute">
-          {withPrice
+          {!openSignup()
+            ? "Parley is invite-only while it opens to its first recruiters. Tell us about your hiring and we'll email you an invite."
+            : withPrice
             ? `Create an account and tell Parley about the role. After your ${PLAN.trialDays}-day trial it's $${PLAN.monthly} per recruiter per month, or $${PLAN.annual} a year.`
             : `Create an account and tell Parley about the role. Your ${PLAN.trialDays}-day trial starts when you sign up.`}
         </p>
         <div className="flex flex-wrap justify-center gap-2.5">
-          <Link to="/signup" className={PRIMARY}>
-            Start your {PLAN.trialDays}-day trial
+          <Link to={startCta().to} className={PRIMARY}>
+            {startCta().label}
           </Link>
           <Link to="/pricing" className={SECONDARY}>
             See pricing

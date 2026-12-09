@@ -3,6 +3,8 @@
 
 import { useSyncExternalStore } from "react";
 
+import { openSignup } from "@/lib/site";
+
 type Page =
   | { name: "today" }
   | { name: "home" }
@@ -25,6 +27,7 @@ type Page =
   | { name: "privacy" }
   | { name: "terms" }
   | { name: "contact" }
+  | { name: "invite" }
   | { name: "videos" }
   | { name: "notFound" };
 
@@ -41,6 +44,7 @@ export const SITE_ROUTES: ReadonlySet<RouteName> = new Set([
   "privacy",
   "terms",
   "contact",
+  "invite",
 ]);
 
 /** Routes a signed-out visitor can open. Everything else sends them to sign in. /videos is a
@@ -67,6 +71,7 @@ const STATIC: Record<string, Route> = {
   "/privacy": { name: "privacy" },
   "/terms": { name: "terms" },
   "/contact": { name: "contact" },
+  "/invite": { name: "invite" },
   "/videos": { name: "videos" },
   // Google's consent screen comes back here (see lib/api/gmail.ts).
   "/connect/gmail": { name: "gmailCallback" },
@@ -74,6 +79,8 @@ const STATIC: Record<string, Route> = {
 
 export function matchRoute(pathname: string): Route {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  // While sign-up is invite-only, its page is the request-an-invite form.
+  if (path === "/signup" && !openSignup()) return { name: "moved", to: "/invite" };
   const fixed = STATIC[path];
   if (fixed) return fixed;
   // The design preview that lived under /v2 is now the product itself: old /v2 links go to the

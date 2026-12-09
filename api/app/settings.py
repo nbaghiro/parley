@@ -98,6 +98,12 @@ class Settings(BaseSettings):
     # specs; production refuses to start with it on.
     auth_stand_in: bool = False
 
+    # Invite-only sign-up (`app.invites`). On, a new account is made only for an address in
+    # INVITE_ALLOW (addresses, or `@domain` for a whole domain, comma-separated) or one whose
+    # invite request has `invited_at` set. People who already have an account sign in as before.
+    invite_only: bool = False
+    invite_allow: Annotated[frozenset[str], NoDecode] = frozenset()
+
     # The `parley_session` cookie's `Secure` flag. Unset, it follows APP_URL: on for https, off
     # for http://localhost, where a browser wouldn't send a Secure cookie back. Production
     # refuses `false`.
@@ -137,6 +143,13 @@ class Settings(BaseSettings):
 
     anthropic_model: str = "claude-opus-5-5"
     gemini_model: str = "gemini-3.5-flash-lite"
+
+    @field_validator("invite_allow", mode="before")
+    @classmethod
+    def _allow_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return frozenset(v.strip().lower() for v in value.split(",") if v.strip())
+        return value
 
     @field_validator("fake_providers", mode="before")
     @classmethod

@@ -25,5 +25,18 @@ export const PLAN = {
   trialDays: 14,
 };
 
+/* Whether anyone can create an account (VITE_OPEN_SIGNUP=true), or sign-up is invite-only and
+   the site asks people to request an invite. Read on each call so tests can switch it. */
+export function openSignup(): boolean {
+  return import.meta.env.VITE_OPEN_SIGNUP === "true";
+}
+
+/* The site's main button: start a trial, or request an invite while sign-up is closed. */
+export function startCta(): { to: string; label: string } {
+  return openSignup()
+    ? { to: "/signup", label: `Start your ${PLAN.trialDays}-day trial` }
+    : { to: "/invite", label: "Request an invite" };
+}
+
 /* When the Privacy Policy and Terms last changed. */
 export const LEGAL_UPDATED = "November 29, 2026";

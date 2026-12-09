@@ -54,6 +54,8 @@ ANONYMOUS = {
     "POST /api/auth/sign-out",
     "GET /api/auth/google",
     "GET /api/auth/google/callback",
+    # The public request-an-invite form: it writes a row no recruiter owns.
+    "POST /api/invites",
 }
 
 # Checked below with the owner's ids (404) or as lists (the owner's rows left out).

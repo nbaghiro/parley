@@ -93,6 +93,9 @@ export default defineConfig({
   webServer: hosted
     ? []
     : live
-    ? [devServer(8034, { VITE_AUTH_PROVIDER: "dev" })]
-    : [devServer(8034, { VITE_AUTH_PROVIDER: "dev" }), devServer(8035, { VITE_AUTH_PROVIDER: "neon" })],
+    ? [devServer(8034, { VITE_AUTH_PROVIDER: "dev", VITE_OPEN_SIGNUP: "true" })]
+    : [
+        devServer(8034, { VITE_AUTH_PROVIDER: "dev", VITE_OPEN_SIGNUP: "true" }),
+        devServer(8035, { VITE_AUTH_PROVIDER: "neon", VITE_OPEN_SIGNUP: "true" }),
+      ],
 });

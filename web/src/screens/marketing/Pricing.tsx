@@ -2,7 +2,7 @@
 
 import { PRIMARY } from "@/screens/marketing/copy";
 import { PageHead, SiteLayout, StartBand } from "@/screens/marketing/SiteLayout";
-import { PLAN, SUPPORT_EMAIL } from "@/lib/site";
+import { PLAN, SUPPORT_EMAIL, startCta } from "@/lib/site";
 import { Icon } from "@/ui/Icon";
 import { Link } from "@/ui/Link";
 
@@ -78,8 +78,8 @@ export function Pricing() {
               Per recruiter, billed monthly. Or ${PLAN.annual} a year, which is two months free.
             </p>
             <div className="mt-8 md:mt-auto md:pt-10">
-              <Link to="/signup" className={`${PRIMARY} w-full`}>
-                Start your {PLAN.trialDays}-day trial
+              <Link to={startCta().to} className={`${PRIMARY} w-full`}>
+                {startCta().label}
               </Link>
               <p className="m-0 mt-3 text-center text-[13px] text-faint">
                 Prices in {PLAN.currency}. Taxes added where they apply.
