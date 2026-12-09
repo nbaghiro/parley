@@ -52,6 +52,7 @@ export const AVERY: Me = {
     id: "u1",
     email: "avery@northwind.example",
     name: "Avery Chen",
+    image: null,
     created_at: "2026-11-27T10:00:00Z",
     paused_at: null,
     plan: "trial",

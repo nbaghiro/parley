@@ -608,6 +608,8 @@ class UserOut(BaseModel):
     # From Neon Auth's token; it changes there, not in Parley.
     email: str
     name: str
+    # A profile photo URL, or null for initials.
+    image: str | None
     # "Pause everything" is on.
     paused_at: datetime | None
     plan: Literal["trial", "monthly", "annual", "ended"]
@@ -637,6 +639,7 @@ async def build_me(session: Session, user: User) -> Me:
             id=str(user.id),
             email=user.email,
             name=user.name,
+            image=user.image,
             paused_at=user.paused_at,
             plan=user.plan,
             trial_ends_at=user.trial_ends_at,

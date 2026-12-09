@@ -185,7 +185,7 @@ signIn(account).catch(() => undefined);
 }}
                       className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-card px-3 py-2.5 text-left hover:border-line2 hover:bg-soft disabled:cursor-default disabled:opacity-60"
                     >
-                      <Avatar name={account.name} seed={account.email} />
+                      <Avatar name={account.name} seed={account.email} src={account.image} />
                       <span className="min-w-0 flex-1">
                         <b className="block truncate text-[13.5px] font-medium text-ink">{account.name}</b>
                         <span className="block truncate text-[12px] text-mute">

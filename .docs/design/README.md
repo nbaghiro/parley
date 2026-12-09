@@ -23,5 +23,15 @@ Later references:
   language (Inter Tight, ink and greys, hairline cards, the painted hero band). The options bar
   switches the screen, hero band and showcase, sidebar or rail, accent, corners, density and
   theme.
+- `product-explorer.html` (2026-12-07): six real pages (Today, a search, Needs you, People, a
+  person, Activity) with the shared demo data, in four presentation styles: Conversation (what
+  ships), Workbench (three panes), Board (pipeline columns) and Briefing (a morning paper). The
+  themes stay close to the current tokens: warmer or cooler greys, a sage or clay accent, more
+  contrast, plus light and dark, three type pairings, corner radius and density. Approve and
+  skip work, `[` and `]` switch styles, and `\` hides the options bar.
+- `marketing-explorer.html` (2026-12-07): the home page in five layouts (Centred as built, Split,
+  Editorial, a tabbed Product tour and Showcase, with the app and a phone on a sky backdrop) plus
+  the pricing page in each. Four headline options, and the same theme, mode, heading font and corner choices as the product explorer. The copy comes
+  from `web/src/screens/marketing` and `lib/site.ts`, so it only claims what the product does.
 - `reference/wrangle/README.md` (2026-12-02): notes on wrangle.ai's design language and how it
   could map to Parley. The screenshots it lists were never saved, so only the notes are here.

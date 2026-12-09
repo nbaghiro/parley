@@ -79,6 +79,26 @@ async def test_the_email_follows_the_token(
     assert stored is not None and stored.email == "sam.patel@example.com"
 
 
+async def test_the_photo_follows_the_token(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user(email="sam@example.com", name="Sam Patel")
+    r = await client.get("/api/me", headers=bearer("sam@example.com"))
+    assert r.json()["user"]["image"] is None
+    claims = jwt.decode(mint_dev_token("sam@example.com"), options={"verify_signature": False})
+    claims["image"] = "https://lh3.googleusercontent.com/a/sam"
+    signed = jwt.encode(
+        claims, auth.dev_private_key(), algorithm="EdDSA", headers={"kid": auth.dev_kid()}
+    )
+    r = await client.get("/api/me", headers={"Authorization": f"Bearer {signed}"})
+    assert r.json()["user"]["image"] == "https://lh3.googleusercontent.com/a/sam"
+    # A later token without one keeps the stored photo.
+    r = await client.get("/api/me", headers=bearer("sam@example.com"))
+    assert r.json()["user"]["image"] == "https://lh3.googleusercontent.com/a/sam"
+    stored = await session.get(User, user.id)
+    assert stored is not None and stored.image == "https://lh3.googleusercontent.com/a/sam"
+
+
 async def test_the_name_is_kept_once_the_row_exists(
     client: AsyncClient, make_user: MakeUser
 ) -> None:

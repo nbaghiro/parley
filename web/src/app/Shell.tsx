@@ -65,7 +65,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       searches={searches.searches}
       searchesStatus={searches.status}
       needs={needsOf(searches)}
-      user={{ name: me.user.name, email: me.user.email }}
+      user={{ name: me.user.name, email: me.user.email, image: me.user.image }}
       onNavigate={mobile ? () => setDrawer(false) : undefined}
       onCommand={() => {
         setDrawer(false);

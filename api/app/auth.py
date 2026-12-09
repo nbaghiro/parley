@@ -103,6 +103,8 @@ class Claims:
     sub: str
     email: str
     name: str
+    # The profile photo, when the token carries one (Google sign-ins do).
+    image: str | None = None
 
 
 def origin(url: str) -> str:
@@ -327,7 +329,11 @@ async def verify_token(token: str) -> Claims:
     email = normalize_email(email)
     name = claims.get("name")
     name = name.strip() if isinstance(name, str) else ""
-    return Claims(sub=str(claims["sub"]), email=email, name=name or email.split("@")[0])
+    image = claims.get("image", claims.get("picture"))
+    image = image if isinstance(image, str) and image.startswith("https://") else None
+    return Claims(
+        sub=str(claims["sub"]), email=email, name=name or email.split("@")[0], image=image
+    )
 
 
 # --- the recruiter ---------------------------------------------------------------------------
@@ -344,6 +350,7 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
                 auth_id=claims.sub,
                 email=claims.email,
                 name=claims.name,
+                image=claims.image,
                 rules=dump(Rules(footer=Footer(name=claims.name))),
             )
             .on_conflict_do_nothing(index_elements=[User.auth_id])
@@ -354,6 +361,9 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
             raise InvalidToken("the user row vanished")
     if user.email != claims.email:
         user.email = claims.email
+    # A token without a photo leaves the stored one alone (dev tokens carry none).
+    if claims.image and user.image != claims.image:
+        user.image = claims.image
     return user
 
 

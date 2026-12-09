@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 
 import { avatarHue, initials } from "@/lib/format";
 
@@ -6,8 +6,32 @@ import { cx } from "./cx";
 
 const SIZES = { sm: "size-6 text-[10px]", md: "size-[30px] text-[11.5px]", lg: "size-[52px] text-[17px]" } as const;
 
-/** Initials on a soft tint of a hue derived from the person, readable in both themes. */
-export function Avatar({ name, seed, size = "md" }: { name: string; seed?: string; size?: keyof typeof SIZES }) {
+/** A profile photo when there is one, otherwise initials on a soft tint of a hue derived from the
+ *  person, readable in both themes. A photo that fails to load falls back to the initials. */
+export function Avatar({
+  name,
+  seed,
+  src,
+  size = "md",
+}: {
+  name: string;
+  seed?: string;
+  src?: string | null;
+  size?: keyof typeof SIZES;
+}) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (src && failed !== src) {
+    return (
+      <img
+        src={src}
+        alt=""
+        aria-hidden="true"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(src)}
+        className={cx("flex-none rounded-full bg-soft object-cover", SIZES[size])}
+      />
+    );
+  }
   const style = { "--h": avatarHue(seed ?? name) } as CSSProperties;
   return (
     <span

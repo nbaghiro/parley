@@ -123,3 +123,16 @@
 ::view-transition-new(root) {
   animation-duration: 0.2s;
 }
+
+/* Keep inputs as designed when the browser or a password manager fills them: no tinted fill,
+   and the text stays our ink. Browsers force the autofill background, so it's held off with a
+   transition that never finishes. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+  transition: background-color 600000s 0s, color 600000s 0s;
+}

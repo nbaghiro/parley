@@ -119,6 +119,7 @@ class DemoAccount(BaseModel):
     name: str
     stage: str
     lands: Literal["today", "search"]
+    image: str
 
 
 class NewAccount(BaseModel):
@@ -148,7 +149,9 @@ async def dev_token(body: TokenRequest) -> Token:
 @router.get("/accounts", response_model=list[DemoAccount], dependencies=[DevOnly])
 async def dev_accounts() -> list[DemoAccount]:
     return [
-        DemoAccount(key=a.key, email=a.email, name=a.name, stage=a.stage, lands=a.lands)
+        DemoAccount(
+            key=a.key, email=a.email, name=a.name, stage=a.stage, lands=a.lands, image=a.image
+        )
         for a in demo.ACCOUNTS
     ]
 
@@ -166,6 +169,7 @@ async def dev_seed_account(body: NewAccount, session: Session) -> SeededAccount:
         name=user.name,
         stage=template.stage,
         lands=template.lands,
+        image=template.image,
         token=auth.mint_dev_token(user.email, user.name),
         expires_in=auth.DEV_TOKEN_TTL,
     )

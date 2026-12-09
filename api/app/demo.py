@@ -14,10 +14,10 @@ The stages, in the order a recruiter meets them:
 - `new`      first sign-in: default rules, no searches, nothing connected
 - `drafting` first search drafted from a pasted job description, plan not started yet
 - `started`  first search just started: running, nothing sourced yet, nothing waiting
-- `active`   a few weeks in: Gmail and People Data Labs connected, searches running, paused
-             and closed, candidates at every stage with fits and reasons (two proposed, one
-             below the line, one added this morning and not scored yet), an intro waiting for
-             approval, a reply with its answer drafted, a hand-off, and a never-contact list
+- `active`   a few weeks in: Gmail connected, searches running, paused and closed,
+             candidates at every stage with fits and reasons (two proposed, one below the
+             line, one added this morning and not scored yet), an intro waiting for approval,
+             a reply with its answer drafted, a hand-off, and a never-contact list
 - `outreach` writing to people: Gmail connected, no quiet hours, Review everything, a running
              search with an intro email and a LinkedIn note waiting for approval, a follow-up
              approved for later, and five proposed people to approve whom the Writer then
@@ -103,6 +103,11 @@ class Account:
     stage: str
     # Where the app should open after signing in: Today, or the account's newest search.
     lands: Landing
+
+    @property
+    def image(self) -> str:
+        """The account's profile photo, bundled with the web app (`web/public/avatars`)."""
+        return f"/avatars/{self.key}.jpg"
 
 
 ACCOUNTS = [
@@ -551,6 +556,7 @@ async def _user(session: AsyncSession, account: Account, *, rules: Rules) -> Use
         auth_id=dev_sub(account.email),
         email=account.email,
         name=account.name,
+        image=account.image,
         rules=dump(rules),
         created_at=_now() - timedelta(days=30),
     )
@@ -730,6 +736,13 @@ class Seed:
         )
         self.session.add(row)
         await self.session.flush()
+        if sent and not inbound:
+            # As sending does: the person's last contact is the newest thing sent to them.
+            person = await self.session.get(Person, c.person_id)
+            if person is not None and (
+                person.last_contacted_at is None or person.last_contacted_at < at
+            ):
+                person.last_contacted_at = at
         return row
 
     async def ask(
@@ -1521,6 +1534,12 @@ async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
         "paused",
         days_ago=20,
     )
+    # Found on LinkedIn with no address, so each was written to there. Ines said yes and is
+    # the hire in progress, Marcus said no, and Yuki never answered before the search closed.
+    replies: dict[str, tuple[str, str]] = {
+        "Ines Duarte": ("interested", "Thanks Noor, yes, I'd like to hear more. Free Thursday?"),
+        "Marcus Webb": ("decline", "Appreciate it, but I'm happy where I am for now."),
+    }
     for i, (name, title, stage) in enumerate(
         [
             ("Ines Duarte", "Senior Data Engineer", "interested"),
@@ -1534,7 +1553,20 @@ async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
             profile=dump(Profile(title=title, location="Remote, Canada")),
             origin=_origin("export", 40 - i),
         )
-        await seed.candidate(data, person, stage=stage, days_ago=40 - i)
+        c = await seed.candidate(data, person, stage=stage, days_ago=40 - i)
+        await seed.message(
+            c,
+            f"Hi {name.split()[0]}, I'm hiring a data engineer at Coastline, remote in Canada, "
+            "on dbt, Airflow and Snowflake. Open to a short call?",
+            days_ago=38 - i,
+            key="step:0",
+            channel="linkedin",
+        )
+        if name in replies:
+            intent, body = replies[name]
+            await seed.message(
+                c, body, days_ago=36 - i, direction="in", channel="linkedin", intent=intent
+            )
     seed.activity("search.created", search=data, ago=timedelta(days=45))
     seed.activity("search.closed", search=data, data={"reason": "filled"}, ago=timedelta(days=4))
     seed.activity("search.paused", search=designer, ago=timedelta(days=6))

@@ -91,6 +91,8 @@ class User(Base):
     auth_id: Mapped[str] = mapped_column(Text, unique=True)
     email: Mapped[str] = mapped_column(CITEXT)
     name: Mapped[str] = mapped_column(Text)
+    # A profile photo URL: the one Neon Auth carries (Google's), or a bundled demo photo.
+    image: Mapped[str | None] = mapped_column(Text)
     rules: Mapped[dict[str, Any]] = _json("{}")
     # "Pause everything": no sends, no new work.
     paused_at: Mapped[datetime | None] = _at()

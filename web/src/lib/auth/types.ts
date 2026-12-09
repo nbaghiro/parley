@@ -42,7 +42,7 @@ export type NeonAuthClient = Common & {
 };
 
 /** A demo account from `make seed`, as GET /api/dev/accounts lists it. */
-export type DemoAccount = { email: string; name: string; stage: string; key?: string; lands?: "today" | "search" };
+export type DemoAccount = { email: string; name: string; stage: string; key?: string; lands?: "today" | "search"; image?: string };
 
 export type DevAuthClient = Common & {
   kind: "dev";

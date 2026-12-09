@@ -59,6 +59,8 @@ async def test_accounts_lists_the_demo_stages(client: AsyncClient) -> None:
     ]
     assert all(r["email"].endswith("@example.com") for r in rows)
     assert {r["lands"] for r in rows} == {"today", "search"}
+    # Each has its own photo, bundled with the web app.
+    assert {r["image"] for r in rows} == {f"/avatars/{r['key']}.jpg" for r in rows}
 
 
 @pytest.mark.parametrize("stage", ["new", "drafting", "started", "active", "wrapped"])

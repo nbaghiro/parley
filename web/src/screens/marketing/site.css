@@ -75,8 +75,8 @@
 .mx-wrap {
   max-width: 1600px;
   margin: 0 auto;
-  padding-left: 56px;
-  padding-right: 56px;
+  padding-left: clamp(56px, 6vw, 96px);
+  padding-right: clamp(56px, 6vw, 96px);
 }
 @media (max-width: 760px) {
   .mx-wrap {
@@ -471,7 +471,9 @@
 }
 @media (min-width: 1024px) {
   .mx-auth-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+    /* The form column hugs the form (72px edge + 400px form + a gap), so the landscape takes
+       the rest instead of leaving white space beside the form on wide windows. */
+    grid-template-columns: clamp(536px, 34vw, 640px) minmax(0, 1fr);
   }
 }
 /* The logo, the form and the links underneath share one left edge. */
@@ -506,7 +508,7 @@
 .mx-auth-side.mx-band {
   display: none;
   border-radius: 0;
-  margin: 12px 12px 12px 0;
+  margin: 16px 16px 16px 0;
   border-radius: 12px;
   padding: 0;
   background-position: center 20%;

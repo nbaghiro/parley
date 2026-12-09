@@ -70,6 +70,7 @@ create table "user" (
   auth_id            text not null unique,      -- the Neon Auth user id
   email              citext not null,
   name               text not null,
+  image              text,                      -- profile photo URL (Neon Auth's, or a demo's)
   rules              jsonb not null default '{}',
   paused_at          timestamptz,               -- "Pause everything": no sends, no new work
   plan               text not null default 'trial' check (plan in ('trial','monthly','annual','ended')),
@@ -82,7 +83,8 @@ create table "user" (
 
 `rules` holds the recruiter's defaults for every search, and a few settings that only make sense
 for the whole account (section 3.1). Billing is four columns because there is one plan; Stripe
-holds invoices and payment methods.
+holds invoices and payment methods. `image` is copied from the sign-in token when it carries a
+photo (a Google sign-in); without one the app shows initials.
 
 Parley has no table for passwords or sessions. Neon Auth keeps them in the `neon_auth` schema of
 the branch `NEON_AUTH_URL` points at, and `auth_id` is the id of the account there. The browser

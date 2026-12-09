@@ -265,6 +265,16 @@ async def test_a_dev_signed_token_must_carry_a_dev_subject() -> None:
         await auth.verify_token(token)
 
 
+async def test_the_profile_photo_comes_from_the_token(neon: tuple[Neon, respx.Route]) -> None:
+    fake, _ = neon
+    photo = "https://lh3.googleusercontent.com/a/photo"
+    assert (await auth.verify_token(fake.token(image=photo))).image == photo
+    # Google's OIDC name for it, and anything that isn't an https URL is dropped.
+    assert (await auth.verify_token(fake.token(picture=photo))).image == photo
+    assert (await auth.verify_token(fake.token(image="javascript:alert(1)"))).image is None
+    assert (await auth.verify_token(fake.token())).image is None
+
+
 async def test_a_missing_name_falls_back_to_the_address() -> None:
     claims = await auth.verify_token(auth.mint_dev_token("riley@example.com"))
     assert claims.name == "riley"

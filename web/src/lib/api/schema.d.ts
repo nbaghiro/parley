@@ -1458,6 +1458,8 @@ export interface components {
         DemoAccount: {
             /** Email */
             email: string;
+            /** Image */
+            image: string;
             /**
              * Key
              * @enum {string}
@@ -2973,6 +2975,8 @@ export interface components {
             email: string;
             /** Expires In */
             expires_in: number;
+            /** Image */
+            image: string;
             /**
              * Key
              * @enum {string}
@@ -3389,6 +3393,8 @@ export interface components {
             email: string;
             /** Id */
             id: string;
+            /** Image */
+            image: string | null;
             /** Name */
             name: string;
             /** Paused At */

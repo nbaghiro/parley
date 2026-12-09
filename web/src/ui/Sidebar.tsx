@@ -24,7 +24,7 @@ type SidebarProps = {
   searches: SearchSummary[];
   searchesStatus: "loading" | "ready" | "failed";
   needs: number;
-  user: { name: string; email: string };
+  user: { name: string; email: string; image?: string | null };
   /** Called after any link is followed, so the phone drawer can close. */
   onNavigate?: () => void;
   /** The top button opens the command panel. */
@@ -253,7 +253,7 @@ export function Sidebar({
           onNavigate={onNavigate}
         />
         <div className={cx("app-me flex items-center gap-2.5 px-2 py-1.5", collapsed && "flex-col")}>
-          <Avatar name={user.name || user.email} seed={user.email} size="sm" />
+          <Avatar name={user.name || user.email} seed={user.email} src={user.image} size="sm" />
           {collapsed ? null : (
             <div className="min-w-0 flex-1">
               <b className="block truncate text-[13px] font-medium">{user.name}</b>

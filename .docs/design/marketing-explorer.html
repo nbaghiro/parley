@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parley marketing explorer</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+<script src="data.js"></script>
+<style>
+/* Parley's tokens from web/src/ui/tokens.css. The skins in the script only nudge these. */
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --bg:#ffffff; --side:#f8f8f7; --card:#ffffff; --soft:#f5f5f4; --soft2:#ececea;
+  --ink:#1b1b1a; --mute:#6b6b68; --faint:#9a9a96; --line:#e9e9e6; --line2:#dededa;
+  --pri:#1b1b1a; --pri-ink:#ffffff; --acc:#4a5d78; --acc-soft:#eef1f5;
+  --hl:#fbf3dc; --hl-line:#efdfae; --hl-ink:#6b4f00;
+  --good:#2d7a4f; --warn:#a5660a; --bad:#b64330;
+  --av-l:90%; --av-t:30%;
+  --pop:0 1px 2px rgba(0,0,0,.04),0 12px 32px rgba(0,0,0,.08);
+  --comp:0 1px 2px rgba(0,0,0,.04),0 6px 20px rgba(0,0,0,.06);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg:#131416; --side:#0f1012; --card:#1b1c1f; --soft:#202125; --soft2:#2a2b30;
+  --ink:#ececee; --mute:#a1a3a9; --faint:#6f7178; --line:#26272b; --line2:#34353b;
+  --pri:#ececee; --pri-ink:#131416; --acc:#a3b3cb; --acc-soft:#222934;
+  --hl:#3a321c; --hl-line:#5a4b22; --hl-ink:#f1d88f;
+  --good:#6fcf97; --warn:#e9b45c; --bad:#f08a75;
+  --av-l:32%; --av-t:88%;
+  --pop:0 1px 2px rgba(0,0,0,.35),0 18px 44px rgba(0,0,0,.5);
+  --comp:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.35);
+}
+:root { --r:12px; --rs:10px; --hf:"Newsreader", Georgia, serif; --hw:400; --hls:-.025em; }
+[data-corners="crisp"] { --r:4px; --rs:4px; }
+[data-corners="soft"] { --r:20px; --rs:12px; }
+[data-type="sans"] { --hf:"Geist", system-ui, sans-serif; --hw:600; --hls:-.035em; }
+
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; }
+body { font-family:"Geist", system-ui, sans-serif; font-size:15px; line-height:1.55; color:var(--ink); background:var(--bg); -webkit-font-smoothing:antialiased; overflow:hidden; }
+button { font:inherit; color:inherit; cursor:pointer; }
+h1, h2, h3, h4, p, ul, ol, blockquote, dl, dd { margin:0; padding:0; }
+ul, ol { list-style:none; }
+h1, h2, h3 { text-wrap:balance; } p { text-wrap:pretty; }
+.hx { font-family:var(--hf); font-weight:var(--hw); letter-spacing:var(--hls); line-height:1.06; }
+.muted { color:var(--mute); } .faint { color:var(--faint); }
+.row { display:flex; align-items:center; gap:8px; } .grow { flex:1; min-width:0; }
+.ell { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* ---------- Explorer chrome ---------- */
+#bar { position:fixed; inset:0 0 auto 0; height:44px; z-index:100; display:flex; align-items:center; gap:14px; padding:0 12px; background:#161616; color:#ddd; font-size:12px; overflow-x:auto; scrollbar-width:none; }
+#bar .lbl { color:#8c8c8c; margin-right:5px; white-space:nowrap; }
+#bar .grp { display:flex; align-items:center; flex:none; }
+#bar select { appearance:none; border:0; background:#262626 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 7px center; color:#f0f0f0; height:26px; padding:0 22px 0 9px; border-radius:7px; font-size:12px; cursor:pointer; max-width:320px; }
+#bar .pg { display:flex; gap:2px; background:#232323; padding:2px; border-radius:7px; }
+#bar .pg button { border:0; background:none; color:#bbb; height:24px; padding:0 9px; border-radius:5px; font-size:12px; white-space:nowrap; }
+#bar .pg button[aria-pressed="true"] { background:#f2f2f2; color:#111; }
+#bar .title { font-weight:600; color:#fff; white-space:nowrap; }
+#bar .hide { margin-left:auto; border:0; background:#232323; color:#ccc; height:26px; padding:0 10px; border-radius:7px; white-space:nowrap; flex:none; }
+#show { position:fixed; right:12px; bottom:12px; z-index:100; border:0; background:#161616; color:#eee; height:30px; padding:0 12px; border-radius:9px; font-size:12px; display:none; }
+#note { position:fixed; left:12px; bottom:12px; z-index:95; max-width:400px; background:#161616; color:#d6d6d6; font-size:12px; line-height:1.45; padding:9px 12px; border-radius:9px; box-shadow:0 6px 18px rgba(0,0,0,.25); }
+#note b { color:#fff; }
+body.bare #bar, body.bare #note { display:none; } body.bare #show { display:block; }
+#preview { position:fixed; inset:44px 0 0 0; overflow:auto; background:var(--bg); }
+body.bare #preview { inset:0; }
+
+/* ---------- Shared parts ---------- */
+.marktile { display:grid; place-items:center; flex:none; background:var(--pri); }
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:44px; padding:0 18px; border-radius:var(--rs); border:1px solid var(--line2); background:var(--card); font-size:15px; font-weight:500; white-space:nowrap; }
+.btn:hover { border-color:var(--faint); }
+.btn.pri { background:var(--pri); color:var(--pri-ink); border-color:var(--pri); }
+.btn.pri:hover { opacity:.88; }
+.btn.sm { min-height:34px; padding:0 13px; font-size:14px; }
+.btn.xs { min-height:28px; padding:0 10px; font-size:12.5px; border-radius:calc(var(--rs) - 2px); }
+.btn.ghost { border-color:transparent; background:transparent; }
+.btn.ghost:hover { background:var(--soft2); }
+.pill { display:inline-flex; align-items:center; gap:7px; border:1px solid var(--line2); background:var(--card); border-radius:999px; padding:4px 12px; font-size:13px; color:var(--mute); }
+.eyebrow { font-size:12px; letter-spacing:.09em; text-transform:uppercase; color:var(--mute); font-weight:500; }
+.wrap { max-width:1180px; margin:0 auto; padding:0 32px; }
+.av { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; font-size:10.5px; font-weight:600; flex:none; background:hsl(var(--h) 45% var(--av-l)); color:hsl(var(--h) 45% var(--av-t)); }
+.av.sm { width:22px; height:22px; font-size:9px; }
+.fit { display:inline-flex; align-items:center; gap:8px; font-weight:600; font-size:12.5px; flex:none; font-variant-numeric:tabular-nums; }
+.fitbar { width:44px; height:4px; border-radius:2px; background:var(--soft2); overflow:hidden; } .fitbar i { display:block; height:100%; background:var(--acc); }
+.need { display:inline-flex; align-items:center; height:19px; border-radius:999px; background:var(--hl); color:var(--hl-ink); padding:0 7px; font-size:11.5px; font-weight:500; }
+
+/* Mock product cards, scaled down from the app */
+.mcard { background:var(--card); border:1px solid var(--line); border-radius:calc(var(--r) - 2px); overflow:hidden; font-size:13px; text-align:left; box-shadow:var(--comp); }
+.mcard-h { display:flex; align-items:center; gap:7px; padding:8px 13px; border-bottom:1px solid var(--line); font-size:11.5px; color:var(--mute); }
+.mcard-b { padding:12px 13px; }
+.mcard-f { display:flex; gap:6px; padding:9px 13px; border-top:1px solid var(--line); }
+.mcard h4 { font-family:var(--hf); font-weight:500; font-size:15px; letter-spacing:-.01em; margin-bottom:2px; }
+[data-type="sans"] .mcard h4 { font-weight:600; font-size:13.5px; }
+.mrow { display:flex; align-items:flex-start; gap:10px; padding:8px 0; border-top:1px solid var(--line); }
+.mrow:first-child { border-top:0; padding-top:0; }
+.mrow b { font-weight:500; display:block; } .mrow small { display:block; color:var(--mute); font-size:12px; line-height:1.4; }
+.mbody { font-family:"Newsreader", Georgia, serif; font-size:14px; line-height:1.55; }
+.mbody p + p { margin-top:.5em; }
+[data-type="sans"] .mbody { font-family:"Geist", sans-serif; font-size:13px; }
+.mquote { border-left:2px solid var(--line2); padding-left:10px; color:var(--mute); font-size:12.5px; margin-bottom:10px; }
+.msub { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--faint); margin:10px 0 6px; }
+.msub:first-child { margin-top:0; }
+.tick { display:flex; gap:7px; align-items:flex-start; padding:2px 0; font-size:12.5px; } .tick svg { color:var(--good); margin-top:3px; flex:none; }
+.rub { display:grid; grid-template-columns:110px 1fr 30px; gap:8px; align-items:center; font-size:12px; padding:2px 0; }
+.rub .bar { height:5px; background:var(--soft2); border-radius:3px; overflow:hidden; } .rub .bar i { display:block; height:100%; background:var(--acc); }
+.rub .w { text-align:right; color:var(--mute); }
+
+.mmsg { display:grid; grid-template-columns:22px minmax(0,1fr); gap:10px; margin-bottom:16px; }
+.mmsg .who { font-size:11.5px; margin:2px 0 3px; } .mmsg .who b { font-weight:600; } .mmsg .who span { color:var(--faint); margin-left:6px; }
+.mmsg .txt { font-family:"Newsreader", Georgia, serif; font-size:15px; line-height:1.5; margin-bottom:10px; }
+[data-type="sans"] .mmsg .txt { font-family:"Geist", sans-serif; font-size:13.5px; }
+.mumsg { margin:0 0 16px auto; max-width:78%; background:var(--soft); border-radius:12px 12px 4px 12px; padding:9px 13px; font-family:"Newsreader", Georgia, serif; font-size:14.5px; line-height:1.5; }
+[data-type="sans"] .mumsg { font-family:"Geist", sans-serif; font-size:13px; }
+
+/* App window */
+.win { border:1px solid var(--line2); border-radius:var(--r); background:var(--bg); box-shadow:var(--pop); overflow:hidden; text-align:left; }
+.win-bar { height:34px; display:flex; align-items:center; gap:6px; padding:0 12px; border-bottom:1px solid var(--line); background:var(--side); }
+.win-bar i { width:10px; height:10px; border-radius:50%; background:var(--line2); }
+.win-body { display:grid; grid-template-columns:184px minmax(0,1fr); height:var(--winh, 520px); }
+.win-side { background:var(--side); border-right:1px solid var(--line); padding:12px 8px; font-size:12px; }
+.win-side .it { display:flex; align-items:center; gap:8px; padding:5px 8px; border-radius:6px; color:var(--mute); white-space:nowrap; }
+.win-side .it.on { background:var(--soft2); color:var(--ink); font-weight:500; }
+.win-side .it .c { margin-left:auto; font-family:"Geist Mono", monospace; font-size:11px; color:var(--hl-ink); }
+.win-side .lab { font-size:11px; color:var(--faint); padding:12px 8px 4px; }
+.win-side svg { flex:none; }
+.win-main { overflow:hidden; display:flex; flex-direction:column; }
+.win-head { height:42px; flex:none; display:flex; align-items:center; gap:8px; padding:0 18px; border-bottom:1px solid var(--line); font-size:12.5px; }
+.win-head b { font-weight:600; }
+.win-thread { padding:20px 28px; overflow:hidden; flex:1; mask-image:linear-gradient(to bottom, black 85%, transparent); }
+.win-thread > * { max-width:520px; margin-left:auto; margin-right:auto; }
+
+/* Header and footer */
+.nav { display:flex; align-items:center; gap:28px; height:68px; }
+.brand { display:flex; align-items:center; gap:9px; font-size:17px; font-weight:600; letter-spacing:-.01em; border:0; background:none; padding:0; }
+.nav .links { display:flex; gap:24px; font-size:14px; color:var(--mute); }
+.nav .links button { border:0; background:none; padding:0; color:inherit; }
+.nav .links button:hover, .nav .links button[aria-current] { color:var(--ink); }
+.nav .right { margin-left:auto; display:flex; gap:6px; align-items:center; }
+.foot { border-top:1px solid var(--line); padding:48px 0 56px; font-size:14px; }
+.foot .cols { display:grid; grid-template-columns:1.4fr repeat(3, 1fr); gap:24px; }
+.foot h5 { font-size:13px; font-weight:600; margin:0 0 10px; }
+.foot li { color:var(--mute); padding:3px 0; }
+.foot .legal { margin-top:40px; color:var(--faint); font-size:13px; }
+
+/* Sections */
+.sec { padding:104px 0; }
+.sec.line { border-top:1px solid var(--line); }
+.sec-title { font-size:46px; margin-bottom:16px; }
+.sec-lede { font-size:17px; color:var(--mute); max-width:620px; }
+.center { text-align:center; } .center .sec-lede { margin:0 auto; }
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.grid3 { display:grid; grid-template-columns:repeat(3, 1fr); gap:20px; }
+.ccard { border:1px solid var(--line); border-radius:var(--r); background:var(--card); padding:24px; }
+.ccard .ico { width:38px; height:38px; display:grid; place-items:center; border-radius:var(--rs); background:var(--soft); color:var(--ink); margin-bottom:18px; }
+.ccard h3 { font-size:16.5px; font-weight:600; margin-bottom:6px; }
+.ccard p { color:var(--mute); font-size:15px; }
+.srcs { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; }
+.src { display:inline-flex; align-items:center; gap:8px; height:40px; padding:0 16px; border:1px solid var(--line); border-radius:999px; background:var(--card); font-size:14px; }
+.src svg { color:var(--mute); }
+.band { border-top:1px solid var(--line); background:var(--side); padding:88px 0; text-align:center; }
+.band .price { font-family:var(--hf); font-size:64px; line-height:1; letter-spacing:-.03em; }
+.faq dt { font-weight:600; font-size:15.5px; padding-top:20px; border-top:1px solid var(--line); margin-top:20px; }
+.faq dt:first-child { margin-top:0; border-top:0; padding-top:0; }
+.faq dd { color:var(--mute); margin-top:6px; }
+
+/* A: centred, as built */
+.a-hero { text-align:center; padding:72px 0 44px; }
+.a-hero h1 { font-size:66px; max-width:860px; margin:22px auto 18px; }
+.a-hero p { font-size:18px; color:var(--mute); max-width:700px; margin:0 auto 30px; }
+.a-stage { max-width:1240px; margin:0 auto; padding:0 24px 96px; }
+.a-stage .frame { position:relative; border:1px solid var(--line); border-radius:calc(var(--r) + 16px); background:var(--side); padding:56px 64px 40px; overflow:hidden; }
+.a-stage .frame::before { content:""; position:absolute; inset:0; background-image:radial-gradient(var(--line2) 1px, transparent 1px); background-size:20px 20px; -webkit-mask-image:radial-gradient(ellipse 70% 60% at 50% 0%, black, transparent); mask-image:radial-gradient(ellipse 70% 60% at 50% 0%, black, transparent); }
+.a-stage .win { position:relative; }
+
+/* B: split */
+.b-hero { display:grid; grid-template-columns:minmax(0, 0.9fr) minmax(0, 1.1fr); gap:56px; align-items:center; padding:64px 0 88px; }
+.b-hero h1 { font-size:58px; margin:18px 0 18px; }
+.b-hero p { font-size:18px; color:var(--mute); margin-bottom:28px; max-width:520px; }
+.b-hero .win { --winh:500px; }
+.b-hero .win-body { grid-template-columns:minmax(0,1fr); }
+.b-hero .win-side { display:none; }
+.b-hero .small { margin-top:18px; font-size:13.5px; color:var(--faint); }
+.b-strip { border-top:1px solid var(--line); border-bottom:1px solid var(--line); background:var(--side); padding:22px 0; }
+.b-strip .wrap { display:flex; align-items:center; gap:28px; flex-wrap:wrap; }
+.b-strip .wrap > span:first-child { font-size:13px; color:var(--mute); }
+.b-strip .s { display:inline-flex; align-items:center; gap:8px; font-size:14px; font-weight:500; }
+.b-strip .s svg { color:var(--mute); }
+.b-step { border:1px solid var(--line); border-radius:var(--r); background:var(--side); overflow:hidden; display:flex; flex-direction:column; }
+.b-step .art { padding:22px 22px 0; height:250px; overflow:hidden; -webkit-mask-image:linear-gradient(to bottom, black 80%, transparent); mask-image:linear-gradient(to bottom, black 80%, transparent); }
+.b-step .txt { padding:22px 24px 26px; background:var(--card); border-top:1px solid var(--line); flex:1; }
+.b-step .eyebrow { margin-bottom:8px; }
+.b-step h3 { font-size:19px; font-weight:600; margin-bottom:6px; letter-spacing:-.01em; }
+.b-step p { color:var(--mute); font-size:15px; }
+.b-ctl { display:grid; grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr); gap:64px; align-items:start; }
+.b-ctl .list > div { display:grid; grid-template-columns:40px 1fr; gap:14px; padding:22px 0; border-top:1px solid var(--line); }
+.b-ctl .list > div:first-child { border-top:0; padding-top:0; }
+.b-ctl .list .ico { width:40px; height:40px; display:grid; place-items:center; border-radius:var(--rs); background:var(--soft); }
+.b-ctl h3 { font-size:16.5px; font-weight:600; margin-bottom:4px; }
+.b-ctl p { color:var(--mute); }
+.b-price { display:grid; grid-template-columns:400px minmax(0,1fr); gap:64px; align-items:start; }
+.pcard { text-align:left; border:1px solid var(--line2); border-radius:calc(var(--r) + 4px); background:var(--card); padding:30px; box-shadow:var(--comp); }
+.pcard .price { font-family:var(--hf); font-size:60px; line-height:1; letter-spacing:-.03em; }
+.pcard ul { margin:22px 0 26px; }
+.pcard li { display:flex; gap:10px; padding:5px 0; font-size:14.5px; }
+.pcard li svg { color:var(--good); flex:none; margin-top:4px; }
+
+/* C: editorial */
+.c-mast { text-align:center; padding-top:26px; }
+.c-mast .brand { margin:0 auto; font-family:var(--hf); font-weight:var(--hw); font-size:30px; letter-spacing:-.02em; gap:10px; }
+.c-mast nav { display:flex; justify-content:center; gap:30px; margin-top:18px; padding:12px 0; border-top:1px solid var(--ink); border-bottom:1px solid var(--line2); font-size:13.5px; color:var(--mute); }
+.c-mast nav button { border:0; background:none; padding:0; color:inherit; } .c-mast nav button:hover, .c-mast nav button[aria-current] { color:var(--ink); }
+.c-mast nav .cta { color:var(--ink); font-weight:600; }
+.c-hero { padding:64px 0 40px; display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:56px; align-items:end; }
+.c-hero h1 { font-size:76px; line-height:1.0; letter-spacing:-.035em; }
+[data-type="sans"] .c-hero h1 { font-size:64px; }
+.c-hero .side p { font-family:"Newsreader", Georgia, serif; font-size:20px; line-height:1.5; color:var(--mute); margin-bottom:22px; }
+[data-type="sans"] .c-hero .side p { font-family:"Geist"; font-size:17px; }
+.c-fig { margin:12px 0 0; padding-bottom:16px; border-bottom:1px solid var(--line2); }
+.c-fig .win { --winh:500px; }
+.c-fig figcaption { font-size:13px; color:var(--mute); margin-top:12px; }
+.c-chap { display:grid; grid-template-columns:120px minmax(0,1fr) minmax(0,1fr); gap:40px; padding:56px 0; border-top:1px solid var(--line); align-items:start; }
+.c-chap:first-of-type { border-top:1px solid var(--ink); }
+.c-chap .n { font-family:var(--hf); font-size:64px; line-height:.9; color:var(--faint); }
+.c-chap h3 { font-family:var(--hf); font-weight:var(--hw); font-size:34px; letter-spacing:var(--hls); line-height:1.1; margin-bottom:14px; }
+.c-chap p { font-family:"Newsreader", Georgia, serif; font-size:19px; line-height:1.55; }
+[data-type="sans"] .c-chap p { font-family:"Geist"; font-size:16px; }
+.c-dl { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:0 56px; }
+.c-dl > div { padding:22px 0; border-top:1px solid var(--line); }
+.c-dl dt { font-family:var(--hf); font-weight:var(--hw); font-size:24px; letter-spacing:var(--hls); margin-bottom:6px; }
+.c-dl dd { color:var(--mute); font-size:16px; }
+.c-pull { font-family:"Newsreader", Georgia, serif; font-style:italic; font-size:30px; line-height:1.35; max-width:820px; border-left:2px solid var(--acc); padding-left:26px; }
+.c-pull cite { display:block; font-style:normal; font-family:"Geist"; font-size:13px; color:var(--mute); margin-top:12px; }
+.c-price { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:56px; border-top:1px solid var(--ink); padding-top:40px; }
+.c-price .price { font-family:var(--hf); font-size:120px; line-height:.9; letter-spacing:-.04em; }
+
+/* D: tour */
+.d-hero { text-align:center; padding:80px 0 0; }
+.d-hero h1 { font-size:60px; max-width:900px; margin:0 auto 18px; }
+.d-hero p { font-size:18px; color:var(--mute); max-width:640px; margin:0 auto 28px; }
+.d-shot { max-width:1080px; margin:56px auto 0; padding:0 32px; position:relative; }
+.d-shot::before { content:""; position:absolute; left:8%; right:8%; top:30%; bottom:-40px; background:radial-gradient(ellipse at center, var(--acc-soft), transparent 70%); z-index:0; }
+.d-shot .win { position:relative; z-index:1; --winh:470px; }
+.d-tabs { display:flex; gap:6px; justify-content:center; margin:36px 0 40px; flex-wrap:wrap; }
+.d-tabs button { border:1px solid var(--line2); background:var(--card); border-radius:999px; height:38px; padding:0 16px; font-size:14px; color:var(--mute); display:inline-flex; align-items:center; gap:8px; }
+.d-tabs button .k { font-family:"Geist Mono", monospace; font-size:12px; color:var(--faint); }
+.d-tabs button[aria-pressed="true"] { background:var(--pri); color:var(--pri-ink); border-color:var(--pri); }
+.d-tabs button[aria-pressed="true"] .k { color:inherit; opacity:.6; }
+.d-tour { display:grid; grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr); gap:64px; align-items:center; min-height:420px; }
+.d-tour h3 { font-family:var(--hf); font-weight:var(--hw); font-size:40px; letter-spacing:var(--hls); line-height:1.08; margin:10px 0 16px; }
+.d-tour p { font-size:17px; color:var(--mute); }
+.d-tour .stage { background:var(--side); border:1px solid var(--line); border-radius:calc(var(--r) + 8px); padding:40px; }
+.d-tour .stage .mcard { font-size:13.5px; }
+.d-dark { background:var(--pri); color:var(--pri-ink); padding:104px 0; }
+.d-dark .sec-lede { color:color-mix(in srgb, var(--pri-ink) 65%, transparent); }
+.d-dark .ccard { background:color-mix(in srgb, var(--pri-ink) 5%, transparent); border-color:color-mix(in srgb, var(--pri-ink) 14%, transparent); }
+.d-dark .ccard p { color:color-mix(in srgb, var(--pri-ink) 65%, transparent); }
+.d-dark .ccard .ico { background:color-mix(in srgb, var(--pri-ink) 10%, transparent); color:var(--pri-ink); }
+
+/* E: showcase */
+.e { --hf:"Geist", system-ui, sans-serif; --hw:600; --hls:-.045em; --pill:999px; }
+[data-theme="light"] .e { --sky:color-mix(in srgb, var(--acc) 35%, #8db3da); --sky1:color-mix(in srgb, var(--sky) 62%, #fff); --sky2:color-mix(in srgb, var(--sky) 32%, #fff); --sky3:color-mix(in srgb, var(--sky) 12%, #f7f6f0); }
+[data-theme="dark"] .e { --sky:color-mix(in srgb, var(--acc) 35%, #3d5c82); --sky1:color-mix(in srgb, var(--sky) 70%, #0c0d10); --sky2:color-mix(in srgb, var(--sky) 38%, #0c0d10); --sky3:color-mix(in srgb, var(--sky) 14%, #0c0d10); }
+.e .btn { border-radius:var(--pill); }
+.e .nav { gap:36px; }
+.e .nav .links { color:var(--ink); gap:22px; }
+.e-hero { padding:72px 32px 64px; }
+.e-hero h1 { font-size:76px; line-height:.98; max-width:720px; margin-bottom:26px; }
+.e-hero p { font-size:18px; line-height:1.5; color:var(--mute); max-width:460px; margin-bottom:36px; }
+.e-hero .btn { min-height:50px; padding:0 22px; font-size:15.5px; }
+.e-stage { position:relative; height:600px; border-radius:var(--r); overflow:hidden; background:linear-gradient(180deg, var(--sky1) 0%, var(--sky2) 58%, var(--sky3) 100%); }
+.e-stage .win { position:absolute; left:5%; top:48px; width:76%; --winh:620px; border-radius:calc(var(--r) - 2px); }
+.e-stage .win-bar { display:none; }
+.e-phone { position:absolute; right:5.5%; top:100px; width:216px; height:560px; border-radius:40px; background:#0b0b0c; padding:7px; box-shadow:0 24px 60px rgba(0,0,0,.25); }
+.e-phone .scr { height:100%; border-radius:33px; background:var(--bg); overflow:hidden; position:relative; font-size:11px; }
+.e-phone .isl { position:absolute; top:8px; left:50%; width:74px; height:22px; margin-left:-37px; background:#0b0b0c; border-radius:999px; }
+.e-phone .sb { display:flex; justify-content:space-between; padding:12px 20px 0; font-weight:600; font-size:11.5px; }
+.e-phone .top { display:flex; align-items:center; gap:4px; padding:16px 12px 8px; color:var(--acc); font-size:12px; }
+.e-phone .em { padding:4px 14px; }
+.e-phone .em h6 { font-size:14px; font-weight:600; letter-spacing:-.01em; margin:0 0 10px; line-height:1.3; }
+.e-phone .from { display:flex; gap:8px; align-items:center; padding-bottom:10px; border-bottom:1px solid var(--line); margin-bottom:10px; }
+.e-phone .from b { display:block; font-weight:600; font-size:11.5px; } .e-phone .from small { color:var(--faint); font-size:10px; }
+.e-phone .body p { font-size:11.5px; line-height:1.5; margin-bottom:8px; }
+.e-app { display:grid; grid-template-columns:200px minmax(0,1fr); height:var(--winh); }
+.e-side { background:var(--side); border-right:1px solid var(--line); padding:12px 10px; font-size:12.5px; }
+.e-side .acct { display:flex; align-items:center; gap:8px; padding:4px 6px 12px; font-weight:500; }
+.e-side .acct svg:last-child { margin-left:auto; color:var(--faint); }
+.e-side .srch { display:flex; align-items:center; gap:7px; border:1px solid var(--line); background:var(--card); border-radius:8px; height:30px; padding:0 9px; color:var(--faint); margin-bottom:10px; }
+.e-side .srch kbd { margin-left:auto; font-family:"Geist Mono", monospace; font-size:10.5px; }
+.e-side .it { display:flex; align-items:center; gap:9px; padding:6px 8px; border-radius:7px; color:var(--mute); white-space:nowrap; }
+.e-side .it.on { background:var(--card); color:var(--ink); box-shadow:0 0 0 1px var(--line); }
+.e-side .it .n { margin-left:auto; min-width:17px; height:17px; border-radius:999px; background:var(--ink); color:var(--bg); font-size:10px; display:grid; place-items:center; font-weight:600; }
+.e-side .it .c { margin-left:auto; color:var(--faint); font-size:11.5px; }
+.e-side .lab { font-size:11.5px; color:var(--faint); padding:14px 8px 4px; }
+.e-main { overflow:hidden; }
+.e-main .hd { height:46px; display:flex; align-items:center; gap:8px; padding:0 20px; border-bottom:1px solid var(--line); font-size:12.5px; font-weight:500; }
+.e-chip { display:inline-flex; align-items:center; gap:6px; height:26px; padding:0 9px; border:1px solid var(--line); border-radius:7px; font-size:11.5px; font-weight:400; color:var(--mute); }
+.e-chip svg { color:var(--good); }
+.e-main .in { padding:22px 26px; }
+.e-main h5 { font-size:21px; font-weight:600; letter-spacing:-.025em; margin:0; }
+.e-main .dt { color:var(--faint); font-size:12px; margin:2px 0 16px; }
+.e-need { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:10px; padding:12px 14px; font-size:12.5px; box-shadow:var(--comp); background:var(--card); }
+.e-need .ico { width:30px; height:30px; border-radius:8px; border:1px solid var(--line); display:grid; place-items:center; color:var(--mute); flex:none; }
+.e-need b { font-weight:600; display:block; } .e-need span.m { color:var(--mute); }
+.e-need .btn { border-radius:7px; }
+.e-stats { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; margin:12px 0 18px; }
+.e-stats > div { border:1px solid var(--line); border-radius:10px; padding:10px 12px; font-size:11.5px; color:var(--mute); }
+.e-stats .l { display:flex; align-items:center; gap:6px; } .e-stats .v { font-size:20px; font-weight:600; color:var(--ink); letter-spacing:-.02em; margin-top:6px; }
+.e-feed .r { display:flex; align-items:center; gap:10px; padding:9px 0; border-top:1px solid var(--line); font-size:12.5px; }
+.e-feed .r .t { margin-left:auto; color:var(--faint); font-size:11.5px; }
+.e-sec { padding:120px 0 0; }
+.e-sec h2 { font-family:var(--hf); font-weight:600; font-size:52px; letter-spacing:-.04em; line-height:1.02; max-width:680px; }
+.e-sec .ld { font-size:18px; color:var(--mute); max-width:520px; margin-top:18px; }
+.e-tiles { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:16px; margin-top:56px; }
+.e-tile { border-radius:var(--r); background:var(--side); border:1px solid var(--line); overflow:hidden; display:flex; flex-direction:column; }
+.e-tile .t { padding:28px 30px 0; }
+.e-tile h3 { font-size:22px; font-weight:600; letter-spacing:-.025em; margin-bottom:6px; }
+.e-tile p { color:var(--mute); font-size:15.5px; max-width:420px; }
+.e-tile .a { margin:28px 30px 0; flex:1; display:flex; align-items:flex-end; }
+.e-tile .a .mcard { width:100%; border-bottom-left-radius:0; border-bottom-right-radius:0; border-bottom:0; }
+.e-ctl { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:40px; margin-top:56px; padding-top:32px; border-top:1px solid var(--line); }
+.e-ctl .ico { width:36px; height:36px; border-radius:999px; background:var(--soft); display:grid; place-items:center; margin-bottom:16px; }
+.e-ctl h3 { font-size:16px; font-weight:600; letter-spacing:-.01em; margin-bottom:6px; }
+.e-ctl p { color:var(--mute); font-size:14.5px; }
+.e-end { margin:120px 0 0; border-radius:var(--r); padding:72px 64px; background:linear-gradient(180deg, var(--sky1), var(--sky3)); display:grid; grid-template-columns:minmax(0,1fr) 400px; gap:56px; align-items:center; }
+.e-end h2 { font-size:52px; font-weight:600; letter-spacing:-.04em; line-height:1.02; }
+.e-end p { font-size:17px; margin-top:16px; color:color-mix(in srgb, var(--ink) 72%, transparent); max-width:440px; }
+.e .pcard { border-radius:var(--r); }
+.e .foot { margin-top:120px; }
+.e-phead { padding:72px 32px 56px; }
+.e-phead h1 { font-size:68px; line-height:1; max-width:760px; margin-bottom:20px; }
+.e-phead p { font-size:18px; color:var(--mute); max-width:520px; }
+.e-pbody { display:grid; grid-template-columns:420px minmax(0,1fr); gap:72px; align-items:start; }
+
+/* Pricing page */
+.p-head { padding:80px 0 48px; }
+.p-head h1 { font-size:58px; margin:0 0 14px; }
+.p-head p { font-size:18px; color:var(--mute); max-width:620px; }
+.p-head.center p { margin:0 auto; }
+.p-body { display:grid; grid-template-columns:420px minmax(0,1fr); gap:64px; align-items:start; padding-bottom:104px; }
+.p-body.single { grid-template-columns:minmax(0,560px); justify-content:center; }
+.p-faqwide { max-width:760px; margin:0 auto; padding-bottom:104px; }
+</style>
+</head>
+<body>
+<div id="bar"></div>
+<button id="show">Show options <span style="opacity:.6">\</span></button>
+<div id="note"></div>
+<div id="preview"></div>
+
+<script>
+const S = window.SW;
+const ic = (n, s = 16) => window.SW_ICON(n, s, 1.8);
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const paras = (t) => t.split("\n\n").map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
+const MARK = (size, fg, hl) => `<svg width="${size}" height="${size}" viewBox="0 0 32 32" aria-hidden="true"><path d="M4 6.5A4.5 4.5 0 0 1 8.5 2h9A4.5 4.5 0 0 1 22 6.5v7a4.5 4.5 0 0 1-4.5 4.5H10l-5 4v-4.4A4.5 4.5 0 0 1 4 13.5z" fill="${fg}"/><path d="M28 16.5a4.5 4.5 0 0 0-4.5-4.5h-9a4.5 4.5 0 0 0-4.5 4.5v7a4.5 4.5 0 0 0 4.5 4.5H22l5 4v-4.4a4.5 4.5 0 0 0 1-2.6z" fill="${fg}" opacity=".55"/><path d="M14.5 12H22v1.5a4.5 4.5 0 0 1-4.5 4.5H10v-1.5a4.5 4.5 0 0 1 4.5-4.5z" fill="${hl}"/></svg>`;
+const tile = (size = 26, m = 16) => `<span class="marktile" style="width:${size}px;height:${size}px;border-radius:${Math.round(size * 0.31)}px">${MARK(m, "var(--pri-ink)", "var(--pri)")}</span>`;
+
+/* ---------- Copy, from web/src/screens/marketing and lib/site.ts ---------- */
+const PLAN = { monthly: 99, annual: 990, trialDays: 14 };
+const HEADLINES = [
+    ["current", "Agentic recruiting, with you approving every step.", "Parley's agents find and score candidates, then draft email and LinkedIn outreach for you to approve."],
+    ["outcome", "Find the right people, and approve every message before it sends.", "Describe the role. Parley finds and scores candidates, drafts outreach from your Gmail and LinkedIn, and brings the replies back to you."],
+    ["plain", "Parley finds candidates, writes to them and brings you the replies.", "You agree the plan, approve the people and approve each message. Parley does the searching, scoring, drafting and follow-up in between."],
+    ["control", "Recruiting outreach that waits for your approval.", "Parley's agents source and score candidates and draft every email and LinkedIn message. Nothing sends until you approve it."],
+];
+const AUDIENCE = "For recruiters and hiring managers";
+const CHAPTERS = [
+    ["Plan", "Start with the role", "Describe who you're hiring in the chat, or paste or attach a job description. Parley replies with a plan you can edit before anything runs."],
+    ["Review", "See who clears your bar", "Each candidate comes with a fit score and the reasons behind it. You approve the people worth contacting."],
+    ["Approve", "Approve every message", "Emails go out from your Gmail and messages from your LinkedIn only after you approve them, and replies come back into the same conversation."],
+    ["Replies", "Answer replies in one place", "Parley reads each reply, sorts it and drafts an answer from the role brief. When someone asks about pay or wants to talk to a person, it hands the thread to you."],
+];
+const CONTROLS = [
+    ["check", "Approval", "Nothing sends until you approve it. You can loosen this per search once you trust the drafts."],
+    ["mail", "Your accounts", "Emails go out from your own Gmail and messages from your own LinkedIn, within daily limits and outside quiet hours you set."],
+    ["layers", "Where people came from", "Every candidate shows its source, and anyone who opts out is never contacted again."],
+    ["handoff", "Hand-offs", "When a candidate asks about pay or wants to talk to a person, Parley stops and hands the thread to you."],
+];
+const SOURCES = [["mail", "Gmail"], ["users", "People Data Labs"], ["linkedin", "LinkedIn Recruiter exports"], ["linkedin", "Sales Navigator exports"], ["file", "LinkedIn profile PDFs"]];
+const FEATURES = [
+    "Unlimited searches, each with its own conversation and plan",
+    "Search plans, fit scores and the reasons behind each score",
+    "Imports from LinkedIn Recruiter, Sales Navigator, your connections export and profile PDFs",
+    "People search on People Data Labs, within each search's allowance",
+    "Work email finding and verification before every send",
+    "Intros and follow-ups sent from your Gmail, up to 200 a day",
+    "Connection requests and messages from your own LinkedIn account",
+    "Replies read and sorted, with answers drafted for you to approve",
+    "The morning brief and the Needs you queue",
+];
+const FAQ = [
+    ["How does the trial work?", `Your ${PLAN.trialDays}-day trial starts when you create an account and includes everything in the plan. Before it ends, Parley asks you to choose monthly or annual billing. If you don't, your searches pause and nothing more is sent.`],
+    ["What do I need to get started?", "A Gmail or Google Workspace address to send email from, and the role you're hiring for. Connect your LinkedIn account in Settings to message people there too. Outlook isn't supported yet."],
+    ["Do I need a People Data Labs account?", "No. Parley searches People Data Labs on its own account, and each search has an allowance of lookups you can raise. You can also add people from LinkedIn exports, profile PDFs or pasted profile text."],
+    ["Is email finding and verification extra?", "No. Parley finds work email addresses and checks them before every send at no extra cost."],
+    ["What kinds of roles does Parley work for?", "Any role you can describe. Parley scores people against the criteria you agree on in the plan, so it works for sales, healthcare, operations, finance and engineering hires alike."],
+    ["Is there a plan for teams?", "Each account is for one recruiter or hiring manager today. If you'd like Parley for a team, write to us."],
+];
+
+/* ---------- Options ---------- */
+const LAYOUTS = [
+    ["centered", "Centred (current)", "<b>Centred.</b> The current home page: a centred headline, the product in a dotted frame, the four controls as cards and a price band."],
+    ["split", "Split", "<b>Split.</b> Headline on the left and the live product on the right, the sources in a strip, the steps as cards with real UI, and pricing beside the FAQ."],
+    ["editorial", "Editorial", "<b>Editorial.</b> Reads like a long article: a masthead, a large serif headline, numbered chapters with the UI beside each one, and the price set as type."],
+    ["tour", "Product tour", "<b>Product tour.</b> A short hero over a big screenshot, then a tabbed tour of the four steps and the controls in a dark band."],
+    ["showcase", "Showcase", "<b>Showcase.</b> Tight sans headline on the left, pill buttons, and the app with the candidate's inbox on a phone over a sky backdrop tinted by the theme accent. Headings stay sans here."],
+];
+const SKINS = {
+    parley: { name: "Parley (current)", light: {}, dark: {} },
+    paper: { name: "Paper, warmer greys",
+        light: { bg: "#fdfcf9", side: "#f7f5f0", card: "#fffefb", soft: "#f4f2ec", soft2: "#ebe8e0", ink: "#1e1c18", mute: "#6e6a61", faint: "#9d988d", line: "#ebe7de", line2: "#dfd9ce", pri: "#1e1c18", acc: "#56627a", "acc-soft": "#efeff1" },
+        dark: { bg: "#161513", side: "#11100e", card: "#1e1d1a", soft: "#24221f", soft2: "#2e2c28", ink: "#eeebe4", mute: "#a8a398", faint: "#77736a", line: "#2b2925", line2: "#3a3732", pri: "#eeebe4", "pri-ink": "#161513", acc: "#b6bdcb", "acc-soft": "#25262b" } },
+    slate: { name: "Slate, cooler greys",
+        light: { side: "#f6f7f9", soft: "#f3f4f6", soft2: "#e8eaee", ink: "#181a1f", mute: "#636a76", faint: "#959ba6", line: "#e6e8ec", line2: "#d8dbe1", pri: "#181a1f", acc: "#3c5a88", "acc-soft": "#ebf0f8" },
+        dark: { bg: "#111318", side: "#0d0f13", card: "#181b21", soft: "#1e2128", soft2: "#282c35", ink: "#e8eaf0", mute: "#9ea4b0", faint: "#6c727e", line: "#242831", line2: "#333844", pri: "#e8eaf0", "pri-ink": "#111318", acc: "#9fb7dc", "acc-soft": "#1e2737" } },
+    sage: { name: "Sage accent", light: { acc: "#4d6a5b", "acc-soft": "#ecf2ee" }, dark: { acc: "#a3c1b0", "acc-soft": "#1e2925" } },
+    clay: { name: "Clay accent",
+        light: { acc: "#7c5a48", "acc-soft": "#f5eee9", hl: "#f8efe6", "hl-line": "#ead7c4", "hl-ink": "#6e4320" },
+        dark: { acc: "#d4b4a1", "acc-soft": "#2c231f", hl: "#382a20", "hl-line": "#56402e", "hl-ink": "#efc9a6" } },
+    ink: { name: "Ink, more contrast",
+        light: { ink: "#111110", mute: "#575754", faint: "#86867f", line: "#e2e2de", line2: "#cfcfca", pri: "#111110", acc: "#2e4767", "acc-soft": "#e9eef5" },
+        dark: { bg: "#0e0f10", side: "#0a0a0b", card: "#17181a", ink: "#f4f4f5", mute: "#b3b5ba", faint: "#80828a", line: "#2c2d31", line2: "#3d3e44", pri: "#f4f4f5", "pri-ink": "#0e0f10", acc: "#b5c4da" } },
+};
+const SKIN_KEYS = [...new Set(Object.values(SKINS).flatMap((s) => [...Object.keys(s.light), ...Object.keys(s.dark)]))];
+const OPTS = [
+    ["layout", "Layout", LAYOUTS.map(([k, l]) => [k, l])],
+    ["headline", "Headline", HEADLINES.map(([k, h]) => [k, h])],
+    ["skin", "Theme", Object.entries(SKINS).map(([k, v]) => [k, v.name])],
+    ["mode", "Mode", [["light", "Light"], ["dark", "Dark"]]],
+    ["type", "Headings", [["serif", "Serif (current)"], ["sans", "Sans"]]],
+    ["corners", "Corners", [["crisp", "Crisp"], ["default", "Default"], ["soft", "Soft"]]],
+];
+const KEY = "parley-marketing-explorer";
+const DEF = { page: "home", layout: "centered", headline: "current", skin: "parley", mode: "light", type: "serif", corners: "default", step: 0 };
+let st = { ...DEF };
+try { st = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch { st = { ...DEF }; }
+
+/* ---------- Product mock-ups ---------- */
+const P = (id) => S.candidates.find((c) => c.id === id);
+const av = (c, cls = "") => `<span class="av ${cls}" style="--h:${c.hue}">${c.initials}</span>`;
+const fit = (n) => `<span class="fit"><span class="fitbar"><i style="width:${n}%"></i></span>${n}</span>`;
+const short = { c1: "Built idempotent ledger services at Stripe; led the move to real-time settlement.", c2: "Owns the trading settlement pipeline at Wealthsimple, under OSFI audit.", c3: "Shopify Payments checkout; strong on fraud signals and retries." };
+const mPlan = () => `<div class="mcard"><div class="mcard-h">${ic("target", 12)} Plan<span class="grow"></span>Senior Backend Engineer</div><div class="mcard-b"><div class="msub">Must have</div>${S.criteria.mustHave.map((x) => `<div class="tick">${ic("check", 11)}${x}</div>`).join("")}<div class="msub">How I score people</div>${S.rubric.slice(0, 4).map((r) => `<div class="rub"><span>${r.label}</span><span class="bar"><i style="width:${r.weight * 3}%"></i></span><span class="w">${r.weight}%</span></div>`).join("")}</div><div class="mcard-f"><button class="btn pri xs">Start the search</button><button class="btn xs">Edit</button></div></div>`;
+const mPeople = () => `<div class="mcard"><div class="mcard-h">${ic("users", 12)} People<span class="grow"></span>7:58</div><div class="mcard-b"><h4>Approve 3 people</h4><div style="margin-top:10px">${["c1", "c2", "c3"].map((id) => { const c = P(id); return `<div class="mrow">${av(c, "sm")}<div class="grow"><b>${c.name}</b><small>${c.title} · ${c.company}</small><small style="margin-top:3px">${short[id]}</small></div>${fit(c.score)}</div>`; }).join("")}</div></div><div class="mcard-f"><button class="btn pri xs">Approve 3</button><button class="btn xs">Choose</button></div></div>`;
+const mDraft = () => { const d = S.drafts[0]; return `<div class="mcard"><div class="mcard-h">${ic("mail", 12)} Intro email · Priya Raman<span class="grow"></span>From your Gmail</div><div class="mcard-b"><div style="font-size:12px;margin-bottom:8px"><span class="faint">Subject</span>&nbsp; ${d.subject}</div><div class="mbody">${paras(d.body.split("\n\n").slice(0, 3).join("\n\n"))}</div></div><div class="mcard-f"><button class="btn pri xs">Approve</button><button class="btn xs">Edit</button><button class="btn ghost xs">Skip</button></div></div>`; };
+const mReply = () => `<div class="mcard"><div class="mcard-h">${ic("message", 12)} Reply from Fatima Haddad<span class="grow"></span>9:42</div><div class="mcard-b"><div class="mquote">I'm interested in hearing more. Before a call, can you tell me what on-call looks like for the team?</div><div class="msub">${ic("sparkle", 11)} Suggested answer, from the team brief</div><div class="mbody">${paras(S.suggestedReply.split("\n\n").slice(1, 3).join("\n\n"))}</div></div><div class="mcard-f"><button class="btn pri xs">Send</button><button class="btn xs">Edit</button><button class="btn ghost xs">I'll reply myself</button></div></div>`;
+const STEP_ART = [mPlan, mPeople, mDraft, mReply];
+function appWindow(withSide = true) {
+    const side = `<aside class="win-side"><div class="row" style="padding:2px 6px 12px;gap:7px">${tile(20, 12)}<b style="font-size:13px">Parley</b></div><div class="it on">${ic("home", 13)}Today</div><div class="it">${ic("inbox", 13)}Needs you<span class="c">6</span></div><div class="it">${ic("users", 13)}People</div><div class="it">${ic("clock", 13)}Activity</div><div class="lab">Searches</div>${S.searches.map((s) => `<div class="it" style="${s.id === "s1" ? "background:var(--soft2);color:var(--ink)" : ""}">${ic(s.status === "paused" ? "pause" : "play", 11)}<span class="ell">${s.role}</span></div>`).join("")}</aside>`;
+    return `<div class="win"><div class="win-bar"><i></i><i></i><i></i></div><div class="win-body">${withSide ? side : ""}<div class="win-main"><div class="win-head">${ic("play", 11)}<b>Senior Backend Engineer, Payments</b><span class="faint">Toronto or remote (Canada)</span></div><div class="win-thread">
+        <div class="mumsg">Senior backend engineer for Payments Platform, Toronto or remote in Canada. Payments or ledger experience matters most.</div>
+        <div class="mmsg">${tile(22, 13)}<div><div class="who"><b>Parley</b><span>7:58</span></div><div class="txt">Overnight I scored 38 new people. Twelve cleared your bar, and these three are the strongest.</div>${mPeople()}</div></div>
+        <div class="mmsg">${tile(22, 13)}<div><div class="who"><b>Parley</b><span>8:10</span></div><div class="txt">I drafted intros for all three. Each one opens with the work that matched.</div>${mDraft()}</div></div>
+    </div></div></div></div>`;
+}
+
+/* ---------- Shared sections ---------- */
+const hl = () => HEADLINES.find((h) => h[0] === st.headline) || HEADLINES[0];
+const go = (page) => `data-page="${page}"`;
+const cur = (on) => (on ? 'aria-current="page"' : "");
+const navLinks = () => `<button>How it works</button><button ${go("pricing")} ${cur(st.page === "pricing")}>Pricing</button><button>Security</button>`;
+const header = () => `<div class="wrap"><div class="nav"><button class="brand" ${go("home")}>${tile(28, 17)} Parley</button><div class="links">${navLinks()}</div><div class="right"><button class="btn ghost sm">Sign in</button><button class="btn pri sm">Start your trial</button></div></div></div>`;
+const footer = () => `<footer class="foot"><div class="wrap"><div class="cols"><div><div class="brand">${tile(24, 15)} Parley</div><p class="muted" style="margin-top:10px;max-width:260px">Agentic recruiting for recruiters and hiring managers.</p></div><div><h5>Product</h5><ul><li>How it works</li><li>Pricing</li><li>Security and data</li></ul></div><div><h5>Company</h5><ul><li>Contact</li><li>Privacy Policy</li><li>Terms of Service</li></ul></div><div><h5>Candidates</h5><ul><li>Contacted by someone using Parley?</li><li>Ask not to be contacted</li></ul></div></div><p class="legal">© 2026 GalleoApp, Inc.</p></div></footer>`;
+const ctas = (center = false) => `<div class="row" style="gap:10px;flex-wrap:wrap;${center ? "justify-content:center" : ""}"><button class="btn pri">Start your ${PLAN.trialDays}-day trial</button><button class="btn">How it works</button></div>`;
+const controlCards = () => `<div class="grid2">${CONTROLS.map(([i, t, b]) => `<div class="ccard"><div class="ico">${ic(i, 18)}</div><h3>${t}</h3><p>${b}</p></div>`).join("")}</div>`;
+const priceCard = () => `<div class="pcard"><div class="eyebrow">One plan</div><div class="row" style="align-items:baseline;gap:10px;margin-top:14px"><span class="price">$${PLAN.monthly}</span><span class="muted">per month</span></div><p class="muted" style="margin-top:10px;font-size:14px">Per recruiter, billed monthly. Or $${PLAN.annual} a year, which is two months free.</p><ul>${FEATURES.map((f) => `<li>${ic("check", 14)}${f}</li>`).join("")}</ul><button class="btn pri" style="width:100%">Start your ${PLAN.trialDays}-day trial</button></div>`;
+const faq = (items = FAQ) => `<dl class="faq">${items.map(([q, a]) => `<dt>${q}</dt><dd>${a}</dd>`).join("")}</dl>`;
+
+const U = S.org.user;
+function showcaseApp() {
+    const searches = S.searches.map((x) => `<div class="it">${ic(x.status === "paused" ? "pause" : "play", 12)}<span class="ell">${x.role}</span><span class="c">${x.id === "s1" ? 12 : x.status === "paused" ? "" : 4}</span></div>`).join("");
+    const side = `<aside class="e-side"><div class="acct">${tile(20, 12)}<span>${U.name}</span>${ic("chevronDown", 12)}</div><div class="srch">${ic("search", 12)}Search<kbd>⌘K</kbd></div><div class="it on">${ic("home", 13)}Today</div><div class="it">${ic("inbox", 13)}Needs you<span class="n">6</span></div><div class="it">${ic("users", 13)}People</div><div class="it">${ic("message", 13)}Replies<span class="c">3</span></div><div class="lab">Searches</div>${searches}</aside>`;
+    const stat = (i, l, v) => `<div><div class="l">${ic(i, 12)}${l}</div><div class="v">${v}</div></div>`;
+    const feed = [["c5", "Fatima Haddad replied and asked about on-call", "9:42"], ["c6", "Tom Lindqvist booked a call for Thursday", "9:10"], ["c4", "Follow-up sent to Daniel Kwon, as approved", "8:30"]];
+    const main = `<div class="e-main"><div class="hd">Today<span class="grow"></span><span class="e-chip">${ic("check", 11)}Sending from Gmail</span><span class="e-chip">${ic("clock", 11)}Quiet from 8 pm</span></div><div class="in">
+        <h5>Morning, ${U.first}</h5><div class="dt">Tuesday, 8 December</div>
+        <div class="e-need"><span class="ico">${ic("users", 15)}</span><div class="grow"><b>Twelve people cleared your bar overnight</b><span class="m">Senior Backend Engineer, Payments. Priya Raman, Marcus Oyelaran and Elena Sokolova are the strongest.</span></div><button class="btn pri xs">Review 3</button><button class="btn xs">Later</button></div>
+        <div class="e-stats">${stat("send", "Sent for you", 31)}${stat("check", "Approved by you", 14)}${stat("clock", "Held for quiet hours", 6)}${stat("message", "Replies", 3)}</div>
+        <div class="e-feed">${feed.map(([id, t, at]) => `<div class="r">${av(P(id), "sm")}<span>${t}</span><span class="t">${at}</span></div>`).join("")}</div>
+    </div></div>`;
+    return `<div class="win"><div class="e-app">${side}${main}</div></div>`;
+}
+function showcasePhone() {
+    const d = S.drafts[0];
+    return `<div class="e-phone"><div class="scr"><span class="isl"></span><div class="sb"><span>9:41</span><span>${ic("mail", 11)}</span></div><div class="top">${ic("chevronRight", 13).replace("<svg", '<svg style="transform:scaleX(-1)"')}Inbox</div><div class="em"><h6>${d.subject}</h6><div class="from">${av({ hue: 210, initials: U.initials }, "sm")}<div><b>${U.name}</b><small>to Priya · 10:04</small></div></div><div class="body">${paras(d.body.split("\n\n").slice(0, 4).join("\n\n"))}</div></div></div></div>`;
+}
+const eHeader = () => `<div class="wrap"><div class="nav"><button class="brand" ${go("home")}>${tile(28, 17)} Parley</button><div class="links">${navLinks()}</div><div class="right"><button class="btn ghost sm">Sign in</button><button class="btn pri sm">Start your trial</button></div></div></div>`;
+
+/* ---------- Home layouts ---------- */
+const HOME = {
+    centered: () => { const [, h, l] = hl(); return `${header()}
+        <section class="wrap a-hero"><span class="pill">${AUDIENCE}</span><h1 class="hx">${h}</h1><p>${l}</p>${ctas(true)}</section>
+        <section class="a-stage"><div class="frame">${appWindow()}</div></section>
+        <section class="sec line"><div class="wrap center"><h2 class="hx sec-title">Works with what you already use</h2><p class="sec-lede" style="margin-bottom:32px">Find people on People Data Labs or bring them in from LinkedIn, and send from your own Gmail and LinkedIn accounts.</p><div class="srcs">${SOURCES.map(([i, s]) => `<span class="src">${ic(i, 15)}${s}</span>`).join("")}</div></div></section>
+        <section class="sec line"><div class="wrap"><div class="center" style="margin-bottom:48px"><h2 class="hx sec-title">Parley does the legwork. Decisions stay with you.</h2><p class="sec-lede">Your rules apply to every search. You can change them from the conversation or in Ground rules.</p></div>${controlCards()}</div></section>
+        <section class="band"><div class="wrap"><h2 class="hx sec-title">Start your ${PLAN.trialDays}-day trial</h2><p class="muted" style="margin-bottom:22px"><span class="price">$${PLAN.monthly}</span> per month for one recruiter, after the trial.</p>${ctas(true)}</div></section>${footer()}`; },
+    split: () => { const [, h, l] = hl(); return `${header()}
+        <section class="wrap b-hero"><div><span class="pill">${AUDIENCE}</span><h1 class="hx">${h}</h1><p>${l}</p>${ctas()}<p class="small">${PLAN.trialDays}-day trial, then $${PLAN.monthly} a month. Gmail or Google Workspace required.</p></div>${appWindow(false)}</section>
+        <section class="b-strip"><div class="wrap"><span>Works with</span>${SOURCES.map(([i, s]) => `<span class="s">${ic(i, 16)}${s}</span>`).join("")}</div></section>
+        <section class="sec"><div class="wrap"><h2 class="hx sec-title">How a search runs</h2><p class="sec-lede" style="margin-bottom:44px">Every search is a conversation. Parley does the work between your decisions, and each decision shows up as a card you can approve, change or skip.</p><div class="grid3">${CHAPTERS.slice(0, 3).map(([k, t, b], i) => `<div class="b-step"><div class="art">${STEP_ART[i]()}</div><div class="txt"><div class="eyebrow">0${i + 1} · ${k}</div><h3>${t}</h3><p>${b}</p></div></div>`).join("")}</div></div></section>
+        <section class="sec line"><div class="wrap b-ctl"><div><h2 class="hx sec-title">Parley does the legwork. Decisions stay with you.</h2><p class="sec-lede">Your rules apply to every search. You can change them from the conversation or in Ground rules.</p></div><div class="list">${CONTROLS.map(([i, t, b]) => `<div><span class="ico">${ic(i, 18)}</span><div><h3>${t}</h3><p>${b}</p></div></div>`).join("")}</div></div></section>
+        <section class="sec line" style="background:var(--side)"><div class="wrap b-price">${priceCard()}<div><h2 class="hx sec-title" style="font-size:38px">Questions</h2>${faq(FAQ.slice(0, 5))}</div></div></section>${footer()}`; },
+    editorial: () => { const [, h, l] = hl(); return `<div class="wrap c-mast"><button class="brand" ${go("home")}>${MARK(30, "var(--ink)", "var(--hl)")} Parley</button><nav>${navLinks()}<button>Sign in</button><button class="cta">Start your trial</button></nav></div>
+        <section class="wrap c-hero"><h1 class="hx">${h}</h1><div class="side"><p>${l}</p>${ctas()}</div></section>
+        <section class="wrap"><figure class="c-fig">${appWindow()}<figcaption>A search in Parley. Overnight it scored 38 people and brought the three strongest to you, each with the reason it picked them, and an intro for each one to approve.</figcaption></figure></section>
+        <section class="wrap" style="padding-top:72px"><div class="eyebrow" style="margin-bottom:22px">How a search runs</div>${CHAPTERS.map(([k, t, b], i) => `<div class="c-chap"><span class="n">${i + 1}</span><div><h3>${t}</h3><p>${b}</p></div><div>${STEP_ART[i]()}</div></div>`).join("")}</section>
+        <section class="wrap" style="padding:72px 32px"><blockquote class="c-pull">Parley does the legwork. Decisions stay with you: who to contact, what to say, and when a conversation needs a person.</blockquote></section>
+        <section class="wrap" style="padding-bottom:88px"><div class="eyebrow" style="margin-bottom:10px">What stays with you</div><dl class="c-dl">${CONTROLS.map(([, t, b]) => `<div><dt>${t}</dt><dd>${b}</dd></div>`).join("")}<div><dt>Sources</dt><dd>${SOURCES.map((s) => s[1]).join(", ")}.</dd></div><div><dt>Roles</dt><dd>Any role you can describe. Parley scores people against the criteria you agree on in the plan.</dd></div></dl></section>
+        <section class="wrap" style="padding-bottom:104px"><div class="c-price"><div><div class="eyebrow">Pricing</div><div class="price hx" style="margin-top:18px">$${PLAN.monthly}</div><p class="muted" style="margin-top:14px">per month for one recruiter or hiring manager, or $${PLAN.annual} a year. Every feature is included, and the ${PLAN.trialDays}-day trial starts when you sign up.</p><div style="margin-top:24px">${ctas()}</div></div><div>${faq(FAQ.slice(0, 4))}</div></div></section>${footer()}`; },
+    tour: () => { const [, h, l] = hl(); const i = st.step; const [k, t, b] = CHAPTERS[i]; return `${header()}
+        <section class="d-hero wrap"><span class="pill">${AUDIENCE}</span><h1 class="hx" style="margin-top:22px">${h}</h1><p>${l}</p>${ctas(true)}</section>
+        <section class="d-shot">${appWindow()}</section>
+        <section class="sec" style="padding-top:120px"><div class="wrap"><div class="center"><h2 class="hx sec-title">How a search runs</h2><p class="sec-lede">Four steps, with your approval at each one.</p></div><div class="d-tabs">${CHAPTERS.map(([kk], j) => `<button data-step="${j}" aria-pressed="${i === j}"><span class="k">0${j + 1}</span>${kk}</button>`).join("")}</div>
+            <div class="d-tour"><div><div class="eyebrow">Step ${i + 1} of 4 · ${k}</div><h3>${t}</h3><p>${b}</p>${i < 3 ? `<button class="btn sm" style="margin-top:24px" data-step="${i + 1}">Next: ${CHAPTERS[i + 1][0]} ${ic("arrowRight", 14)}</button>` : ""}</div><div class="stage">${STEP_ART[i]()}</div></div></div></section>
+        <section class="d-dark"><div class="wrap"><div class="center" style="margin-bottom:48px"><h2 class="hx sec-title">Parley does the legwork. Decisions stay with you.</h2><p class="sec-lede">Your rules apply to every search. You can change them from the conversation or in Ground rules.</p></div>${controlCards()}</div></section>
+        <section class="sec"><div class="wrap center"><h2 class="hx sec-title">Works with what you already use</h2><div class="srcs" style="margin:28px 0 72px">${SOURCES.map(([ii, s]) => `<span class="src">${ic(ii, 15)}${s}</span>`).join("")}</div><div style="max-width:440px;margin:0 auto">${priceCard()}</div></div></section>${footer()}`; },
+    showcase: () => { const [, h, l] = hl(); return `<div class="e">${eHeader()}
+        <section class="wrap e-hero"><h1 class="hx">${h}</h1><p>${l}</p><div class="row" style="gap:10px;flex-wrap:wrap"><button class="btn pri">Start your ${PLAN.trialDays}-day trial</button><button class="btn">How it works</button></div></section>
+        <section class="wrap"><div class="e-stage">${showcaseApp()}${showcasePhone()}</div></section>
+        <section class="wrap e-sec"><h2>Parley does the legwork. Decisions stay with you.</h2><p class="ld">Every search is a conversation. Parley works between your decisions, and each decision shows up as a card you can approve, change or skip.</p>
+            <div class="e-tiles">${CHAPTERS.map(([, t, b], i) => `<div class="e-tile"><div class="t"><h3>${t}</h3><p>${b}</p></div><div class="a">${STEP_ART[i]()}</div></div>`).join("")}</div></section>
+        <section class="wrap e-sec"><h2>Your rules apply to every search.</h2><p class="ld">You can change them from the conversation or in Ground rules.</p><div class="e-ctl">${CONTROLS.map(([i, t, b]) => `<div><div class="ico">${ic(i, 16)}</div><h3>${t}</h3><p>${b}</p></div>`).join("")}</div></section>
+        <section class="wrap"><div class="e-end"><div><h2>Start your ${PLAN.trialDays}-day trial</h2><p>One plan with every feature, $${PLAN.monthly} a month for one recruiter after the trial. Find people on People Data Labs or bring them in from LinkedIn, and send from your own Gmail and LinkedIn.</p></div>${priceCard()}</div></section>${footer()}</div>`; },
+};
+function pricing() {
+    const L = st.layout;
+    const lede = `Every feature, for one recruiter or hiring manager. Your ${PLAN.trialDays}-day trial starts when you sign up.`;
+    if (L === "editorial") return `${HOME.editorial().split('<section class="wrap c-hero">')[0]}<section class="wrap" style="padding:64px 32px 40px"><div class="eyebrow">Pricing</div><h1 class="hx" style="font-size:72px;margin:14px 0 18px">One plan with everything in it</h1><p class="muted" style="font-size:19px;max-width:640px">${lede}</p></section><section class="wrap" style="padding-bottom:104px"><div class="c-price"><div><div class="price hx">$${PLAN.monthly}</div><p class="muted" style="margin:14px 0 26px">Per recruiter, billed monthly. Or $${PLAN.annual} a year, which is two months free.</p><ul>${FEATURES.map((f) => `<li class="tick" style="font-size:15px;padding:5px 0">${ic("check", 13)}${f}</li>`).join("")}</ul><div style="margin-top:26px">${ctas()}</div></div><div>${faq()}</div></div></section>${footer()}`;
+    if (L === "showcase") return `<div class="e">${eHeader()}<section class="wrap e-phead"><h1 class="hx">One plan with everything in it</h1><p>${lede}</p></section><section class="wrap e-pbody">${priceCard()}<div>${faq()}</div></section>${footer()}</div>`;
+    const head = (center) => `<section class="wrap p-head ${center ? "center" : ""}"><h1 class="hx">One plan with everything in it</h1><p>${lede}</p></section>`;
+    if (L === "split") return `${header()}${head(false)}<section class="wrap p-body">${priceCard()}<div>${faq()}</div></section>${footer()}`;
+    if (L === "tour") return `${header()}${head(true)}<section class="wrap p-body single">${priceCard()}</section><section class="d-dark" style="padding:88px 0"><div class="wrap" style="max-width:820px"><h2 class="hx sec-title center">Questions</h2><dl class="faq" style="margin-top:32px">${FAQ.map(([q, a]) => `<dt style="border-color:color-mix(in srgb,var(--pri-ink) 14%,transparent)">${q}</dt><dd style="color:color-mix(in srgb,var(--pri-ink) 65%,transparent)">${a}</dd>`).join("")}</dl></div></section>${footer()}`;
+    return `${header()}${head(true)}<section class="wrap p-body single">${priceCard()}</section><section class="wrap p-faqwide"><h2 class="hx sec-title center" style="font-size:38px;margin-bottom:28px">Questions</h2>${faq()}</section>${footer()}`;
+}
+
+/* ---------- Render ---------- */
+function applyTheme() {
+    const r = document.documentElement;
+    r.dataset.theme = st.mode; r.dataset.type = st.type; r.dataset.corners = st.corners;
+    SKIN_KEYS.forEach((k) => r.style.removeProperty(`--${k}`));
+    Object.entries((SKINS[st.skin] || SKINS.parley)[st.mode]).forEach(([k, v]) => r.style.setProperty(`--${k}`, v));
+}
+function render(keep = false) {
+    applyTheme();
+    const pv = document.getElementById("preview");
+    const top = pv.scrollTop;
+    const pg = `<div class="grp"><span class="lbl">Page</span><div class="pg">${[["home", "Home"], ["pricing", "Pricing"]].map(([k, l]) => `<button data-page="${k}" aria-pressed="${st.page === k}">${l}</button>`).join("")}</div></div>`;
+    document.getElementById("bar").innerHTML = `<span class="title">Parley marketing</span>${pg}${OPTS.map(([key, label, opts]) => `<div class="grp"><span class="lbl">${label}</span><select data-opt="${key}">${opts.map(([v, l]) => `<option value="${v}" ${st[key] === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>`).join("")}<button class="hide" id="hide">Hide <span style="opacity:.6">\\</span></button>`;
+    document.getElementById("note").innerHTML = `${LAYOUTS.find((x) => x[0] === st.layout)[2]} <span style="opacity:.55">[ and ] switch layouts.</span>`;
+    pv.innerHTML = st.page === "pricing" ? pricing() : HOME[st.layout]();
+    pv.scrollTop = keep ? top : 0;
+    localStorage.setItem(KEY, JSON.stringify(st));
+}
+document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-page],[data-step],#hide,#show");
+    if (!el) return;
+    if (el.id === "hide" || el.id === "show") { document.body.classList.toggle("bare"); return; }
+    if (el.dataset.step) { st.step = Number(el.dataset.step); render(true); return; }
+    st.page = el.dataset.page; render();
+});
+document.addEventListener("change", (e) => { const k = e.target.dataset.opt; if (k) { st[k] = e.target.value; render(true); } });
+document.addEventListener("keydown", (e) => {
+    if (e.target.matches("select")) return;
+    if (e.key === "\\") document.body.classList.toggle("bare");
+    if (e.key === "[" || e.key === "]") {
+        const i = LAYOUTS.findIndex((x) => x[0] === st.layout);
+        st.layout = LAYOUTS[(i + (e.key === "]" ? 1 : LAYOUTS.length - 1)) % LAYOUTS.length][0];
+        render();
+    }
+});
+render();
+</script>
+</body>
+</html>
