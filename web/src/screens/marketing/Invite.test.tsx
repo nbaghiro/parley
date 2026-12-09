@@ -57,6 +57,14 @@ describe("invite-only sign-up", () => {
     expect(window.location.pathname).toBe("/invite");
   });
 
+  it("opens the sign-up form from an invite link", async () => {
+    restore = fakeApi({}).restore;
+    at("/signup?email=riley%40northwind.example");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Create your account" })).toBeTruthy();
+    expect(window.location.pathname).toBe("/signup");
+  });
+
   it("walks through the questions and sends the answers", async () => {
     const api = fakeApi({
       "POST /api/invites": { status: 202, body: { ok: true } },

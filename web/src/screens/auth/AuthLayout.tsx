@@ -61,7 +61,7 @@ export function AuthLayout(props: Props) {
         <div className="mx-auth-form">
           <Brand />
           <main>
-            <div style={{ width: "100%", maxWidth: 400 }}>
+            <div style={{ width: "100%", maxWidth: "var(--auth-form)" }}>
               <Form {...props} />
             </div>
           </main>

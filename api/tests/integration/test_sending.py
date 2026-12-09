@@ -350,3 +350,26 @@ async def test_marking_a_linkedin_note_sent_moves_an_approved_candidate_on(
     await session.commit()
     assert note.status == "sent" and note.sent_at == now
     assert c.stage == "contacted"
+
+
+# --- local testing ------------------------------------------------------------------------------
+
+
+async def test_send_redirect_delivers_to_the_tester_and_says_who_it_was_for(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "send_redirect", "tester@example.com")
+    _, m = await approved(session, make_user)
+    person = await session.scalar(select(Person))
+    assert person is not None and person.email
+    assert (await sending.send_now(session, m.id)).outcome == "ready"
+    [sent] = FakeGmail.sent
+    assert str(sent.message["To"]).endswith("<tester@example.com>")
+    payload = sent.message.get_payload(decode=True)
+    assert isinstance(payload, bytes)
+    body = payload.decode()
+    assert body.startswith("[Local test: Parley would have sent this to ")
+    assert person.email in body.splitlines()[0]
+    # What Parley records is unchanged: the message is still the person's.
+    stored = await session.get(Message, m.id)
+    assert stored is not None and stored.status == "sent" and "Local test" not in stored.body

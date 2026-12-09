@@ -102,6 +102,11 @@ class Settings(BaseSettings):
     # INVITE_ALLOW (addresses, or `@domain` for a whole domain, comma-separated) or one whose
     # invite request has `invited_at` set. People who already have an account sign in as before.
     invite_only: bool = False
+    # Local testing with real Gmail: every email Parley sends goes to this address instead of
+    # the person it's for, with a line at the top naming who it was meant for. Everything else
+    # is real: Gmail sends it, it threads, and a reply to it is read as that person's reply.
+    # Production refuses to start with it set.
+    send_redirect: str = ""
     invite_allow: Annotated[frozenset[str], NoDecode] = frozenset()
 
     # The `parley_session` cookie's `Secure` flag. Unset, it follows APP_URL: on for https, off
@@ -251,6 +256,8 @@ class Settings(BaseSettings):
             )
         if self.auth_dev_issuer:
             errors.append("AUTH_DEV_ISSUER must be off: it lets anyone mint a sign-in token")
+        if self.send_redirect:
+            errors.append("SEND_REDIRECT must be empty: it sends every email to one address")
         if self.auth_stand_in:
             errors.append(
                 "AUTH_STAND_IN must be off: its code is always 000000, so anyone could sign in "

@@ -188,3 +188,8 @@ def test_the_cookie_is_secure_on_https_unless_told_otherwise() -> None:
 def test_trusted_origins_are_a_comma_separated_list() -> None:
     parsed = Settings(trusted_origins="http://parley.localhost/, https://a.example")
     assert parsed.trusted_origins == ("http://parley.localhost", "https://a.example")
+
+
+def test_production_refuses_a_send_redirect() -> None:
+    errors = production(send_redirect="tester@example.com").production_errors()
+    assert any("SEND_REDIRECT" in e for e in errors)

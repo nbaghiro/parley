@@ -79,8 +79,6 @@ const STATIC: Record<string, Route> = {
 
 export function matchRoute(pathname: string): Route {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-  // While sign-up is invite-only, its page is the request-an-invite form.
-  if (path === "/signup" && !openSignup()) return { name: "moved", to: "/invite" };
   const fixed = STATIC[path];
   if (fixed) return fixed;
   // The design preview that lived under /v2 is now the product itself: old /v2 links go to the
@@ -128,6 +126,11 @@ export function redirectFor(
   if (route.name === "moved") {
     const url = new URL(href, "http://parley.local");
     return route.to + url.search + url.hash;
+  }
+  // While sign-up is invite-only, /signup is the request-an-invite form, except from an invite
+  // link (/signup?email=...). The API decides whether that address may sign up.
+  if (route.name === "signup" && status !== "authed" && !openSignup()) {
+    if (!new URL(href, "http://parley.local").searchParams.get("email")) return "/invite";
   }
   // "/" is Today when signed in and the marketing page when signed out.
   if (status === "anon" && route.name === "today") return null;

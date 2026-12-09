@@ -335,9 +335,15 @@ def render(
     assert person.email
     unsubscribe = unsubscribe_url(user.id, candidate.id, person.email)
     text = f"{message.body.strip()}\n\n{footer_text(user, rules, unsubscribe)}\n"
+    to = formataddr((one_line(person.name), person.email))
+    redirect = get_settings().send_redirect.strip()
+    if redirect:
+        # Local testing (SEND_REDIRECT): the email goes to the tester, saying who it was for.
+        text = f"[Local test: Parley would have sent this to {to}]\n\n{text}"
+        to = formataddr((f"{one_line(person.name)} (test)", redirect))
     email = EmailMessage(policy=SEND_POLICY)
     email["From"] = formataddr((one_line(rules.footer.name) or one_line(user.name), sender))
-    email["To"] = formataddr((one_line(person.name), person.email))
+    email["To"] = to
     email["Subject"] = one_line(message.subject or "")
     email["Date"] = format_datetime(at or datetime.now(UTC))
     email["Message-ID"] = header_id(message.id, sender)

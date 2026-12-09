@@ -471,17 +471,21 @@
 }
 @media (min-width: 1024px) {
   .mx-auth-grid {
-    /* The form column hugs the form (72px edge + 400px form + a gap), so the landscape takes
-       the rest instead of leaving white space beside the form on wide windows. */
-    grid-template-columns: clamp(536px, 34vw, 640px) minmax(0, 1fr);
+    /* The form column is exactly the form with the same margin on both sides, so the form sits
+       centred between the window's edge and the landscape, which takes the rest. */
+    grid-template-columns: calc(var(--auth-form) + 2 * var(--auth-pad)) minmax(0, 1fr);
   }
 }
 /* The logo, the form and the links underneath share one left edge. */
+.mx-auth-grid {
+  --auth-pad: 72px;
+  --auth-form: 400px;
+}
 .mx-auth-form {
   display: flex;
   min-height: 100vh;
   flex-direction: column;
-  padding: 36px 72px;
+  padding: 36px var(--auth-pad);
 }
 .mx-auth-form > main {
   display: flex;
