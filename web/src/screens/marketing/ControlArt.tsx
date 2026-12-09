@@ -4,7 +4,7 @@
 
 import type { ReactNode } from "react";
 
-import { Gmail, LinkedIn, Lettermark } from "@/screens/marketing/SourceLogos";
+import { Gmail, LinkedIn, ParleyData } from "@/screens/marketing/SourceLogos";
 import { Icon } from "@/ui/Icon";
 
 function Panel({ children }: { children: ReactNode }) {
@@ -97,8 +97,8 @@ function Sources() {
       initials: "PN",
       name: "Priya Natarajan",
       hue: 232,
-      logo: <Lettermark text="pdl" bg="#1b1b1a" fg="#fff" size={8.5} />,
-      source: "People Data Labs",
+      logo: <ParleyData />,
+      source: "Our people data",
     },
   ];
   return (

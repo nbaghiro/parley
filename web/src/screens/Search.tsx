@@ -29,7 +29,7 @@ import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { takePendingMessage } from "@/lib/pending";
 import { PIPELINE_STRIP, parseFilter, type StageFilter } from "@/lib/peopleView";
 import { navigate, useLocation } from "@/lib/router";
-import { AUTONOMY, AUTONOMY_LABELS, autonomyLine, sendingNote, type Autonomy } from "@/lib/rules";
+import { AUTONOMY, AUTONOMY_LABELS, autonomyLine, type Autonomy } from "@/lib/rules";
 import { reloadSearches, useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";
 import { useAttachments } from "@/thread/attachments";
@@ -130,6 +130,9 @@ function SearchPage({
   const [sendError, setSendError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // The header folds into the top bar, as in the product videos: "Title · Live" with a chevron
+  // that opens the status, pipeline, view switch, autonomy and controls.
+  const [menu, setMenu] = useState(false);
   const attachments = useAttachments();
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -297,22 +300,43 @@ function SearchPage({
     <CardEventsContext.Provider value={events}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <TopBar
-          parts={[title]}
-          need={search?.needs ?? summary?.needs ?? 0}
+          parts={[title, ...(status ? [STATUS_WORD[status]] : []), ...(view === "thread" ? [] : [VIEW_LABEL[view]])]}
+          onChip={() => setMenu((m) => !m)}
+          chipExpanded={menu}
+          chipLabel="About this search"
         />
         <h1 className="sr-only">{title}</h1>
-        <SearchHeader
-          search={search}
-          view={view}
-          onView={(v) => go({ view: v })}
-          onStage={(s) => go({ view: "pipeline", stage: s })}
-          onAutonomy={(autonomy) =>
-            change("autonomy", () => setSearchRules(id, { autonomy }), "The autonomy level couldn't be changed. Try again.")
-          }
-          autonomyBusy={busy === "autonomy"}
-          error={actionError}
-          controls={controls}
-        />
+        {menu ? (
+          <SearchMenu onClose={() => setMenu(false)}>
+            <SearchHeader
+              search={search}
+              view={view}
+              onView={(v) => {
+                setMenu(false);
+                go({ view: v });
+              }}
+              onStage={(s) => {
+                setMenu(false);
+                go({ view: "pipeline", stage: s });
+              }}
+              onAutonomy={(autonomy) =>
+                change(
+                  "autonomy",
+                  () => setSearchRules(id, { autonomy }),
+                  "The autonomy level couldn't be changed. Try again.",
+                )
+              }
+              autonomyBusy={busy === "autonomy"}
+              error={null}
+              controls={controls}
+            />
+          </SearchMenu>
+        ) : null}
+        {actionError ? (
+          <p role="alert" className="mx-auto m-0 w-full max-w-column px-6 text-[13px] text-bad">
+            {actionError}
+          </p>
+        ) : null}
 
         {view === "pipeline" ? (
           <div className="flex-1 overflow-auto">
@@ -330,7 +354,7 @@ function SearchPage({
           <>
             <div
               ref={scroller}
-              className="flex-1 overflow-auto"
+              className="app-thread flex-1 overflow-auto"
               onPointerDown={() => (follow.current = false)}
               onWheel={() => (follow.current = false)}
               onTouchMove={() => (follow.current = false)}
@@ -409,13 +433,47 @@ function SearchPage({
                   onRemoveAttachment={attachments.remove}
                   busy={convo.sending}
                 />
-                <p className="mt-2 mb-0 text-center text-[11.5px] text-faint">{sendingNote(search?.effective.autonomy ?? me.rules.autonomy)}</p>
               </div>
             </div>
           </>
         )}
       </div>
     </CardEventsContext.Provider>
+  );
+}
+
+const STATUS_WORD: Record<SearchRow["status"], string> = {
+  draft: "Draft",
+  running: "Live",
+  paused: "Paused",
+  closed: "Closed",
+};
+const VIEW_LABEL: Record<SearchView, string> = { thread: "Thread", pipeline: "Pipeline", plan: "Plan" };
+
+/** The top bar's menu: a card under the title chip, closed by Escape or a click outside. */
+function SearchMenu({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Close search menu"
+        tabIndex={-1}
+        className="fixed inset-0 z-30 cursor-default border-0 bg-transparent"
+        onClick={onClose}
+      />
+      <div
+        role="dialog"
+        aria-label="About this search"
+        className="absolute top-[50px] left-5 z-40 w-[min(640px,calc(100%-40px))] rounded-2xl border border-line bg-card p-4 shadow-pop max-md:left-2 max-md:w-[calc(100%-16px)]"
+      >
+        {children}
+      </div>
+    </>
   );
 }
 
@@ -441,7 +499,10 @@ function SearchHeader({
 }) {
   const own = search?.rules.autonomy ?? null;
   return (
-    <div className="mx-auto w-full max-w-column flex-none px-6 pb-2 max-md:px-4" data-testid="search-header">
+    <div
+      className="w-full"
+      data-testid="search-header"
+    >
       <div className="flex items-start gap-2">
         <p className="m-0 min-w-0 flex-1 text-[13.5px] text-mute" data-testid="status-line">
           {search ? search.status_line : "\u00a0"}

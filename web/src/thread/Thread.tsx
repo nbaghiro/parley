@@ -46,7 +46,7 @@ export function ParleyMessage({
       data-speaker="parley"
       data-kind={update ? "update" : "message"}
     >
-      <div className="mb-1.5 flex items-center gap-2 text-[13px]">
+      <div className="app-who mb-1.5 flex items-center gap-2 text-[13px]">
         <Mark size={20} fg="var(--ink)" />
         <b className="font-semibold">Parley</b>
         {update ? <span className="text-mute">Update</span> : null}
@@ -87,7 +87,7 @@ export function RecruiterBubble({
   return (
     <article aria-label={`${name}, you`} className="mb-7 flex animate-rise flex-col items-end" data-speaker="you">
       {text ? (
-        <div className="max-w-[80%] rounded-[18px_18px_6px_18px] bg-soft px-[15px] py-2.5 text-[14.5px] leading-[1.55] whitespace-pre-wrap max-md:max-w-[92%]">
+        <div className="app-bubble max-w-[80%] rounded-[18px_18px_6px_18px] bg-soft px-[15px] py-2.5 text-[14.5px] leading-[1.55] whitespace-pre-wrap max-md:max-w-[92%]">
           {text}
         </div>
       ) : null}

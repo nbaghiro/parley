@@ -19,5 +19,9 @@ Later references:
 - `app-explorer.html` (2026-12-02): a standalone page for comparing layout options on the
   app's tokens: navigation (sidebar, rail or top bar), column width, how a person opens, the
   search and Needs you views, density, and light or dark.
+- `marlo-explorer.html` (2026-12-08): the marketing site and app screens in Marlo's design
+  language (Inter Tight, ink and greys, hairline cards, the painted hero band). The options bar
+  switches the screen, hero band and showcase, sidebar or rail, accent, corners, density and
+  theme.
 - `reference/wrangle/README.md` (2026-12-02): notes on wrangle.ai's design language and how it
   could map to Parley. The screenshots it lists were never saved, so only the notes are here.

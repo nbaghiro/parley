@@ -187,8 +187,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             />
           ) : null}
           {autonomy ? (
-            <span className="flex min-w-0 items-center gap-1.5 truncate text-xs text-faint">
-              <Icon name="shield" size={12} />
+            <span className="app-comp-rule flex min-w-0 items-center gap-1.5 truncate text-xs text-faint">
+              {/* A green dot, as in the product videos. */}
+              <span aria-hidden="true" className="size-1.5 flex-none rounded-full bg-good" />
               {autonomy}
             </span>
           ) : null}

@@ -3,8 +3,10 @@
 
 import { useSyncExternalStore } from "react";
 
-export type Route =
+type Page =
   | { name: "today" }
+  | { name: "home" }
+  | { name: "moved"; to: string }
   | { name: "signin" }
   | { name: "signup" }
   | { name: "reset" }
@@ -26,10 +28,13 @@ export type Route =
   | { name: "videos" }
   | { name: "notFound" };
 
+export type Route = Page;
+
 export type RouteName = Route["name"];
 
 /** The public site's pages, open to everyone whether signed in or not. */
 export const SITE_ROUTES: ReadonlySet<RouteName> = new Set([
+  "home",
   "pricing",
   "how",
   "security",
@@ -44,6 +49,9 @@ export const PUBLIC_ROUTES: ReadonlySet<RouteName> = new Set(["signin", "signup"
 
 const STATIC: Record<string, Route> = {
   "/": { name: "today" },
+  // The home page for anyone, signed in or not. "/" is Today once signed in, so the app's logo
+  // links here to reach the site.
+  "/home": { name: "home" },
   "/signin": { name: "signin" },
   "/signup": { name: "signup" },
   "/reset-password": { name: "reset" },
@@ -68,6 +76,9 @@ export function matchRoute(pathname: string): Route {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const fixed = STATIC[path];
   if (fixed) return fixed;
+  // The design preview that lived under /v2 is now the product itself: old /v2 links go to the
+  // same page without the prefix.
+  if (path === "/v2" || path.startsWith("/v2/")) return { name: "moved", to: path === "/v2" ? "/" : path.slice(3) };
   const search = /^\/searches\/([^/]+)$/.exec(path);
   if (search?.[1]) return { name: "search", id: decodeURIComponent(search[1]) };
   const candidate = /^\/candidates\/([^/]+)$/.exec(path);
@@ -107,6 +118,10 @@ export function redirectFor(
   status: "loading" | "authed" | "anon" | "offline" | "unavailable",
   href: string,
 ): string | null {
+  if (route.name === "moved") {
+    const url = new URL(href, "http://parley.local");
+    return route.to + url.search + url.hash;
+  }
   // "/" is Today when signed in and the marketing page when signed out.
   if (status === "anon" && route.name === "today") return null;
   if (status === "anon" && !PUBLIC_ROUTES.has(route.name)) return signInPath(href);

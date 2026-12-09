@@ -499,7 +499,6 @@ export function PasswordAuth({ mode, auth, local = false }: { mode: Mode; auth: 
             {busy === "code" ? "Sending the code" : "Email me a code instead"}
           </Button>
         ) : null}
-        {local && mode === "signin" ? <LocalNote>Local build: any password signs you in.</LocalNote> : null}
         {mode === "signup" ? (
           <p className="m-0 text-center text-[12.5px] leading-[1.5] text-faint">
             By creating an account you agree to the{" "}

@@ -10,7 +10,7 @@ const INCLUDED = [
   "Unlimited searches, each with its own conversation and plan",
   "Search plans, fit scores and the reasons behind each score",
   "Imports from LinkedIn Recruiter, Sales Navigator, your connections export and profile PDFs",
-  "People search on People Data Labs, within each search's allowance",
+  "People search across our data on 850M+ people, within each search's allowance",
   "Work email finding and verification before every send",
   "Intros and follow-ups sent from your Gmail, up to 200 a day",
   "Connection requests and messages from your own LinkedIn account",
@@ -32,8 +32,8 @@ const FAQ = [
     a: "Yes. Connect your LinkedIn account in Settings and Parley drafts connection requests and messages for you to approve, sent from your own account, with replies coming back into the search. You can also bring people in from LinkedIn Recruiter, Sales Navigator and profile PDFs.",
   },
   {
-    q: "Do I need a People Data Labs account?",
-    a: "No. Parley searches People Data Labs on its own account, and each search has an allowance of lookups you can raise. You can also add people from LinkedIn exports, profile PDFs or pasted profile text.",
+    q: "Do I need my own people data subscription?",
+    a: "No. Parley searches its own people data, covering 850M+ people, and each search has an allowance of lookups you can raise. You can also add people from LinkedIn exports, profile PDFs or pasted profile text.",
   },
   {
     q: "Is email finding and verification extra?",

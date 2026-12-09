@@ -4,7 +4,7 @@
 
 import type { ReactNode } from "react";
 
-import { Gmail, Lettermark, LinkedIn, ProfilePdf, SalesNavigator } from "@/screens/marketing/SourceLogos";
+import { Gmail, LinkedIn, ParleyData, ProfilePdf, SalesNavigator } from "@/screens/marketing/SourceLogos";
 import { PageHead, SiteLayout, StartBand } from "@/screens/marketing/SiteLayout";
 import { Icon, type IconName } from "@/ui/Icon";
 import { Mark } from "@/ui/Mark";
@@ -78,7 +78,7 @@ function RoleArt() {
 
 function FindArt() {
   const sources: { name: string; logo: ReactNode }[] = [
-    { name: "People Data Labs", logo: <Lettermark text="pdl" bg="#1b1b1a" fg="#fff" size={8.5} /> },
+    { name: "Our people data", logo: <ParleyData /> },
     { name: "Recruiter export", logo: <LinkedIn /> },
     { name: "Sales Navigator", logo: <SalesNavigator /> },
     { name: "Profile PDF", logo: <ProfilePdf /> },
@@ -280,7 +280,7 @@ const STEPS: Step[] = [
     title: "Parley finds people",
     body: "Once the search is live, Parley looks for people every day and adds anyone you bring yourself.",
     points: [
-      "People Data Labs, included in your plan",
+      "Our people data, covering 850M+ people, included in your plan",
       "LinkedIn Recruiter, Sales Navigator and connections exports, profile PDFs and pasted profiles",
       "Duplicates skipped, and every person's source recorded",
     ],

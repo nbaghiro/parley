@@ -139,7 +139,7 @@ const SECTIONS: Section[] = [
     points: [
       {
         icon: "layers",
-        text: "Every candidate records where they came from: an import, a pasted profile or People Data Labs.",
+        text: "Every candidate records where they came from: an import, a pasted profile or our people data.",
       },
       { icon: "mail", text: "Emails go only to work addresses, and each one is checked before sending." },
       {

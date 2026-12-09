@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { CandidateSheet } from "@/app/CandidateSheet";
+import { CommandPalette } from "@/app/CommandPalette";
 import { GmailReturn } from "@/app/GmailReturn";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { readFlag, writeFlag } from "@/lib/prefs";
@@ -22,6 +23,8 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
   const searches = useSearches();
   const [collapsed, setCollapsed] = useState(() => readFlag(COLLAPSED_KEY));
   const [drawer, setDrawer] = useState(false);
+  // The sidebar's top button and ⌘K open the command panel.
+  const [command, setCommand] = useState(false);
 
   const toggle = useCallback(() => {
     setCollapsed((was) => {
@@ -30,9 +33,16 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
     });
   }, []);
 
-  // N starts a new search from anywhere outside a text field (plan 3.3).
+  // ⌘K (Ctrl+K) toggles the command panel; N starts a new search from anywhere outside a text
+  // field (plan 3.3).
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setDrawer(false);
+        setCommand((was) => !was);
+        return;
+      }
       if (isTypingTarget(event.target)) return;
       if (isPlainKey(event, "n")) {
         event.preventDefault();
@@ -57,6 +67,10 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       needs={needsOf(searches)}
       user={{ name: me.user.name, email: me.user.email }}
       onNavigate={mobile ? () => setDrawer(false) : undefined}
+      onCommand={() => {
+        setDrawer(false);
+        setCommand(true);
+      }}
     />
   );
 
@@ -75,6 +89,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
         </main>
       </div>
       <CandidateSheet />
+      <CommandPalette open={command} onClose={() => setCommand(false)} />
       {drawer ? (
         <div className="fixed inset-0 z-40 md:hidden">
           <button

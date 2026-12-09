@@ -24,7 +24,7 @@ type TopBarProps = {
 export function TopBar({ parts, need = 0, actions, onChip, chipExpanded = false, chipLabel }: TopBarProps) {
   const shell = useShell();
   return (
-    <header className="flex h-[52px] flex-none items-center gap-2.5 pr-4 pl-5 max-md:pl-2">
+    <header className="app-top flex h-[52px] flex-none items-center gap-2.5 pr-4 pl-5 max-md:pl-2">
       {shell ? (
         <span className="hidden items-center gap-1 max-md:flex">
           <IconButton label="Open menu" onClick={shell.openMenu}>
@@ -59,7 +59,8 @@ export function TopBar({ parts, need = 0, actions, onChip, chipExpanded = false,
   );
 }
 
-const CHIP = "inline-flex max-w-[70%] min-w-0 items-center gap-2 rounded-lg border px-2.5 py-[5px] text-[13.5px] max-md:max-w-[60%]";
+const CHIP =
+  "app-chip inline-flex max-w-[70%] min-w-0 items-center gap-2 rounded-lg border px-2.5 py-[5px] text-[13.5px] max-md:max-w-[60%]";
 
 function ChipFrame({ onChip, expanded, label, children }: { onChip?: () => void; expanded: boolean; label?: string; children: ReactNode }) {
   if (!onChip) return <div className={`${CHIP} border-transparent`}>{children}</div>;

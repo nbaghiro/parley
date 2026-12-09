@@ -96,6 +96,17 @@ function open(path = "/searches/s1") {
   render(<App />);
 }
 
+/** Opens the menu under the title chip in the top bar, where the status line, pipeline, view
+    switch, autonomy and controls live. */
+async function openMenu() {
+  const chip = await waitFor(() => {
+    const button = document.querySelector<HTMLButtonElement>("header button[aria-expanded]");
+    if (!button) throw new Error("The top bar has no title chip yet.");
+    return button;
+  });
+  if (chip.getAttribute("aria-expanded") !== "true") fireEvent.click(chip);
+}
+
 describe("the search conversation", () => {
   it("shows the thread with its day, both speakers and their cards", async () => {
     setup();
@@ -180,6 +191,7 @@ describe("the search conversation", () => {
       },
     });
     open();
+    await openMenu();
     await waitFor(() => expect(screen.getByTestId("status-line").textContent).toBe("Running · 18 in outreach · next send tomorrow 9:00"));
     const strip = screen.getByRole("list", { name: "Pipeline" });
     expect(within(strip).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
@@ -226,6 +238,7 @@ describe("the search conversation", () => {
     };
     const api = setup({ "GET /api/searches/s1": { body: RUNNING }, "GET /api/people": { body: people } });
     open();
+    await openMenu();
     const strip = await screen.findByRole("list", { name: "Pipeline" });
     fireEvent.click(within(strip).getByRole("button", { name: /Contacted/ }));
     await waitFor(() => expect(window.location.search).toBe("?view=pipeline&stage=contacted"));
@@ -237,9 +250,11 @@ describe("the search conversation", () => {
     expect(call?.url).toContain("stage=contacted");
     expect(screen.getByRole("tab", { name: /Contacted/, selected: true })).toBeTruthy();
 
+    await openMenu();
     fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
     expect(await screen.findByRole("region", { name: `Plan: ${SEARCH.title}` })).toBeTruthy();
     expect(window.location.search).toBe("?view=plan");
+    await openMenu();
     fireEvent.click(screen.getByRole("tab", { name: "Thread" }));
     expect(await screen.findByRole("log", { name: "Conversation" })).toBeTruthy();
   });
@@ -258,6 +273,7 @@ describe("the search conversation", () => {
       },
     });
     open();
+    await openMenu();
     fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
     fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
     await screen.findByRole("button", { name: "Pause" });
@@ -271,6 +287,7 @@ describe("the search conversation", () => {
       "POST /api/searches/s1/close": (body) => ({ body: { ...RUNNING, status: "closed", closed_reason: (body as { reason: string }).reason } }),
     });
     open();
+    await openMenu();
     fireEvent.click(await screen.findByRole("button", { name: "Close" }));
     fireEvent.click(await screen.findByRole("button", { name: "The role is filled" }));
     await waitFor(() => expect(api.calls.find((c) => c.path === "/api/searches/s1/close")?.body).toEqual({ reason: "filled" }));

@@ -1,6 +1,6 @@
 /* The frame for the public pages: header, footer and the page title. It stays in the light theme
    whatever the visitor's system prefers. A signed-in visitor gets "Open Parley" in place of the
-   sign-in links. */
+   sign-in links, which takes them back to the app; the app's logo brings them here. */
 
 import { useEffect, type ReactNode } from "react";
 
@@ -15,60 +15,6 @@ const NAV = [
   { to: "/pricing", label: "Pricing" },
   { to: "/security", label: "Security" },
 ];
-
-function Brand() {
-  return (
-    <Link to="/" aria-label="Parley home" className="flex items-center gap-[9px] rounded-lg">
-      <MarkTile />
-      <b className="text-base font-semibold tracking-[-0.01em]">Parley</b>
-    </Link>
-  );
-}
-
-function Header({ current }: { current?: string }) {
-  const { status } = useSession();
-  return (
-    <header className="border-b border-line">
-      <div className="mx-auto flex h-16 max-w-[1360px] items-center gap-8 px-4 sm:px-6 lg:px-8">
-        <Brand />
-        <nav aria-label="Main" className="hidden gap-6 text-[14px] md:flex">
-          {NAV.map((n) => (
-            <Link
-              key={n.to}
-              to={n.to}
-              aria-current={current === n.to ? "page" : undefined}
-              className={current === n.to ? "font-medium text-ink" : "text-mute hover:text-ink"}
-            >
-              {n.label}
-            </Link>
-          ))}
-        </nav>
-        <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
-          {status === "authed" ? (
-            <Link
-              to="/"
-              className="inline-flex min-h-9 items-center rounded-lg border border-pri bg-pri px-3.5 text-[14px] font-medium text-pri-ink hover:opacity-[.88]"
-            >
-              Open Parley
-            </Link>
-          ) : (
-            <>
-              <Link to="/signin" className="rounded-lg px-3 py-2.5 text-[14px] font-medium hover:bg-soft2">
-                Sign in
-              </Link>
-              <Link
-                to="/signup"
-                className="inline-flex min-h-9 items-center rounded-lg border border-pri bg-pri px-3.5 text-[14px] font-medium text-pri-ink hover:opacity-[.88]"
-              >
-                Create an account
-              </Link>
-            </>
-          )}
-        </div>
-      </div>
-    </header>
-  );
-}
 
 const FOOTER = [
   {
@@ -89,41 +35,76 @@ const FOOTER = [
   },
 ];
 
+function Header({ current }: { current?: string }) {
+  const { status } = useSession();
+  return (
+    <header className="mx-head">
+      {/* Signed in, "/" is Today, so the site's own home is /home. */}
+      <Link className="mx-brand" to={status === "authed" ? "/home" : "/"} aria-label="Parley home">
+        <MarkTile size={36} markSize={22} />
+        Parley
+      </Link>
+      <nav className="mx-nav" aria-label="Main">
+        {NAV.map((n) => (
+          <Link key={n.to} to={n.to} aria-current={current === n.to ? "page" : undefined}>
+            {n.label}
+          </Link>
+        ))}
+      </nav>
+      <span className="mx-grow" />
+      <div className="mx-head-actions">
+        {status === "authed" ? (
+          <Link className="mx-btn dark" to="/">
+            Open Parley
+          </Link>
+        ) : (
+          <>
+            <Link className="mx-btn ghost" to="/signin">
+              Sign in
+            </Link>
+            <Link className="mx-btn dark" to="/signup">
+              Start your {PLAN.trialDays}-day trial
+            </Link>
+          </>
+        )}
+      </div>
+    </header>
+  );
+}
+
 function Footer() {
   return (
-    <footer className="border-t border-line">
-      <div className="mx-auto grid max-w-[1360px] gap-10 px-4 py-14 sm:px-6 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] lg:px-8">
+    <footer className="mx-foot">
+      <div className="mx-foot-cols">
         <div>
-          <div className="mb-4 flex items-center gap-[9px]">
+          <div className="mx-brand" style={{ fontSize: 16, color: "var(--ink)" }}>
             <MarkTile size={22} markSize={13} />
-            <b className="text-[15px] font-semibold">Parley</b>
+            Parley
           </div>
-          <p className="m-0 max-w-[340px] text-[14px] leading-[1.6] text-mute">
+          <p style={{ margin: "14px 0 0", maxWidth: 340 }}>
             A recruiting assistant for recruiters and hiring managers.
           </p>
         </div>
         {FOOTER.map((col) => (
           <nav key={col.title} aria-label={col.title}>
-            <p className="m-0 mb-3 text-[13px] font-medium text-faint">{col.title}</p>
-            <ul className="m-0 flex list-none flex-col gap-2.5 p-0 text-[14px]">
+            <p className="mx-foot-h">{col.title}</p>
+            <ul>
               {col.links.map((l) => (
                 <li key={l.to}>
-                  <Link to={l.to} className="text-mute hover:text-ink">
-                    {l.label}
-                  </Link>
+                  <Link to={l.to}>{l.label}</Link>
                 </li>
               ))}
             </ul>
           </nav>
         ))}
       </div>
-      <div className="border-t border-line">
-        <div className="mx-auto flex max-w-[1360px] flex-wrap gap-x-6 gap-y-2 px-4 py-6 text-[13px] text-faint sm:px-6 lg:px-8">
-          <span>
-            © {new Date().getFullYear()} {COMPANY.legalName}
-          </span>
-          <span>{COMPANY.location}</span>
-        </div>
+      <div className="mx-foot-base">
+        <span>
+          © {new Date().getFullYear()} {COMPANY.legalName}
+        </span>
+        <span>{COMPANY.location}</span>
+        <span className="mx-grow" />
+        <span>People and companies shown are samples.</span>
       </div>
     </footer>
   );
@@ -131,14 +112,18 @@ function Footer() {
 
 export function SiteLayout({ title, path, children }: { title?: string; path?: string; children: ReactNode }) {
   useEffect(() => {
-    document.title = title ? `${title} · Parley` : "Parley · A recruiting assistant you approve at every step";
+    document.title = title ? `${title} · Parley` : "Parley · Agentic recruiting, under your rules";
   }, [title]);
 
   return (
-    <div data-theme="light" className="min-h-full overflow-auto bg-bg font-ui text-ink">
-      <Header current={path} />
+    <div className="mx-page" data-theme="light">
+      <div className="mx-wrap">
+        <Header current={path} />
+      </div>
       <main>{children}</main>
-      <Footer />
+      <div className="mx-wrap">
+        <Footer />
+      </div>
     </div>
   );
 }

@@ -2,7 +2,7 @@
    pages; everyone else gets the Focus shell (d2-parley-focus.html) around the screen for the
    current path. */
 
-import { lazy, Suspense, useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, type JSX, type ReactNode } from "react";
 
 import { GmailCallback } from "@/app/GmailCallback";
 import { SessionProvider } from "@/app/SessionProvider";
@@ -20,9 +20,15 @@ import { Today } from "@/screens/Today";
 import { ResetPassword } from "@/screens/auth/ResetPassword";
 import { SignIn } from "@/screens/auth/SignIn";
 import { SignUp } from "@/screens/auth/SignUp";
-import { Landing, SitePage } from "@/screens/marketing/Landing";
+import { Contact } from "@/screens/marketing/Contact";
+import { Home } from "@/screens/marketing/Home";
+import { HowItWorks } from "@/screens/marketing/HowItWorks";
+import { Pricing } from "@/screens/marketing/Pricing";
+import { Privacy } from "@/screens/marketing/Privacy";
+import { Security } from "@/screens/marketing/Security";
+import { Terms } from "@/screens/marketing/Terms";
 import { personPath } from "@/lib/candidate";
-import { PUBLIC_ROUTES, SITE_ROUTES, matchRoute, navigate, redirectFor, useLocation, type Route } from "@/lib/router";
+import { PUBLIC_ROUTES, SITE_ROUTES, matchRoute, navigate, redirectFor, useLocation, type Route, type RouteName } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { Link } from "@/ui/Link";
 import { Splash } from "@/ui/Splash";
@@ -33,12 +39,12 @@ const Videos = lazy(() => import("@/screens/videos/Videos").then((m) => ({ defau
 export function App() {
   return (
     <SessionProvider>
-      <Router />
+      <Screen />
     </SessionProvider>
   );
 }
 
-function Router() {
+function Screen() {
   const { pathname, href } = useLocation();
   const { status } = useSession();
   const route = matchRoute(pathname);
@@ -57,7 +63,7 @@ function Router() {
       </Suspense>
     );
   if (status === "loading" || redirect) return <Splash />;
-  if (status === "anon" && route.name === "today") return <Landing />;
+  if (status === "anon" && route.name === "today") return <Home />;
   if (status === "offline" && !PUBLIC_ROUTES.has(route.name)) return <Offline />;
   if (status === "unavailable" && !PUBLIC_ROUTES.has(route.name)) return <SignInUnavailable />;
 
@@ -99,6 +105,23 @@ function screenFor(route: Route): ReactNode {
     default:
       return notFound();
   }
+}
+
+/* The public site's pages, open to everyone. */
+const SITE_PAGES: Partial<Record<RouteName, () => JSX.Element>> = {
+  home: Home,
+  pricing: Pricing,
+  how: HowItWorks,
+  security: Security,
+  privacy: Privacy,
+  terms: Terms,
+  contact: Contact,
+};
+
+function SitePage({ name }: { name: RouteName }) {
+  const Page = SITE_PAGES[name] ?? Home;
+  // Keyed so moving between pages starts each one at the top.
+  return <Page key={name} />;
 }
 
 function Redirect({ to }: { to: string }) {

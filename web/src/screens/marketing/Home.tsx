@@ -1,86 +1,154 @@
-/* The home page: what signed-out visitors see at "/". */
+/* The home page: a short headline, the product demo on a painted landscape, the three steps, a
+   sample search for each kind of role, four product videos on their own landscapes, the controls
+   and a closing call to action. */
 
-import { AUDIENCE, CONTROLS, HEADLINE, LEDE, PRIMARY, SECONDARY } from "@/screens/marketing/copy";
-import { ControlArt } from "@/screens/marketing/ControlArt";
+import { CHAPTERS, LEDE } from "@/screens/marketing/copy";
 import { ProductDemo } from "@/screens/marketing/ProductDemo";
-import { RolesAndSources } from "@/screens/marketing/RolesAndSources";
-import { SiteLayout, StartBand } from "@/screens/marketing/SiteLayout";
+import { ControlsBlock } from "@/screens/marketing/ControlsBlock";
+import { RolesBand } from "@/screens/marketing/RolesBand";
+import { SiteLayout } from "@/screens/marketing/SiteLayout";
+import { BriefVideo, ReplyVideo, RulesVideo, ShortlistVideo } from "@/screens/videos/flows";
 import { PLAN } from "@/lib/site";
 import { Link } from "@/ui/Link";
+
+const HEADLINE = "Agentic recruiting, under your rules.";
+
+const SHOWCASE = [
+  {
+    title: "Review a shortlist",
+    tone: "dawn",
+    body: "Open a candidate to see the reasons behind their score, approve or skip them, and approve the rest together.",
+    Video: ShortlistVideo,
+  },
+  {
+    title: "Rewrite a reply in chat",
+    tone: "frost",
+    body: "A candidate asks about pay and Parley hands it over. Tell Parley what to say, approve the shorter answer, and the candidate replies.",
+    Video: ReplyVideo,
+  },
+  {
+    title: "Ask the morning brief",
+    tone: "dusk",
+    body: "Ask which searches are stalling and why, then pause one search and lower another's daily limit in one message.",
+    Video: BriefVideo,
+  },
+  {
+    title: "Change ground rules in chat",
+    tone: "gold",
+    body: "Ask for no weekend sends and a lower daily limit. Parley shows the change, you apply it, and Ground rules updates.",
+    Video: RulesVideo,
+  },
+];
 
 export function Home() {
   return (
     <SiteLayout path="/">
-      <section aria-labelledby="home-title" className="mx-auto max-w-[1180px] px-4 pt-12 text-center sm:px-6 sm:pt-16">
-        <p className="mx-auto mb-5 inline-flex items-center rounded-full border border-line2 bg-card px-3 py-1 text-[13px] text-mute">
-          {AUDIENCE}
-        </p>
-        <h1
-          id="home-title"
-          className="mx-auto mb-4 max-w-[820px] font-prose text-[40px] leading-[1.04] font-normal tracking-[-0.025em] text-balance sm:text-[64px]"
-        >
-          {HEADLINE}
-        </h1>
-        <p className="mx-auto mb-7 max-w-[720px] text-[17px] leading-[1.55] text-balance text-mute sm:text-[18px]">
-          {LEDE}
-        </p>
-        <div className="flex flex-wrap justify-center gap-2.5">
-          <Link to="/signup" className={PRIMARY}>
-            Start your {PLAN.trialDays}-day trial
-          </Link>
-          <Link to="/how-it-works" className={SECONDARY}>
-            How it works
-          </Link>
-        </div>
-      </section>
-
-      <section aria-label="Product demo" className="mx-auto max-w-[1440px] px-3 pt-10 pb-20 sm:px-6 sm:pt-12 lg:px-8">
-        <div className="relative overflow-hidden rounded-[28px] border border-line bg-side px-3 pt-6 pb-3 sm:px-10 sm:pt-12 sm:pb-10 lg:px-16 lg:pt-16">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 [background-image:radial-gradient(var(--line2)_1px,transparent_1px)] [background-size:20px_20px] [mask-image:radial-gradient(ellipse_70%_60%_at_50%_0%,black,transparent)]"
-          />
-          <div className="relative">
-            <ProductDemo />
-          </div>
-        </div>
-      </section>
-
-      <RolesAndSources />
-
-      <section id="control" aria-labelledby="control-title" className="border-t border-line">
-        <div className="mx-auto max-w-[1180px] px-4 py-20 sm:px-6 md:py-28">
-          <div className="mx-auto mb-12 max-w-[640px] text-center">
-            <h2
-              id="control-title"
-              className="m-0 mb-4 font-prose text-[34px] leading-[1.1] font-normal tracking-[-0.02em] sm:text-[46px]"
-            >
-              Parley does the legwork. Decisions stay with you.
-            </h2>
-            <p className="m-0 text-[16px] leading-[1.6] text-mute">
-              Your rules apply to every search. You can change them from the conversation or in Ground rules.
-            </p>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            {CONTROLS.map((c) => (
-              <div key={c.title} className="ca-card rounded-[18px] border border-line bg-card p-3 pb-6 sm:p-3 sm:pb-7">
-                <ControlArt title={c.title} />
-                <h3 className="m-0 mb-2 px-3 text-[16.5px] font-semibold sm:px-4">{c.title}</h3>
-                <p className="m-0 px-3 text-[15px] leading-[1.6] text-mute sm:px-4">{c.body}</p>
-              </div>
-            ))}
-          </div>
-          <p className="mt-8 mb-0 text-center text-[14.5px] text-mute">
-            How Gmail and LinkedIn access, keys and candidate data are handled is on the{" "}
-            <Link to="/security" className="font-medium text-ink underline decoration-line2 underline-offset-[3px]">
-              security page
+      <div className="mx-wrap">
+        <section id="top" className="mx-hero">
+          <h1 className="mx-display">{HEADLINE}</h1>
+          <p className="mx-lead">{LEDE}</p>
+          <div className="mx-actions">
+            <Link className="mx-btn dark lg" to="/signup">
+              Start your {PLAN.trialDays}-day trial
             </Link>
-            .
-          </p>
-        </div>
-      </section>
+            <Link className="mx-btn line lg" to="/how-it-works">
+              How it works
+            </Link>
+          </div>
+        </section>
 
-      <StartBand withPrice />
+        <div className="mx-band ridge" aria-label="Product demo">
+          <ProductDemo />
+        </div>
+
+        <ol className="mx-steps" aria-label="What the demo shows">
+          {CHAPTERS.map((c) => (
+            <li key={c.label}>
+              <span className="n">{c.label}</span>
+              <h3 className="mx-h3" style={{ marginTop: 6 }}>
+                {c.title}
+              </h3>
+              <p className="mx-body">{c.body}</p>
+            </li>
+          ))}
+        </ol>
+
+        <section className="mx-section" aria-labelledby="roles">
+          <h2 id="roles" className="mx-h2">
+            For any role you hire for
+          </h2>
+          <p className="mx-lead">
+            Parley scores people against the criteria you agree on, so the same flow works for a sales hire, a clinic
+            role or an engineering team.
+          </p>
+          <RolesBand />
+          <p className="rb-note">People and scores shown here are samples.</p>
+        </section>
+      </div>
+
+      <div className="mx-wrap">
+        <section className="mx-section" aria-labelledby="flows">
+          <h2 id="flows" className="mx-h2">
+            Most of the work happens in one conversation
+          </h2>
+          <p className="mx-lead">
+            You talk to Parley the way you'd brief a colleague. Each of these is a real flow in the app.
+          </p>
+        </section>
+        {SHOWCASE.map(({ title, body, tone, Video }, i) => (
+          <section
+            key={title}
+            className={`mx-split${i % 2 ? " flip" : ""}`}
+            style={{ marginTop: i ? 96 : 56 }}
+            aria-label={title}
+          >
+            <div>
+              <span style={{ color: "var(--faint)", fontSize: 14 }}>0{i + 1}</span>
+              <h3 className="mx-h2" style={{ fontSize: "clamp(26px,2.4vw,34px)", marginTop: 8 }}>
+                {title}
+              </h3>
+              <p className="mx-lead" style={{ fontSize: 18 }}>
+                {body}
+              </p>
+            </div>
+            <div className={`mx-band short ridge t-${tone}`}>
+              <Video />
+            </div>
+          </section>
+        ))}
+
+        <section className="mx-section" aria-labelledby="control">
+          <h2 id="control" className="mx-h2">
+            Parley does the legwork. Decisions stay with you.
+          </h2>
+          <p className="mx-lead">
+            Your rules apply to every search. You can change them from the conversation or in Ground rules.
+          </p>
+          <ControlsBlock />
+        </section>
+
+        <section
+          id="start"
+          className="mx-cta mx-center on-ridge"
+          aria-labelledby="start-title"
+        >
+          <h2 id="start-title" className="mx-h2">
+            Try it on a role you're hiring for now
+          </h2>
+          <p className="mx-lead">
+            {PLAN.trialDays} days free, then ${PLAN.monthly} per recruiter per month. Connect Gmail, describe the role,
+            and approve the first people Parley finds.
+          </p>
+          <div className="mx-actions">
+            <Link className="mx-btn dark lg" to="/signup">
+              Start your {PLAN.trialDays}-day trial
+            </Link>
+            <Link className="mx-btn line lg" to="/pricing">
+              See pricing
+            </Link>
+          </div>
+        </section>
+      </div>
     </SiteLayout>
   );
 }

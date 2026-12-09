@@ -15,7 +15,12 @@ envVarGroups:
         value: production
       - key: SECRET_KEY
         generateValue: true
+      # parleyhq.ai is a custom domain on parley-web (www redirects to it), with DNS at
+      # Squarespace and the origin trusted on Neon Auth's main branch. The onrender.com address
+      # stays a trusted origin so links and sessions on it keep working.
       - key: APP_URL
+        value: https://parleyhq.ai
+      - key: TRUSTED_ORIGINS
         value: https://parley-web-ne1w.onrender.com
       - key: API_URL
         value: https://parley-api-enjx.onrender.com

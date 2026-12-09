@@ -42,12 +42,12 @@ describe("the session gate", () => {
     const api = fakeApi({});
     restore = api.restore;
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Agentic recruiting, with you approving every step." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Agentic recruiting, under your rules." })).toBeTruthy();
     expect(window.location.pathname).toBe("/");
     fireEvent.click(screen.getAllByRole("link", { name: "Sign in" })[0]!);
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Parley home" }));
-    expect(await screen.findByRole("heading", { name: "Agentic recruiting, with you approving every step." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Agentic recruiting, under your rules." })).toBeTruthy();
     // Without a session nothing asks the API who is signed in.
     expect(api.calls).toEqual([]);
   });
@@ -70,6 +70,21 @@ describe("the session gate", () => {
     expect(api.calls).toEqual([]);
   });
 
+  it("serves the home page at / for search engines, and sends old /v2 links to the same page", async () => {
+    undo = fakeNeonAuth().restore;
+    const api = fakeApi({});
+    restore = api.restore;
+    at("/v2/pricing");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "One plan with everything in it" })).toBeTruthy();
+    expect(window.location.pathname).toBe("/pricing");
+    fireEvent.click(screen.getByRole("link", { name: "Parley home" }));
+    expect(await screen.findByRole("heading", { name: "Agentic recruiting, under your rules." })).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: /Start your \d+-day trial/ })[0]!.getAttribute("href")).toBe("/signup");
+    expect(document.querySelector('meta[name="robots"]')).toBeNull();
+    expect(api.calls).toEqual([]);
+  });
+
   it("sends a signed-out visitor to sign in and remembers the page", async () => {
     undo = fakeNeonAuth().restore;
     restore = fakeApi({}).restore;
@@ -77,6 +92,19 @@ describe("the session gate", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     expect(window.location.pathname + window.location.search).toBe("/signin?next=%2Fsettings");
+  });
+
+  it("shows sign in on its landscape, linking to sign up", async () => {
+    undo = fakeNeonAuth().restore;
+    restore = fakeApi({}).restore;
+    at("/signin");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(document.querySelector(".mx-auth")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Parley home" }).getAttribute("href")).toBe("/");
+    fireEvent.click(screen.getByRole("link", { name: "Create an account" }));
+    expect(await screen.findByRole("heading", { name: "Create your account" })).toBeTruthy();
+    expect(document.querySelector(".mx-auth")).toBeTruthy();
   });
 
   it("treats a token the API refuses as signed out", async () => {
@@ -481,7 +509,9 @@ describe("the dev sign-in", () => {
     }).restore;
     at("/signin");
     render(<App />);
-    expect(await screen.findByText("Local build: any password signs you in.")).toBeTruthy();
+    expect(await screen.findByLabelText("Email")).toBeTruthy();
+    // The sign-in form itself carries no local-build hint; the code step does.
+    expect(screen.queryByText("Local build: any password signs you in.")).toBeNull();
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "riley.park@acme.example" } });
     fireEvent.click(screen.getByRole("button", { name: "Email me a code instead" }));
     expect(await screen.findByText(/no email is sent/)).toBeTruthy();
@@ -537,6 +567,8 @@ describe("the dev sign-in", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign in as Sam Patel" }));
     expect(await screen.findByRole("heading", { name: "Senior Backend Engineer, Payments" })).toBeTruthy();
     expect(window.location.pathname).toBe("/searches/s1");
+    // The status line sits in the menu under the title in the top bar.
+    fireEvent.click(document.querySelector("header button[aria-expanded]")!);
     expect(await screen.findByText("Draft · not started")).toBeTruthy();
   });
 
@@ -600,6 +632,20 @@ describe("the shell", () => {
     }
   });
 
+  it("takes a signed-in user from the app's logo to the site, and back with Open Parley", async () => {
+    signedIn();
+    restore = fakeApi({ "GET /api/me": { body: AVERY }, "GET /api/searches": { body: [] } }).restore;
+    render(<App />);
+    await screen.findByRole("heading", { name: "What should we work on, Avery?" });
+    fireEvent.click(screen.getByRole("link", { name: "Parley home page" }));
+    expect(await screen.findByRole("heading", { name: "Agentic recruiting, under your rules." })).toBeTruthy();
+    expect(window.location.pathname).toBe("/home");
+    // On the site, the logo stays on the site and Open Parley goes back to Today.
+    expect(screen.getByRole("link", { name: "Parley home" }).getAttribute("href")).toBe("/home");
+    fireEvent.click(screen.getByRole("link", { name: "Open Parley" }));
+    expect(await screen.findByRole("heading", { name: "What should we work on, Avery?" })).toBeTruthy();
+  });
+
   it("goes to New search on N, but not while typing", async () => {
     signedIn();
     restore = fakeApi({ "GET /api/me": { body: AVERY }, "GET /api/searches": { body: [] } }).restore;
@@ -626,7 +672,9 @@ describe("the shell", () => {
     restore = fakeApi({ "GET /api/me": { body: AVERY }, "GET /api/searches": { body: [] } }).restore;
     render(<App />);
     fireEvent.click((await screen.findAllByRole("link", { name: /Settings/ }))[0]!);
-    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    // Settings has its own Sign out, besides the one by the recruiter's name in the sidebar.
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.click(within(document.querySelector("main")!).getByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     expect(auth.log.calls.map((c) => c.method)).toEqual(["signOut"]);
     expect(auth.log.signedIn).toBe(false);

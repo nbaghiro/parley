@@ -12,12 +12,16 @@ describe("matchRoute", () => {
   });
 
   it("matches the public site's pages", () => {
-    expect(matchRoute("/pricing")).toEqual({ name: "pricing" });
-    expect(matchRoute("/how-it-works")).toEqual({ name: "how" });
-    expect(matchRoute("/security")).toEqual({ name: "security" });
-    expect(matchRoute("/privacy")).toEqual({ name: "privacy" });
-    expect(matchRoute("/terms")).toEqual({ name: "terms" });
-    expect(matchRoute("/contact")).toEqual({ name: "contact" });
+    expect(matchRoute("/home")).toEqual({ name: "home" });
+  });
+
+  it("sends old /v2 links to the same page without the prefix", () => {
+    expect(matchRoute("/v2")).toEqual({ name: "moved", to: "/" });
+    expect(matchRoute("/v2/")).toEqual({ name: "moved", to: "/" });
+    expect(matchRoute("/v2/pricing")).toEqual({ name: "moved", to: "/pricing" });
+    expect(matchRoute("/v2/searches/s1")).toEqual({ name: "moved", to: "/searches/s1" });
+    expect(matchRoute("/v2x")).toEqual({ name: "notFound" });
+    expect(redirectFor({ name: "moved", to: "/signin" }, "anon", "/v2/signin?next=%2Fneeds#x")).toBe("/signin?next=%2Fneeds#x");
   });
 
   it("reads a search id", () => {

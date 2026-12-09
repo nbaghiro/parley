@@ -1,7 +1,9 @@
 /* Small marks for the services and files Parley takes candidates from, drawn at 24px for the
    home page's sources flow. Gmail, LinkedIn and Sales Navigator follow their public marks in
-   simplified form; People Data Labs is a lettermark until we add the official logos
-   from their press kits. */
+   simplified form. Parley's own people data uses the Parley mark: the site doesn't name the
+   provider behind it. */
+
+import { Mark } from "@/ui/Mark";
 
 export function Gmail() {
   return (
@@ -69,6 +71,17 @@ export function Lettermark({ text, bg, fg, size }: { text: string; bg: string; f
       >
         {text}
       </text>
+    </svg>
+  );
+}
+
+export function ParleyData() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect width="24" height="24" rx="5" fill="#111317" />
+      <g transform="translate(4 4)">
+        <Mark size={16} fg="#fff" />
+      </g>
     </svg>
   );
 }

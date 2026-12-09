@@ -50,7 +50,7 @@ export const CONTROLS: { title: string; body: string; icon: IconName }[] = [
 /* What Parley works with today, from the product as built. */
 export const SOURCES = [
   "Gmail",
-  "People Data Labs",
+  "Our people data, 850M+ people",
   "LinkedIn Recruiter exports",
   "Sales Navigator exports",
   "LinkedIn profile PDFs",

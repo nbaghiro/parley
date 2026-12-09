@@ -331,7 +331,7 @@ export function ProductDemo() {
               <div className="pd-item pd-st2">
                 <div className="pd-in pd-status">
                   <span className="pd-dot" />
-                  Searching People Data Labs and scoring each profile
+                  Searching our people data and scoring each profile
                 </div>
               </div>
 

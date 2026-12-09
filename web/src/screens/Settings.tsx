@@ -38,7 +38,8 @@ rules.save().catch(() => undefined);
 
   return (
     <>
-      <TopBar parts={["Settings"]} actions={saveButton} />
+      {/* The page saves from the button at the end of the form. */}
+      <TopBar parts={["Settings"]} />
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-[720px] px-6 pt-5 pb-28 max-md:px-4">
           <h1 className="mt-3 mb-2 font-prose text-[34px] leading-[1.15] font-medium tracking-[-0.015em]">Settings</h1>
