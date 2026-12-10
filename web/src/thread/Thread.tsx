@@ -2,7 +2,7 @@
    the mark, the time, prose and cards. What Parley posts on its own (a sourcing round, a
    hand-off, a proposal) is an update: it's marked as one and set apart from replies. */
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { FileChip } from "@/cards/FileCard";
 import { ThreadCard } from "@/cards/registry";
@@ -29,6 +29,8 @@ export function ParleyMessage({
   children,
   update = false,
   busy = false,
+  settled = false,
+  streaming = false,
 }: {
   time?: string;
   text: string;
@@ -37,12 +39,18 @@ export function ParleyMessage({
   /** Posted by Parley on its own, not a reply to the recruiter. */
   update?: boolean;
   busy?: boolean;
+  /** The stored turn of a reply that just streamed in: it's already on screen, so it doesn't
+      fade in again. */
+  settled?: boolean;
+  /** The reply streaming in: each card fades up as the reveal reaches it. */
+  streaming?: boolean;
 }) {
+  const rise = settled ? "" : " animate-rise";
   return (
     <article
       aria-label={update ? "Parley, update" : "Parley"}
       aria-busy={busy || undefined}
-      className={update ? "mb-7 animate-rise border-l-2 border-line2 pl-3.5" : "mb-7 animate-rise"}
+      className={update ? `mb-7${rise} border-l-2 border-line2 pl-3.5` : `mb-7${rise}`}
       data-speaker="parley"
       data-kind={update ? "update" : "message"}
     >
@@ -61,9 +69,15 @@ export function ParleyMessage({
           <Prose text={text} />
         )
       ) : null}
-      {cards.map((c) => (
-        <ThreadCard key={`${c.type}:${c.ref}`} type={c.type} cardRef={c.ref} />
-      ))}
+      {cards.map((c) =>
+        streaming ? (
+          <div key={`${c.type}:${c.ref}`} className="animate-rise">
+            <ThreadCard type={c.type} cardRef={c.ref} />
+          </div>
+        ) : (
+          <ThreadCard key={`${c.type}:${c.ref}`} type={c.type} cardRef={c.ref} />
+        ),
+      )}
       {children}
     </article>
   );
@@ -76,6 +90,7 @@ export function RecruiterBubble({
   files = [],
   fileCards = [],
   pending = false,
+  settled = false,
 }: {
   name: string;
   time: string;
@@ -83,9 +98,11 @@ export function RecruiterBubble({
   files?: Upload[];
   fileCards?: CardRef[];
   pending?: boolean;
+  /** The stored turn of the message that was just on screen as sending: no second fade. */
+  settled?: boolean;
 }) {
   return (
-    <article aria-label={`${name}, you`} className="mb-7 flex animate-rise flex-col items-end" data-speaker="you">
+    <article aria-label={`${name}, you`} className={`mb-7 flex flex-col items-end${settled ? "" : " animate-rise"}`} data-speaker="you">
       {text ? (
         <div className="app-bubble max-w-[80%] rounded-[18px_18px_6px_18px] bg-soft px-[15px] py-2.5 text-[14.5px] leading-[1.55] whitespace-pre-wrap max-md:max-w-[92%]">
           {text}
@@ -147,6 +164,15 @@ export function Thread({
   now = new Date(),
 }: ThreadProps) {
   const groups = groupByDay(turns, now);
+  // The message being sent and the reply streaming in are replaced by their stored turns once
+  // the thread is read again. Those turns are already on screen, so they don't fade in twice.
+  const [live, setLive] = useState<{ reply: string | null; sent: string | null }>({ reply: null, sent: null });
+  const replyId = reply?.id ?? null;
+  const sentBody = outgoing?.body ?? null;
+  if ((replyId !== null && replyId !== live.reply) || (sentBody !== null && sentBody !== live.sent)) {
+    setLive({ reply: replyId ?? live.reply, sent: sentBody ?? live.sent });
+  }
+  const lastSent = [...turns].reverse().find((t) => t.speaker === "you")?.id;
   const first = recruiterName.trim().split(/\s+/)[0] || "You";
   const lastDay = groups[groups.length - 1]?.label;
 
@@ -171,9 +197,12 @@ export function Thread({
             const time = timeLabel(new Date(m.created_at));
             if (m.speaker === "you") {
               const fileCards = m.cards.filter((c) => c.type === "file");
-              return <RecruiterBubble key={m.id} name={first} time={time} text={m.body} fileCards={fileCards} />;
+              const settled = m.id === lastSent && m.body === live.sent;
+              return <RecruiterBubble key={m.id} name={first} time={time} text={m.body} fileCards={fileCards} settled={settled} />;
             }
-            return <ParleyMessage key={m.id} time={time} text={m.body} cards={m.cards} update={m.kind === "update"} />;
+            return (
+              <ParleyMessage key={m.id} time={time} text={m.body} cards={m.cards} update={m.kind === "update"} settled={m.id === live.reply} />
+            );
           })}
         </section>
       ))}
@@ -184,7 +213,7 @@ export function Thread({
         </>
       ) : null}
       {reply ? (
-        <ParleyMessage text={reply.text} cards={reply.cards} busy={sending}>
+        <ParleyMessage text={reply.text} cards={reply.cards} busy={sending} streaming>
           {sending && !reply.error && (reply.status || !reply.text) ? <Typing label={reply.status} /> : null}
           {reply.error ? (
             <p role="alert" className="mt-2 mb-0 rounded-[10px] border border-line bg-soft px-3 py-2.5 text-[13.5px] text-mute">

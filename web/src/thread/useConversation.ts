@@ -7,9 +7,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { listTurns, type CardRef, type Turn, type Upload } from "@/lib/api/conversation";
+import { cardKey, listTurns, type CardRef, type Turn, type Upload } from "@/lib/api/conversation";
+import { cardStore } from "@/lib/cards";
 import { describeError } from "@/lib/api/http";
 
+import { pacer, revealInstantly } from "./reveal";
 import { streamMessage, type StreamEvent } from "./stream";
 
 export type StreamingReply = {
@@ -228,13 +230,24 @@ export function useConversation(searchId: string | null, options: ConversationOp
       }));
       let reply: StreamingReply = { ...EMPTY_REPLY };
       let started = false;
+      // The reply on screen follows what has arrived at a reading pace (./reveal.ts).
+      const instant = revealInstantly();
+      const paced = pacer(
+        (shown) => {
+          if (!controller.signal.aborted) setState((s) => ({ ...s, reply: shown }));
+        },
+        { instant },
+      );
+      controller.signal.addEventListener("abort", paced.stop);
       try {
         await streamMessage(
           { search_id: searchId ?? undefined, body, files: files.length ? files.map((f) => f.key) : undefined },
           (event) => {
             started = true;
             reply = applyEvent(reply, event);
-            setState((s) => ({ ...s, reply }));
+            // A card waits for the text before it, so its data loads in the meantime.
+            if (event.event === "card" && !instant) cardStore.request(cardKey(event.type, event.ref));
+            paced.update(reply);
           },
           controller.signal,
         );
@@ -246,8 +259,11 @@ export function useConversation(searchId: string | null, options: ConversationOp
           return { ok: false, error: describeError(error, "Your message couldn't be sent. Try again.") };
         }
         reply = applyEvent(reply, { event: "error", text: "" });
-        setState((s) => ({ ...s, reply }));
+        paced.update(reply);
       }
+      // Let the reveal finish before the stored turn takes the reply's place.
+      await paced.drained();
+      paced.stop();
       if (controller.signal.aborted) return { ok: true };
       // The stream is over: read what the API stored. A failed reply stays on screen with its
       // error until the next message.
