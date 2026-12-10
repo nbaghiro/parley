@@ -78,6 +78,72 @@ async def test_pdl_search_maps_records_and_sends_the_query() -> None:
     assert json.loads(route.calls[1].request.content)["scroll_token"] == "next-1"
 
 
+# How a plan that withholds locations and contacts answers: `true` in place of each value.
+WITHHELD = {
+    **PDL_RECORD,
+    "location_name": True,
+    "location_locality": True,
+    "location_country": "canada",
+    "work_email": True,
+    "inferred_years_experience": None,
+    "experience": [
+        {
+            "company": {"name": "lumen pay"},
+            "title": {"name": "staff engineer"},
+            "start_date": "2021-03",
+        },
+        {
+            "company": {"name": "northwind"},
+            "title": {"name": "engineer"},
+            "start_date": "2016-09",
+            "end_date": "2021-02",
+        },
+    ],
+}
+
+
+@respx.mock
+async def test_a_withheld_location_is_the_one_city_searched_and_years_come_from_the_career() -> (
+    None
+):
+    respx.post(PDL_SEARCH).mock(return_value=Response(200, json={"total": 1, "data": [WITHHELD]}))
+    [hit] = (await pdl.PDLProvider("k").search(QUERY, limit=1)).hits
+    assert hit.location == "Toronto, Canada"
+    assert hit.email is None
+    assert hit.years is not None and hit.years >= 9.2
+
+
+@respx.mock
+async def test_a_withheld_location_is_only_the_country_when_several_cities_were_searched() -> None:
+    respx.post(PDL_SEARCH).mock(return_value=Response(200, json={"total": 1, "data": [WITHHELD]}))
+    two = Query(titles=["Engineer"], locations=["Toronto", "Waterloo"])
+    [hit] = (await pdl.PDLProvider("k").search(two, limit=1)).hits
+    assert hit.location == "Canada"
+
+
+def test_career_years_count_from_the_first_start_date() -> None:
+    from datetime import date
+
+    from app.shapes import CareerItem
+
+    career = [
+        CareerItem(**{"from": "2021-03", "to": None, "title": "", "company": "", "detail": ""}),
+        CareerItem(
+            **{"from": "2016-09", "to": "2021-02", "title": "", "company": "", "detail": ""}
+        ),
+        CareerItem(**{"from": None, "to": None, "title": "", "company": "", "detail": ""}),
+    ]
+    assert pdl.career_years(career, today=date(2026, 9, 1)) == 10.0
+    assert pdl.career_years(career[2:], today=date(2026, 9, 1)) is None
+    assert (
+        pdl.career_years(
+            [CareerItem(**{"from": "2019", "to": None, "title": "", "company": "", "detail": ""})],
+            today=date(2026, 1, 1),
+        )
+        == 7.0
+    )
+
+
 @respx.mock
 async def test_pdl_personal_addresses_are_dropped_and_no_match_is_empty() -> None:
     record = {**PDL_RECORD, "work_email": "jane@gmail.com"}

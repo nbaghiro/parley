@@ -15,6 +15,7 @@ suite can check its budget before it spends any (`app.pdl_credits`).
 """
 
 import re
+from datetime import UTC, date, datetime
 from typing import Any, Final
 
 import httpx
@@ -66,22 +67,59 @@ def _career(rec: JsonObject) -> list[CareerItem]:
     return out
 
 
-def normalize(rec: JsonObject) -> PersonHit:
+def career_years(career: list[CareerItem], today: date | None = None) -> float | None:
+    """Years since the first job in a career, for a record without `inferred_years_experience`.
+    It counts from the earliest start date PDL gives (YYYY, YYYY-MM or YYYY-MM-DD) to today, so
+    gaps between jobs count as experience and a career PDL only knows part of counts short."""
+    starts: list[date] = []
+    for item in career:
+        raw = (item.from_ or "").strip()
+        if not raw:
+            continue
+        parts = raw.split("-")
+        try:
+            starts.append(date(int(parts[0]), int(parts[1]) if len(parts) > 1 else 1, 1))
+        except ValueError:
+            continue
+    if not starts:
+        return None
+    today = today or datetime.now(UTC).date()
+    months = (today.year - min(starts).year) * 12 + today.month - min(starts).month
+    return round(max(months, 0) / 12, 1)
+
+
+def _location(rec: JsonObject, searched_cities: list[str]) -> str:
+    """The person's location. Some PDL plans withhold it: the field comes back `true` (the
+    person has one, the plan doesn't show it) and only the country is given. A search that
+    filtered on one city only returns people PDL places in that city, so then the location is
+    that city and the country; with several cities, or none, it's the country alone."""
+    name = _str(rec.get("location_name"))
+    if name:
+        return _titled(name)
+    country = _titled(_str(rec.get("location_country")))
+    if len(searched_cities) == 1 and rec.get("location_locality") is True:
+        city = searched_cities[0].strip().title()
+        return f"{city}, {country}" if country else city
+    return country
+
+
+def normalize(rec: JsonObject, searched_cities: list[str] | None = None) -> PersonHit:
     years = rec.get("inferred_years_experience")
     skills = rec.get("skills")
+    career = _career(rec)
     return PersonHit(
         provider="pdl",
         provider_id=_str(rec.get("id")) or None,
         name=_titled(_str(rec.get("full_name"))),
         title=_titled(_str(rec.get("job_title"))),
         company=_titled(_str(rec.get("job_company_name"))),
-        location=_titled(_str(rec.get("location_name"))),
+        location=_location(rec, searched_cities or []),
         email=work_email(_str(rec.get("work_email"))),
         linkedin=normalize_linkedin(_str(rec.get("linkedin_url"))),
         skills=[_str(s) for s in skills[:30] if _str(s)] if isinstance(skills, list) else [],
-        years=float(years) if isinstance(years, int | float) else None,
+        years=float(years) if isinstance(years, int | float) else career_years(career),
         summary=_str(rec.get("summary"))[:2000],
-        career=_career(rec),
+        career=career,
     )
 
 
@@ -94,6 +132,11 @@ def _city(location: str) -> str:
     return city.strip()
 
 
+def searched_cities(query: Query) -> list[str]:
+    """The cities a search filters on, each once."""
+    return list(dict.fromkeys(c for loc in query.locations if (c := _city(loc))))
+
+
 def es_query(query: Query) -> JsonObject:
     # PDL's search refuses `minimum_should_match`. A bool with only `should` clauses already
     # needs one of them to match, which is what each group here means.
@@ -103,7 +146,7 @@ def es_query(query: Query) -> JsonObject:
     must: list[JsonObject] = [{"terms": {"location_country": list(COUNTRIES)}}]
     if query.titles:
         must.append(any_of("job_title", query.titles))
-    cities = list(dict.fromkeys(c for loc in query.locations if (c := _city(loc))))
+    cities = searched_cities(query)
     if cities:
         must.append(any_of("location_locality", cities))
     if query.companies:
@@ -187,8 +230,9 @@ class PDLProvider:
             raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
         data = _json(resp)
         records = data.get("data")
+        cities = searched_cities(query)
         hits = (
-            [normalize(r) for r in records if isinstance(r, dict)]
+            [normalize(r, cities) for r in records if isinstance(r, dict)]
             if isinstance(records, list)
             else []
         )
