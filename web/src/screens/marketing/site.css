@@ -648,13 +648,23 @@
   mask-image: linear-gradient(to bottom, transparent 0, black 36px);
 }
 
-/* "For any role you hire for" (RolesBand): one role at a time, no frame. Title, criteria and
-   step dots on the left; the shortlist and sources on the right. */
+/* "For any role you hire for" (RolesBand): one role at a time, in a window on its own landscape
+   like the demo and the videos. Title, criteria and step dots on the left; the shortlist and
+   sources on the right. */
+.rb-band {
+  margin-top: 56px;
+}
 .rb {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  column-gap: 72px;
-  margin-top: 56px;
+  column-gap: 64px;
+  padding: 40px 44px 36px;
+  border: 1px solid var(--line2);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 30px 70px -40px rgba(0, 0, 0, 0.25);
 }
 .rb-left {
   display: flex;
@@ -855,7 +865,7 @@
   height: 100%;
 }
 .rb-note {
-  margin: 28px 0 0;
+  margin: 16px 0 0;
   color: var(--faint);
   font-size: 13px;
 }
@@ -870,7 +880,8 @@
 }
 @media (max-width: 860px) {
   .rb {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 28px 24px 24px;
   }
   .rb-right {
     padding-top: 32px;

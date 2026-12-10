@@ -83,7 +83,9 @@ export function Home() {
             Parley scores people against the criteria you agree on, so the same flow works for a sales hire, a clinic
             role or an engineering team.
           </p>
-          <RolesBand />
+          <div className="mx-band short ridge t-signin rb-band">
+            <RolesBand />
+          </div>
           <p className="rb-note">People and scores shown here are samples.</p>
         </section>
       </div>
