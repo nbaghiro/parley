@@ -15,10 +15,6 @@ envVarGroups:
         value: production
       - key: SECRET_KEY
         generateValue: true
-      # Sign-up is invite-only (api/app/invites.py). INVITE_ALLOW (addresses or @domains) is set
-      # in the dashboard, not here; invite someone with `python -m app.invites invite <email>`.
-      - key: INVITE_ONLY
-        value: "true"
       # parleyhq.ai is a custom domain on parley-web (www redirects to it), with DNS at
       # Squarespace and the origin trusted on Neon Auth's main branch. The onrender.com address
       # stays a trusted origin so links and sessions on it keep working.

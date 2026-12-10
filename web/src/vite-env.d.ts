@@ -8,9 +8,6 @@ interface ImportMetaEnv {
       on the host the site is served from. */
   readonly VITE_SUPPORT_EMAIL?: string;
   readonly VITE_PRIVACY_EMAIL?: string;
-  /** "true" opens self-serve sign-up. Otherwise sign-up is invite-only: /signup goes to the
-      request-an-invite form and the site's buttons ask for an invite. */
-  readonly VITE_OPEN_SIGNUP?: string;
 }
 
 interface ImportMeta {

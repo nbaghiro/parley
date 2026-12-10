@@ -21,7 +21,6 @@ import { ResetPassword } from "@/screens/auth/ResetPassword";
 import { SignIn } from "@/screens/auth/SignIn";
 import { SignUp } from "@/screens/auth/SignUp";
 import { Contact } from "@/screens/marketing/Contact";
-import { Invite } from "@/screens/marketing/Invite";
 import { Home } from "@/screens/marketing/Home";
 import { HowItWorks } from "@/screens/marketing/HowItWorks";
 import { Pricing } from "@/screens/marketing/Pricing";
@@ -117,7 +116,6 @@ const SITE_PAGES: Partial<Record<RouteName, () => JSX.Element>> = {
   privacy: Privacy,
   terms: Terms,
   contact: Contact,
-  invite: Invite,
 };
 
 function SitePage({ name }: { name: RouteName }) {

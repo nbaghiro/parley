@@ -108,7 +108,6 @@ const CODES: Record<string, string> = {
   auth_unavailable: "Sign-in is unavailable right now. Try again in a minute.",
   database_unavailable: "Parley can't reach its database right now. Try again in a minute.",
   gmail_unavailable: "Gmail can't be connected on this server yet. Ask whoever runs Parley to set it up.",
-  invite_only: "This address hasn't been invited to Parley yet. Request an invite at /invite and we'll email you when there's a place.",
   email_not_verified: "Confirm your email before signing in. Sign in with a code sent to your address to confirm it.",
   unauthenticated: "Your session has ended. Sign in again.",
 };

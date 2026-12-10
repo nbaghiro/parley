@@ -44,38 +44,22 @@ test("the public site loads, a throwaway recruiter signs up, Parley drafts a pla
   const health = await page.request.get("/api/health");
   expect(health.status(), "the API answers through the web origin's /api").toBe(200);
 
-  // Sign up with a password and the emailed code. While the site is invite-only (no
-  // VITE_OPEN_SIGNUP), /signup is the request-an-invite form, so the throwaway account is made
-  // through the same API routes the sign-up screens call, which stay open for invited people.
+  // Sign up with a password and the emailed code.
   await page.goto("/signup");
-  const inviteOnly = new URL(page.url()).pathname === "/invite";
+  await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
+  await expect(page.getByText("Local build")).toHaveCount(0);
+  await page.getByLabel("Name").fill(NAME);
+  await page.getByLabel("Work email").fill(EMAIL);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
   let code = "000000";
-  const plant = () => {
-    if (!STAND_IN) {
-      code = String(randomInt(100_000, 1_000_000));
-      hostedCode("plant", EMAIL, code);
-    }
-  };
-  if (inviteOnly) {
-    await expect(page.getByLabel(/What's your work email/)).toBeVisible();
-    const signUp = await page.request.post("/api/auth/sign-up", { data: { name: NAME, email: EMAIL, password: PASSWORD } });
-    expect(signUp.ok(), await signUp.text()).toBe(true);
-    plant();
-    const verify = await page.request.post("/api/auth/verify", { data: { email: EMAIL, code } });
-    expect(verify.ok(), await verify.text()).toBe(true);
-    await page.goto("/");
-  } else {
-    await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
-    await expect(page.getByText("Local build")).toHaveCount(0);
-    await page.getByLabel("Name").fill(NAME);
-    await page.getByLabel("Work email").fill(EMAIL);
-    await page.getByLabel("Password").fill(PASSWORD);
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
-    plant();
-    await page.getByLabel("Code").fill(code);
-    await page.getByRole("button", { name: "Create account" }).click();
+  if (!STAND_IN) {
+    code = String(randomInt(100_000, 1_000_000));
+    hostedCode("plant", EMAIL, code);
   }
+  await page.getByLabel("Code").fill(code);
+  await page.getByRole("button", { name: "Create account" }).click();
   await expect(todayHeading(page, NAME)).toBeVisible();
 
   // A search's plan from a pasted description. It's left as a draft.

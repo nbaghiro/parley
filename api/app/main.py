@@ -27,7 +27,6 @@ from app.routes import (
     dev,
     files,
     health,
-    invites,
     messages,
     needs,
     never_contact,
@@ -141,7 +140,6 @@ def create_app() -> FastAPI:
         never_contact.router,
         activity.router,
         unsubscribe.router,
-        invites.router,
     ):
         app.include_router(router)
     with_schemas(app, chat.STREAM_SCHEMAS)

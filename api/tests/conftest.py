@@ -25,7 +25,6 @@ os.environ["LLM"] = "fake"
 os.environ["FAKE_PROVIDERS"] = "true"
 # Local testing settings in .env must not reach the suite.
 os.environ["SEND_REDIRECT"] = ""
-os.environ["INVITE_ONLY"] = "false"
 # Uploaded files go to a throwaway folder, never the developer's api/.storage.
 os.environ["STORAGE_URL"] = tempfile.mkdtemp(prefix="parley-test-storage-")
 os.environ.update(

@@ -49,7 +49,6 @@ from app import auth, crypto, identity, limits, signals
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.identity import IdentityError, NewSession
-from app.invites import may_join
 from app.providers import gmail, storage
 from app.providers.gmail import GmailError
 from app.settings import get_settings
@@ -212,22 +211,10 @@ async def _open(request: Request, new: NewSession) -> auth.Claims:
     return claims
 
 
-async def _admit(request: Request, session: Session, claims: auth.Claims, token: str) -> None:
-    """While sign-up is invite-only, close a session that opened for an address with no account
-    and no invite, and refuse it (403 `invite_only`)."""
-    if await may_join(session, claims.email, sub=claims.sub):
-        return
-    auth.slot_of(request).clear()
-    auth.sessions.forget(token)
-    await _close_quietly(token)
-    raise problem(403, "invite_only", auth.NOT_INVITED)
-
-
 async def _signed_in(request: Request, session: Session, new: NewSession) -> SessionUser:
     """Set the cookie, and make the recruiter's row now rather than on their first request:
     the row is how `_proven` knows an account has been signed in to with a proven address."""
     claims = await _open(request, new)
-    await _admit(request, session, claims, new.token)
     await auth.provision(session, claims)
     return SessionUser(email=claims.email, name=claims.name)
 
@@ -245,7 +232,6 @@ async def _proven(request: Request, session: Session, new: NewSession) -> Sessio
     leave a password nobody proved; elsewhere it logs a warning and goes on, so local sign-in
     works before NEON_AUTH_DATABASE_URL is set."""
     claims = await _open(request, new)
-    await _admit(request, session, claims, new.token)
     known = await session.scalar(select(User.id).where(User.auth_id == claims.sub))
     if known is None:
         name = claims.email.split("@")[0]
@@ -288,11 +274,8 @@ async def _close_quietly(token: str) -> None:
 
 
 @router.post("/auth/sign-up", response_model=SignUpOut, responses=AUTH_ERRORS)
-async def sign_up(body: SignUpIn, request: Request, session: Session) -> SignUpOut:
+async def sign_up(body: SignUpIn, request: Request) -> SignUpOut:
     limits.check(request, body.email)
-    # Refused before Neon is asked, so no Neon account is made for an address with no invite.
-    if not await may_join(session, body.email):
-        raise problem(403, "invite_only", auth.NOT_INVITED)
     provider = identity.get_identity()
     try:
         try:
@@ -549,9 +532,8 @@ async def google_callback(
         return finish(_sign_in_page("google_failed"))
     try:
         await _proven(request, session, new)
-    except HTTPException as e:
-        code = e.detail.get("code") if isinstance(e.detail, dict) else None
-        return finish(_sign_in_page("invite_only" if code == "invite_only" else "auth_unavailable"))
+    except HTTPException:
+        return finish(_sign_in_page("auth_unavailable"))
     return finish(RedirectResponse(path, status_code=303))
 
 

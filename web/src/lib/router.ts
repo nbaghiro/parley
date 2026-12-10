@@ -3,8 +3,6 @@
 
 import { useSyncExternalStore } from "react";
 
-import { openSignup } from "@/lib/site";
-
 type Page =
   | { name: "today" }
   | { name: "home" }
@@ -27,7 +25,6 @@ type Page =
   | { name: "privacy" }
   | { name: "terms" }
   | { name: "contact" }
-  | { name: "invite" }
   | { name: "videos" }
   | { name: "notFound" };
 
@@ -44,7 +41,6 @@ export const SITE_ROUTES: ReadonlySet<RouteName> = new Set([
   "privacy",
   "terms",
   "contact",
-  "invite",
 ]);
 
 /** Routes a signed-out visitor can open. Everything else sends them to sign in. /videos is a
@@ -71,7 +67,6 @@ const STATIC: Record<string, Route> = {
   "/privacy": { name: "privacy" },
   "/terms": { name: "terms" },
   "/contact": { name: "contact" },
-  "/invite": { name: "invite" },
   "/videos": { name: "videos" },
   // Google's consent screen comes back here (see lib/api/gmail.ts).
   "/connect/gmail": { name: "gmailCallback" },
@@ -126,11 +121,6 @@ export function redirectFor(
   if (route.name === "moved") {
     const url = new URL(href, "http://parley.local");
     return route.to + url.search + url.hash;
-  }
-  // While sign-up is invite-only, /signup is the request-an-invite form, except from an invite
-  // link (/signup?email=...). The API decides whether that address may sign up.
-  if (route.name === "signup" && status !== "authed" && !openSignup()) {
-    if (!new URL(href, "http://parley.local").searchParams.get("email")) return "/invite";
   }
   // "/" is Today when signed in and the marketing page when signed out.
   if (status === "anon" && route.name === "today") return null;

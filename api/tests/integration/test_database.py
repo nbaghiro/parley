@@ -50,7 +50,6 @@ TABLES = {
     "turn",
     "decision",
     "activity",
-    "invite_request",
 }
 
 

@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { describeAuthError, type NeonAuthClient } from "@/lib/auth";
-import { PLAN, openSignup } from "@/lib/site";
+import { PLAN } from "@/lib/site";
 import { navigate, useLocation } from "@/lib/router";
 import {
   CODE_LENGTH,
@@ -50,7 +50,6 @@ const RETURN_ERRORS: Record<string, string> = {
   google_failed: "Google sign-in didn't finish. Try again, or sign in with your email.",
   auth_unavailable: "Sign-in is unavailable right now. Try again in a minute.",
   rate_limited: "Too many attempts. Wait a few minutes, then try again.",
-  invite_only: "This address hasn't been invited to Parley yet. Request an invite at /invite and we'll email you when there's a place.",
 };
 
 /** When the last code went out, and a clock that ticks every second until another can be
@@ -400,18 +399,11 @@ export function PasswordAuth({ mode, auth, local = false }: { mode: Mode; auth: 
           Back to sign in
         </Link>
       </>
-    ) : openSignup() ? (
+    ) : (
       <>
         New to Parley?{" "}
         <Link to={authPath("/signup", {}, next)} className={linkClass}>
           Create an account
-        </Link>
-      </>
-    ) : (
-      <>
-        New to Parley?{" "}
-        <Link to="/invite" className={linkClass}>
-          Request an invite
         </Link>
       </>
     );
