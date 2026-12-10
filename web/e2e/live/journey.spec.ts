@@ -5,23 +5,24 @@ import {
   apiSend,
   deliver,
   draftCard,
-  eventually,
   messagesOf,
   newAccount,
   openAs,
   openDecisions,
   peopleIn,
+  type PeopleRow,
   personSheet,
   runDay,
-  searchOf,
   searchesOf,
+  searchOf,
+  type SeededAccount,
   send,
   sentTo,
   turnsOf,
+  eventually,
   waitForDecisions,
   waitForSent,
-  type PeopleRow,
-  type SeededAccount,
+  expectStatus,
 } from "../helpers";
 
 /* One new recruiter's first search, end to end, on the real model and the real People Data Labs
@@ -109,7 +110,7 @@ test("a pasted job description becomes a plan", async ({ page, request }) => {
   const card = page.locator('[data-card="plan"]').first();
   await expect(card).toBeVisible(LONG);
   await answered(page);
-  await expect(page.getByTestId("status-line")).toHaveText(/^Draft/);
+  await expectStatus(page, /^Draft/);
 
   const plan = await brief(request);
   expect(plan.role.value.title.toLowerCase()).toContain("backend");
@@ -140,7 +141,7 @@ test("Start runs a sourcing round on People Data Labs and scores who it finds", 
   await openAs(page, account, `/searches/${searchId}`);
   const card = page.locator('[data-card="plan"]').first();
   await card.getByRole("button", { name: "Start search" }).click();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+  await expectStatus(page, /^Running/);
 
   const people = await eventually(
     () => peopleIn(request, account, searchId),

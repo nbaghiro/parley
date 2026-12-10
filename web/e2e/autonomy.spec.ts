@@ -1,20 +1,22 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  INTRO_AND_FOLLOW_UP,
   deliver,
   draftCard,
-  eventually,
+  INTRO_AND_FOLLOW_UP,
+  planCard,
   openAs,
   openDecisions,
-  personCard,
-  planCard,
   readyRecruiter,
   replyCard,
+  personCard,
   searchOf,
   sentTo,
+  setSearchAutonomy,
+  eventually,
   waitForDecisions,
   waitForSent,
+  expectStatus,
 } from "./helpers";
 
 /* Review everything, the most careful autonomy level: Parley drafts every step but sends none
@@ -29,10 +31,10 @@ test("under Review everything the intro, the follow-up and the answer to a reply
   const { account, search } = await readyRecruiter(request, { sequence: INTRO_AND_FOLLOW_UP });
 
   await openAs(page, account, `/searches/${search.id}?view=plan`);
-  await page.getByLabel("Autonomy for this search").selectOption("everything");
+  await setSearchAutonomy(page, "everything");
   await expect.poll(async () => (await searchOf(request, account, search.id)).rules.autonomy).toBe("everything");
   await planCard(page, search.title).getByRole("button", { name: "Start search" }).click();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+  await expectStatus(page, /^Running/);
 
   // The person waits, and is approved from Needs you.
   const [person] = await waitForDecisions(request, account, "person", 1, { search: search.id });

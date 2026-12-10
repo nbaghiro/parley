@@ -157,14 +157,14 @@ for (const scheme of ["light", "dark"] as const) {
     await signedInAt(page, request, "new", "/settings");
     await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
-    const tokens = await page.evaluate(() => {
-      const css = getComputedStyle(document.documentElement);
+    const tokens = await page.locator("main").evaluate((el) => {
+      const css = getComputedStyle(el);
       return { bg: css.getPropertyValue("--bg").trim(), card: css.getPropertyValue("--card").trim() };
     });
-    expect(tokens).toEqual(scheme === "dark" ? { bg: "#131416", card: "#1b1c1f" } : { bg: "#ffffff", card: "#ffffff" });
+    expect(tokens).toEqual(scheme === "dark" ? { bg: "#0f1012", card: "#16171a" } : { bg: "#ffffff", card: "#ffffff" });
     const main = await page.locator("main").evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(main).toBe(scheme === "dark" ? "rgb(19, 20, 22)" : "rgb(255, 255, 255)");
+    expect(main).toBe(scheme === "dark" ? "rgb(15, 16, 18)" : "rgb(255, 255, 255)");
     const footer = page.getByLabel("Postal address").locator("xpath=ancestor::*[contains(@class,'bg-card')][1]");
-    expect(await footer.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(scheme === "dark" ? "rgb(27, 28, 31)" : "rgb(255, 255, 255)");
+    expect(await footer.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(scheme === "dark" ? "rgb(22, 23, 26)" : "rgb(255, 255, 255)");
   });
 }

@@ -2,18 +2,21 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 
 import {
   candidateRow,
+  closeSearchMenu,
+  type Contacted,
   contactedCandidate,
   deliver,
   openAs,
   openDecisions,
-  personSheet,
+  openSearchMenu,
   proposalCards,
+  personSheet,
   searchOf,
   sentTo,
   waitForCandidate,
   waitForDecisions,
   waitForSent,
-  type Contacted,
+  expectStatus,
 } from "./helpers";
 
 /* Pause works at three levels (one person, one search, everything) and holds the follow-up that
@@ -54,13 +57,13 @@ test("pausing a search holds every send in it, and Resume carries on", async ({ 
   test.slow();
   const c = await contactedCandidate(request, { sequence: SEQUENCE });
   await openAs(page, c.account, `/searches/${c.search.id}`);
-  await page.getByTestId("search-header").getByRole("button", { name: "Pause" }).click();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Paused/);
+  await (await openSearchMenu(page)).getByRole("button", { name: "Pause" }).click();
+  await expectStatus(page, /^Paused/);
   expect((await searchOf(request, c.account, c.search.id)).status).toBe("paused");
 
   await heldThenSent(page, request, c, async () => {
-    await page.getByTestId("search-header").getByRole("button", { name: "Resume" }).click();
-    await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+    await (await openSearchMenu(page)).getByRole("button", { name: "Resume" }).click();
+    await expectStatus(page, /^Running/);
   });
 });
 
@@ -86,10 +89,11 @@ test("closing a search stops its sequences and suggests a closing note for peopl
   await waitForDecisions(request, c.account, "reply", 1, { candidate: c.candidateId });
 
   await openAs(page, c.account, `/searches/${c.search.id}`);
-  await page.getByTestId("search-header").getByRole("button", { name: "Close" }).click();
+  await (await openSearchMenu(page)).getByRole("button", { name: "Close" }).click();
   await page.getByRole("dialog", { name: "Close this search" }).getByRole("button", { name: "The role is filled" }).click();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Closed/);
-  await expect(page.getByText("Closed as filled. Every sequence has stopped.", { exact: false })).toBeVisible();
+  await expectStatus(page, /^Closed/);
+  await expect((await openSearchMenu(page)).getByText("Closed as filled. Every sequence has stopped.", { exact: false })).toBeVisible();
+  await closeSearchMenu(page);
 
   // The SearchWorkflow asks about a closing note, in Needs you and in the thread.
   const [proposal] = await waitForDecisions(request, c.account, "proposal", 1, { search: c.search.id });

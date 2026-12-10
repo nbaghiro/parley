@@ -3,15 +3,16 @@ import { expect, test } from "@playwright/test";
 import {
   candidateRow,
   draftCard,
-  eventually,
   messagesOf,
   openAs,
   openDecisions,
-  personCard,
+  openSearchMenu,
   readyRecruiter,
   resolve,
   reviewItems,
+  personCard,
   sourced,
+  eventually,
   waitForDecisions,
 } from "./helpers";
 
@@ -57,7 +58,7 @@ test("a sourcing round asks about people; one is approved, one skipped, and the 
 
   // The header counts them as approved, with the one approved first.
   await page.goto(`/searches/${search.id}`);
-  const strip = page.getByRole("list", { name: "Pipeline" });
+  const strip = (await openSearchMenu(page)).getByRole("list", { name: "Pipeline" });
   await expect(strip.getByRole("button", { name: /Approved/ })).toHaveText(`${waiting + 1}Approved`);
 });
 

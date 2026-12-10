@@ -3,18 +3,21 @@ import { expect, test } from "@playwright/test";
 import {
   apiGet,
   apiSend,
+  parleyTurns,
+  closeSearchMenu,
   newAccount,
   openAs,
   openDecisions,
-  parleyTurns,
+  openSearchMenu,
   peopleIn,
   readyRecruiter,
   replied,
   searchOf,
+  type SearchSummary,
   send,
   sourced,
   turnsOf,
-  type SearchSummary,
+  expectStatus,
 } from "./helpers";
 
 /* Chat with Parley (FakeLLM's Planner) runs on the full context the API builds for each turn:
@@ -52,7 +55,8 @@ test("in a search's thread Parley answers from earlier turns and the pipeline, a
   await send(page, "Switch this search to autopilot");
   await replied(page);
   await expect.poll(async () => (await searchOf(request, account, search.id)).rules.autonomy).toBe("autopilot");
-  await expect(page.getByLabel("Autonomy for this search")).toHaveValue("autopilot");
+  await expect((await openSearchMenu(page)).getByLabel("Autonomy for this search")).toHaveValue("autopilot");
+  await closeSearchMenu(page);
 });
 
 test("from Today, pausing the design search pauses it and says so in its own thread", async ({ page, request }) => {
@@ -72,5 +76,5 @@ test("from Today, pausing the design search pauses it and says so in its own thr
   expect(updates.some((t) => t.body.startsWith("Asked from Today"))).toBe(true);
   await page.goto(`/searches/${design.id}`);
   await expect(parleyTurns(page, "update").filter({ hasText: "Asked from Today" })).toBeVisible();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Paused/);
+  await expectStatus(page, /^Paused/);
 });

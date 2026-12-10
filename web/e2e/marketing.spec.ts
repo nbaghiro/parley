@@ -4,6 +4,8 @@ import { followSystemTheme, MARKETING_HEADING } from "./helpers";
 
 /* The marketing page at "/" for signed-out visitors, on the real stack. */
 
+const TRIAL = /Start your \d+-day trial/;
+
 test("a signed-out visitor sees the marketing page with the product demo", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
@@ -14,7 +16,7 @@ test("a signed-out visitor sees the marketing page with the product demo", async
 
 test("the marketing page links to sign-up and sign-in, and back home", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("banner").getByRole("link", { name: "Create an account" }).click();
+  await page.getByRole("banner").getByRole("link", { name: TRIAL }).click();
   await expect(page).toHaveURL(/\/signup$/);
   await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
   await page.getByRole("link", { name: "Parley home" }).click();
@@ -50,7 +52,7 @@ function hero(page: Page) {
 test("the hero's trial and How it works links open sign-up and the how it works page", async ({ page }) => {
   await page.goto("/");
   await hero(page)
-    .getByRole("link", { name: /Start your \d+-day trial/ })
+    .getByRole("link", { name: TRIAL })
     .click();
   await expect(page).toHaveURL(/\/signup$/);
   await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
@@ -65,17 +67,18 @@ test("the hero's trial and How it works links open sign-up and the how it works 
   ).toBeVisible();
 });
 
-test("the control section lists what stays with the recruiter and links to the security page", async ({ page }) => {
+test("the control section lists what stays with the recruiter, and each control can be picked", async ({ page }) => {
   await page.goto("/");
   const section = page.getByRole("region", {
     name: "Parley does the legwork. Decisions stay with you.",
   });
   for (const title of ["Approval", "Your accounts", "Where people came from", "Hand-offs"]) {
-    await expect(section.getByRole("heading", { level: 3, name: title })).toBeVisible();
+    await expect(section.getByRole("button", { name: new RegExp(title) })).toBeVisible();
   }
   await expect(section.getByText("Nothing sends until you approve it.", { exact: false })).toBeVisible();
-  await section.getByRole("link", { name: "security page" }).click();
-  await expect(page).toHaveURL(/\/security$/);
+  const handOffs = section.getByRole("button", { name: /Hand-offs/ });
+  await handOffs.click();
+  await expect(handOffs).toHaveAttribute("aria-pressed", "true");
 });
 
 test("What the demo shows lists each chapter of the demo", async ({ page }) => {
@@ -87,15 +90,15 @@ test("What the demo shows lists each chapter of the demo", async ({ page }) => {
   for (const item of await items.all()) await expect(item.getByRole("heading", { level: 3 })).not.toBeEmpty();
 });
 
-test("on a phone the home page fits, the main nav is hidden and the hero's calls to action show", async ({ page }) => {
+test("on a phone the home page fits, with the main nav and the hero's calls to action on screen", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
-  await expect(hero(page).getByRole("link", { name: /Start your \d+-day trial/ })).toBeInViewport();
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeInViewport({ ratio: 1 });
+  await expect(hero(page).getByRole("link", { name: TRIAL })).toBeInViewport();
   await expect(hero(page).getByRole("link", { name: "How it works" })).toBeInViewport();
-  await expect(page.getByRole("banner").getByRole("link", { name: "Create an account" })).toBeVisible();
+  await expect(page.getByRole("banner").getByRole("link", { name: TRIAL })).toBeVisible();
 });
 
 test("with reduced motion the product demo is still, with no pause control", async ({ page }) => {

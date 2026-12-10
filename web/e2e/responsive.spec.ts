@@ -2,18 +2,20 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   apiGet,
+  thread,
   newAccount,
+  todayHeading,
   openAs,
   openDemoAccounts,
+  openSearchMenu,
   peopleIn,
-  personSheet,
   reviewItems,
+  personSheet,
+  type SearchSummary,
   send,
   signedInAt,
-  thread,
-  todayHeading,
   uniqueEmail,
-  type SearchSummary,
+  expectStatus,
 } from "./helpers";
 
 /* Every screen at phone width (390 by 844), on the real stack: nothing scrolls sideways, and the
@@ -130,12 +132,13 @@ test("a search's header, pipeline strip and thread fit a phone, and the view swi
   const account = await newAccount(request, "active");
   const search = (await apiGet<SearchSummary[]>(request, account, "/api/searches")).find((s) => s.status === "running")!;
   await openAs(page, account, `/searches/${search.id}`);
-  await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+  await expectStatus(page, /^Running/);
   await expect(thread(page)).toBeVisible();
   await expectNoSideScroll(page);
-  await expectInsideWidth(page.getByRole("list", { name: "Pipeline" }));
   await expect(page.getByLabel("Message Parley")).toBeInViewport();
-  await page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Pipeline" }).click();
+  const menu = await openSearchMenu(page);
+  await expectInsideWidth(menu.getByRole("list", { name: "Pipeline" }));
+  await menu.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Pipeline" }).click();
   await expect(page.getByRole("list", { name: "People" })).toBeVisible();
   await expectNoSideScroll(page);
 });

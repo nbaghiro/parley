@@ -6,13 +6,14 @@ import {
   followSystemTheme,
   MARKETING_HEADING,
   newAccount,
+  todayHeading,
   openAs,
   openDemoAccounts,
   searchesOf,
   signOutFromSettings,
   signUpWithCode,
-  todayHeading,
   uniqueEmail,
+  expectStatus,
 } from "./helpers";
 
 /** The status the search's top bar chip shows beside its name. */
@@ -61,7 +62,7 @@ test("each demo account signs in and lands on the right screen", async ({ page, 
       if (!only) throw new Error("no search");
       await expect(page).toHaveURL(new RegExp(`/searches/${encodeURIComponent(only.id)}$`));
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(only.title);
-      await expect(page.getByTestId("status-line")).toHaveText(new RegExp(`^${STATUS_LABEL[only.status] ?? ""}`));
+      await expectStatus(page, new RegExp(`^${STATUS_LABEL[only.status] ?? ""}`));
       await expect(page.getByRole("navigation", { name: "Searches" }).getByRole("link")).toHaveCount(1);
     } else {
       await expect(todayHeading(page, account.name)).toBeVisible();
@@ -307,7 +308,7 @@ test("the offline and sign-in unavailable pages follow a dark system theme", asy
       text: getComputedStyle(el).color,
       page: getComputedStyle(el.closest(".bg-bg")!).backgroundColor,
     }));
-    expect(colors).toEqual({ text: "rgb(236, 236, 238)", page: "rgb(19, 20, 22)" });
+    expect(colors).toEqual({ text: "rgb(236, 236, 238)", page: "rgb(15, 16, 18)" });
   };
 
   // The API going away, the one failure the real stack can't produce on demand.

@@ -32,7 +32,7 @@ type Token = { token: string };
 /** The key the dev adapter keeps its session under (src/lib/auth/dev.ts). */
 export const DEV_SESSION_KEY = "parley.dev.session";
 
-export const MARKETING_HEADING = "Agentic recruiting, with you approving every step.";
+export const MARKETING_HEADING = "Agentic recruiting, under your rules.";
 
 /* ---------- accounts and signing in ---------- */
 
@@ -400,6 +400,36 @@ export async function contactedCandidate(request: APIRequestContext, setup: Sear
 /* ---------- on the page ---------- */
 
 /** The signed-in sidebar. */
+/** The search's details (status line, pipeline strip, view switch, autonomy, Pause and Close)
+    are in the menu under the title chip in the top bar. Opens it if it's closed. */
+export async function openSearchMenu(page: Page): Promise<Locator> {
+  const menu = page.getByRole("dialog", { name: "About this search" });
+  if (!(await menu.isVisible())) await page.getByTitle("About this search").click();
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/** Closes the search menu with Escape, so the page under it takes clicks again. */
+export async function closeSearchMenu(page: Page): Promise<void> {
+  const menu = page.getByRole("dialog", { name: "About this search" });
+  if (await menu.isVisible()) await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+}
+
+/** Checks the status line in the search menu, then closes the menu. */
+export async function expectStatus(page: Page, text: RegExp, options?: { timeout?: number }): Promise<void> {
+  const menu = await openSearchMenu(page);
+  await expect(menu.getByTestId("status-line")).toHaveText(text, options);
+  await closeSearchMenu(page);
+}
+
+/** Sets the search's own autonomy level from the search menu. */
+export async function setSearchAutonomy(page: Page, autonomy: string): Promise<void> {
+  const menu = await openSearchMenu(page);
+  await menu.getByLabel("Autonomy for this search").selectOption(autonomy);
+  await closeSearchMenu(page);
+}
+
 export function sidebar(page: Page) {
   return page.getByRole("complementary", { name: "Sidebar" });
 }

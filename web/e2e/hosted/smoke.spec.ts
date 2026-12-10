@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
 
-import { JOB_DESCRIPTION, MARKETING_HEADING, send, todayHeading } from "../helpers";
+import { JOB_DESCRIPTION, MARKETING_HEADING, todayHeading, send, expectStatus } from "../helpers";
 
 /* The hosted smoke test (`make hosted-check URL=...`, .docs/testing-plan.md section 3.9): the
    deployed app, end to end through its own screens, with nothing faked. It loads the public
@@ -67,7 +67,7 @@ test("the public site loads, a throwaway recruiter signs up, Parley drafts a pla
   await send(page, JOB_DESCRIPTION, "Job description");
   await expect(page).toHaveURL(/\/searches\/[^/?]+$/);
   await expect(page.getByRole("region", { name: /^Plan: / }).first()).toBeVisible();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Draft/);
+  await expectStatus(page, /^Draft/);
 
   // Delete the account from Settings, which signs out; the password no longer signs in.
   await page.goto("/settings");

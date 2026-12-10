@@ -44,8 +44,10 @@ export function Home() {
   return (
     <SiteLayout path="/">
       <div className="mx-wrap">
-        <section id="top" className="mx-hero">
-          <h1 className="mx-display">{HEADLINE}</h1>
+        <section id="top" className="mx-hero" aria-labelledby="hero-title">
+          <h1 id="hero-title" className="mx-display">
+            {HEADLINE}
+          </h1>
           <p className="mx-lead">{LEDE}</p>
           <div className="mx-actions">
             <Link className="mx-btn dark lg" to="/signup">
@@ -57,9 +59,9 @@ export function Home() {
           </div>
         </section>
 
-        <div className="mx-band ridge" aria-label="Product demo">
+        <section className="mx-band ridge" aria-label="Product demo">
           <ProductDemo />
-        </div>
+        </section>
 
         <ol className="mx-steps" aria-label="What the demo shows">
           {CHAPTERS.map((c) => (

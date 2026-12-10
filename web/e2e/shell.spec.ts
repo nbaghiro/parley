@@ -18,7 +18,7 @@ test("Today greets a new recruiter with nothing waiting", async ({ page, request
   await expect(needs.getByText("Nothing waiting", { exact: true })).toBeVisible();
   await expect(needs.getByText(/^Nothing needs you right now\./)).toBeVisible();
   await expect(page.getByText("You approve each person and their intro. Follow-ups send on schedule")).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Searches" })).toHaveText("No searches yet. Start one with New search.");
+  await expect(page.getByRole("navigation", { name: "Searches" })).toHaveText("No searches yet. Press N to start one.");
 });
 
 test("Today and the sidebar show an active recruiter's searches and what needs them", async ({ page, request }) => {
@@ -110,8 +110,10 @@ test("the sidebar links open each screen", async ({ page, request }) => {
   await sidebar.getByRole("link", { name: /Settings/ }).click();
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
 
-  await sidebar.getByRole("link", { name: /New search/ }).click();
-  await expect(page.getByRole("heading", { name: "New search", level: 1 })).toBeVisible();
+  // New search has no sidebar link: N starts one from anywhere in the app.
+  await blurFocus(page);
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/new$/);
 
   await sidebar.getByRole("navigation", { name: "Searches" }).getByRole("link").first().click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Senior Backend Engineer, Payments");
@@ -212,7 +214,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(todayHeading(page, account.name)).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
     const background = await page.locator("main").evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(background).toBe(scheme === "dark" ? "rgb(19, 20, 22)" : "rgb(255, 255, 255)");
+    expect(background).toBe(scheme === "dark" ? "rgb(15, 16, 18)" : "rgb(255, 255, 255)");
 
     // The not-found screen renders inside the themed shell too.
     await page.goto("/nope");
@@ -220,9 +222,9 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(missing).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
     expect(await page.locator("main").evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
-      scheme === "dark" ? "rgb(19, 20, 22)" : "rgb(255, 255, 255)",
+      scheme === "dark" ? "rgb(15, 16, 18)" : "rgb(255, 255, 255)",
     );
-    expect(await missing.evaluate((el) => getComputedStyle(el).color)).toBe(scheme === "dark" ? "rgb(236, 236, 238)" : "rgb(27, 27, 26)");
+    expect(await missing.evaluate((el) => getComputedStyle(el).color)).toBe(scheme === "dark" ? "rgb(236, 236, 238)" : "rgb(17, 19, 23)");
   });
 }
 
@@ -243,7 +245,8 @@ test("collapsed, the sidebar still opens each screen and says when something nee
 
   await side.getByRole("link", { name: "Ground rules" }).click();
   await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
-  await side.getByRole("link", { name: "New search" }).click();
+  await blurFocus(page);
+  await page.keyboard.press("n");
   await expect(page).toHaveURL(/\/new$/);
   await side.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();

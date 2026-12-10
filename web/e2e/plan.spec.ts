@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
 
-import { JOB_DESCRIPTION, JOB_TITLE, parleyTurns, planCard, replied, searchOf, searchesOf, send, signedInAt, thread } from "./helpers";
+import { parleyTurns, closeSearchMenu, thread, JOB_DESCRIPTION, JOB_TITLE, planCard, openSearchMenu, replied, searchesOf, searchOf, send, signedInAt, expectStatus } from "./helpers";
 
 /* A search's plan, from the description to Start: the recruiter pastes or attaches the role on
    New search, Parley (FakeLLM's Planner) drafts the plan card, the recruiter changes it in chat
@@ -20,7 +20,7 @@ test("a pasted description becomes a plan, edited in chat and on the card, then 
   await expect(card).toBeVisible({ timeout: 20_000 });
   await expect(card.getByRole("region", { name: "Role", exact: true })).toContainText("Lakeview");
   await expect(card.getByRole("region", { name: "Role", exact: true })).toContainText("$180k to $210k CAD");
-  await expect(page.getByTestId("status-line")).toHaveText(/^Draft/);
+  await expectStatus(page, /^Draft/);
   await replied(page);
 
   // Standing guidance from chat lands in the plan's Guidance section.
@@ -50,9 +50,10 @@ test("a pasted description becomes a plan, edited in chat and on the card, then 
 
   // Start: the search runs, and the header says so.
   await card.getByRole("button", { name: "Start search" }).click();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+  await expectStatus(page, /^Running/);
   await expect(card.getByText("Running", { exact: true })).toBeVisible();
-  await expect(page.getByRole("list", { name: "Pipeline" })).toBeVisible();
+  await expect((await openSearchMenu(page)).getByRole("list", { name: "Pipeline" })).toBeVisible();
+  await closeSearchMenu(page);
   expect((await searchOf(request, account, search!.id)).status).toBe("running");
 });
 

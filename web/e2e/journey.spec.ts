@@ -1,25 +1,26 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  JOB_DESCRIPTION,
-  JOB_TITLE,
+  parleyTurns,
   candidateRow,
   deliver,
   draftCard,
+  JOB_DESCRIPTION,
+  JOB_TITLE,
+  planCard,
   newAccount,
   openAs,
   openDecisions,
-  parleyTurns,
+  replied,
   personCard,
   personSheet,
-  planCard,
-  replied,
   searchesOf,
   send,
   sentTo,
   turnOnPeopleSearch,
   waitForDecisions,
   waitForSent,
+  expectStatus,
 } from "./helpers";
 
 /* One recruiter's first search on the fake tier, each step built on the one before it and driven
@@ -68,7 +69,7 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
   await line.getByRole("button", { name: "Save" }).click();
   await expect(line).toContainText("50");
   await plan.getByRole("button", { name: "Start search" }).click();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+  await expectStatus(page, /^Running/);
   const [search] = await searchesOf(request, account);
   expect(search!.title).toBe(JOB_TITLE);
 

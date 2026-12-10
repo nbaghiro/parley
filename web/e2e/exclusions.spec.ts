@@ -2,16 +2,17 @@ import { expect, test } from "@playwright/test";
 
 import {
   apiGet,
+  type Decision,
   draftCard,
+  planCard,
   messagesOf,
   openAs,
-  planCard,
   readyRecruiter,
   resolve,
   sentTo,
   sourced,
   waitForDecisions,
-  type Decision,
+  expectStatus,
 } from "./helpers";
 
 /* Ground rules' Leave out: companies and email domains Parley never sources or contacts, across
@@ -55,7 +56,7 @@ test("companies and email domains left out in Ground rules are never proposed, a
 
   await page.goto(`/searches/${second.search.id}?view=plan`);
   await planCard(page, second.search.title).getByRole("button", { name: "Start search" }).click();
-  await expect(page.getByTestId("status-line")).toHaveText(/^Running/);
+  await expectStatus(page, /^Running/);
   const asked = await waitForDecisions(request, second.account, "person", 1, { search: second.search.id });
   const askedAbout = await Promise.all(asked.map((d) => detailOf(request, second.account, d)));
   for (const p of askedAbout) {

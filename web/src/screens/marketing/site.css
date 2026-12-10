@@ -349,8 +349,9 @@
     order: 0;
   }
   .mx-split,
+  .mx-split.flip,
   .mx-grid2 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 32px;
   }
 }
@@ -972,7 +973,7 @@
 }
 @media (max-width: 760px) {
   .cb-list {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 24px;
   }
   .cb-list .cb-stage {
