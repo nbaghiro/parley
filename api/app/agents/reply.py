@@ -37,7 +37,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import signals, turns
-from app.agents import context
+from app.agents import card_text, context
 from app.agents.roles import PLANNER, Role
 from app.agents.runtime import (
     AgentLLM,
@@ -212,6 +212,20 @@ async def _reply(
 
     body: list[str] = []
     finished: RunFinished | None = None
+    # A card reference the model writes as text is taken out of the stream and shown as the
+    # card it names, when that's clear (app.agents.card_text).
+    refs = card_text.CardTextFilter()
+
+    async def place(found: list[tuple[str, str]]) -> None:
+        for card_type, label in found:
+            card = await card_text.resolve(session, user, ctx.search or search, card_type, label)
+            if card is None:
+                continue
+            entry = {"type": card[0], "ref": card[1]}
+            if entry not in ctx.cards:
+                ctx.cards.append(entry)
+                emit("card", {"type": card[0], "ref": card[1], "key": key_of(*card)})
+
     async for event in run_agent(
         ctx,
         system=built.system,
@@ -221,8 +235,11 @@ async def _reply(
         retries=1,
     ):
         if isinstance(event, TextDelta):
-            body.append(event.text)
-            emit("text", {"delta": event.text})
+            shown, found = refs.feed(event.text)
+            if shown:
+                body.append(shown)
+                emit("text", {"delta": shown})
+            await place(found)
         elif isinstance(event, CardAdded):
             emit(
                 "card", {"type": event.type, "ref": event.ref, "key": key_of(event.type, event.ref)}
@@ -232,7 +249,11 @@ async def _reply(
         else:
             finished = event
 
-    text = "".join(body).strip()
+    rest = refs.flush()
+    if rest:
+        body.append(rest)
+        emit("text", {"delta": rest})
+    text = card_text.tidy("".join(body))
     row.cards = dump([CardRef.model_validate(c) for c in ctx.cards])
     if search is None and ctx.search is not None:
         await _open_new_search(session, user, ctx.search)

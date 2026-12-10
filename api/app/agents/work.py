@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import outreach, replies, scoring, signals, turns
 from app.activity import RUN_FINISHED
+from app.agents import card_text
 from app.agents.classify import classify
 from app.agents.llm import default_llm
 from app.agents.roles import REWRITE, SOURCER, WRITER, Role
@@ -128,7 +129,7 @@ async def _run(
             body.append(event.text)
         elif isinstance(event, RunFinished):
             finished = event
-    return "".join(body).strip(), finished
+    return card_text.strip("".join(body)), finished
 
 
 # --- sourcing --------------------------------------------------------------------------------

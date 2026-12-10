@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, stats, turns
 from app.activity import record
+from app.agents import card_text
 from app.agents.roles import PLANNER
 from app.agents.runtime import (
     AgentLLM,
@@ -279,7 +280,7 @@ async def write(
                 elif isinstance(event, RunFinished):
                     finished = event
             status = finished.status if finished else "error"
-            body = "".join(text).strip()
+            body = card_text.strip("".join(text))
         cards = [c for c in ctx.cards if c.get("type") in (needs_card.TYPE, stats_card.TYPE)]
         if status != "done" or not body:
             body = plain_summary(facts)
