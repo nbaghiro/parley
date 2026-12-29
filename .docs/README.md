@@ -1,53 +1,56 @@
 # Parley docs
 
-Each doc is marked **current** (describes the code or the product as it is now), **reference**
-(research or design input that still informs decisions) or **historical** (kept for the
-record, superseded in parts). Updated 2026-12-07.
+The docs, grouped by what they're for. The repository's [`README.md`](../README.md) covers
+running Parley locally, and [`CLAUDE.md`](../CLAUDE.md) holds the coding rules.
 
-## Current
+## Core guides
+
+These describe the code as it is. When the code changes how something works, the matching
+guide changes in the same commit. Code comments cite `data-model.md` and `agent-runtime.md` by
+section.
 
 | Doc | What it covers |
 |---|---|
 | [product-vision.md](product-vision.md) | The product as the recruiter sees it: searches, autonomy levels, Needs you, the screens |
-| [data-model.md](data-model.md) | The nine tables, their JSON shapes, files in R2, retention and account deletion |
-| [agent-runtime.md](agent-runtime.md) | The Temporal workflows, chat turns, the agent roles and tools, models, the Guard and limits |
-| [plan.md](plan.md) | Settled decisions, the design system, integrations, security, testing, milestones, and the launch blockers and open questions in section 15 |
-| [testing.md](testing.md) | The test tiers, how to run each and what each costs, the flow map with the spec that proves each recruiter flow, coverage, workflow histories and `workflow.patched`, and how the live tier stays away from real people |
+| [data-model.md](data-model.md) | The ten tables and their JSON shapes, the send checks, unsubscribe and never contact, files, retention and account deletion |
+| [agent-runtime.md](agent-runtime.md) | The Temporal workflows, chat turns, cards and their routes, the agent roles and tools, models, limits, logs and errors |
+| [testing.md](testing.md) | The test tiers and what each costs, the e2e stack, fakes and development routes, the flow map, coverage, workflow histories, the live tier, the eval set and CI |
+| [deploy.md](deploy.md) | The Render services in `render.yaml`, their configuration, and the checks before and after a deploy |
+| [review-loop.md](review-loop.md) | The playbook for a full review, fix and cleanup pass over the project |
 
-When the code changes how something works, the matching current doc changes in the same
-commit. Code comments cite `data-model.md` and `agent-runtime.md` by section.
+## Decisions and plans
 
-## Proposals
-
-Not adopted yet. Each says what would change in the current docs and the code if it is.
-
-| Doc | Status | What it covers |
-|---|---|---|
-| [connections.md](connections.md) | Proposal, partly adopted 2026-12-05 | Every outside service on Parley's own accounts, so the recruiter connects only their mailbox: PDL as a platform account, Apollo dropped, a two-vendor email waterfall, web evidence and ATS rediscovery, and the open questions in order |
-| [pdl.md](pdl.md) | Current for the code, open for the contract, 2026-12-05 | People Data Labs as the platform people source: the contract to ask for, plans and prices, the APIs, how to spend credits, and privacy |
-| [apollo.md](apollo.md) | Proposal, 2026-12-07 | Apollo as a second platform source: the reseller programme, prices and limits, how competitors use Apollo, and why it waits until PDL falls short |
-| [linkedin.md](linkedin.md) | Checklist, 2026-12-02, revised 2026-12-05 | Registering with LinkedIn and applying for Sign In, the Messages API and Recruiter System Connect, and why LinkedIn-derived vendor data isn't a workaround |
-| [neon-auth-plan.md](neon-auth-plan.md) | Built 2026-12-07, waiting for the Neon settings in its section 5 | Sign-in moved from the browser to the API: the first-party `parley_session` cookie, password sign-in alongside codes and Google, the CSRF check and limits, the stand-in for tests, account deletion at Neon, and the protocol notes from the `dev` branch |
-| [testing-plan.md](testing-plan.md) | Built 2026-12-07, in CI since 2026-12-08 | The confirmation layer: the nine test tiers, CI and the local stack, workflow replay and resilience, migrations, the production image, the flow map and the live tier, with the results of the run that built it in section 6 |
+| Doc | What it covers |
+|---|---|
+| [plan.md](plan.md) | The MVP plan, kept for its settled decisions, the design system, integrations and security, and the launch blockers and open questions in section 15 |
+| [neon-auth-plan.md](neon-auth-plan.md) | Sign-in moved to the API on Neon Auth: built, with the Neon settings in its section 5 still to do, and the protocol notes from the `dev` branch |
+| [connections.md](connections.md) | Every outside service on Parley's own accounts, so the recruiter connects only their mailbox; partly adopted, with its open questions in order |
+| [pdl.md](pdl.md) | People Data Labs as the platform people source: the contract to ask for, plans and prices, the APIs and privacy |
+| [apollo.md](apollo.md) | Apollo as a possible second people source, and why it waits until PDL falls short |
+| [linkedin.md](linkedin.md) | The checklist for registering with LinkedIn and applying for its partner APIs |
+| [testing-plan.md](testing-plan.md) | The plan that built the test tiers, with the results of that round; `testing.md` is the guide now |
 
 ## Design
 
-[design/](design/README.md): the two HTML mockups the web app was built from, for layout and for
-colour and type, the app explorer, and a Wrangle design reference. Served locally at
-http://gallery.parley.localhost.
+[design/README.md](design/README.md) lists the HTML mockups the web app was built from, the app,
+marketing, product and Marlo explorers, and the Wrangle design reference
+([design/reference/wrangle/README.md](design/reference/wrangle/README.md)). They're served
+locally at http://gallery.parley.localhost.
 
 ## Research
 
-| Doc | Status | What it covers |
-|---|---|---|
-| [research/people-data/](research/people-data/report.md) | Reference, 2026-12-05, Apollo notes 2026-12-07 | Where competitors' people data comes from, why PDL stays the licensed base, how contact data is bought, the LinkedIn and California risks, AI search engines like Exa, and Apollo (apollo.md, apollo-competitor-use.md) |
-| [research/competitors/](research/competitors/README.md) | Reference, 2026-12-02 | How Pin, Wrangle, Metaview and Juicebox get their data and what users connect, and which vendors sit behind them |
-| [research/email-data/](research/email-data/README.md) | Reference, 2026-12-02 | Email finders and verifiers compared, why Findymail and MillionVerifier are under review, and Clay as a backend |
-| [research/agent-architectures/](research/agent-architectures/report.md) | Historical, 2026-12-01 | The six agent architectures considered; option 3 was adopted in `agent-runtime.md` |
-| [research/backend-core-2026-11-30.md](research/backend-core-2026-11-30.md) | Historical, 2026-11-30 | Provider terms, compliance, Gmail and LinkedIn, and the pre-Temporal runtime design. Its header lists what's superseded |
+Reference material written before or during the build. Each folder's first doc is its summary.
+
+| Doc | What it covers |
+|---|---|
+| [research/people-data/report.md](research/people-data/report.md) | Why PDL stays Parley's licensed people base. Notes: [vendor-landscape.md](research/people-data/vendor-landscape.md), [incumbent-platforms.md](research/people-data/incumbent-platforms.md), [ai-native-sourcers.md](research/people-data/ai-native-sourcers.md), [wrangle-pin-metaview.md](research/people-data/wrangle-pin-metaview.md), [ai-search.md](research/people-data/ai-search.md), [apollo.md](research/people-data/apollo.md), [apollo-competitor-use.md](research/people-data/apollo-competitor-use.md) |
+| [research/competitors/README.md](research/competitors/README.md) | How Pin, Wrangle, Metaview and Juicebox get their data and what users connect, and the vendors behind them |
+| [research/email-data/README.md](research/email-data/README.md) | Email finders and verifiers compared, and Clay as a backend |
+| [research/agent-architectures/report.md](research/agent-architectures/report.md) | The agent architectures considered; option 3 became `agent-runtime.md`. Notes: [framework-guidance.md](research/agent-architectures/framework-guidance.md), [production-products.md](research/agent-architectures/production-products.md), [recruiting-agents.md](research/agent-architectures/recruiting-agents.md) |
+| [research/backend-core-2026-11-30.md](research/backend-core-2026-11-30.md) | Provider terms, compliance, Gmail and LinkedIn, and the pre-Temporal runtime design; its header lists what's superseded |
 
 ## Archive
 
 | Doc | Why it's kept |
 |---|---|
-| [archive/launch-qa-2026-11-m4.md](archive/launch-qa-2026-11-m4.md) | The QA ticket plan written at M4. Out of date, but its ticket format can be reused for the pre-launch checklist |
+| [archive/launch-qa-2026-11-m4.md](archive/launch-qa-2026-11-m4.md) | The QA ticket plan written at M4. Out of date, but its ticket format can be reused for a pre-launch checklist |

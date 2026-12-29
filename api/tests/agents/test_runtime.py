@@ -2,21 +2,25 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import pytest
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.activity import day_start
+from app.activity import day_start, tokens_today
+from app.agents.engine import JsonObject, Msg, ToolResults, Usage, UserText
 from app.agents.fake import FakeLLM, text_turn, tool_turn
 from app.agents.runtime import (
+    MAX_STEPS,
+    RUN_SECONDS,
+    AgentLLM,
+    AnyTool,
     CardAdded,
+    Effort,
     LLMError,
-    Msg,
     RunContext,
     RunEvent,
     RunFinished,
@@ -26,14 +30,11 @@ from app.agents.runtime import (
     TextDelta,
     Tool,
     ToolFailed,
-    ToolResults,
-    Usage,
-    UserText,
-    daily_tokens,
     run_agent,
 )
 from app.tables import Activity, Search, User
 from tests.conftest import MakeUser
+from tests.helpers import string
 
 
 class Note(BaseModel):
@@ -41,7 +42,7 @@ class Note(BaseModel):
     title: str
 
 
-async def add_search(ctx: RunContext, args: Note) -> dict[str, Any]:
+async def add_search(ctx: RunContext, args: Note) -> JsonObject:
     ctx.status("Saving")
     search = Search(user_id=ctx.user.id, title=args.title)
     ctx.session.add(search)
@@ -50,13 +51,13 @@ async def add_search(ctx: RunContext, args: Note) -> dict[str, Any]:
     return {"id": str(search.id)}
 
 
-async def explode(ctx: RunContext, args: Note) -> dict[str, Any]:
+async def explode(ctx: RunContext, args: Note) -> JsonObject:
     ctx.session.add(Search(user_id=ctx.user.id, title="half-written"))
     await ctx.session.flush()
     raise RuntimeError("disk on fire")
 
 
-async def refuse(ctx: RunContext, args: Note) -> dict[str, Any]:
+async def refuse(ctx: RunContext, args: Note) -> JsonObject:
     raise ToolFailed("Ask the recruiter first.")
 
 
@@ -68,7 +69,13 @@ TOOLS = [
 
 
 async def run(
-    session: AsyncSession, user: User, llm: Any, **limits: Any
+    session: AsyncSession,
+    user: User,
+    llm: AgentLLM,
+    *,
+    max_steps: int = MAX_STEPS,
+    seconds: float = RUN_SECONDS,
+    retries: int = 0,
 ) -> tuple[list[RunEvent], RunFinished]:
     ctx = RunContext(
         session=session, user=user, search=None, run_id=uuid.uuid4(), role="planner", llm=llm
@@ -81,7 +88,9 @@ async def run(
             history=[UserText("Go")],
             tools=TOOLS,
             effort="low",
-            **limits,
+            max_steps=max_steps,
+            seconds=seconds,
+            retries=retries,
         )
     ]
     finished = events[-1]
@@ -96,21 +105,27 @@ async def test_a_tool_runs_and_its_result_goes_back(
     llm = FakeLLM([tool_turn("add_search", {"title": "Payments"}), text_turn("Added it.")])
     events, finished = await run(session, user, llm)
 
-    assert finished.status == "done" and finished.text == "Added it." and finished.steps == 2
+    assert finished.status == "done"
+    assert finished.text == "Added it."
+    assert finished.steps == 2
     assert finished.tokens == 60
     kinds = [type(e).__name__ for e in events]
     assert kinds == ["StatusLine", "CardAdded", "TextDelta", "RunFinished"]
-    assert isinstance(events[0], StatusLine) and events[0].text == "Saving"
-    assert isinstance(events[1], CardAdded) and events[1].type == "plan"
+    assert isinstance(events[0], StatusLine)
+    assert events[0].text == "Saving"
+    assert isinstance(events[1], CardAdded)
+    assert events[1].type == "plan"
     # The tool's result went back to the model in one user message.
     results = llm.seen_history[1][-1]
-    assert isinstance(results, ToolResults) and not results.results[0].is_error
+    assert isinstance(results, ToolResults)
+    assert not results.results[0].is_error
     assert results.results[0].content["id"]
 
     # The steps are traces, not activity: the run ends with one row carrying its tokens.
     rows = (await session.scalars(select(Activity).order_by(Activity.created_at))).all()
     assert [r.verb for r in rows] == ["run.finished"]
-    assert rows[0].run_id == finished.run_id and rows[0].actor == "parley"
+    assert rows[0].run_id == finished.run_id
+    assert rows[0].actor == "parley"
     assert rows[0].data == {
         "role": "planner",
         "status": "done",
@@ -129,7 +144,7 @@ async def test_a_tools_status_lines_stream_while_it_is_still_working(
     user = await make_user()
     heard = asyncio.Event()
 
-    async def slow_lookup(ctx: RunContext, args: Note) -> dict[str, Any]:
+    async def slow_lookup(ctx: RunContext, args: Note) -> JsonObject:
         ctx.status("Looking it up")
         # Only finishes once the status line has been streamed out of the loop.
         await asyncio.wait_for(heard.wait(), timeout=2)
@@ -166,7 +181,7 @@ async def test_a_reply_that_stops_listening_cancels_the_running_tool(
     user = await make_user()
     cancelled = asyncio.Event()
 
-    async def forever(ctx: RunContext, args: Note) -> dict[str, Any]:
+    async def forever(ctx: RunContext, args: Note) -> JsonObject:
         ctx.status("Working")
         try:
             await asyncio.sleep(30)
@@ -193,7 +208,8 @@ async def test_a_reply_that_stops_listening_cancels_the_running_tool(
     async for event in events:
         if isinstance(event, StatusLine):
             break
-    await events.aclose()  # type: ignore[attr-defined]
+    assert isinstance(events, AsyncGenerator)
+    await events.aclose()
     assert cancelled.is_set()
 
 
@@ -214,7 +230,7 @@ async def test_bad_inputs_and_unknown_tools_are_reported_not_run(
     assert finished.status == "done"
     errors = [h[-1] for h in llm.seen_history[1:]]
     assert all(isinstance(e, ToolResults) and e.results[0].is_error for e in errors)
-    messages = [e.results[0].content["error"] for e in errors if isinstance(e, ToolResults)]
+    messages = [string(e.results[0].content["error"]) for e in errors if isinstance(e, ToolResults)]
     assert "didn't match the schema" in messages[0]
     assert "didn't match the schema" in messages[1]
     assert messages[2] == "There is no tool called drop_tables."
@@ -243,7 +259,8 @@ async def test_limits_stop_the_run(session: AsyncSession, make_user: MakeUser) -
     user = await make_user()
     loop = FakeLLM([tool_turn("refuse", {"title": "x"})] * 3)
     _, finished = await run(session, user, loop, max_steps=3)
-    assert finished.status == "max_steps" and finished.steps == 3
+    assert finished.status == "max_steps"
+    assert finished.steps == 3
 
     # Over the token budget: the turn's tools don't run.
     big = FakeLLM([tool_turn("add_search", {"title": "x"}, usage=Usage(input_tokens=60_000))])
@@ -269,11 +286,20 @@ class FailsOnce(FakeLLM):
         super().__init__([text_turn("Back.")])
         self.failed = False
 
-    async def stream(self, **kwargs: Any) -> AsyncIterator[StreamItem]:
+    async def stream(
+        self,
+        *,
+        system: list[SystemBlock],
+        history: list[Msg],
+        tools: Sequence[AnyTool],
+        effort: Effort,
+    ) -> AsyncIterator[StreamItem]:
         if not self.failed:
             self.failed = True
             raise LLMError("The model is rate limited; try again shortly.")
-        async for item in super().stream(**kwargs):
+        async for item in super().stream(
+            system=system, history=history, tools=tools, effort=effort
+        ):
             yield item
 
 
@@ -283,9 +309,41 @@ async def test_a_failed_model_call_is_retried_when_the_run_allows(
     monkeypatch.setattr("app.agents.runtime.RETRY_DELAY", 0.0)
     user = await make_user()
     _, finished = await run(session, user, FailsOnce(), retries=1)
-    assert finished.status == "done" and finished.text == "Back."
+    assert finished.status == "done"
+    assert finished.text == "Back."
     _, finished = await run(session, user, FailsOnce())
-    assert finished.status == "error" and "rate limited" in (finished.error or "")
+    assert finished.status == "error"
+    assert "rate limited" in (finished.error or "")
+
+
+class Empty(FakeLLM):
+    def __init__(self) -> None:
+        super().__init__([text_turn("Never read.")])
+        self.calls = 0
+
+    async def stream(
+        self,
+        *,
+        system: list[SystemBlock],
+        history: list[Msg],
+        tools: Sequence[AnyTool],
+        effort: Effort,
+    ) -> AsyncIterator[StreamItem]:
+        self.calls += 1
+        # An empty delta streams nothing, so the call can still be tried again.
+        yield TextDelta("")
+
+
+async def test_a_stream_that_ends_without_a_turn_is_not_retried(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.agents.runtime.RETRY_DELAY", 0.0)
+    user = await make_user()
+    empty = Empty()
+    _, finished = await run(session, user, empty, retries=1)
+    assert finished.status == "error"
+    assert finished.error == "LLMError: The model's reply ended before it finished."
+    assert empty.calls == 1
 
 
 async def test_refusals_and_cut_off_turns_never_run_tools(
@@ -297,24 +355,33 @@ async def test_refusals_and_cut_off_turns_never_run_tools(
     assert finished.status == "refused"
     cut = FakeLLM([tool_turn("add_search", {"title": "x"}, stop_reason="max_tokens")])
     _, finished = await run(session, user, cut)
-    assert finished.status == "error" and finished.error is not None
+    assert finished.status == "error"
+    assert finished.error is not None
     assert (await session.scalars(select(Search))).all() == []
 
 
 class Slow(FakeLLM):
-    async def stream(self, **kwargs: Any) -> AsyncIterator[StreamItem]:
+    async def stream(
+        self,
+        *,
+        system: list[SystemBlock],
+        history: list[Msg],
+        tools: Sequence[AnyTool],
+        effort: Effort,
+    ) -> AsyncIterator[StreamItem]:
         await asyncio.sleep(5)
         yield TextDelta("late")
 
 
-class Failing(FakeLLM):
-    async def stream(self, **kwargs: Any) -> AsyncIterator[StreamItem]:
-        raise LLMError("unreachable")
-        yield TextDelta("")  # pragma: no cover
-
-
 class Silent(FakeLLM):
-    async def stream(self, **kwargs: Any) -> AsyncIterator[StreamItem]:
+    async def stream(
+        self,
+        *,
+        system: list[SystemBlock],
+        history: list[Msg],
+        tools: Sequence[AnyTool],
+        effort: Effort,
+    ) -> AsyncIterator[StreamItem]:
         yield TextDelta("half a thought")
 
 
@@ -324,8 +391,9 @@ async def test_timeouts_errors_and_truncated_streams(
     user = await make_user()
     _, finished = await run(session, user, Slow(), seconds=0.05)
     assert finished.status == "timeout"
-    _, finished = await run(session, user, Failing())
-    assert finished.status == "error" and "unreachable" in (finished.error or "")
+    _, finished = await run(session, user, FakeLLM([]))
+    assert finished.status == "error"
+    assert "no more turns" in (finished.error or "")
     _, finished = await run(session, user, Silent())
     assert finished.status == "error"
     rows = (await session.scalars(select(Activity).where(Activity.verb == "run.finished"))).all()
@@ -362,7 +430,7 @@ async def test_daily_tokens_count_today_per_recruiter(
     )
     await session.flush()
     # The allowance is per recruiter: every run today, in any thread.
-    assert await daily_tokens(session, user, tz) == 157
+    assert await tokens_today(session, user.id, tz) == 157
 
 
 def test_day_start_follows_the_recruiters_time_zone() -> None:

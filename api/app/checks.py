@@ -2,24 +2,27 @@
 
 A message goes only when all of these hold, checked in this order:
 
-1. `stage`: the message is approved, the search isn't closed, and the candidate's stage still
+1. `stage`: the message is approved, the search isn't closed, the candidate's stage still
    allows it (`approved` or `contacted` for a sequence step; also `replied` and `interested`
-   for an answer to their reply).
+   for an answer to their reply), and a sequence step is still in the sequence.
 2. `paused`: the recruiter, the search and the candidate are not paused.
 3. `do_not_contact`: the person isn't on the never-contact list. The short note confirming an
    opt-out is the one exception: it skips the stage, never-contact and exclusion checks.
-4. `excluded`: their company and email domain aren't in the account's exclusions.
-5. `address` and `footer` (email): there's an address that didn't fail verification, and the
-   footer has the postal address CAN-SPAM requires.
+4. `excluded`: their company and the domains of their addresses aren't in the account's
+   exclusions.
+5. `address` and `footer` (email): there's an address to use (`app.addresses`: the one the
+   conversation is on, else the first, personal before work, that didn't fail verification),
+   and the footer has the postal address CAN-SPAM requires.
 6. `schedule`: a follow-up waits for its day in the sequence.
 7. `daily_limit`: the mailbox is under its daily limit (sends today in the recruiter's time
    zone, counting those under way).
 8. `quiet_hours`: it's outside quiet hours.
 9. `gmail`: the recruiter's Gmail is connected and working.
 
-A check that fails because of the person (3 to 5) cancels the message: sending later wouldn't
-change the answer. One that fails because of time (2, 6 to 9) defers it: `retry_at` says when
-to look again. Each `reason` is written for the recruiter and shown on the draft card.
+A check that fails because of the stage or the person (1, 3 to 5) cancels the message:
+sending later wouldn't change the answer. One that fails because of time (2, 6 to 9) defers
+it: `retry_at` says when to look again. Each `reason` is written for the recruiter and shown
+on the draft card.
 
 `problem` runs the checks that don't depend on the time, for the draft card, so it can say why
 a draft can't go before it's approved.
@@ -35,10 +38,13 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import outreach
+from app import addresses, outreach
+from app.activity import day_start
 from app.people import excluded
 from app.shapes import Rules, effective_rules
-from app.tables import Candidate, Connection, Message, Person, Search, User
+from app.stage import IN_CONVERSATION
+from app.status import first_name
+from app.tables import Candidate, Connection, Message, Person, PersonEmail, Search, Stage, User
 
 CheckName = Literal[
     "stage",
@@ -51,18 +57,17 @@ CheckName = Literal[
     "daily_limit",
     "quiet_hours",
     "gmail",
-    "gmail_limit",
     "unconfirmed",
     "content",
 ]
-SENDABLE_STAGES = frozenset({"approved", "contacted"})
+SENDABLE_STAGES: frozenset[Stage] = frozenset({"approved", "contacted"})
 # Where a candidate can be for an answer to their reply to go.
-ANSWERABLE_STAGES = frozenset({"contacted", "replied", "interested"})
+ANSWERABLE_STAGES: frozenset[Stage] = frozenset(IN_CONVERSATION)
 # How long a held send waits before it's looked at again.
 GMAIL_RETRY = timedelta(minutes=10)
 PAUSE_RETRY = timedelta(minutes=10)
 
-STAGE_WORDS = {
+STAGE_WORDS: dict[Stage, str] = {
     "new": "waiting for a decision",
     "skipped": "skipped",
     "replied": "in conversation with you",
@@ -84,9 +89,6 @@ class Check:
         return self.retry_at is not None
 
 
-# --- time ------------------------------------------------------------------------------------
-
-
 def quiet_until(rules: Rules, now: datetime) -> datetime | None:
     """When quiet hours end, if `now` is inside them; None when it isn't."""
     q = rules.quiet_hours
@@ -106,7 +108,13 @@ def quiet_until(rules: Rules, now: datetime) -> datetime | None:
         end_day = today if t < end else today + timedelta(days=1)
     if not inside:
         return None
-    return datetime.combine(end_day, end, tzinfo=zone).astimezone(UTC)
+    # On the night the clocks go back the end can happen twice: the first time still ahead of
+    # `now` is when quiet hours end. On the night they go forward it may not happen at all:
+    # neither reading turns back into the same wall-clock time, and the later one is used.
+    naive = datetime.combine(end_day, end)
+    readings = [naive.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)]
+    real = [r for r in readings if r.astimezone(zone).replace(tzinfo=None) == naive and r > now]
+    return min(real) if real else max(readings)
 
 
 def next_day(tz: str, now: datetime) -> datetime:
@@ -114,12 +122,6 @@ def next_day(tz: str, now: datetime) -> datetime:
     zone = ZoneInfo(tz)
     local = now.astimezone(zone)
     return datetime.combine(local.date() + timedelta(days=1), clock(0), tzinfo=zone).astimezone(UTC)
-
-
-def day_start(tz: str, now: datetime) -> datetime:
-    zone = ZoneInfo(tz)
-    local = now.astimezone(zone)
-    return datetime.combine(local.date(), clock(0), tzinfo=zone).astimezone(UTC)
 
 
 def _clock_label(at: datetime, tz: str) -> str:
@@ -165,13 +167,6 @@ async def follow_up_day(session: AsyncSession, message: Message, rules: Rules) -
     return first + outreach.sequence_day(info.day)
 
 
-# --- the checks ------------------------------------------------------------------------------
-
-
-def _first(name: str) -> str:
-    return name.split()[0] if name.split() else name
-
-
 @dataclass(frozen=True)
 class Context:
     message: Message
@@ -179,10 +174,37 @@ class Context:
     person: Person
     search: Search
     user: User
+    # The address an email goes to: the one its send started with, else the one Parley would
+    # use next (`addresses.next_for`). None when there's none to use.
+    address: PersonEmail | None
 
     @property
     def rules(self) -> Rules:
         return effective_rules(self.user.rules, self.search.rules)
+
+
+async def context(
+    session: AsyncSession,
+    message: Message,
+    candidate: Candidate,
+    person: Person,
+    search: Search,
+    user: User,
+    now: datetime | None = None,
+) -> Context:
+    if message.address is not None:
+        address = addresses.find(person, message.address)
+    else:
+        address = await addresses.next_for(session, candidate.id, person, now or datetime.now(UTC))
+    return Context(message, candidate, person, search, user, address)
+
+
+def no_address(person: Person) -> Check:
+    """Why there's no address to email the person at."""
+    failed = next((r for r in addresses.ordered(person.emails) if r.status == "invalid"), None)
+    if failed is not None:
+        return Check("address", f"{failed.email} didn't pass verification, so Parley won't use it.")
+    return Check("address", f"There's no email address for {first_name(person.name)} yet.")
 
 
 def paused(ctx: Context, now: datetime) -> Check | None:
@@ -191,7 +213,7 @@ def paused(ctx: Context, now: datetime) -> Check | None:
     if ctx.search.status == "paused":
         return Check("paused", "This search is paused.", now + PAUSE_RETRY)
     if ctx.candidate.paused_at is not None:
-        return Check("paused", f"You paused {_first(ctx.person.name)}.", now + PAUSE_RETRY)
+        return Check("paused", f"You paused {first_name(ctx.person.name)}.", now + PAUSE_RETRY)
     return None
 
 
@@ -205,34 +227,30 @@ def standing(ctx: Context) -> Check | None:
         return _address(ctx)
     if outreach.is_closing(m):
         # The closing note goes after the search closed, to people still in conversation.
-        if c.stage not in ANSWERABLE_STAGES:
-            words = STAGE_WORDS.get(c.stage, c.stage)
-            return Check("stage", f"{p.name} is {words}, so this can't be sent.")
-        if p.do_not_contact is not None:
-            return Check("do_not_contact", f"{p.name} is on your never-contact list.")
-        return _address(ctx)
-    if s.status == "closed":
+        allowed = ANSWERABLE_STAGES
+    elif s.status == "closed":
         return Check("stage", "This search is closed, so nothing more is sent from it.")
-    allowed = ANSWERABLE_STAGES if outreach.is_answer(m) else SENDABLE_STAGES
+    else:
+        allowed = ANSWERABLE_STAGES if outreach.is_answer(m) else SENDABLE_STAGES
     if c.stage not in allowed:
         words = STAGE_WORDS.get(c.stage, c.stage)
         return Check("stage", f"{p.name} is {words}, so this can't be sent.")
+    number = outreach.step_number(m.key)
+    if number is not None and outreach.step_info(ctx.rules.sequence, number) is None:
+        return Check("stage", "This step was taken out of the sequence, so it won't be sent.")
     if p.do_not_contact is not None:
         return Check("do_not_contact", f"{p.name} is on your never-contact list.")
-    rules = ctx.rules
-    why = excluded(rules, p)
+    why = excluded(ctx.rules, p)
     if why is not None:
         return Check("excluded", why)
     return _address(ctx)
 
 
 def _address(ctx: Context) -> Check | None:
-    m, p, rules = ctx.message, ctx.person, ctx.rules
+    m, rules = ctx.message, ctx.rules
     if m.channel == "email":
-        if not p.email:
-            return Check("address", f"There's no work email for {_first(p.name)} yet.")
-        if p.email_status == "invalid":
-            return Check("address", f"{p.email} didn't pass verification, so Parley won't use it.")
+        if ctx.address is None or ctx.address.status == "invalid":
+            return no_address(ctx.person)
         if not rules.footer.address.strip():
             return Check(
                 "footer",

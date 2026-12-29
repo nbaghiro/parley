@@ -6,24 +6,29 @@
 # terminal. Ctrl-C stops both. Any of api, worker and web can be combined this way, and `make dev`
 # does all of it: up, migrate, then the API, worker and web app with each log line prefixed.
 #
-# The test tiers (.docs/testing-plan.md section 2): `make doctor` checks the stack, `make check`
-# is lint, types and the generated API schema, then `make test`, `test-workflows`,
-# `test-migrations`, `image-check` and `e2e`. `make confirm` runs them all in that order and
-# stops at the first failure.
+# The test tiers (.docs/testing.md, "The tiers"): `make doctor` checks the stack, `make check`
+# is lint, types, the generated API schema and the structure check, then `make test` (the
+# workflow tests included; `make test-workflows` runs them alone), `test-migrations`,
+# `image-check` and `e2e`. `make confirm` runs them all in that order and stops at the first
+# failure.
 
 UV ?= uv
 NPM ?= npm
 
-.PHONY: help up down install api worker web run-api run-worker run-web dev doctor confirm \
-	test test-api test-web lint lint-api lint-web fmt typecheck typecheck-api typecheck-web \
-	gen-api schema-check migrate revision e2e e2e-live e2e-stack neon-check check seed eval \
-	smoke-llm test-workflows record-histories test-migrations image-check hosted-check
+.PHONY: help up down install format api worker web run-api run-worker run-web dev doctor confirm \
+	test test-api test-web lint lint-api lint-web lint-shell lint-actions fmt typecheck \
+	typecheck-api typecheck-web gen-api schema-check structure migrate revision e2e e2e-live \
+	e2e-stack neon-check check seed eval smoke-llm test-workflows record-histories \
+	test-migrations image-check hosted-check
 
 help:
 	@echo "up          start Postgres 18 and the Temporal dev server (docker compose), then apply"
 	@echo "            migrations; Temporal's UI is on http://parley.localhost/temporal"
 	@echo "down        stop it"
-	@echo "install     install backend (uv) and frontend (npm) dependencies, and Chromium for e2e"
+	@echo "install     install the locked backend (uv.lock) and frontend (package-lock.json)"
+	@echo "            dependencies, Chromium for e2e and the pre-commit hook; shellcheck and"
+	@echo "            actionlint come from 'brew install shellcheck actionlint', or make lint"
+	@echo "            runs their Docker images"
 	@echo "api         run the API on :8031 with reload"
 	@echo "worker      run the Temporal worker: the search, candidate, mailbox and day workflows"
 	@echo "web         run the web app on :8030"
@@ -31,16 +36,18 @@ help:
 	@echo "            Ctrl-C stops all three"
 	@echo "doctor      check the local stack (Docker, Postgres, Temporal, ports, keys by name, tools,"
 	@echo "            Neon, the dev proxy) and print the command that fixes each failure"
-	@echo "confirm     doctor, check, test, test-workflows, test-migrations, image-check and e2e in"
+	@echo "confirm     doctor, check, test, test-migrations, image-check and e2e in"
 	@echo "            order, stopping at the first failure: run it before calling something done"
-	@echo "test        backend tests (needs 'make up') and frontend unit tests, with coverage floors"
-	@echo "test-workflows    the workflow tests, the resilience cases and the history replay"
+	@echo "test        backend tests, the workflow tests included (needs 'make up'), and frontend"
+	@echo "            unit tests, with coverage floors"
+	@echo "test-workflows    only the workflow tests, the resilience cases and the history replay"
 	@echo "record-histories  re-record the workflow histories the replay test checks"
 	@echo "test-migrations   alembic check, the round trip and upgrades over seeded data"
 	@echo "image-check       build and boot the production image, and check the web bundle"
 	@echo "hosted-check      smoke the deployed app at URL=...: the public site, a throwaway"
 	@echo "                  sign-up on Neon main, a drafted search, Delete account"
-	@echo "lint        ruff check and format check, ESLint"
+	@echo "lint        ruff check and format check, Prettier check, ESLint, shellcheck and actionlint"
+	@echo "format      ruff format and Prettier: rewrite the code in the project's style"
 	@echo "fmt         ruff format and fix"
 	@echo "typecheck   mypy strict, tsc --noEmit"
 	@echo "gen-api     regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema"
@@ -63,7 +70,9 @@ help:
 	@echo "smoke-llm   live check of the model adapters against real Claude and Gemini: a tool turn,"
 	@echo "            a score, a reply classification and the Guard, with latency;"
 	@echo "            ARGS=\"--providers gemini\""
-	@echo "check       lint, typecheck and schema-check (tier 1; make test is tier 2)"
+	@echo "structure   refuse loosened lint, type or coverage config and any suppression comment"
+	@echo "check       lint, typecheck, schema-check and structure (tier 1; make test is tier 2);"
+	@echo "            the pre-commit hook (scripts/hooks/pre-commit) runs it"
 
 up:
 	docker compose up -d --wait --remove-orphans
@@ -73,10 +82,9 @@ down:
 	docker compose down
 
 install:
-	cd api && $(UV) sync
-	cd web && $(NPM) install && npx playwright install chromium
-
-# --- Servers --------------------------------------------------------------------------------
+	cd api && $(UV) sync --locked
+	cd web && $(NPM) ci && npx playwright install chromium
+	git config core.hooksPath scripts/hooks
 
 SERVERS := $(filter api worker web,$(MAKECMDGOALS))
 
@@ -104,46 +112,72 @@ dev:
 doctor:
 	@./scripts/doctor.sh
 
-# --- Checks ---------------------------------------------------------------------------------
-
 test: test-api test-web
 
 # Both with branch coverage, failing below the floors (api/pyproject.toml [tool.coverage.report],
 # web/vite.config.ts test.coverage.thresholds), which sit a point under the measured totals.
+# The API floor counts the workflow tests too, so test-api runs them; test-workflows is the same
+# tier on its own, for iterating on a workflow.
 test-api:
 	cd api && $(UV) run pytest -q --cov --cov-report=term
 
 test-web:
 	cd web && $(NPM) run coverage
 
-lint: lint-api lint-web
+lint: lint-api lint-web lint-shell lint-actions
 
+# The root scripts and web/scripts/ridge.py are held to the API's ruff config, and every
+# `# noqa` is ignored, so nothing can be waved through.
+PY_SCRIPTS = ../scripts ../web/scripts/ridge.py
+RUFF = $(UV) run ruff
 lint-api:
-	cd api && $(UV) run ruff check . && $(UV) run ruff format --check .
+	cd api && $(RUFF) check --ignore-noqa --config pyproject.toml . $(PY_SCRIPTS)
+	cd api && $(RUFF) format --check --config pyproject.toml . $(PY_SCRIPTS)
 
 lint-web:
 	cd web && $(NPM) run lint
 
+# Rewrite the hand-written code in the project's style: ruff format for Python, Prettier for the web.
+format:
+	cd api && $(RUFF) format --config pyproject.toml . $(PY_SCRIPTS)
+	cd web && $(NPM) run format
+
+# shellcheck and actionlint run from PATH (brew install shellcheck actionlint), or from their
+# pinned images when they aren't installed.
+SHELL_SCRIPTS = scripts/*.sh scripts/hooks/pre-commit
+lint-shell:
+	if command -v shellcheck >/dev/null 2>&1; then shellcheck $(SHELL_SCRIPTS); \
+	else docker run --rm -v "$(CURDIR):/mnt" -w /mnt koalaman/shellcheck:v0.10.0 $(SHELL_SCRIPTS); fi
+
+lint-actions:
+	if command -v actionlint >/dev/null 2>&1; then actionlint; \
+	else docker run --rm -v "$(CURDIR):/repo" -w /repo rhysd/actionlint:1.7.12; fi
+
 fmt:
-	cd api && $(UV) run ruff check --fix . && $(UV) run ruff format .
+	cd api && $(RUFF) check --fix --config pyproject.toml . $(PY_SCRIPTS)
+	cd api && $(RUFF) format --config pyproject.toml . $(PY_SCRIPTS)
 
 typecheck: typecheck-api typecheck-web
 
 typecheck-api:
-	cd api && $(UV) run mypy app tests migrations
+	cd api && $(UV) run mypy app tests migrations ../scripts/*.py
 
 typecheck-web:
 	cd web && $(NPM) run typecheck
 
+# Fails on any loosening of the ruff, mypy, pytest, ESLint or coverage config, and on any
+# suppression comment in the source (scripts/check_structure.py).
+structure:
+	cd api && $(UV) run python ../scripts/check_structure.py
+
 # Tier 1, the static checks. Tests are tier 2 (make test); make confirm runs both.
-check: lint typecheck schema-check
+check: lint typecheck schema-check structure
 
 # Tiers 0 to 6 in order. Each runs in its own make so the first failure stops the rest.
 confirm:
 	$(MAKE) --no-print-directory doctor
 	$(MAKE) --no-print-directory check
 	$(MAKE) --no-print-directory test
-	$(MAKE) --no-print-directory test-workflows
 	$(MAKE) --no-print-directory test-migrations
 	$(MAKE) --no-print-directory image-check
 	$(MAKE) --no-print-directory e2e
@@ -155,7 +189,7 @@ test-workflows:
 	cd api && $(UV) run pytest -q tests/workflows
 
 # Re-record the histories test-workflows replays (api/tests/workflows/histories), from the
-# tests that call flow.keep. Only after a change meant to behave differently for runs already in
+# tests that call flow.keep; those in histories/kept stay as recorded. Only after a change meant to behave differently for runs already in
 # flight, and that change needs workflow.patched first (.docs/testing.md, Workflows).
 HISTORIES = api/tests/workflows/histories
 record-histories:

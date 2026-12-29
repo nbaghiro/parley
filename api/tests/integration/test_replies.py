@@ -1,16 +1,23 @@
 """Replies: recording one stops the follow-ups, reading one acts on it, the reply card, and the
 mailbox recording replies and bounces from Gmail."""
 
+from typing import Any
+
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import mail, replies, signals
+from app.db import get_sessionmaker
 from app.providers import fake_outreach
+from app.refusals import ActionRefused
 from app.replies import Reading, Thread
+from app.routes.dev import inbox_mail
 from app.sending import send_now
 from app.signals import RecordingClient
-from app.tables import Candidate, Decision, Message, User
+from app.tables import Activity, Candidate, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
@@ -71,7 +78,8 @@ async def test_reading_acts_on_the_intent(session: AsyncSession, make_user: Make
     )
     assert keen.stage == "interested"
     handoff = await session.scalar(select(Decision).where(Decision.kind == "handoff"))
-    assert handoff is not None and handoff.payload == {"why": "Free next week."}
+    assert handoff is not None
+    assert handoff.payload == {"why": "Free next week."}
 
     pay = await outreach.candidate(session, setup, name="Owen Grant", stage="replied")
     t = await thread(session, setup, pay)
@@ -97,7 +105,9 @@ async def test_a_question_is_answered_alone_only_when_the_rules_allow(
     answer = await replies.save_answer(
         session, t, subject_line=None, body="One week in six.", author="parley"
     )
-    assert answer.key == f"answer:{t.reply.id}" and answer.subject.startswith("Re: ")  # type: ignore[union-attr]
+    assert answer.key == f"answer:{t.reply.id}"
+    assert answer.subject is not None
+    assert answer.subject.startswith("Re: ")
     unsure = Reading("question", "On-call?", None, confident=False)
     assert await replies.apply_reading(session, user, t, unsure, answer=answer) == "asked"
     assert answer.status == "draft"
@@ -110,6 +120,151 @@ async def test_a_question_is_answered_alone_only_when_the_rules_allow(
     reading = Reading("question", "On-call?", None, confident=True)
     assert await replies.apply_reading(session, user, t2, reading, answer=sure) == "answered"
     assert sure.status == "approved"
+
+
+async def test_a_question_isnt_answered_alone_under_rules_changed_while_it_was_read(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    answer = await replies.save_answer(
+        session, t, subject_line=None, body="One week in six.", author="parley"
+    )
+    await session.commit()
+    async with get_sessionmaker()() as other:
+        changed = await other.get(User, user.id)
+        assert changed is not None
+        changed.rules = changed.rules.model_copy(update={"autonomy": "everything"})
+        await other.commit()
+
+    reading = Reading("question", "On-call?", None, confident=True)
+    assert await replies.apply_reading(session, user, t, reading, answer=answer) == "asked"
+    assert answer.status == "draft"
+
+
+async def test_a_linkedin_answer_always_waits_for_the_recruiter(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """Parley doesn't send on LinkedIn, so even a confident answer the rules let go alone is
+    asked about, as a draft the recruiter copies and marks sent."""
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    c = await outreach.candidate(session, setup, stage="replied")
+    r = await outreach.reply(session, setup, c, body="Not right now.", channel="linkedin")
+    t = await replies.owned_reply(session, setup.user, r.id)
+    assert t is not None
+    answer = await replies.save_answer(
+        session, t, subject_line=None, body="Thanks, Maya. May I check back?", author="parley"
+    )
+    assert answer.channel == "linkedin"
+    reading = Reading("not_now", "Not now.", None, confident=True)
+    assert await replies.apply_reading(session, user, t, reading, answer=answer) == "asked"
+    assert answer.status == "draft"
+    asked = await session.scalar(select(Decision).where(Decision.kind == "reply"))
+    assert asked is not None
+    assert asked.message_id == answer.id
+
+
+async def test_only_the_newest_reply_is_answered(
+    client: AsyncClient, session: AsyncSession, make_user: MakeUser
+) -> None:
+    """The person writes again while the answer to their first reply waits out its grace
+    period: that answer doesn't go, and the trail says Parley cancelled it."""
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    sign_in(client, setup.user)
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    first = await replies.save_answer(
+        session, t, subject_line=None, body="Thanks, may I check back?", author="parley"
+    )
+    sure = Reading("not_now", "Not now.", None, confident=True)
+    assert await replies.apply_reading(session, user, t, sure, answer=first) == "answered"
+    assert first.status == "approved"
+
+    person = await outreach.person_of(session, c)
+    await replies.record_reply(
+        session, candidate=c, person=person, channel="email", body="Also, is it remote?"
+    )
+    await session.commit()
+    status = await session.scalar(select(Message.status).where(Message.id == first.id))
+    assert status == "cancelled"
+    cancelled = await session.scalar(select(Activity).where(Activity.verb == "message.cancelled"))
+    assert cancelled is not None
+    assert (cancelled.actor, cancelled.data["message_id"]) == ("parley", str(first.id))
+    [card] = (await client.get("/api/cards", params={"ref": f"reply:message:{t.reply.id}"})).json()
+    assert card["state"] == "closed"
+
+    # Two replies Parley hadn't read yet: a question in the earlier one is only noted.
+    other = await outreach.candidate(session, setup, name="Dan Ray", stage="replied")
+    dan = await outreach.person_of(session, other)
+    early = await replies.record_reply(
+        session, candidate=other, person=dan, channel="email", body="What's on-call like?"
+    )
+    late = await replies.record_reply(
+        session, candidate=other, person=dan, channel="email", body="And is it remote?"
+    )
+    question = Reading("question", "A question.", None, confident=True)
+    for row, outcome in ((early, "noted"), (late, "answered")):
+        found = await replies.owned_reply(session, setup.user, row.id)
+        assert found is not None
+        draft = await replies.save_answer(
+            session, found, subject_line=None, body="An answer.", author="parley"
+        )
+        assert await replies.apply_reading(session, user, found, question, answer=draft) == outcome
+        assert draft.status == ("cancelled" if outcome == "noted" else "approved")
+    assert await replies.superseded(session, early)
+    assert not await replies.superseded(session, late)
+    asked = await session.scalar(
+        select(Decision).where(Decision.kind == "reply", Decision.status == "open")
+    )
+    assert asked is None
+
+
+async def test_an_opt_out_in_an_earlier_reply_still_counts(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    person = await outreach.person_of(session, c)
+    await replies.record_reply(session, candidate=c, person=person, channel="email", body="Thanks.")
+    assert await replies.superseded(session, t.reply)
+    stop = Reading("opt_out", "Asks to stop.", None)
+    assert await replies.apply_reading(session, user, t, stop) == "opted_out"
+    assert person.do_not_contact == "opted_out"
+
+
+async def test_nobody_excluded_or_on_the_never_contact_list_is_answered(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    exclude = user.rules.exclude.model_copy(update={"companies": ["Lumen Pay"]})
+    user.rules = user.rules.model_copy(update={"exclude": exclude})
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    with pytest.raises(ActionRefused, match="excluded companies"):
+        await replies.save_answer(session, t, subject_line=None, body="Hi.", author="parley")
+
+    other = await outreach.candidate(
+        session, setup, name="Dan Ray", company="Ledgerly", stage="replied"
+    )
+    t2 = await thread(session, setup, other)
+    t2.person.do_not_contact = "opted_out"
+    with pytest.raises(ActionRefused, match="never-contact"):
+        await replies.save_answer(session, t2, subject_line=None, body="Hi.", author="you")
+    t2.person.do_not_contact = None
+    answer = await replies.save_answer(session, t2, subject_line=None, body="Hi.", author="you")
+    assert answer.status == "draft"
 
 
 async def test_the_reply_card(
@@ -130,9 +285,12 @@ async def test_the_reply_card(
     await session.commit()
     key = f"reply:message:{t.reply.id}"
     [card] = (await client.get("/api/cards", params={"ref": key})).json()
-    assert card["state"] == "open" and card["intent"] == "question"
-    assert card["summary"] == "Asks about on-call." and card["answer"]["body"] == "One week in six."
-    assert card["can_send_answer"] and card["decision_id"] is not None
+    assert card["state"] == "open"
+    assert card["intent"] == "question"
+    assert card["summary"] == "Asks about on-call."
+    assert card["answer"]["body"] == "One week in six."
+    assert card["can_send_answer"]
+    assert card["decision_id"] is not None
     needs = (await client.get("/api/needs")).json()
     [group] = [g for g in needs["groups"] if g["key"] == "replies"]
     assert [i["key"] for i in group["items"]] == [key]
@@ -141,7 +299,8 @@ async def test_the_reply_card(
         "/api/act", json={"verb": "send_answer", "ref": key, "args": {"body": "One in six."}}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["state"] == "answered" and r.json()["answer"]["status"] == "approved"
+    assert r.json()["state"] == "answered"
+    assert r.json()["answer"]["status"] == "approved"
     assert (await client.get("/api/needs/count")).json()["total"] == 0
     assert (await send_now(session, answer.id)).outcome == "ready"
     await session.refresh(answer)
@@ -164,7 +323,8 @@ async def test_taking_over_and_marking_a_hand_off_handled(
     r = await client.post(
         "/api/act", json={"verb": "take_over", "ref": f"reply:message:{t.reply.id}"}
     )
-    assert r.status_code == 200 and r.json()["state"] == "taken_over"
+    assert r.status_code == 200
+    assert r.json()["state"] == "taken_over"
     await session.refresh(c)
     assert c.stage == "handed_off"
 
@@ -174,9 +334,11 @@ async def test_taking_over_and_marking_a_hand_off_handled(
     await session.commit()
     key = f"person:candidate:{keen.id}"
     [card] = (await client.get("/api/cards", params={"ref": key})).json()
-    assert card["can_resolve"] and card["handoff_why"] == "Keen."
+    assert card["can_resolve"]
+    assert card["handoff_why"] == "Keen."
     r = await client.post("/api/act", json={"verb": "resolve", "ref": key})
-    assert r.status_code == 200 and r.json()["stage"] == "handed_off"
+    assert r.status_code == 200
+    assert r.json()["stage"] == "handed_off"
     assert r.json()["can_resolve"] is False
 
 
@@ -190,9 +352,11 @@ async def test_a_linkedin_reply_is_pasted_in(
     r = await client.post(
         "/api/act", json={"verb": "log_reply", "ref": key, "args": {"body": "Sounds good."}}
     )
-    assert r.status_code == 200 and r.json()["stage"] == "replied"
+    assert r.status_code == 200
+    assert r.json()["stage"] == "replied"
     row = await session.scalar(select(Message).where(Message.direction == "in"))
-    assert row is not None and row.channel == "linkedin"
+    assert row is not None
+    assert row.channel == "linkedin"
 
 
 async def test_the_mailbox_records_a_reply_once_and_a_bounce(
@@ -204,15 +368,15 @@ async def test_the_mailbox_records_a_reply_once_and_a_bounce(
     assert (await send_now(session, intro.id)).outcome == "ready"
     await session.refresh(intro)
     assert setup.connection is not None
-    from app.routes.dev import _inbox_mail
 
     person = await outreach.person_of(session, c)
-    raw = _inbox_mail(
+    raw = inbox_mail(
         "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Interested!"
     )
     fake_outreach.deliver("avery@example.com", raw, thread_id=intro.thread_id)
     first = await mail.sync(setup.connection.id)
-    assert len(first.replies) == 1 and first.history_id is not None
+    assert len(first.replies) == 1
+    assert first.history_id is not None
     again = await mail.sync(setup.connection.id, since=None)
     assert again.replies == []
     assert (
@@ -227,7 +391,7 @@ async def test_the_mailbox_records_a_reply_once_and_a_bounce(
     second = await outreach.message(session, setup, other, status="approved")
     assert (await send_now(session, second.id)).outcome == "ready"
     await session.refresh(second)
-    bounced = _inbox_mail(
+    bounced = inbox_mail(
         "bounce",
         candidate=await outreach.person_of(session, other),
         sent=second,
@@ -240,4 +404,97 @@ async def test_the_mailbox_records_a_reply_once_and_a_bounce(
     gone = await outreach.person_of(session, other)
     await session.refresh(gone)
     await session.refresh(other)
-    assert gone.do_not_contact == "bounced" and other.stage == "declined"
+    assert gone.do_not_contact == "bounced"
+    assert other.stage == "declined"
+
+
+async def test_a_reply_postgres_couldnt_store_is_read_again_next_sync(
+    session: AsyncSession,
+    make_user: MakeUser,
+    sent: RecordingClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    intro = await outreach.message(session, setup, c, status="approved")
+    assert (await send_now(session, intro.id)).outcome == "ready"
+    await session.refresh(intro)
+    assert setup.connection is not None
+    start = await mail.sync(setup.connection.id)
+    assert start.history_id is not None
+
+    real = replies.record_reply
+    calls: list[int] = []
+
+    async def connection_reset_once(*args: Any, **kwargs: Any) -> Message:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OperationalError("INSERT", {}, ConnectionResetError("connection reset"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(replies, "record_reply", connection_reset_once)
+    person = await outreach.person_of(session, c)
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Remove me."
+    )
+    fake_outreach.deliver("avery@example.com", raw, thread_id=intro.thread_id)
+
+    # Nothing is set aside and the history id stays put, so the next sync reads it again.
+    failed = await mail.sync(setup.connection.id, since=start.history_id)
+    assert failed.replies == []
+    assert failed.set_aside == []
+    assert failed.history_id is None
+    assert failed.error is not None
+    again = await mail.sync(setup.connection.id, since=start.history_id)
+    assert len(again.replies) == 1
+    assert again.history_id is not None
+
+
+async def test_a_reply_postgres_refuses_to_store_is_set_aside(
+    session: AsyncSession, make_user: MakeUser, sent: RecordingClient
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    intro = await outreach.message(session, setup, c, status="approved")
+    assert (await send_now(session, intro.id)).outcome == "ready"
+    await session.refresh(intro)
+    assert setup.connection is not None
+    start = await mail.sync(setup.connection.id)
+    person = await outreach.person_of(session, c)
+    # Postgres can't keep a NUL character in text: this email can never be stored, so it
+    # mustn't stall the mailbox.
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Hi\x00there"
+    )
+    fake_outreach.deliver("avery@example.com", raw, thread_id=intro.thread_id)
+    result = await mail.sync(setup.connection.id, since=start.history_id)
+    assert len(result.set_aside) == 1
+    assert result.history_id is not None
+
+
+async def test_after_reconnecting_as_another_address_the_new_mailbox_is_caught_up(
+    session: AsyncSession, make_user: MakeUser, sent: RecordingClient
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    intro = await outreach.message(session, setup, c, status="approved")
+    assert (await send_now(session, intro.id)).outcome == "ready"
+    await session.refresh(intro)
+    assert setup.connection is not None
+    for n in range(5):
+        fake_outreach.deliver("avery@example.com", f"Subject: {n}\r\n\r\nhi".encode())
+    old = await mail.sync(setup.connection.id)
+    assert old.mailbox == "avery@example.com"
+    assert old.history_id is not None
+
+    new = "avery.chen@other.example"
+    setup.connection.handle = new
+    await session.commit()
+    person = await outreach.person_of(session, c)
+    raw = inbox_mail("reply", candidate=person, sent=intro, mailbox=new, body="Not now, thanks.")
+    fake_outreach.deliver(new, raw, thread_id=intro.thread_id)
+    # The old mailbox's history id is ahead of the new one's: read from it, the reply is missed.
+    result = await mail.sync(setup.connection.id, since=old.history_id, mailbox=old.mailbox)
+    assert result.caught_up
+    assert len(result.replies) == 1
+    assert result.mailbox == new

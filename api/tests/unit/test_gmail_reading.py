@@ -10,11 +10,6 @@ from app.providers import fake_outreach, gmail
 from app.providers.fake_outreach import FakeGmail
 
 
-@pytest.fixture(autouse=True)
-def token() -> None:
-    gmail.GoogleGmail._access.clear()
-
-
 def client() -> gmail.GoogleGmail:
     respx.post(gmail.TOKEN_URL).mock(
         return_value=Response(200, json={"access_token": "at", "expires_in": 3600})
@@ -69,8 +64,34 @@ async def test_changes_follow_every_page_and_keep_each_message_once() -> None:
         gmail.Listed("m2", "t2", ("SENT",)),
     )
     first, second = (c.request.url.params for c in route.calls)
-    assert first["startHistoryId"] == "100" and first["historyTypes"] == "messageAdded"
+    assert first["startHistoryId"] == "100"
+    assert first["historyTypes"] == "messageAdded"
     assert second["pageToken"] == "p2"
+
+
+@respx.mock
+async def test_history_left_unread_after_the_last_page_is_read_next_time() -> None:
+    pages = [
+        Response(
+            200,
+            json={
+                "history": [
+                    {
+                        "id": str(200 + n),
+                        "messagesAdded": [{"message": {"id": f"m{n}", "threadId": f"t{n}"}}],
+                    }
+                ],
+                "nextPageToken": f"p{n + 1}",
+                "historyId": "999",
+            },
+        )
+        for n in range(gmail.MAX_PAGES)
+    ]
+    respx.get(f"{gmail.API}/history").mock(side_effect=pages)
+    changes = await client().changes("rt", mailbox="a@example.com", since="100")
+    assert len(changes.messages) == gmail.MAX_PAGES
+    # Not the mailbox's current id, which would skip the pages still unread.
+    assert changes.history_id == str(200 + gmail.MAX_PAGES - 1)
 
 
 @respx.mock
@@ -90,6 +111,37 @@ async def test_recent_lists_oldest_first() -> None:
     )
     found = await client().recent("rt", mailbox="a@example.com", days=7)
     assert [m.id for m in found] == ["old", "new"]
+
+
+@respx.mock
+async def test_an_entry_missing_an_id_is_skipped_and_the_rest_of_the_page_read() -> None:
+    respx.get(f"{gmail.API}/history").mock(
+        return_value=Response(
+            200,
+            json={
+                "history": [
+                    {
+                        "id": "130",
+                        "messagesAdded": [
+                            {"message": {"id": "m0"}},
+                            {"message": {"id": "m1", "threadId": "t1"}},
+                        ],
+                    }
+                ],
+                "historyId": "131",
+            },
+        )
+    )
+    respx.get(f"{gmail.API}/messages").mock(
+        return_value=Response(
+            200, json={"messages": [{"threadId": "t0"}, {"id": "m2", "threadId": "t2"}]}
+        )
+    )
+    changes = await client().changes("rt", mailbox="a@example.com", since="100")
+    assert changes.messages == (gmail.Listed("m1", "t1", ()),)
+    assert changes.history_id == "131"
+    found = await client().recent("rt", mailbox="a@example.com", days=7)
+    assert [m.id for m in found] == ["m2"]
 
 
 @respx.mock
@@ -128,7 +180,8 @@ async def test_reading_errors() -> None:
     respx.get(f"{gmail.API}/profile").mock(side_effect=ConnectError("down"))
     with pytest.raises(gmail.GmailError) as e:
         await client().history_id("rt", mailbox="a@example.com")
-    assert e.value.transient and not e.value.auth
+    assert e.value.transient
+    assert not e.value.auth
 
 
 async def test_the_fake_mailbox_moves_its_history_on() -> None:
@@ -160,4 +213,3 @@ async def test_what_the_fake_sends_lands_in_the_senders_mailbox_as_sent() -> Non
     sent = await fake.send("rt", raw, thread_id=None)
     [found] = fake_outreach.mailbox_messages("avery@example.com")
     assert (found.id, found.thread_id, found.labels) == (sent.id, sent.thread_id, ("SENT",))
-    FakeGmail.sent.clear()

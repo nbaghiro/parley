@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 
 import pytest
 from fastapi import FastAPI
@@ -41,13 +41,16 @@ async def test_health_reports_503_when_the_database_is_unreachable(
 
 
 @pytest.fixture
-def unreachable_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Point the real engine at a closed port, then put the cached engine back afterwards."""
+async def unreachable_database(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Point the real engine at a closed port, then put the cached engine back afterwards.
+    The cached engine is disposed before it's dropped, so its pooled connections are closed."""
     caches = (get_settings, db.get_engine, db.get_sessionmaker)
+    await db.dispose_engine()
     for cache in caches:
         cache.cache_clear()
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://parley:parley@127.0.0.1:1/parley")
     yield
+    await db.dispose_engine()
     for cache in caches:
         cache.cache_clear()
 
@@ -58,7 +61,6 @@ async def test_health_reports_503_through_the_real_session(unreachable_database:
     transport = ASGITransport(app=create_app())
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         r = await c.get("/api/health")
-    await db.dispose_engine()
     assert r.status_code == 503
     assert r.json() == {"status": "degraded", "database": "unreachable"}
 
@@ -72,7 +74,6 @@ async def test_me_answers_503_not_500_when_the_database_is_unreachable(
     token = mint_dev_token("avery@example.com", "Avery Chen")
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         r = await c.get("/api/me", headers={"Authorization": f"Bearer {token}"})
-    await db.dispose_engine()
     assert r.status_code == 503
     assert r.json()["detail"]["code"] == "database_unavailable"
     assert r.headers["retry-after"] == "30"

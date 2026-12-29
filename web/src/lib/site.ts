@@ -4,25 +4,34 @@
    host the site is served from. */
 
 export const COMPANY = {
-  legalName: "GalleoApp, Inc.",
-  location: "Vancouver, British Columbia, Canada",
-  governingLaw: "the Province of British Columbia and the federal laws of Canada that apply there",
+    legalName: "GalleoApp, Inc.",
+    location: "Vancouver, British Columbia, Canada",
+    governingLaw:
+        "the Province of British Columbia and the federal laws of Canada that apply there",
 };
 
 function hostAddress(local: string): string {
-  const host = typeof window === "undefined" ? "localhost" : window.location.hostname.replace(/^www\./, "");
-  return `${local}@${host}`;
+    const host =
+        typeof window === "undefined"
+            ? "localhost"
+            : window.location.hostname.replace(/^www\./, "");
+    return `${local}@${host}`;
 }
 
-export const SUPPORT_EMAIL = import.meta.env.VITE_SUPPORT_EMAIL || hostAddress("support");
-export const PRIVACY_EMAIL = import.meta.env.VITE_PRIVACY_EMAIL || hostAddress("privacy");
+/** The build's address when it set a non-empty one, otherwise `<local>@<host>`. */
+function address(configured: string | undefined, local: string): string {
+    return configured !== undefined && configured !== "" ? configured : hostAddress(local);
+}
+
+export const SUPPORT_EMAIL = address(import.meta.env.VITE_SUPPORT_EMAIL, "support");
+export const PRIVACY_EMAIL = address(import.meta.env.VITE_PRIVACY_EMAIL, "privacy");
 
 export const PLAN = {
-  name: "Parley",
-  monthly: 99,
-  annual: 990,
-  currency: "USD",
-  trialDays: 14,
+    name: "Parley",
+    monthly: 99,
+    annual: 990,
+    currency: "USD",
+    trialDays: 14,
 };
 
 /* When the Privacy Policy and Terms last changed. */

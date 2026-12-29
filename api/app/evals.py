@@ -61,7 +61,26 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, Required, TypedDict
+
+from sqlalchemy import make_url, select
+
+from app import scoring
+from app.agents.brief import Applied, apply_draft, parse_brief
+from app.agents.classify import classify
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
+from app.agents.scorer import score_one
+from app.agents.work import write_step
+from app.auth import dev_sub
+from app.db import dispose_engine, get_sessionmaker
+from app.e2e import ensure_database, rebuild_schema
+from app.replies import Reading
+from app.settings import get_settings
+from app.shapes import Brief, Footer, Origin, Profile, Rules, Source, Verdict
+from app.status import first_name
+from app.tables import Candidate, Message, Search, User
+from app.tables import Person as PersonRow
 
 EVALS_DIR = Path(__file__).resolve().parents[1] / "evals"
 RESULTS_DIR = EVALS_DIR / "results"
@@ -92,11 +111,18 @@ LAST = [
 Judgement = Literal["yes", "no", "maybe"]
 
 
+class Expect(TypedDict):
+    title_words: list[str]
+    location_words: list[str]
+    must_terms: list[str]
+    salary: bool
+
+
 @dataclass
 class Job:
     id: str
     description: str
-    expect: dict[str, Any]
+    expect: Expect
 
 
 @dataclass
@@ -106,7 +132,7 @@ class Person:
     name: str
     judgement: Judgement
     note: str
-    profile: dict[str, Any]
+    profile: Profile
     # "stand-in" (written for this set) or "recruiter" (a pilot recruiter's own judgement).
     judged_by: str = "stand-in"
 
@@ -121,6 +147,99 @@ class Reply:
     judged_by: str = "stand-in"
 
 
+class BriefJob(TypedDict, total=False):
+    passed: Required[bool]
+    error: str
+    checks: dict[str, bool]
+    title: str
+    location: str
+    salary: str
+    line: int
+    rubric: list[str]
+
+
+class BriefResults(TypedDict):
+    jobs: dict[str, BriefJob]
+
+
+class ScoreRow(TypedDict, total=False):
+    id: Required[str]
+    judgement: Required[Judgement]
+    error: str
+    job: str
+    fit: int | None
+    line: int
+    proposed: bool
+    agrees: bool | None
+    note: str
+
+
+class ScoreResults(TypedDict):
+    decided: int
+    agreed: int
+    kappa: float | None
+    proposed_but_no: list[str]
+    missed_yes: list[str]
+    errors: list[str]
+    people: list[ScoreRow]
+
+
+class DraftRow(TypedDict, total=False):
+    id: Required[str]
+    checks: Required[dict[str, bool]]
+    error: str
+    drafted: bool
+    job: str
+    channel: str
+    subject: str | None
+    body: str
+    passed: bool
+
+
+class DraftResults(TypedDict):
+    drafts: int
+    passed: int
+    by_check: dict[str, int]
+    people: list[DraftRow]
+
+
+class ReplyExpected(TypedDict):
+    intent: str
+    handoff: str | None
+
+
+class ReplyGot(TypedDict):
+    intent: str
+    handoff: str | None
+    summary: str
+
+
+class ReplyRow(TypedDict, total=False):
+    id: Required[str]
+    error: str
+    reply: str
+    expected: ReplyExpected
+    got: ReplyGot
+    intent_ok: bool
+    handoff_ok: bool
+
+
+class ClassifyResults(TypedDict):
+    replies: int
+    intent_correct: int
+    handoff_correct: int
+    confusions: dict[str, int]
+    errors: list[str]
+    rows: list[ReplyRow]
+
+
+class Results(TypedDict, total=False):
+    brief: BriefResults
+    score: ScoreResults
+    draft: DraftResults
+    classify: ClassifyResults
+
+
 @dataclass
 class EvalSet:
     jobs: list[Job]
@@ -130,7 +249,10 @@ class EvalSet:
 
 def load_set(root: Path = EVALS_DIR) -> EvalSet:
     jobs = [Job(**j) for j in json.loads((root / "jobs.json").read_text(encoding="utf-8"))]
-    people = [Person(**p) for p in json.loads((root / "profiles.json").read_text(encoding="utf-8"))]
+    people = [
+        Person(**{**p, "profile": Profile.model_validate(p["profile"])})
+        for p in json.loads((root / "profiles.json").read_text(encoding="utf-8"))
+    ]
     replies = [Reply(**r) for r in json.loads((root / "replies.json").read_text(encoding="utf-8"))]
     return EvalSet(jobs, people, replies)
 
@@ -153,10 +275,10 @@ def stand_in_name(person_id: str) -> str:
     return f"{FIRST[n % len(FIRST)]} {LAST[(n // len(FIRST)) % len(LAST)]}"
 
 
-async def _gather[T](items: list[T], run: Callable[[T], Awaitable[Any]]) -> list[Any]:
+async def _gather[T, R](items: list[T], run: Callable[[T], Awaitable[R]]) -> list[R | Exception]:
     gate = asyncio.Semaphore(CONCURRENCY)
 
-    async def one(item: T) -> Any:
+    async def one(item: T) -> R | Exception:
         async with gate:
             try:
                 return await run(item)
@@ -166,11 +288,7 @@ async def _gather[T](items: list[T], run: Callable[[T], Awaitable[Any]]) -> list
     return await asyncio.gather(*(one(i) for i in items))
 
 
-# --- 1. brief quality ------------------------------------------------------------------------
-
-
-def brief_checks(job: Job, brief: Any) -> dict[str, bool]:
-    """`brief` is an `app.shapes.Brief`."""
+def brief_checks(job: Job, brief: Brief) -> dict[str, bool]:
     expect = job.expect
     role = brief.role.value
     criteria = brief.criteria.value
@@ -197,18 +315,18 @@ def brief_checks(job: Job, brief: Any) -> dict[str, bool]:
     }
 
 
-async def eval_briefs(llm: Any, jobs: list[Job]) -> tuple[dict[str, Any], dict[str, Any]]:
+async def eval_briefs(
+    llm: AgentLLM, jobs: list[Job]
+) -> tuple[dict[str, BriefJob], dict[str, Brief]]:
     """Returns the per-job results and the parsed briefs by job id."""
-    from app.agents.brief import apply_draft, parse_brief
-    from app.shapes import Brief, Source
 
-    async def parse(job: Job) -> Any:
+    async def parse(job: Job) -> Applied:
         parsed = await parse_brief(llm, job.description)
         return apply_draft(Brief(), parsed.draft, Source(kind="paste", text=job.description))
 
     answers = await _gather(jobs, parse)
-    results: dict[str, Any] = {}
-    briefs: dict[str, Any] = {}
+    results: dict[str, BriefJob] = {}
+    briefs: dict[str, Brief] = {}
     for job, answer in zip(jobs, answers, strict=True):
         if isinstance(answer, Exception):
             results[job.id] = {"error": f"{type(answer).__name__}: {answer}", "passed": False}
@@ -228,9 +346,6 @@ async def eval_briefs(llm: Any, jobs: list[Job]) -> tuple[dict[str, Any], dict[s
     return results, briefs
 
 
-# --- 2. scoring agreement --------------------------------------------------------------------
-
-
 def kappa(pairs: list[tuple[bool, bool]]) -> float | None:
     """Cohen's kappa for two yes/no raters; None when it's undefined."""
     n = len(pairs)
@@ -246,21 +361,17 @@ def kappa(pairs: list[tuple[bool, bool]]) -> float | None:
 
 
 async def eval_scoring(
-    llm: Any, people: list[Person], briefs: dict[str, Any]
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    llm: AgentLLM, people: list[Person], briefs: dict[str, Brief]
+) -> tuple[ScoreResults, dict[str, list[Verdict]]]:
     """Returns the summary with per-person results, and the verdicts by person id."""
-    from app import scoring
-    from app.agents.scorer import score_one
-    from app.shapes import Profile
-
     chosen = [p for p in people if p.job in briefs]
 
-    async def score(p: Person) -> Any:
-        return await score_one(llm, briefs[p.job], p.name, Profile.model_validate(p.profile))
+    async def score(p: Person) -> tuple[list[Verdict], Usage]:
+        return await score_one(llm, briefs[p.job], p.name, p.profile)
 
     answers = await _gather(chosen, score)
-    rows: list[dict[str, Any]] = []
-    verdicts: dict[str, Any] = {}
+    rows: list[ScoreRow] = []
+    verdicts: dict[str, list[Verdict]] = {}
     pairs: list[tuple[bool, bool]] = []
     for p, answer in zip(chosen, answers, strict=True):
         if isinstance(answer, Exception):
@@ -286,7 +397,7 @@ async def eval_scoring(
             }
         )
     decided = [r for r in rows if r.get("agrees") is not None]
-    summary = {
+    summary: ScoreResults = {
         "decided": len(decided),
         "agreed": sum(1 for r in decided if r["agrees"]),
         "kappa": kappa(pairs),
@@ -298,15 +409,12 @@ async def eval_scoring(
     return summary, verdicts
 
 
-# --- 3. draft quality ------------------------------------------------------------------------
-
-
 def draft_checks(
-    channel: str, subject: str | None, body: str, first: str, profile: dict[str, Any], salary: str
+    channel: str, subject: str | None, body: str, first: str, profile: Profile, salary: str
 ) -> dict[str, bool]:
     text = f"{subject or ''}\n{body}"
     lower = f" {body.lower()} "
-    specifics = [profile.get("company", ""), *profile.get("skills", [])]
+    specifics = [profile.company, *profile.skills]
     return {
         "short": len(body.split()) <= INTRO_WORDS,
         "names_them": first.lower() in body.lower(),
@@ -320,17 +428,11 @@ def draft_checks(
 
 
 async def eval_drafts(
-    llm: Any, people: list[Person], briefs: dict[str, Any], verdicts: dict[str, Any]
-) -> dict[str, Any]:
-    from sqlalchemy import select
-
-    from app.agents.work import write_step
-    from app.auth import dev_sub
-    from app.db import get_sessionmaker
-    from app.shapes import Footer, Origin, Profile, Rules, dump
-    from app.tables import Candidate, Message, Search, User
-    from app.tables import Person as PersonRow
-
+    llm: AgentLLM,
+    people: list[Person],
+    briefs: dict[str, Brief],
+    verdicts: dict[str, list[Verdict]],
+) -> DraftResults:
     chosen = [p for p in people if p.judgement == "yes" and p.job in briefs]
     maker = get_sessionmaker()
     tag = uuid.uuid4().hex[:8]
@@ -340,9 +442,7 @@ async def eval_drafts(
             auth_id=dev_sub(email),
             email=email,
             name="Avery Chen",
-            rules=dump(
-                Rules(footer=Footer(name="Avery Chen", address="100 King St W, Toronto ON"))
-            ),
+            rules=Rules(footer=Footer(name="Avery Chen", address="100 King St W, Toronto ON")),
         )
         session.add(user)
         await session.flush()
@@ -351,7 +451,7 @@ async def eval_drafts(
             search = Search(
                 user_id=user.id,
                 title=brief.role.value.title or job_id,
-                brief=dump(brief),
+                brief=brief,
                 status="running",
             )
             session.add(search)
@@ -364,8 +464,8 @@ async def eval_drafts(
                 user_id=user.id,
                 name=name,
                 linkedin=f"https://www.linkedin.com/in/eval-{tag}-{p.id}",
-                profile=dump(Profile.model_validate(p.profile)),
-                origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
+                profile=p.profile,
+                origin=Origin(kind="paste", fetched_at=datetime.now(UTC)),
             )
             session.add(person)
             await session.flush()
@@ -373,7 +473,7 @@ async def eval_drafts(
                 user_id=user.id,
                 search_id=searches[p.job],
                 person_id=person.id,
-                verdicts=dump(verdicts.get(p.id, [])),
+                verdicts=verdicts.get(p.id, []),
                 stage="approved",
             )
             session.add(c)
@@ -381,7 +481,7 @@ async def eval_drafts(
             placed.append((p, c.id, name))
         await session.commit()
 
-    rows: list[dict[str, Any]] = []
+    rows: list[DraftRow] = []
     for p, candidate_id, name in placed:
         try:
             await write_step(candidate_id, llm=llm)
@@ -402,7 +502,7 @@ async def eval_drafts(
         checks = {
             "drafted": True,
             **draft_checks(
-                message.channel, message.subject, message.body, name.split()[0], p.profile, salary
+                message.channel, message.subject, message.body, first_name(name), p.profile, salary
             ),
         }
         rows.append(
@@ -428,16 +528,10 @@ async def eval_drafts(
     }
 
 
-# --- 4. reply classification -----------------------------------------------------------------
-
-
-async def eval_replies(llm: Any, replies: list[Reply]) -> dict[str, Any]:
-    from app.agents.classify import classify
-    from app.shapes import Rules
-
+async def eval_replies(llm: AgentLLM, replies: list[Reply]) -> ClassifyResults:
     rules = Rules().handoff
 
-    async def read(r: Reply) -> Any:
+    async def read(r: Reply) -> tuple[Reading, Usage]:
         return await classify(
             llm,
             role=r.role,
@@ -448,7 +542,7 @@ async def eval_replies(llm: Any, replies: list[Reply]) -> dict[str, Any]:
         )
 
     answers = await _gather(replies, read)
-    rows: list[dict[str, Any]] = []
+    rows: list[ReplyRow] = []
     confusions: Counter[str] = Counter()
     for r, answer in zip(replies, answers, strict=True):
         if isinstance(answer, Exception):
@@ -483,14 +577,11 @@ async def eval_replies(llm: Any, replies: list[Reply]) -> dict[str, Any]:
     }
 
 
-# --- running it ------------------------------------------------------------------------------
-
-
 @dataclass
 class Report:
     llm: str
     started_at: str
-    results: dict[str, Any] = field(default_factory=dict)
+    results: Results = field(default_factory=Results)
     note: str | None = None
 
     def summary(self) -> list[str]:
@@ -528,7 +619,7 @@ class Report:
 
 
 async def run(
-    llm: Any,
+    llm: AgentLLM,
     *,
     llm_name: str,
     only: tuple[str, ...] = CHECKS,
@@ -554,8 +645,8 @@ async def run(
         started_at=datetime.now(UTC).isoformat(timespec="seconds"),
         note=stand_in_note(data),
     )
-    briefs: dict[str, Any] = {}
-    verdicts: dict[str, Any] = {}
+    briefs: dict[str, Brief] = {}
+    verdicts: dict[str, list[Verdict]] = {}
     if {"brief", "score", "draft"} & set(only):
         jobs, briefs = await eval_briefs(llm, data.jobs)
         if "brief" in only:
@@ -589,12 +680,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 async def _main(args: argparse.Namespace) -> Report:
-    from sqlalchemy import make_url
-
-    from app.db import dispose_engine
-    from app.e2e import ensure_database, rebuild_schema
-    from app.settings import get_settings
-
     settings = get_settings()
     if "draft" in args.only:
         url = make_url(settings.database_url).set(database=EVAL_DATABASE)
@@ -606,7 +691,7 @@ async def _main(args: argparse.Namespace) -> Report:
     if args.llm == "fake":
         from app.agents.fake import FakeLLM
 
-        llm: Any = FakeLLM()
+        llm: AgentLLM = FakeLLM()
     elif args.llm == "gemini":
         from app.agents.gemini import GeminiLLM
 
@@ -634,8 +719,6 @@ def main(argv: list[str] | None = None) -> None:
     os.environ["LLM"] = args.llm
     for role in ("CHAT", "SOURCE", "WRITE", "CALLS"):
         os.environ[f"LLM_{role}"] = ""
-    from app.settings import get_settings
-
     get_settings.cache_clear()
     if get_settings().environment == "production":
         raise SystemExit("The eval set doesn't run in production.")
@@ -644,8 +727,7 @@ def main(argv: list[str] | None = None) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     results = {**report.results, "note": report.note} if report.note else report.results
     out.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
-    print("\n".join(report.summary()))
-    print(f"Full results: {out}")
+    sys.stdout.write("\n".join(report.summary()) + f"\nFull results: {out}\n")
 
 
 if __name__ == "__main__":

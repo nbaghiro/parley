@@ -47,11 +47,15 @@ line-length = 100
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF", "SIM"]
+select = [
+    "E", "F", "I", "UP", "B", "ASYNC", "RUF", "SIM", "C4", "PIE", "RET", "PTH", "PERF", "ERA",
+    "PT", "ISC", "TID", "SLF", "LOG", "G", "PGH", "T20",
+]
 
 [tool.mypy]
 python_version = "3.13"
 strict = true
+warn_unreachable = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
@@ -66,7 +70,9 @@ testpaths = ["tests"]
 pythonpath = ["."]
 # The migration tests build databases of their own, so they run as their own tier
 # (`make test-migrations` passes `-m migrations`, which overrides this).
-addopts = ["-m", "not migrations"]
+addopts = ["-m", "not migrations", "--strict-markers"]
+xfail_strict = true
+filterwarnings = ["error"]
 markers = ["migrations: the migration tier (tests/migrations), run by make test-migrations"]
 
 # Coverage for `make test-api` (.docs/testing-plan.md section 3.3). Branch coverage over app/,

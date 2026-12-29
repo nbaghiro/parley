@@ -12,14 +12,16 @@ daily schedules of recruiters that no longer exist, would otherwise wake against
 """
 
 import asyncio
+import sys
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
+from temporalio.service import RPCError
 
-from app import demo
+from app import demo, temporal
 from app.db import dispose_engine
 from app.settings import get_settings
 
@@ -76,10 +78,6 @@ E2E_NAMESPACE = "e2e"
 
 async def reset_temporal() -> int:
     """Terminate every running workflow and delete every schedule in the e2e namespace."""
-    from temporalio.service import RPCError
-
-    from app import temporal
-
     settings = get_settings()
     if settings.temporal_namespace != E2E_NAMESPACE:
         raise SystemExit(f"TEMPORAL_NAMESPACE must be {E2E_NAMESPACE!r} to reset it.")
@@ -101,8 +99,8 @@ def main() -> None:
     accounts = asyncio.run(prepare())
     stopped = asyncio.run(reset_temporal())
     if stopped:
-        print(f"stopped {stopped} workflows left from an earlier run")
-    print(f"e2e database ready with {len(accounts)} demo accounts")
+        sys.stdout.write(f"stopped {stopped} workflows left from an earlier run\n")
+    sys.stdout.write(f"e2e database ready with {len(accounts)} demo accounts\n")
 
 
 if __name__ == "__main__":

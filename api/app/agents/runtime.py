@@ -7,7 +7,8 @@ message, and loops until the model stops or a limit trips.
 - **Limits per run:** `MAX_STEPS` model turns, `RUN_TOKEN_BUDGET` tokens and `RUN_SECONDS` of
   wall time. A run that hits one stops before the next turn's tools run.
 - **Daily cap:** each recruiter may spend `settings.daily_tokens` per day in their time zone
-  (`daily_tokens`), summed from the `run.finished` activity rows. Callers check it before a run.
+  (`app.activity.tokens_today`), summed from the `run.finished` rows (runs, and reply readings)
+  and the Guard's `message.guarded` rows. Callers check it before a run.
 - **Tools** declare their effects (`read`, `write`, `signal`, `external`, `spend`) and what they
   need in scope (a recruiter, a search or a candidate). Before a tool runs, the runtime checks
   the scope, checks that every id in its input belongs to the run's recruiter (`check_owner`),
@@ -23,95 +24,64 @@ message, and loops until the model stops or a limit trips.
   dies or an activity that times out mid-run (a `CancelledError`, which the loop doesn't catch)
   still leaves the tokens and credits of every committed step on the ledger, so budgets and
   credit allowances count them, and a retried activity can read what the run got through
-  (`RunContext.carry`).
+  (`RunInputs.progress`).
 - **Tools** take a Pydantic model as input. Its JSON schema is what the model sees (sent with
   `strict: true`), and every input is validated against it before the tool runs, because
   streamed tool input can arrive truncated. Each tool runs in a savepoint, so a failed write
   rolls back that tool and not the run.
 
-The loop speaks a neutral conversation model (`UserText`, `AssistantTurn`, `ToolResults`).
-`app.agents.claude.ClaudeLLM` translates it to the Messages API, and `app.agents.fake.FakeLLM`
-scripts it for tests and the end-to-end stack. Nothing here imports the Anthropic SDK.
+The loop's rules are the pure state machine in `app.agents.engine`, which also holds the
+neutral conversation model (`UserText`, `AssistantTurn`, `ToolResults`); `run_agent` drives it,
+calling the model, running the tools, keeping the deadline and writing the trace and the ledger.
+`app.agents.claude.ClaudeLLM` translates the conversation to the Messages API, and
+`app.agents.fake.FakeLLM` scripts it for tests and the end-to-end stack. Nothing here imports the
+Anthropic SDK.
 """
 
 import asyncio
 import contextlib
-import copy
 import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
-from app.activity import RUN_FINISHED, record, tokens_today
-from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
+from app.activity import RUN_FINISHED, record
+from app.agents import engine
+from app.agents.engine import (
+    JsonObject,
+    LLMTurn,
+    Msg,
+    RunStatus,
+    ToolCall,
+    ToolResult,
+    Usage,
+)
+from app.providers.people import PersonHit
+from app.shapes import CardRef, FileRef
+from app.tables import Activity, Candidate, Decision, Json, Message, Person, Search, User
 
 log = logging.getLogger("parley.agents")
 
 MAX_STEPS = 12
 RUN_TOKEN_BUDGET = 50_000
 RUN_SECONDS = 90.0
-# A chat turn retries a model call that failed before it streamed anything this many times.
+# Seconds before a chat turn tries again a model call that failed before it streamed anything.
 RETRY_DELAY = 1.0
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
-JsonObject = dict[str, Any]
 # What a tool does beyond computing its result. A tool with none only shows a card or makes a
 # structured call whose result the caller writes.
 Effect = Literal["read", "write", "signal", "external", "spend"]
-EFFECTS: tuple[Effect, ...] = ("read", "write", "signal", "external", "spend")
 # What a tool needs the run to be about: any run of the recruiter's, a search, or one candidate.
 Scope = Literal["recruiter", "search", "candidate"]
-
-
-# --- the neutral conversation model ----------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class ToolCall:
-    id: str
-    name: str
-    input: JsonObject
-
-
-@dataclass(frozen=True)
-class UserText:
-    text: str
-
-
-@dataclass(frozen=True)
-class AssistantTurn:
-    """A turn the model produced. `raw` holds the provider's own content blocks (thinking
-    included) so they go back unchanged within a run; earlier turns from the thread carry
-    only their text."""
-
-    text: str
-    tool_calls: list[ToolCall] = field(default_factory=list)
-    raw: list[JsonObject] | None = None
-
-
-@dataclass(frozen=True)
-class ToolResult:
-    call_id: str
-    content: JsonObject
-    is_error: bool = False
-
-
-@dataclass(frozen=True)
-class ToolResults:
-    """Results for every tool call of the preceding assistant turn, sent as one message."""
-
-    results: list[ToolResult]
-
-
-Msg = UserText | AssistantTurn | ToolResults
 
 
 @dataclass(frozen=True)
@@ -120,52 +90,6 @@ class SystemBlock:
 
     text: str
     cache: bool = False
-
-
-@dataclass(frozen=True)
-class Usage:
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_read_input_tokens: int = 0
-    cache_creation_input_tokens: int = 0
-
-    @property
-    def total(self) -> int:
-        return (
-            self.input_tokens
-            + self.output_tokens
-            + self.cache_read_input_tokens
-            + self.cache_creation_input_tokens
-        )
-
-    @property
-    def weighted(self) -> int:
-        """What a run's budget counts: cache reads at a tenth, as they're billed, so a turn
-        that rereads a cached context each step isn't stopped for it."""
-        return (
-            self.input_tokens
-            + self.output_tokens
-            + self.cache_creation_input_tokens
-            + self.cache_read_input_tokens // 10
-        )
-
-    def as_dict(self) -> dict[str, int]:
-        return {
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "cache_read_input_tokens": self.cache_read_input_tokens,
-            "cache_creation_input_tokens": self.cache_creation_input_tokens,
-        }
-
-
-@dataclass(frozen=True)
-class LLMTurn:
-    text: str
-    tool_calls: list[ToolCall]
-    usage: Usage
-    # end_turn, tool_use, max_tokens, refusal, pause_turn, ...
-    stop_reason: str = "end_turn"
-    raw: list[JsonObject] | None = None
 
 
 @dataclass(frozen=True)
@@ -185,7 +109,7 @@ StreamItem = TextDelta | TurnDone
 class Structured:
     """A structured-output answer: the JSON object and what the request cost."""
 
-    data: JsonObject
+    data: Json
     usage: Usage
 
 
@@ -199,7 +123,7 @@ class AgentLLM(Protocol):
         *,
         system: list[SystemBlock],
         history: list[Msg],
-        tools: list["Tool"],
+        tools: Sequence["AnyTool"],
         effort: Effort,
     ) -> AsyncIterator[StreamItem]: ...
 
@@ -218,9 +142,6 @@ class AgentLLM(Protocol):
         ...
 
 
-# --- tools -----------------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class CardAdded:
     type: str
@@ -233,6 +154,42 @@ class StatusLine:
 
 
 @dataclass
+class RunInputs:
+    """What triggered the run, for the tools that need it."""
+
+    # A chat turn: the recruiter's latest message with its files' text (`write_brief` reads
+    # it), the files' text alone (a brief's source), the files and the message as written.
+    text: str = ""
+    source_text: str = ""
+    files: list[FileRef] = field(default_factory=list)
+    body: str = ""
+    # A Writer run that rewrites one draft in place, and whether its answer can go alone.
+    rewrite: uuid.UUID | None = None
+    confident: bool = False
+    # A sourcing round: its key, whether it (or an earlier attempt) searched People Data Labs,
+    # the outcome per candidate it scored, the credit proposals it asked, and what the search
+    # found that hasn't been added yet.
+    round: str | None = None
+    searched: bool = False
+    searched_before: bool = False
+    scored: dict[str, str] = field(default_factory=dict)
+    proposals: list[str] = field(default_factory=list)
+    hits: dict[str, PersonHit] = field(default_factory=dict)
+
+    def progress(self) -> Json:
+        """A sourcing round's progress, copied onto its ledger row at each committed step, so
+        an activity retried after this run died can carry on from it."""
+        if self.round is None:
+            return {}
+        out: Json = {"round": self.round, "searched": self.searched}
+        if self.scored:
+            out["scored"] = dict(self.scored)
+        if self.proposals:
+            out["proposals"] = list(self.proposals)
+        return out
+
+
+@dataclass
 class RunContext:
     """What a tool can see and touch during a run."""
 
@@ -242,17 +199,15 @@ class RunContext:
     run_id: uuid.UUID
     role: str
     llm: "AgentLLM"
-    # What triggered the run, for tools that need it (the Planner's `write_brief` reads the
-    # recruiter's latest message and its attached files from here).
-    inputs: dict[str, Any] = field(default_factory=dict)
+    inputs: RunInputs = field(default_factory=RunInputs)
     # Cards the run adds to its reply, in order, and events waiting to be streamed.
-    cards: list[dict[str, str]] = field(default_factory=list)
+    cards: list[CardRef] = field(default_factory=list)
     pending: list[CardAdded | StatusLine] = field(default_factory=list)
     # Set when `pending` gains an event, so the loop streams it while the tool is still working
     # (a status line such as "Filling in Maya's profile" is only useful while it's true).
     woken: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
-    # Tokens tools spent on their own model requests (brief parsing) since the last step. The
-    # loop adds them to the run's budget.
+    # Tokens spent on the run's own model requests outside its turns (brief parsing, the
+    # thread's summary) that the loop hasn't counted yet.
     spent: int = 0
     # Commit after each step, so a tool's writes (and the row locks it took) don't wait for the
     # whole run. The chat reply sets it; tests that inspect one transaction leave it off.
@@ -271,12 +226,8 @@ class RunContext:
     # Searches a chat turn changed, with a short line each, so a turn on Today can tell each
     # search's own thread what changed there.
     changed: dict[uuid.UUID, list[str]] = field(default_factory=dict)
-    # People the run has looked for a work address for (`find_email`), found or not.
+    # People the run has looked for an address for (`find_email`), found or not.
     looked_up: set[uuid.UUID] = field(default_factory=set)
-    # Keys of `inputs` copied onto the run's ledger row at each committed step, so an activity
-    # retried after this run died can carry on from them (a sourcing round's `scored`). Values
-    # must be JSON.
-    carry: tuple[str, ...] = ()
 
     def note_change(self, search: Search, line: str) -> None:
         lines = self.changed.setdefault(search.id, [])
@@ -287,9 +238,9 @@ class RunContext:
         self.credits += max(0, credits)
 
     def show(self, card_type: str, ref: str) -> None:
-        entry = {"type": card_type, "ref": ref}
-        if entry not in self.cards:
-            self.cards.append(entry)
+        card = CardRef(type=card_type, ref=ref)
+        if card not in self.cards:
+            self.cards.append(card)
             self.pending.append(CardAdded(card_type, ref))
             self.woken.set()
 
@@ -298,8 +249,8 @@ class RunContext:
         self.woken.set()
 
     async def spend(self, task: str, usage: Usage, *, counts_toward_run: bool = True) -> None:
-        """Count a tool's own model request (structured output) against the run's budget and
-        the day's allowance (through the run's `run.finished` row).
+        """Count one of the run's own model requests (structured output) against the run's
+        budget and the day's allowance (through the run's `run.finished` row).
 
         Bulk scoring passes `counts_toward_run=False`: one import can score up to
         `scorer.BATCH` people, which would trip the per-run budget meant to stop a runaway
@@ -314,27 +265,55 @@ class RunContext:
             extra={"run_id": str(self.run_id), "role": self.role, "tokens": usage.total},
         )
 
+    def take_spent(self) -> int:
+        spent, self.spent = self.spent, 0
+        return spent
+
 
 @dataclass(frozen=True)
-class Tool:
+class Bound:
+    """A tool call whose input passed the tool's model, ready to run."""
+
+    args: BaseModel
+    run: Callable[[RunContext], Awaitable[JsonObject]]
+
+
+class AnyTool(Protocol):
+    """A tool of any input model, as roles, the runtime and the model clients hold them."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def description(self) -> str: ...
+    @property
+    def effects(self) -> frozenset[Effect]: ...
+    @property
+    def scope(self) -> Scope: ...
+    def schema(self) -> JsonObject: ...
+    def bind(self, raw: Json) -> Bound:
+        """The call with its input validated. Raises `ValidationError`."""
+        ...
+
+
+@dataclass(frozen=True)
+class Tool[I: BaseModel]:
     name: str
     description: str
-    input_model: type[BaseModel]
-    run: Callable[[RunContext, Any], Awaitable[JsonObject]]
+    input_model: type[I]
+    run: Callable[[RunContext, I], Awaitable[JsonObject]]
     effects: frozenset[Effect] = frozenset()
     scope: Scope = "recruiter"
 
     def schema(self) -> JsonObject:
         return self.input_model.model_json_schema()
 
+    def bind(self, raw: Json) -> Bound:
+        args = self.input_model.model_validate(raw)
+        return Bound(args, lambda ctx: self.run(ctx, args))
+
 
 class ToolFailed(Exception):
     """A tool refusing its input with a message the model can act on."""
-
-
-# --- the loop --------------------------------------------------------------------------------
-
-RunStatus = Literal["done", "error", "over_budget", "timeout", "max_steps", "refused"]
 
 
 @dataclass(frozen=True)
@@ -350,7 +329,7 @@ class RunFinished:
 RunEvent = TextDelta | CardAdded | StatusLine | RunFinished
 
 
-def _summary(value: Any, limit: int = 300) -> str:
+def _summary(value: object, limit: int = 300) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str, sort_keys=True)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -373,39 +352,64 @@ async def _next(stream: AsyncIterator[StreamItem], deadline: _Deadline) -> Strea
         return None
 
 
-# Input fields that name a row, and the table each must be found in for the run's recruiter.
-OWNED_IDS: dict[str, tuple[type[Any], str]] = {
-    "search_id": (Search, "search"),
-    "candidate_id": (Candidate, "candidate"),
-    "person_id": (Person, "person"),
-    "message_id": (Message, "message"),
-    "reply_id": (Message, "reply"),
-    "decision_id": (Decision, "decision"),
-    "candidate_ids": (Candidate, "candidate"),
-    "decision_ids": (Decision, "decision"),
+Owned = type[Search] | type[Candidate] | type[Person] | type[Message] | type[Decision]
+About = InstrumentedAttribute[uuid.UUID] | InstrumentedAttribute[uuid.UUID | None]
+
+# Input fields that name a row: the table each must be found in for the run's recruiter, and the
+# column that says which candidate the row is about (None for rows about no one candidate).
+OWNED_IDS: dict[str, tuple[Owned, str, About | None]] = {
+    "search_id": (Search, "search", None),
+    "candidate_id": (Candidate, "candidate", Candidate.id),
+    "person_id": (Person, "person", None),
+    "message_id": (Message, "message", Message.candidate_id),
+    "reply_id": (Message, "reply", Message.candidate_id),
+    "decision_id": (Decision, "decision", Decision.candidate_id),
+    "candidate_ids": (Candidate, "candidate", Candidate.id),
+    "decision_ids": (Decision, "decision", Decision.candidate_id),
 }
 
 
+async def _owned_id(
+    ctx: RunContext,
+    table: Owned,
+    noun: str,
+    about: About | None,
+    value: str,
+) -> str:
+    if not value.strip():
+        return ""
+    try:
+        row_id = uuid.UUID(value.strip())
+    except ValueError:
+        raise ToolFailed(f"{value} isn't a {noun} id.") from None
+    found = await ctx.session.execute(
+        select(table.id, about if about is not None else table.id).where(
+            table.id == row_id, table.user_id == ctx.user.id
+        )
+    )
+    row = found.first()
+    if row is None:
+        raise ToolFailed(f"There's no {noun} {value}.")
+    if about is not None and ctx.candidate_id is not None and row[1] != ctx.candidate_id:
+        if noun == "candidate":
+            raise ToolFailed("This run is about another candidate.")
+        raise ToolFailed(f"That {noun} is about another candidate, and this run is about one.")
+    return str(row_id)
+
+
 async def check_owner(ctx: RunContext, args: BaseModel) -> None:
-    """Every id in a tool's input names a row of the run's recruiter. Raises `ToolFailed`."""
-    for name, (table, noun) in OWNED_IDS.items():
+    """Every id in a tool's input names a row of the run's recruiter and, in a run about one
+    candidate, a row about that candidate. Each id is rewritten in its canonical form, so the
+    tool parses the id that was checked. Raises `ToolFailed`."""
+    for name, (table, noun, about) in OWNED_IDS.items():
         raw = getattr(args, name, None)
-        values = raw if isinstance(raw, list) else [raw]
-        for value in values:
-            if value is None or (isinstance(value, str) and not value.strip()):
-                continue
-            try:
-                row_id = uuid.UUID(str(value).strip())
-            except ValueError:
-                raise ToolFailed(f"{value} isn't a {noun} id.") from None
-            found = await ctx.session.scalar(
-                select(table.id).where(table.id == row_id, table.user_id == ctx.user.id)
-            )
-            if found is None:
-                raise ToolFailed(f"There's no {noun} {value}.")
+        if isinstance(raw, str):
+            setattr(args, name, await _owned_id(ctx, table, noun, about, raw))
+        elif isinstance(raw, list):
+            setattr(args, name, [await _owned_id(ctx, table, noun, about, str(v)) for v in raw])
 
 
-async def check_scope(ctx: RunContext, tool: Tool, args: BaseModel) -> None:
+async def check_scope(ctx: RunContext, tool: AnyTool, args: BaseModel) -> None:
     """The run has what the tool needs, and it belongs to the run's recruiter."""
     if ctx.search is not None and ctx.search.user_id != ctx.user.id:
         raise ToolFailed("This run's search belongs to someone else.")
@@ -414,35 +418,48 @@ async def check_scope(ctx: RunContext, tool: Tool, args: BaseModel) -> None:
             "This needs a search, and this conversation has none. Open the search it's about, "
             "or paste a job description first."
         )
-    if tool.scope == "candidate":
-        if ctx.candidate_id is None:
-            raise ToolFailed("This needs a candidate, and this run isn't about one.")
-        named = getattr(args, "candidate_id", None)
-        if named and str(named).strip() != str(ctx.candidate_id):
-            raise ToolFailed("This run is about another candidate.")
+    if tool.scope == "candidate" and ctx.candidate_id is None:
+        raise ToolFailed("This needs a candidate, and this run isn't about one.")
     await check_owner(ctx, args)
 
 
-async def _run_tool(ctx: RunContext, by_name: dict[str, Tool], call: ToolCall) -> ToolResult:
+async def _refresh(ctx: RunContext) -> None:
+    """Re-read the run's recruiter and search before each tool: a run can last minutes, and its
+    gate, credit and status checks have to see the rules and the status as they are now, not
+    as they were when it started."""
+    await ctx.session.flush()
+    user = await ctx.session.get(User, ctx.user.id, populate_existing=True)
+    if user is None:
+        raise ToolFailed("This account no longer exists.")
+    ctx.user = user
+    if ctx.search is not None:
+        search = await ctx.session.get(Search, ctx.search.id, populate_existing=True)
+        if search is None:
+            raise ToolFailed("This search no longer exists.")
+        ctx.search = search
+
+
+async def _run_tool(ctx: RunContext, by_name: dict[str, AnyTool], call: ToolCall) -> ToolResult:
     tool = by_name.get(call.name)
     if tool is None:
         return ToolResult(call.id, {"error": f"There is no tool called {call.name}."}, True)
     try:
-        parsed = tool.input_model.model_validate(call.input)
+        bound = tool.bind(call.input)
     except ValidationError as e:
         errors = "; ".join(
             f"{'.'.join(str(p) for p in err['loc']) or 'input'}: {err['msg']}" for err in e.errors()
         )
         return ToolResult(call.id, {"error": f"The input didn't match the schema: {errors}"}, True)
     try:
-        await check_scope(ctx, tool, parsed)
+        await _refresh(ctx)
+        await check_scope(ctx, tool, bound.args)
         if "spend" in tool.effects:
             from app.agents import credits
 
             # Outside the tool's savepoint: the proposal it may write stays when it refuses.
             await credits.ensure(ctx)
         async with ctx.session.begin_nested():
-            result = await tool.run(ctx, parsed)
+            result = await bound.run(ctx)
     except ToolFailed as e:
         return ToolResult(call.id, {"error": str(e)}, True)
     except Exception as e:
@@ -453,7 +470,7 @@ async def _run_tool(ctx: RunContext, by_name: dict[str, Tool], call: ToolCall) -
 
 
 async def _run_tool_streaming(
-    ctx: RunContext, by_name: dict[str, Tool], call: ToolCall
+    ctx: RunContext, by_name: dict[str, AnyTool], call: ToolCall
 ) -> AsyncGenerator[CardAdded | StatusLine | ToolResult]:
     """Run one tool, yielding the cards and status lines it adds as it adds them, then its
     result. The tool runs as a task; nothing but the tool touches `ctx.session` meanwhile, since
@@ -482,12 +499,57 @@ async def _run_tool_streaming(
                 await task
 
 
+async def _call_model(
+    ctx: RunContext,
+    deadline: _Deadline,
+    *,
+    system: list[SystemBlock],
+    history: list[Msg],
+    tools: Sequence[AnyTool],
+    effort: Effort,
+) -> AsyncGenerator[TextDelta | TurnDone]:
+    """One model turn, streaming its text, then the finished turn if the stream gave one.
+    Raises `LLMError`."""
+    turn: LLMTurn | None = None
+    stream = ctx.llm.stream(system=system, history=history, tools=tools, effort=effort)
+    try:
+        while (item := await _next(stream, deadline)) is not None:
+            if isinstance(item, TextDelta):
+                if item.text:
+                    yield item
+            else:
+                turn = item.turn
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            await close()
+    if turn is not None:
+        yield TurnDone(turn)
+
+
+def _step_log(
+    ctx: RunContext, steps: int, turn: LLMTurn, calls: list[dict[str, str | bool]]
+) -> None:
+    log.info(
+        "run step",
+        extra={
+            "run_id": str(ctx.run_id),
+            "role": ctx.role,
+            "step": steps,
+            "stop_reason": turn.stop_reason,
+            "text": _summary(turn.text),
+            "tools": calls,
+            "tokens": turn.usage.total,
+        },
+    )
+
+
 async def run_agent(
     ctx: RunContext,
     *,
     system: list[SystemBlock],
     history: list[Msg],
-    tools: list[Tool],
+    tools: Sequence[AnyTool],
     effort: Effort,
     max_steps: int = MAX_STEPS,
     token_budget: int = RUN_TOKEN_BUDGET,
@@ -499,136 +561,107 @@ async def run_agent(
     step's tools have run, and only when `ctx.commit_steps` is set. A model call that fails
     before it streams anything is tried again, up to `retries` times in the run."""
     by_name = {t.name: t for t in tools}
-    history = list(history)
+    limits = engine.Limits(max_steps=max_steps, token_budget=token_budget)
     deadline = _Deadline(seconds)
-    tokens = 0
-    # What the budget counts (`Usage.weighted`); `tokens` is the full count for the day.
-    budget_used = 0
     retried = 0
-    steps = 0
-    status: RunStatus = "max_steps"
-    final_text = ""
-    error: str | None = None
     # The run's ledger row, once a committed step has written it.
     ledger: Activity | None = None
+    state, command = engine.step(engine.start(history), engine.Start(ctx.take_spent()), limits)
 
-    async def step_log(turn: LLMTurn, calls: list[dict[str, Any]]) -> None:
-        log.info(
-            "run step",
-            extra={
-                "run_id": str(ctx.run_id),
-                "role": ctx.role,
-                "step": steps,
-                "stop_reason": turn.stop_reason,
-                "text": _summary(turn.text),
-                "tools": calls,
-                "tokens": turn.usage.total,
-            },
-        )
-
-    try:
-        for _ in range(max_steps):
-            if deadline.passed():
-                status = "timeout"
-                break
-            turn: LLMTurn | None = None
-            while True:
-                streamed = False
-                stream = ctx.llm.stream(system=system, history=history, tools=tools, effort=effort)
-                try:
-                    try:
-                        while (item := await _next(stream, deadline)) is not None:
-                            if isinstance(item, TextDelta):
-                                if item.text:
-                                    streamed = True
-                                    yield item
+    while not isinstance(command, engine.Finish):
+        event: engine.Input
+        try:
+            match command:
+                case engine.CallModel() if deadline.passed():
+                    event = engine.TimedOut(ctx.take_spent())
+                case engine.CallModel(history=sent):
+                    turn: LLMTurn | None = None
+                    while True:
+                        streamed = False
+                        try:
+                            async with contextlib.aclosing(
+                                _call_model(
+                                    ctx,
+                                    deadline,
+                                    system=system,
+                                    history=list(sent),
+                                    tools=tools,
+                                    effort=effort,
+                                )
+                            ) as items:
+                                async for item in items:
+                                    if isinstance(item, TextDelta):
+                                        streamed = True
+                                        yield item
+                                    else:
+                                        turn = item.turn
+                        except LLMError as e:
+                            if streamed or retried >= retries or deadline.left() <= RETRY_DELAY:
+                                raise
+                            retried += 1
+                            log.warning(
+                                "model call failed, trying again: %s",
+                                e,
+                                extra={"run_id": str(ctx.run_id), "role": ctx.role},
+                            )
+                            await asyncio.sleep(RETRY_DELAY)
+                            continue
+                        break
+                    if turn is None:
+                        # Outside the retry: a stream that ended without a turn isn't tried again.
+                        raise LLMError("The model's reply ended before it finished.")
+                    event = engine.ModelReplied(turn, ctx.take_spent())
+                case engine.RunTool(call=call):
+                    result: ToolResult | None = None
+                    async with contextlib.aclosing(
+                        _run_tool_streaming(ctx, by_name, call)
+                    ) as running:
+                        async for update in running:
+                            if isinstance(update, ToolResult):
+                                result = update
                             else:
-                                turn = item.turn
-                    finally:
-                        close = getattr(stream, "aclose", None)
-                        if close is not None:
-                            await close()
-                except LLMError as e:
-                    if streamed or retried >= retries or deadline.left() <= RETRY_DELAY:
-                        raise
-                    retried += 1
-                    log.warning(
-                        "model call failed, trying again: %s",
-                        e,
-                        extra={"run_id": str(ctx.run_id), "role": ctx.role},
-                    )
-                    await asyncio.sleep(RETRY_DELAY)
-                    continue
-                break
-            if turn is None:
-                raise LLMError("The model's reply ended before it finished.")
-            steps += 1
-            tokens += turn.usage.total
-            budget_used += turn.usage.weighted
+                                yield update
+                    assert result is not None
+                    while ctx.pending:
+                        yield ctx.pending.pop(0)
+                    event = engine.ToolRan(result, ctx.take_spent())
+                case engine.EndStep(turn=done, results=results):
+                    calls: list[dict[str, str | bool]] = [
+                        {
+                            "name": c.name,
+                            "input": _summary(c.input),
+                            "result": _summary(r.content),
+                            "error": r.is_error,
+                        }
+                        for c, r in zip(done.tool_calls, results, strict=True)
+                    ]
+                    _step_log(ctx, state.steps, done, calls)
+                    if ctx.commit_steps:
+                        ledger = await _keep_ledger(
+                            ctx, ledger, "running", state.steps, state.tokens, None
+                        )
+                        await ctx.session.commit()
+                    event = engine.StepEnded(ctx.take_spent())
+        except TimeoutError:
+            event = engine.TimedOut(ctx.take_spent())
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+            # A model that can't be reached is expected now and then and is shown to the
+            # recruiter as a notice; anything else is a bug worth an error report.
+            extra = {"run_id": str(ctx.run_id), "role": ctx.role, "steps": state.steps}
+            if isinstance(e, LLMError):
+                log.warning("agent run failed: %s", error, extra=extra)
+            else:
+                log.exception("agent run failed", extra=extra)
+            event = engine.Failed(error, ctx.take_spent())
+        state, command = engine.step(state, event, limits)
 
-            if turn.stop_reason == "refusal":
-                await step_log(turn, [])
-                status, final_text = "refused", turn.text
-                break
-            if not turn.tool_calls:
-                await step_log(turn, [])
-                status, final_text = "done", turn.text
-                break
-            if turn.stop_reason == "max_tokens":
-                # A tool input cut off at max_tokens can still parse; never run it.
-                await step_log(turn, [])
-                status, error = "error", "The reply was cut off before it finished."
-                break
-            if budget_used > token_budget:
-                await step_log(turn, [])
-                status = "over_budget"
-                break
-
-            history.append(AssistantTurn(turn.text, turn.tool_calls, turn.raw))
-            results: list[ToolResult] = []
-            calls: list[dict[str, Any]] = []
-            for call in turn.tool_calls:
-                result: ToolResult | None = None
-                async with contextlib.aclosing(_run_tool_streaming(ctx, by_name, call)) as items:
-                    async for event in items:
-                        if isinstance(event, ToolResult):
-                            result = event
-                        else:
-                            yield event
-                assert result is not None
-                results.append(result)
-                calls.append(
-                    {
-                        "name": call.name,
-                        "input": _summary(call.input),
-                        "result": _summary(result.content),
-                        "error": result.is_error,
-                    }
-                )
-                while ctx.pending:
-                    yield ctx.pending.pop(0)
-            tokens += ctx.spent
-            budget_used += ctx.spent
-            ctx.spent = 0
-            await step_log(turn, calls)
-            history.append(ToolResults(results))
-            if ctx.commit_steps:
-                ledger = await _keep_ledger(ctx, ledger, "running", steps, tokens, None)
-                await ctx.session.commit()
-    except TimeoutError:
-        status = "timeout"
-    except Exception as e:
-        status, error = "error", f"{type(e).__name__}: {e}"
-        # A model that can't be reached is expected now and then and is shown to the
-        # recruiter as a notice; anything else is a bug worth an error report.
-        extra = {"run_id": str(ctx.run_id), "role": ctx.role, "steps": steps}
-        if isinstance(e, LLMError):
-            log.warning("agent run failed: %s", error, extra=extra)
-        else:
-            log.exception("agent run failed", extra=extra)
-
-    await _keep_ledger(ctx, ledger, status, steps, tokens, error)
-    yield RunFinished(ctx.run_id, status, final_text, tokens, steps, error)
+    if command.turn is not None:
+        _step_log(ctx, state.steps, command.turn, [])
+    await _keep_ledger(ctx, ledger, command.status, state.steps, state.tokens, command.error)
+    yield RunFinished(
+        ctx.run_id, command.status, command.text, state.tokens, state.steps, command.error
+    )
 
 
 async def _keep_ledger(
@@ -640,7 +673,7 @@ async def _keep_ledger(
     error: str | None,
 ) -> Activity:
     """Write the run's `run.finished` row, or bring the one an earlier step wrote up to date."""
-    data: dict[str, Any] = {
+    data: Json = {
         "role": ctx.role,
         "status": status,
         "steps": steps,
@@ -648,8 +681,7 @@ async def _keep_ledger(
         "credits": ctx.credits,
         "error": error,
         **({"parent_run_id": str(ctx.parent_run_id)} if ctx.parent_run_id else {}),
-        # Copies: the run goes on changing its inputs in place after this step.
-        **{k: copy.deepcopy(ctx.inputs[k]) for k in ctx.carry if k in ctx.inputs},
+        **ctx.inputs.progress(),
     }
     if row is None:
         return await record(
@@ -665,13 +697,3 @@ async def _keep_ledger(
     row.data = data
     await ctx.session.flush()
     return row
-
-
-# --- the daily cap ---------------------------------------------------------------------------
-
-
-async def daily_tokens(
-    session: AsyncSession, user: User, tz: str, now: datetime | None = None
-) -> int:
-    """Tokens the recruiter's runs spent today, in their time zone."""
-    return await tokens_today(session, user.id, tz, now=now)

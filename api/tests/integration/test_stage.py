@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.activity import record
-from app.shapes import Origin, dump
+from app.shapes import Origin
 from app.stage import MOVES, StageError, set_stage
 from app.tables import Activity, Candidate, Person, Search
 from tests.conftest import MakeUser
@@ -19,7 +19,7 @@ async def candidate(session: AsyncSession, make_user: MakeUser) -> Candidate:
     person = Person(
         user_id=user.id,
         name="Sam Rivera",
-        origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
+        origin=Origin(kind="paste", fetched_at=datetime.now(UTC)),
     )
     session.add(person)
     await session.flush()
@@ -57,7 +57,8 @@ async def test_a_rolled_back_change_leaves_no_activity(
     found = await session.scalars(select(Activity).where(Activity.candidate_id == c_id))
     assert found.all() == []
     again = await session.get(Candidate, c_id)
-    assert again is not None and again.stage == "new"
+    assert again is not None
+    assert again.stage == "new"
 
 
 async def test_same_stage_is_a_no_op(session: AsyncSession, make_user: MakeUser) -> None:

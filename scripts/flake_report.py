@@ -26,19 +26,48 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 PASSED = "passed"
 FAILED = "failed"
 
-# Playwright's result statuses: passed, failed, timedOut, interrupted, skipped.
 PLAYWRIGHT_FAILED = {"failed", "timedOut", "interrupted"}
 
 
-def playwright_outcomes(report: dict[str, Any]) -> Iterator[tuple[str, str]]:
+class PlaywrightResult(TypedDict, total=False):
+    status: str
+
+
+class PlaywrightTest(TypedDict, total=False):
+    projectName: str
+    results: list[PlaywrightResult]
+
+
+class PlaywrightSpec(TypedDict, total=False):
+    title: str
+    tests: list[PlaywrightTest]
+
+
+class PlaywrightSuite(TypedDict, total=False):
+    title: str
+    specs: list[PlaywrightSpec]
+    suites: list[PlaywrightSuite]
+
+
+class PlaywrightError(TypedDict, total=False):
+    message: str
+    value: str
+
+
+class PlaywrightReport(TypedDict, total=False):
+    suites: list[PlaywrightSuite]
+    errors: list[PlaywrightError]
+
+
+def playwright_outcomes(report: PlaywrightReport) -> Iterator[tuple[str, str]]:
     """Yield (test id, passed or failed) for every run in a Playwright JSON report."""
 
-    def walk(suite: dict[str, Any], path: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    def walk(suite: PlaywrightSuite, path: tuple[str, ...]) -> Iterator[tuple[str, str]]:
         title = suite.get("title", "")
         here = (*path, title) if title else path
         for spec in suite.get("specs", []):
@@ -80,7 +109,7 @@ def classify(outcomes: Iterable[tuple[str, str]]) -> tuple[list[str], list[str],
     return flaky, broken, len(seen)
 
 
-def playwright_errors(report: dict[str, Any]) -> list[str]:
+def playwright_errors(report: PlaywrightReport) -> list[str]:
     """The first line of each run-level error in a Playwright JSON report.
 
     Playwright puts failures that happen outside any test here, such as a webServer that timed
@@ -89,7 +118,7 @@ def playwright_errors(report: dict[str, Any]) -> list[str]:
     """
     lines: list[str] = []
     for error in report.get("errors", []):
-        message = str(error.get("message") or error.get("value") or "unknown error")
+        message = error.get("message") or error.get("value") or "unknown error"
         lines.append(message.strip().splitlines()[0] if message.strip() else "unknown error")
     return lines
 
@@ -110,12 +139,11 @@ def main(argv: list[str] | None = None) -> int:
     sections: list[str] = []
     found = False
     missing: list[str] = []
-    # Runs that wrote a report but never got as far as their tests.
     run_errors: list[str] = []
 
     if args.playwright is not None:
         if args.playwright.is_file():
-            data = json.loads(args.playwright.read_text())
+            data: PlaywrightReport = json.loads(args.playwright.read_text())
             flaky, broken, total = classify(playwright_outcomes(data))
             sections += report("End to end (Playwright)", flaky, broken, total)
             found = found or bool(flaky or broken)
@@ -153,10 +181,10 @@ def main(argv: list[str] | None = None) -> int:
         found = True
 
     text = "\n".join(sections)
-    print(text)
+    sys.stdout.write(f"{text}\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with open(summary, "a", encoding="utf-8") as f:
+        with Path(summary).open("a", encoding="utf-8") as f:
             f.write(f"## Flake report\n\n{text}\n")
     return 1 if found else 0
 

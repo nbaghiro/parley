@@ -19,13 +19,15 @@ read; the API and the worker install `app.temporal.TemporalClient` with `use_cli
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 log = logging.getLogger("parley.signals")
 
 Kind = Literal["signal", "start", "schedule", "terminate", "unschedule"]
+WorkflowType = Literal["SearchWorkflow", "CandidateWorkflow", "MailboxWorkflow"]
+Args = dict[str, str | list[str]]
 
 
 def search_workflow(search_id: uuid.UUID) -> str:
@@ -50,7 +52,7 @@ class Signal:
     workflow_id: str
     # The signal's name, or the workflow type for a start.
     name: str
-    args: dict[str, Any] = field(default_factory=dict)
+    args: Args = field(default_factory=dict)
 
 
 class WorkflowClient(Protocol):
@@ -91,7 +93,7 @@ def queue(
     session: AsyncSession,
     workflow_id: str,
     name: str,
-    args: dict[str, Any] | None = None,
+    args: Args | None = None,
     *,
     kind: Kind = "signal",
 ) -> None:
@@ -101,10 +103,32 @@ def queue(
         pending.append(signal)
 
 
-def start(
-    session: AsyncSession, workflow_type: str, workflow_id: str, args: dict[str, Any] | None = None
+def _start(
+    session: AsyncSession, workflow_type: WorkflowType, workflow_id: str, args: Args
 ) -> None:
     queue(session, workflow_id, workflow_type, args, kind="start")
+
+
+def start_search(session: AsyncSession, search_id: uuid.UUID) -> None:
+    _start(session, "SearchWorkflow", search_workflow(search_id), {"search_id": str(search_id)})
+
+
+def start_candidate(session: AsyncSession, candidate_id: uuid.UUID) -> None:
+    _start(
+        session,
+        "CandidateWorkflow",
+        candidate_workflow(candidate_id),
+        {"candidate_id": str(candidate_id)},
+    )
+
+
+def start_mailbox(session: AsyncSession, connection_id: uuid.UUID) -> None:
+    _start(
+        session,
+        "MailboxWorkflow",
+        mailbox_workflow(connection_id),
+        {"connection_id": str(connection_id)},
+    )
 
 
 def terminate(session: AsyncSession, workflow_id: str, why: str) -> None:

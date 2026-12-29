@@ -12,16 +12,23 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy import make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEV_SECRET_KEY = "dev-only-secret-key-do-not-use-in-production"
+
+ANTHROPIC_MODEL = "claude-opus-5-5"
+# The fastest Flash model that passed `make smoke-llm` (tool turn, scoring, classification).
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 LLMProvider = Literal["anthropic", "gemini", "fake"]
 FakeProvider = Literal["gmail", "pdl", "findymail", "millionverifier"]
 FAKE_PROVIDERS: tuple[FakeProvider, ...] = ("gmail", "pdl", "findymail", "millionverifier")
 LLMRole = Literal["chat", "source", "write", "calls"]
 LLM_ROLES: tuple[LLMRole, ...] = ("chat", "source", "write", "calls")
+
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 NEON_DEV_AUTH_URL = (
     "https://ep-lingering-pine-bewzbzg8.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
@@ -72,9 +79,9 @@ class Settings(BaseSettings):
     pdl_api_key: str = ""
     millionverifier_api_key: str = ""
 
-    # Neon Auth (plan section 13, M1a). The API verifies the bearer JWTs it issues against
-    # `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the default is the
-    # `dev` branch of the `parley` Neon project, and production points at `main`.
+    # Neon Auth (plan section 13, M1a). The API verifies the JWTs Neon issues for a session
+    # cookie against `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the
+    # default is the `dev` branch of the `parley` Neon project, and production points at `main`.
     neon_auth_url: str = NEON_DEV_AUTH_URL
     # The database of the branch NEON_AUTH_URL belongs to, where Neon keeps its `neon_auth`
     # tables (`app.identity.neon_auth_engine`). Empty means DATABASE_URL, which is right in
@@ -141,8 +148,8 @@ class Settings(BaseSettings):
     llm_write: LLMProvider | None = None
     llm_calls: LLMProvider | None = None
 
-    anthropic_model: str = "claude-opus-5-5"
-    gemini_model: str = "gemini-3.5-flash-lite"
+    anthropic_model: str = ANTHROPIC_MODEL
+    gemini_model: str = GEMINI_MODEL
 
     @field_validator("fake_providers", mode="before")
     @classmethod
@@ -162,9 +169,17 @@ class Settings(BaseSettings):
         """Whether `provider` is the in-process fake (`FAKE_PROVIDERS`)."""
         return provider in self.fake_providers
 
-    @field_validator("llm_chat", "llm_source", "llm_write", "llm_calls", mode="before")
+    @field_validator(
+        "llm_chat",
+        "llm_source",
+        "llm_write",
+        "llm_calls",
+        "session_cookie_secure",
+        "log_format",
+        mode="before",
+    )
     @classmethod
-    def _blank_role_is_unset(cls, value: object) -> object:
+    def _blank_is_unset(cls, value: object) -> object:
         return None if value == "" else value
 
     def provider_for(self, role: LLMRole) -> LLMProvider:
@@ -229,6 +244,8 @@ class Settings(BaseSettings):
         if self.environment != "production":
             return []
         errors: list[str] = []
+        if make_url(self.database_url).host in LOCAL_HOSTS:
+            errors.append("DATABASE_URL must point at the production database, not localhost")
         if self.secret_key == DEV_SECRET_KEY or len(self.secret_key) < 32:
             errors.append("SECRET_KEY must be set to a random value of at least 32 characters")
         if not self.app_url.startswith("https://"):
@@ -269,7 +286,7 @@ class Settings(BaseSettings):
             errors.append("FAKE_PROVIDERS must be off")
         if self.time_scale != 1:
             errors.append("TIME_SCALE must be 1: it shortens every wait, sequence days included")
-        if self.temporal_address.startswith(("localhost", "127.0.0.1")):
+        if self.temporal_address.startswith(LOCAL_HOSTS):
             errors.append("TEMPORAL_ADDRESS must point at Temporal Cloud, not a local dev server")
         elif not self.temporal_api_key:
             errors.append("TEMPORAL_API_KEY must be set to reach Temporal Cloud")
@@ -302,9 +319,14 @@ class Settings(BaseSettings):
             warnings.append(
                 "SENTRY_DSN isn't set: errors are written to the logs but nobody is alerted"
             )
+        if not self.client_ip_header:
+            warnings.append(
+                "CLIENT_IP_HEADER isn't set: behind a proxy the sign-in rate limits key on the "
+                "proxy's address, so every visitor shares one limit"
+            )
         if not self.findymail_api_key:
             warnings.append(
-                "FINDYMAIL_API_KEY isn't set: Parley can't find work emails, so the Writer "
+                "FINDYMAIL_API_KEY isn't set: Parley can't find email addresses, so the Writer "
                 "writes on LinkedIn when a candidate has no address"
             )
         return warnings

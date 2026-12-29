@@ -1,21 +1,25 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  INTRO_AND_FOLLOW_UP,
-  candidateRow,
-  draftCard,
-  messagesOf,
-  openAs,
-  openDecisions,
-  personSheet,
-  readyRecruiter,
-  resolve,
-  sentTo,
-  sourced,
-  waitForCandidate,
-  waitForDecisions,
-  waitForSent,
+    INTRO_AND_FOLLOW_UP,
+    candidateRow,
+    draftCard,
+    messagesOf,
+    openAs,
+    openDecisions,
+    personSheet,
+    readyRecruiter,
+    resolve,
+    sentTo,
+    sourced,
+    waitForCandidate,
+    waitForDecisions,
+    waitForSent,
+    finished,
+    waitsOnRecruiter,
+    firstName,
 } from "./helpers";
+import { must } from "../src/test/must";
 
 /* A person's sequence in their CandidateWorkflow, under "Approve intros": the Writer drafts the
    intro and asks a message decision; the recruiter edits and approves it; the send waits a grace
@@ -23,99 +27,162 @@ import {
    The follow-up drafts and sends on its own on day 3 (18 seconds in), and the person's next-step
    line says what's coming at each point. */
 
-test("an intro is edited, approved, cancelled in its grace period, approved again and sent; the follow-up goes on schedule", async ({ page, request }) => {
-  test.slow();
-  const { account, search } = await readyRecruiter(request, { autonomy: "intros", sequence: INTRO_AND_FOLLOW_UP });
-  const [person] = await sourced(request, account, search.id);
-  const name = person!.person_name;
-  const candidate = person!.candidate_id!;
-  await resolve(request, account, person!.id, "approve");
-  await waitForDecisions(request, account, "message", 1, { candidate });
+test("an intro is edited, approved, cancelled in its grace period, approved again and sent; the follow-up goes on schedule", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, {
+        autonomy: "intros",
+        sequence: INTRO_AND_FOLLOW_UP,
+    });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidate = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate });
 
-  await openAs(page, account, "/needs?tab=drafts");
-  const card = draftCard(page, name);
-  await expect(card).toBeVisible();
-  await expect(card).toContainText(`Intro email to ${name}`);
-  await expect(card.getByTestId("draft-status")).toHaveText("Waiting for your approval");
+    await openAs(page, account, "/needs?tab=drafts");
+    const card = draftCard(page, name);
+    await expect(card).toBeVisible();
+    await expect(card).toContainText(`Intro email to ${name}`);
+    await expect(card.getByTestId("draft-status")).toHaveText("Waiting for your approval");
 
-  // Edit the body and save.
-  await card.getByRole("button", { name: "Edit" }).click();
-  const body = card.getByRole("form", { name: "Edit draft" }).getByLabel("Message");
-  await body.fill("Hi there, a short note about a data role at Lakeview. Would you be open to a chat this week?");
-  await card.getByRole("button", { name: "Save" }).click();
-  await expect(card.getByRole("status")).toHaveText("Your changes are saved.");
-  await expect(card.getByTestId("draft-body")).toContainText("a short note about a data role at Lakeview");
+    // Edit the body and save.
+    await card.getByRole("button", { name: "Edit" }).click();
+    const body = card.getByRole("form", { name: "Edit draft" }).getByLabel("Message");
+    await body.fill(
+        "Hi there, a short note about a data role at Lakeview. Would you be open to a chat this week?",
+    );
+    await card.getByRole("button", { name: "Save" }).click();
+    await expect(card.getByRole("status")).toHaveText("Your changes are saved.");
+    await expect(card.getByTestId("draft-body")).toContainText(
+        "a short note about a data role at Lakeview",
+    );
 
-  // Approve, then cancel inside the grace period: back to a draft, asked again, nothing sent.
-  await card.getByRole("button", { name: "Approve and send" }).click();
-  await card.getByRole("button", { name: "Cancel send" }).click();
-  await expect(card.getByRole("status")).toHaveText("Cancelled. It's back to a draft for you to approve, edit or discard.");
-  await waitForDecisions(request, account, "message", 1, { candidate });
-  await page.waitForTimeout(6_000);
-  expect(await sentTo(request, account, candidate)).toHaveLength(0);
-  expect((await messagesOf(request, account, candidate)).find((m) => m.key === "step:0")?.status).toBe("draft");
+    // Approve, then cancel inside the grace period: back to a draft, asked again, nothing sent.
+    await card.getByRole("button", { name: "Approve and send" }).click();
+    await card.getByRole("button", { name: "Cancel send" }).click();
+    await expect(card.getByRole("status")).toHaveText(
+        "Cancelled. It's back to a draft for you to approve, edit or discard.",
+    );
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidate,
+        waitsOnRecruiter,
+        30_000,
+        "the draft asked about again",
+    );
+    expect(await sentTo(request, account, candidate)).toHaveLength(0);
+    expect(
+        (await messagesOf(request, account, candidate)).find((m) => m.key === "step:0")?.status,
+    ).toBe("draft");
 
-  // Approve again: it goes once the grace period ends.
-  await page.reload();
-  await draftCard(page, name).getByRole("button", { name: "Approve and send" }).click();
-  const [sent] = await waitForSent(request, account, candidate);
-  expect(sent!.text).toContain("a short note about a data role at Lakeview");
-  expect(sent!.unsubscribe_url).toMatch(/\/u\//);
+    // Approve again: it goes once the grace period ends.
+    await page.reload();
+    await draftCard(page, name).getByRole("button", { name: "Approve and send" }).click();
+    const [sent] = await waitForSent(request, account, candidate);
+    expect(must(sent).text).toContain("a short note about a data role at Lakeview");
+    expect(must(sent).unsubscribe_url).toMatch(/\/u\//);
 
-  // The person's next-step line: waiting for a reply, then the follow-up, which sends alone.
-  await waitForCandidate(request, account, search.id, candidate, (r) => r.stage === "contacted" && /^Follow-up to \S+ sends/.test(r.next_step_line), 30_000, "the follow-up scheduled");
-  await openAs(page, account, `/people?candidate=${candidate}`);
-  const sheet = personSheet(page);
-  await expect(sheet.getByTestId("next-step")).toContainText(new RegExp(`Follow-up to ${name.split(" ")[0]} sends .* unless ${name.split(" ")[0]} replies`));
-  await expect(sheet.getByRole("button", { name: "Send now" })).toBeVisible();
+    // The person's next-step line: waiting for a reply, then the follow-up, which sends alone.
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidate,
+        (r) => r.stage === "contacted" && /^Follow-up to \S+ sends/.test(r.next_step_line),
+        30_000,
+        "the follow-up scheduled",
+    );
+    await openAs(page, account, `/people?candidate=${candidate}`);
+    const sheet = personSheet(page);
+    await expect(sheet.getByTestId("next-step")).toContainText(
+        new RegExp(`Follow-up to ${firstName(name)} sends .* unless ${firstName(name)} replies`),
+    );
+    await expect(sheet.getByRole("button", { name: "Send now" })).toBeVisible();
 
-  await waitForSent(request, account, candidate, 2, 45_000);
-  expect((await openDecisions(request, account, { kind: "message" })).filter((d) => d.candidate_id === candidate)).toHaveLength(0);
-  await page.reload();
-  await expect(personSheet(page).getByTestId("next-step")).toContainText(/Waiting for \S+ reply|Nothing is planned/, { timeout: 15_000 });
-  expect((await candidateRow(request, account, search.id, candidate)).stage).toBe("contacted");
+    await waitForSent(request, account, candidate, 2, 45_000);
+    expect(
+        (await openDecisions(request, account, { kind: "message" })).filter(
+            (d) => d.candidate_id === candidate,
+        ),
+    ).toHaveLength(0);
+    await page.reload();
+    await expect(personSheet(page).getByTestId("next-step")).toContainText(
+        /Waiting for \S+ reply|Nothing is planned/,
+        { timeout: 15_000 },
+    );
+    expect((await candidateRow(request, account, search.id, candidate)).stage).toBe("contacted");
 });
 
-test("Send now brings a follow-up days away forward and sends it straight away", async ({ page, request }) => {
-  test.slow();
-  const { account, search } = await readyRecruiter(request, {
-    autonomy: "intros",
-    sequence: [
-      { day: 0, channel: "email", label: "Intro" },
-      { day: 30, channel: "email", label: "Follow-up" },
-    ],
-  });
-  const [person] = await sourced(request, account, search.id);
-  const candidate = person!.candidate_id!;
-  await resolve(request, account, person!.id, "approve");
-  const [intro] = await waitForDecisions(request, account, "message", 1, { candidate });
-  await resolve(request, account, intro!.id, "approve");
-  await waitForSent(request, account, candidate);
-  // Day 30 is three minutes away under TIME_SCALE; the follow-up waits for it.
-  await waitForCandidate(request, account, search.id, candidate, (r) => r.next_step?.kind === "wait_reply", 30_000, "waiting for a reply");
+test("Send now brings a follow-up days away forward and sends it straight away", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, {
+        autonomy: "intros",
+        sequence: [
+            { day: 0, channel: "email", label: "Intro" },
+            { day: 30, channel: "email", label: "Follow-up" },
+        ],
+    });
+    const [person] = await sourced(request, account, search.id);
+    const candidate = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    const [intro] = await waitForDecisions(request, account, "message", 1, { candidate });
+    await resolve(request, account, must(intro).id, "approve");
+    await waitForSent(request, account, candidate);
+    // Day 30 is three minutes away under TIME_SCALE; the follow-up waits for it.
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidate,
+        (r) => r.next_step?.kind === "wait_reply",
+        30_000,
+        "waiting for a reply",
+    );
 
-  await openAs(page, account, `/people?candidate=${candidate}`);
-  const sheet = personSheet(page);
-  await sheet.getByRole("button", { name: "Send now" }).click();
-  await expect(sheet.getByRole("status")).toHaveText("Sending now.");
-  await waitForSent(request, account, candidate, 2, 20_000);
+    await openAs(page, account, `/people?candidate=${candidate}`);
+    const sheet = personSheet(page);
+    await sheet.getByRole("button", { name: "Send now" }).click();
+    await expect(sheet.getByRole("status")).toHaveText("Sending now.");
+    await waitForSent(request, account, candidate, 2, 20_000);
 });
 
-test("a discarded intro sends nothing and the person stops there", async ({ page, request }) => {
-  const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
-  const [person] = await sourced(request, account, search.id);
-  const name = person!.person_name;
-  const candidate = person!.candidate_id!;
-  await resolve(request, account, person!.id, "approve");
-  await waitForDecisions(request, account, "message", 1, { candidate });
+test("a discarded intro sends nothing and skips the person", async ({ page, request }) => {
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidate = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate });
 
-  await openAs(page, account, "/needs?tab=drafts");
-  const card = draftCard(page, name);
-  await card.getByRole("button", { name: "Discard" }).click();
-  await expect(card).toContainText(`Discard this draft? Nothing will be sent to ${name}.`);
-  await card.getByRole("button", { name: "Discard" }).click();
-  await expect(card.getByTestId("draft-status")).toHaveText("Discarded. Nothing was sent.");
-  await page.waitForTimeout(3_000);
-  expect(await sentTo(request, account, candidate)).toHaveLength(0);
-  expect((await openDecisions(request, account, { kind: "message" })).filter((d) => d.candidate_id === candidate)).toHaveLength(0);
+    await openAs(page, account, "/needs?tab=drafts");
+    const card = draftCard(page, name);
+    await card.getByRole("button", { name: "Discard" }).click();
+    await expect(card).toContainText(
+        `Discard this intro? Nothing will be sent, and ${name} moves to Skipped.`,
+    );
+    await card.getByRole("button", { name: "Discard" }).click();
+    await expect(card.getByTestId("draft-status")).toHaveText("Discarded. Nothing was sent.");
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidate,
+        (row) => finished(row) && row.stage === "skipped",
+        30_000,
+        "the person skipped",
+    );
+    expect(await sentTo(request, account, candidate)).toHaveLength(0);
+    expect(
+        (await openDecisions(request, account, { kind: "message" })).filter(
+            (d) => d.candidate_id === candidate,
+        ),
+    ).toHaveLength(0);
 });

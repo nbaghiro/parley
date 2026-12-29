@@ -22,7 +22,8 @@ Gmail connects through Google's consent screen (M4):
   unticked, `reason=scope`) or `failed` (`reason=expired` for a stale link, `state` for a forged
   one, `account` when the flow was started from another Parley account, `used` for a replay).
   `location` is the path to go to, with `?gmail=` and `reason=` added. Reconnecting a failed
-  connection takes it out of Needs you.
+  connection takes it out of Needs you, and approved emails held while Gmail was missing or
+  failing are tried again at once.
 
 Why the callback isn't a public API route: a signed state names the Parley account that started
 the flow but not the browser that comes back. If Google redirected to the API and the API
@@ -40,13 +41,14 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto, signals
 from app.activity import record
@@ -54,21 +56,18 @@ from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.providers import gmail
-from app.tables import Activity, Connection, User
+from app.routes.auth import safe_return
+from app.tables import Activity, Connection, ConnectionStatus, Message, Provider, User
 
 log = logging.getLogger("parley.connections")
 
 router = APIRouter(prefix="/api", tags=["connections"], responses=UNAUTHENTICATED)
 
-Provider = Literal["gmail", "linkedin", "calendar", "findymail", "millionverifier"]
-
 
 class ConnectionOut(BaseModel):
     provider: Provider
-    status: Literal["ok", "failed"]
-    # A label for Settings: the Gmail address.
+    status: ConnectionStatus
     handle: str
-    # Why it stopped working, in words for the recruiter; null while it works.
     failure: str | None
     checked_at: datetime | None
     created_at: datetime
@@ -121,25 +120,17 @@ async def remove_connection(provider: Provider, user: CurrentUser, session: Sess
     return Response(status_code=204)
 
 
-# --- Gmail -----------------------------------------------------------------------------------
-
 STATE_TTL = 10 * 60
 DEFAULT_RETURN = "/settings"
 
 
 class GmailStart(BaseModel):
-    # Google's consent screen. Send the browser here.
     url: str
 
 
 def _safe_path(value: str | None) -> str:
     """A same-site path to come back to; anything else is Settings."""
-    if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
-        return DEFAULT_RETURN
-    parts = urlsplit(value)
-    if parts.scheme or parts.netloc:
-        return DEFAULT_RETURN
-    return value
+    return (value and safe_return(value)) or DEFAULT_RETURN
 
 
 def gmail_state(user: User, return_to: str, *, ttl: int = STATE_TTL) -> str:
@@ -213,7 +204,7 @@ def _back(return_to: str, outcome: Outcome, reason: str | None = None) -> GmailO
 CONSENT_USED = "gmail.consent_returned"
 
 
-async def _used(session: Session, user_id: uuid.UUID, nonce: str) -> bool:
+async def _used(session: AsyncSession, user_id: uuid.UUID, nonce: str) -> bool:
     found = await session.scalar(
         select(Activity.id)
         .where(
@@ -243,9 +234,9 @@ async def gmail_start(
     )
 
 
-async def connect_gmail(session: Session, user: User, grant: gmail.Grant) -> Connection:
-    """Save the grant as the recruiter's Gmail connection and start (or wake) its mailbox
-    workflow."""
+async def connect_gmail(session: AsyncSession, user: User, grant: gmail.Grant) -> Connection:
+    """Save the grant as the recruiter's Gmail connection, start (or wake) its mailbox
+    workflow, and wake the sequences whose approved emails wait for Gmail."""
     row = await session.scalar(
         select(Connection).where(Connection.user_id == user.id, Connection.provider == "gmail")
     )
@@ -265,11 +256,25 @@ async def connect_gmail(session: Session, user: User, grant: gmail.Grant) -> Con
         verb="connection.connected",
         data={"provider": "gmail", "replaced": replaced},
     )
-    workflow = signals.mailbox_workflow(row.id)
     if replaced:
-        signals.queue(session, workflow, "reconnected")
+        signals.queue(session, signals.mailbox_workflow(row.id), "reconnected")
     else:
-        signals.start(session, "MailboxWorkflow", workflow, {"connection_id": str(row.id)})
+        signals.start_mailbox(session, row.id)
+    # Approved emails held while Gmail was missing or failing are tried again now, not when
+    # their hold runs out.
+    held = await session.scalars(
+        select(Message.candidate_id)
+        .where(
+            Message.user_id == user.id,
+            Message.channel == "email",
+            Message.direction == "out",
+            Message.status == "approved",
+            Message.due_at > datetime.now(UTC),
+        )
+        .distinct()
+    )
+    for candidate_id in held.all():
+        signals.queue(session, signals.candidate_workflow(candidate_id), "rules_changed")
     return row
 
 

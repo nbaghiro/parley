@@ -1,5 +1,5 @@
-"""Codes and cleanup for the hosted smoke test (`make hosted-check`, `.docs/testing-plan.md`
-section 3.9), against Neon Auth on the `main` branch.
+"""Codes and cleanup for the hosted smoke test (`make hosted-check`, `.docs/testing.md`,
+"Hosted smoke"), against Neon Auth on the `main` branch.
 
 The hosted check signs up a throwaway address on example.com through the deployed app's own
 screens. Nobody can read that inbox, so this script does what `make neon-check` does on `dev`:
@@ -68,28 +68,26 @@ async def plant(email: str, code: str) -> int:
                     f"{code_hash(code)}{sep}{attempts}" if sep else code_hash(code),
                     row["id"],
                 )
-                print("planted")
+                sys.stdout.write("planted\n")
                 return 0
             await asyncio.sleep(1)
     finally:
         await conn.close()
-    print(f"hosted_code: no code for the address appeared within {WAIT_SECONDS}s", file=sys.stderr)
+    sys.stderr.write(f"hosted_code: no code for the address appeared within {WAIT_SECONDS}s\n")
     return 1
 
 
 async def cleanup(email: str) -> int:
     conn = await asyncpg.connect(dsn())
     try:
-        users = await conn.fetchval(
-            'select count(*) from neon_auth."user" where email = $1', email
-        )
+        users = await conn.fetchval('select count(*) from neon_auth."user" where email = $1', email)
         await conn.execute('delete from neon_auth."user" where email = $1', email)
         await conn.execute(
             "delete from neon_auth.verification where identifier like $1", f"%-otp-{email}"
         )
     finally:
         await conn.close()
-    print("removed a leftover auth user" if users else "nothing left over")
+    sys.stdout.write("removed a leftover auth user\n" if users else "nothing left over\n")
     return 0
 
 

@@ -37,6 +37,8 @@ class DayWorkflow:
                     job, day, start_to_close_timeout=timeout, retry_policy=retry
                 )
             except ActivityError as e:
-                workflow.logger.warning("day %s: %s failed: %s", inp.user_id, job, e.cause or e)
-                failed.append(str(getattr(job, "__name__", job)))
+                workflow.logger.error(
+                    "day %s: %s failed: %s", inp.user_id, job.__name__, e.cause or e
+                )
+                failed.append(job.__name__)
         return failed

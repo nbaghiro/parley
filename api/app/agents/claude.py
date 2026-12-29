@@ -19,37 +19,41 @@ Every request:
 """
 
 import json
-from collections.abc import AsyncIterator
-from typing import Any, cast
+from collections.abc import AsyncIterator, Sequence
 
 from anthropic import APIConnectionError, APIStatusError, AsyncAnthropic, transform_schema
-from pydantic import BaseModel
+from anthropic.types.beta import BetaMessage, BetaUsage
+from pydantic import BaseModel, TypeAdapter
 
-from app.agents.runtime import (
-    AgentLLM,
+from app.agents.engine import (
     AssistantTurn,
-    Effort,
     JsonObject,
-    LLMError,
     LLMTurn,
     Msg,
+    ToolCall,
+    ToolResults,
+    Usage,
+    UserText,
+)
+from app.agents.runtime import (
+    AgentLLM,
+    AnyTool,
+    Effort,
+    LLMError,
     StreamItem,
     Structured,
     SystemBlock,
     TextDelta,
-    Tool,
-    ToolCall,
-    ToolResults,
     TurnDone,
-    Usage,
-    UserText,
 )
+from app.settings import ANTHROPIC_MODEL
+from app.tables import Json
 
-MODEL = "claude-opus-5-5"
 STREAM_MAX_TOKENS = 64_000
 STRUCTURED_MAX_TOKENS = 16_000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 EPHEMERAL = {"type": "ephemeral"}
+TOOL_INPUT: TypeAdapter[Json] = TypeAdapter(Json)
 
 
 # The Messages API compiles strict tools into a grammar and caps a request at this many strict
@@ -79,7 +83,7 @@ def optional_params(schema: JsonObject) -> int:
     return count
 
 
-def strict_names(tools: list[Tool]) -> set[str]:
+def strict_names(tools: Sequence[AnyTool]) -> set[str]:
     """Which tools go strict within the API's limits: tools that change something first, then
     the rest by name. The runtime validates every tool's input either way."""
     acting = ("write", "signal", "spend")
@@ -94,7 +98,7 @@ def strict_names(tools: list[Tool]) -> set[str]:
     return chosen
 
 
-def tool_param(tool: Tool, *, strict: bool = True) -> JsonObject:
+def tool_param(tool: AnyTool, *, strict: bool = True) -> JsonObject:
     return {
         "name": tool.name,
         "description": tool.description,
@@ -132,13 +136,11 @@ def messages_param(history: list[Msg]) -> list[JsonObject]:
             if m.raw is not None:
                 add("assistant", [dict(b) for b in m.raw])
                 continue
-            blocks: list[JsonObject] = []
-            if m.text:
-                blocks.append({"type": "text", "text": m.text})
-            for call in m.tool_calls:
-                blocks.append(
-                    {"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}
-                )
+            blocks: list[JsonObject] = [{"type": "text", "text": m.text}] if m.text else []
+            blocks.extend(
+                {"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}
+                for call in m.tool_calls
+            )
             if blocks:
                 add("assistant", blocks)
         elif isinstance(m, ToolResults):
@@ -161,9 +163,9 @@ def build_request(
     *,
     system: list[SystemBlock],
     history: list[Msg],
-    tools: list[Tool],
+    tools: Sequence[AnyTool],
     effort: Effort,
-    model: str = MODEL,
+    model: str = ANTHROPIC_MODEL,
     max_tokens: int = STREAM_MAX_TOKENS,
 ) -> JsonObject:
     request: JsonObject = {
@@ -185,7 +187,7 @@ def build_request(
 
 
 def build_structured_request(
-    *, system: str, user: str, schema: type[BaseModel], effort: Effort, model: str = MODEL
+    *, system: str, user: str, schema: type[BaseModel], effort: Effort, model: str = ANTHROPIC_MODEL
 ) -> JsonObject:
     return {
         "model": model,
@@ -205,16 +207,16 @@ def build_structured_request(
     }
 
 
-def _usage(raw: Any) -> Usage:
+def _usage(raw: BetaUsage) -> Usage:
     return Usage(
-        input_tokens=getattr(raw, "input_tokens", 0) or 0,
-        output_tokens=getattr(raw, "output_tokens", 0) or 0,
-        cache_read_input_tokens=getattr(raw, "cache_read_input_tokens", 0) or 0,
-        cache_creation_input_tokens=getattr(raw, "cache_creation_input_tokens", 0) or 0,
+        input_tokens=raw.input_tokens or 0,
+        output_tokens=raw.output_tokens or 0,
+        cache_read_input_tokens=raw.cache_read_input_tokens or 0,
+        cache_creation_input_tokens=raw.cache_creation_input_tokens or 0,
     )
 
 
-def turn_from_message(message: Any) -> LLMTurn:
+def turn_from_message(message: BetaMessage) -> LLMTurn:
     """Read a final message: its text, tool calls, usage, stop reason and raw blocks."""
     text = ""
     calls: list[ToolCall] = []
@@ -224,20 +226,22 @@ def turn_from_message(message: Any) -> LLMTurn:
         if block.type == "text":
             text += block.text
         elif block.type == "tool_use":
-            data = block.input if isinstance(block.input, dict) else {}
-            calls.append(ToolCall(id=block.id, name=block.name, input=dict(data)))
+            data = TOOL_INPUT.validate_python(block.input) if isinstance(block.input, dict) else {}
+            calls.append(ToolCall(id=block.id, name=block.name, input=data))
     return LLMTurn(
         text=text,
         tool_calls=calls,
         usage=_usage(message.usage),
-        stop_reason=str(message.stop_reason or "end_turn"),
+        stop_reason=message.stop_reason or "end_turn",
         raw=raw,
     )
 
 
 class ClaudeLLM(AgentLLM):
-    def __init__(self, *, api_key: str, model: str = MODEL) -> None:
-        self._client = AsyncAnthropic(api_key=api_key or None)
+    def __init__(
+        self, *, api_key: str, model: str = ANTHROPIC_MODEL, client: AsyncAnthropic | None = None
+    ) -> None:
+        self._client = client or AsyncAnthropic(api_key=api_key or None)
         self._model = model
 
     async def stream(
@@ -245,14 +249,14 @@ class ClaudeLLM(AgentLLM):
         *,
         system: list[SystemBlock],
         history: list[Msg],
-        tools: list[Tool],
+        tools: Sequence[AnyTool],
         effort: Effort,
     ) -> AsyncIterator[StreamItem]:
         request = build_request(
             system=system, history=history, tools=tools, effort=effort, model=self._model
         )
         try:
-            async with self._client.beta.messages.stream(**cast(Any, request)) as stream:
+            async with self._client.beta.messages.stream(**request) as stream:
                 async for event in stream:
                     if event.type == "text":
                         yield TextDelta(event.text)
@@ -279,7 +283,7 @@ class ClaudeLLM(AgentLLM):
             system=system, user=user, schema=schema, effort=effort, model=self._model
         )
         try:
-            message = await self._client.beta.messages.create(**cast(Any, request))
+            message = await self._client.beta.messages.create(**request)
         except APIConnectionError as e:
             raise LLMError("Parley couldn't reach the model.") from e
         except APIStatusError as e:
@@ -295,4 +299,4 @@ class ClaudeLLM(AgentLLM):
             raise LLMError("The model's answer wasn't valid JSON.") from e
         if not isinstance(data, dict):
             raise LLMError("The model's answer wasn't a JSON object.")
-        return Structured(cast(JsonObject, data), _usage(message.usage))
+        return Structured(data, _usage(message.usage))

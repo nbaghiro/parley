@@ -1,6 +1,6 @@
 name: flake
 
-# The nightly flake hunt (.docs/testing-plan.md section 3.1): the e2e suite three times over with
+# The nightly flake hunt (.docs/testing.md, Flakiness): the e2e suite three times over with
 # no retries, and the workflow tests three times, on the same fakes as ci.yml. A test that
 # failed in one run and passed in another is flaky; scripts/flake_report.py lists those (and any
 # test that failed every time) in the job summary and turns the job red. It costs nothing but
@@ -60,6 +60,15 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           api: "true"
+      # The time-skipping test server, cached as in ci.yml's unit-api job.
+      - id: temporalio
+        run: >-
+          echo "version=$(awk '/^name = "temporalio"$/ { getline; gsub(/"/, "", $3); print $3 }'
+          api/uv.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/temporal-test-server-sdk-python-${{ steps.temporalio.outputs.version }}
+          key: temporal-test-server-${{ runner.os }}-${{ steps.temporalio.outputs.version }}
       - working-directory: api
         run: |
           for run in 1 2 3; do

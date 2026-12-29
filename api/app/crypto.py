@@ -23,8 +23,6 @@ from app.settings import get_settings
 
 Purpose = Literal["secret", "oauth"]
 
-# --- keys ------------------------------------------------------------------------------------
-
 
 def _key(purpose: str) -> bytes:
     secret = get_settings().secret_key.encode()
@@ -33,9 +31,6 @@ def _key(purpose: str) -> bytes:
 
 def _fernet(purpose: Purpose) -> Fernet:
     return Fernet(base64.urlsafe_b64encode(_key(f"fernet:{purpose}")))
-
-
-# --- sealing ---------------------------------------------------------------------------------
 
 
 class Unsealable(Exception):
@@ -51,9 +46,6 @@ def unseal(token: bytes, *, purpose: Purpose = "secret", ttl_seconds: int | None
         return _fernet(purpose).decrypt(token, ttl=ttl_seconds).decode()
     except (InvalidToken, ValueError) as e:
         raise Unsealable from e
-
-
-# --- signing ---------------------------------------------------------------------------------
 
 
 def sign(payload: str) -> str:

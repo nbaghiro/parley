@@ -6,7 +6,7 @@
 # Render doesn't sync it: a change here is applied with `render services update` too.
 # Render added the -ne1w and -enjx suffixes to the hostnames when the services were created.
 # Secrets marked sync: false are entered in the dashboard or by the CLI, never committed.
-# The steps are in .docs/deploy.md.
+# What each service runs and the checks around a deploy are in .docs/deploy.md.
 
 envVarGroups:
   - name: parley-backend
@@ -98,7 +98,8 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: python -m app.worker
-    # Lets a running activity finish before the old instance stops.
+    # No pre-deploy step: the worker waits for the API's migration before it polls. On SIGTERM
+    # it gives running activities 290 seconds (app/temporal.py SHUTDOWN_GRACE), inside this.
     maxShutdownDelaySeconds: 300
     envVars:
       - fromGroup: parley-backend

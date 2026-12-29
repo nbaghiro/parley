@@ -19,44 +19,64 @@ candidate sheet.
 """
 
 import uuid
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Literal, get_args
 
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, outreach, scoring
-from app.cards.base import Args, BadKey, CardData, CardNotFound, Ref, key_of
-from app.outreach import EmailStatus
-from app.shapes import Brief, Profile
-from app.tables import Candidate, Person, Search, User
+from app import addresses, candidates, outreach, scoring
+from app.cards.base import Args, BadKey, CardData, Ref, card_search, key_of, ref_uuid
+from app.outreach import AddressState
+from app.people import excluded
+from app.shapes import Brief, Rules
+from app.stage import CONTACTED
+from app.tables import Candidate, EmailKind, Person, Search, SearchStatus, Stage, User
 
 TYPE = "people"
 Filter = Literal["proposed", "new", "approved", "skipped", "contacted", "declined", "all"]
-FILTERS: tuple[str, ...] = get_args(Filter)
+FILTERS: tuple[Filter, ...] = get_args(Filter)
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
-IN_CONVERSATION = frozenset({"contacted", "replied", "interested", "handed_off"})
-Stage = Literal[
-    "new", "approved", "skipped", "contacted", "replied", "interested", "declined", "handed_off"
-]
-SearchStatus = Literal["draft", "running", "paused", "closed"]
+
+
+class ReachEmail(BaseModel):
+    """One of the person's addresses. `status` is `found` until it's checked, then
+    MillionVerifier's `verified`, `risky` or `invalid`."""
+
+    email: str
+    kind: EmailKind
+    status: AddressState
 
 
 class Reach(BaseModel):
-    """How the person can be reached. Email is a work address only.
-
-    `email_status` is the person's: `missing` without an address, `found` for one that hasn't
-    been checked, then MillionVerifier's `verified`, `risky` or `invalid`."""
+    """How the person can be reached. `email` is the address Parley would write to next (see
+    `app.addresses`), with its `email_status`: `missing` when there's none to use. `emails` is
+    every address the person has, that one first, then personal before work."""
 
     email: str | None
-    email_status: EmailStatus
+    email_status: AddressState
+    emails: list[ReachEmail]
     linkedin: str | None
 
 
-def reach_of(p: Person) -> Reach:
-    return Reach(email=p.email, email_status=outreach.email_status(p), linkedin=p.linkedin)
+def reach_of(p: Person, sent: Sequence[str] = ()) -> Reach:
+    """`sent` lists the addresses emails to this candidate went to, so the address shown first
+    is the one their conversation is on (`app.addresses.bound_of`)."""
+    rows = addresses.ordered(p.emails)
+    on = addresses.bound_of(p, sent)
+    first = on if on is not None else addresses.first_choice(rows, datetime.now(UTC))
+    listed = sorted(rows, key=lambda r: r is not first)
+    return Reach(
+        email=first.email if first else None,
+        email_status=outreach.email_status(first),
+        emails=[
+            ReachEmail(email=r.email, kind=r.kind, status=outreach.email_status(r)) for r in listed
+        ],
+        linkedin=p.linkedin,
+    )
 
 
 class PersonRow(BaseModel):
@@ -68,11 +88,15 @@ class PersonRow(BaseModel):
     location: str
     # 0 to 100, or null when not scored yet.
     fit: int | None
+    # At or above the line, still `new`, and someone Parley may contact.
     proposed: bool
     reason: str
     stage: Stage
     reach: Reach
     created_at: datetime
+    # False for someone on the never-contact list or ruled out by the account's exclusions,
+    # whom approving is refused for.
+    can_approve: bool
 
 
 class PeopleCounts(BaseModel):
@@ -108,46 +132,48 @@ def ref_of(search: Search | uuid.UUID, filter: str = "proposed", limit: int | No
 
 
 def parse(ref: Ref) -> tuple[uuid.UUID, Filter, int]:
-    if ref.kind != "search":
-        raise CardNotFound
-    try:
-        search_id = uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
-    chosen = ref.args[0] if ref.args else "proposed"
-    if chosen not in FILTERS:
-        raise BadKey(f"{chosen!r} isn't a people filter. Use one of: {', '.join(FILTERS)}.")
+    search_id = ref_uuid(ref, "search")
+    asked = ref.args[0] if ref.args else "proposed"
+    chosen = next((f for f in FILTERS if f == asked), None)
+    if chosen is None:
+        raise BadKey(f"{asked!r} isn't a people filter. Use one of: {', '.join(FILTERS)}.")
     limit = DEFAULT_LIMIT
     if len(ref.args) > 1:
         try:
             limit = max(1, min(MAX_LIMIT, int(ref.args[1])))
         except ValueError:
             raise BadKey(f"{ref.args[1]!r} isn't a number of rows.") from None
-    return search_id, chosen, limit  # type: ignore[return-value]
+    return search_id, chosen, limit
 
 
-async def _search(session: AsyncSession, user: User, search_id: uuid.UUID) -> Search:
-    search = await session.scalar(
-        select(Search).where(Search.id == search_id, Search.user_id == user.id)
-    )
-    if search is None:
-        raise CardNotFound
-    return search
-
-
-def matches(filter: str, stage: str, proposed: bool) -> bool:
+def matches(filter: Filter, stage: Stage, proposed: bool) -> bool:
     if filter == "all":
         return True
     if filter == "proposed":
         return proposed
     if filter == "contacted":
-        return stage in IN_CONVERSATION
+        return stage in CONTACTED
     return stage == filter
 
 
-def row(c: Candidate, p: Person, brief: Brief) -> PersonRow:
+def left_out(rules: Rules | None, p: Person) -> bool:
+    """Parley may not contact this person: never contact, or the account's exclusions (the
+    rule `candidates.propose` and `candidates.decide` apply)."""
+    return p.do_not_contact is not None or (rules is not None and excluded(rules, p) is not None)
+
+
+def row(
+    c: Candidate,
+    p: Person,
+    brief: Brief,
+    rules: Rules | None = None,
+    sent: Sequence[str] = (),
+) -> PersonRow:
+    """One person's row. `rules` are the account's, for its exclusions; `sent` the addresses
+    emails to them have gone to (`app.addresses.sent_to`)."""
     scored = scoring.score(c.stage, c.verdicts, brief)
-    profile = Profile.model_validate(p.profile)
+    profile = p.profile
+    out = left_out(rules, p)
     return PersonRow(
         candidate_id=str(c.id),
         name=p.name,
@@ -156,17 +182,18 @@ def row(c: Candidate, p: Person, brief: Brief) -> PersonRow:
         years=profile.years,
         location=profile.location,
         fit=c.fit,
-        proposed=scoring.proposed(c.stage, c.fit, brief.line.value),
+        proposed=scoring.proposed(c.stage, c.fit, brief.line.value) and not out,
         reason=scored.reason,
         stage=c.stage,
-        reach=reach_of(p),
+        reach=reach_of(p, sent),
         created_at=c.created_at,
+        can_approve=c.stage in candidates.FROM["approve"] and not out,
     )
 
 
-async def rows_for(session: AsyncSession, search: Search) -> list[PersonRow]:
+async def rows_for(session: AsyncSession, search: Search, rules: Rules) -> list[PersonRow]:
     """Every candidate in the search as a row, best fit first, people not scored yet last."""
-    brief = Brief.model_validate(search.brief)
+    brief = search.brief
     found = (
         await session.execute(
             select(Candidate, Person)
@@ -175,7 +202,8 @@ async def rows_for(session: AsyncSession, search: Search) -> list[PersonRow]:
             .order_by(Candidate.created_at, Candidate.id)
         )
     ).all()
-    rows = [row(c, p, brief) for c, p in found]
+    sent = await addresses.sent_to(session, [c.id for c, _ in found])
+    rows = [row(c, p, brief, rules, sent.get(c.id, [])) for c, p in found]
     rows.sort(key=lambda r: (r.fit is None, -(r.fit or 0)))
     return rows
 
@@ -186,8 +214,10 @@ def counts(rows: list[PersonRow]) -> PeopleCounts:
     )
 
 
-async def card(session: AsyncSession, search: Search, filter: Filter, limit: int) -> PeopleCard:
-    every = await rows_for(session, search)
+async def card(
+    session: AsyncSession, user: User, search: Search, filter: Filter, limit: int
+) -> PeopleCard:
+    every = await rows_for(session, search, user.rules)
     chosen = [r for r in every if matches(filter, r.stage, r.proposed)]
     ref = ref_of(search, filter, limit if limit != DEFAULT_LIMIT else None)
     return PeopleCard(
@@ -198,7 +228,7 @@ async def card(session: AsyncSession, search: Search, filter: Filter, limit: int
         search_status=search.status,
         filter=filter,
         limit=limit,
-        line=Brief.model_validate(search.brief).line.value,
+        line=search.brief.line.value,
         total=len(chosen),
         counts=counts(every),
         rows=chosen[:limit],
@@ -207,14 +237,14 @@ async def card(session: AsyncSession, search: Search, filter: Filter, limit: int
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> PeopleCard:
     search_id, filter, limit = parse(ref)
-    return await card(session, await _search(session, user, search_id), filter, limit)
+    return await card(session, user, await card_search(session, user, search_id), filter, limit)
 
 
 async def _decide(
     session: AsyncSession, user: User, ref: Ref, args: Args, decision: candidates.Choice
 ) -> None:
     search_id, _, _ = parse(ref)
-    search = await _search(session, user, search_id)
+    search = await card_search(session, user, search_id)
     chosen = await candidates.in_search(session, search, candidates.ids_from(args))
     why = {
         "approve": "Approved from the shortlist",
@@ -238,7 +268,7 @@ async def undo(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
 
 async def open_person(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
     search_id, _, _ = parse(ref)
-    search = await _search(session, user, search_id)
+    search = await card_search(session, user, search_id)
     await candidates.in_search(session, search, candidates.ids_from(args))
 
 

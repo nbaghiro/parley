@@ -13,6 +13,9 @@ import { defineConfig, devices } from "@playwright/test";
        which call the API's /api/auth routes. The API runs them against its stand-in for Neon
        Auth (AUTH_STAND_IN=true, api/app/identity.py): every code is 000000 and Google is a page
        the API serves with Approve and Cancel. Specs in e2e/neon/.
+     - "restart" on :8034, after the other two: specs that kill the shared Temporal worker
+       (scripts/e2e.sh starts it again), so nothing else is running on it at the time. Specs in
+       e2e/restart/. It needs the other two to pass; `--no-deps` runs it on its own.
    - the live suite (E2E_SUITE=live, `make e2e-live`): "live" on :8034 with the dev sign-in,
      against a stack running the real model and People Data Labs (scripts/e2e.sh --live). Specs
      in e2e/live/. Model turns take seconds, so its timeouts are longer, and it runs two specs
@@ -33,66 +36,78 @@ const NEON_WEB = "http://localhost:8035";
 const live = process.env.E2E_SUITE === "live";
 const hosted = process.env.E2E_SUITE === "hosted";
 const HOSTED_URL = process.env.HOSTED_URL ?? "";
-if (hosted && !/^https?:\/\//.test(HOSTED_URL)) throw new Error("The hosted check needs HOSTED_URL, such as https://parley-web-ne1w.onrender.com");
+if (hosted && !/^https?:\/\//.test(HOSTED_URL))
+    throw new Error(
+        "The hosted check needs HOSTED_URL, such as https://parley-web-ne1w.onrender.com",
+    );
 const patient = live || hosted;
 
 // Vite allows one dev server per project unless told another one is intended.
 const devServer = (port: number, env: Record<string, string>) => ({
-  command: `npm run dev -- --port ${port} --bypass-lock`,
-  url: `http://localhost:${port}`,
-  // A server already on the port would proxy to the dev API or use the wrong auth client.
-  reuseExistingServer: false,
-  // VITE_E2E leaves out dev-only overlays (src/main.tsx).
-  env: { API_URL: apiUrl, VITE_E2E: "1", ...env },
+    command: `npm run dev -- --port ${String(port)} --bypass-lock`,
+    url: `http://localhost:${String(port)}`,
+    // A server already on the port would proxy to the dev API or use the wrong auth client.
+    reuseExistingServer: false,
+    // VITE_E2E leaves out dev-only overlays (src/main.tsx).
+    env: { API_URL: apiUrl, VITE_E2E: "1", ...env },
 });
 
 export default defineConfig({
-  testDir: "e2e",
-  outputDir: live ? "test-results/live" : hosted ? "test-results/hosted" : "test-results/app",
-  fullyParallel: true,
-  // The specs share one API, worker and Temporal server, and many wait on real workflows.
-  workers: hosted ? 1 : live ? 2 : 4,
-  forbidOnly: !!process.env.CI,
-  retries: process.env.CI && !patient ? 1 : 0,
-  // In CI the HTML report is kept too, and uploaded with the traces when a run fails.
-  reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
-  // Specs wait on workflows: a sourcing round, a sequence of sends, a reply being read.
-  timeout: patient ? 600_000 : 90_000,
-  expect: { timeout: patient ? 120_000 : 10_000 },
-  use: {
-    trace: "retain-on-failure",
-  },
-  projects: hosted
-    ? [
-        {
-          name: "hosted",
-          testMatch: "hosted/**/*.spec.ts",
-          use: { ...devices["Desktop Chrome"], baseURL: HOSTED_URL },
-        },
-      ]
-    : live
-    ? [
-        {
-          name: "live",
-          testMatch: "live/**/*.spec.ts",
-          use: { ...devices["Desktop Chrome"], baseURL: DEV_WEB },
-        },
-      ]
-    : [
-        {
-          name: "chromium",
-          testIgnore: ["neon/**", "live/**", "hosted/**"],
-          use: { ...devices["Desktop Chrome"], baseURL: DEV_WEB },
-        },
-        {
-          name: "neon",
-          testMatch: "neon/**/*.spec.ts",
-          use: { ...devices["Desktop Chrome"], baseURL: NEON_WEB },
-        },
-      ],
-  webServer: hosted
-    ? []
-    : live
-    ? [devServer(8034, { VITE_AUTH_PROVIDER: "dev" })]
-    : [devServer(8034, { VITE_AUTH_PROVIDER: "dev" }), devServer(8035, { VITE_AUTH_PROVIDER: "neon" })],
+    testDir: "e2e",
+    outputDir: live ? "test-results/live" : hosted ? "test-results/hosted" : "test-results/app",
+    fullyParallel: true,
+    // The specs share one API, worker and Temporal server, and many wait on real workflows.
+    workers: hosted ? 1 : live ? 2 : 4,
+    forbidOnly: !!process.env.CI,
+    retries: process.env.CI && !patient ? 1 : 0,
+    // In CI the HTML report is kept too, and uploaded with the traces when a run fails.
+    reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
+    // Specs wait on workflows: a sourcing round, a sequence of sends, a reply being read.
+    timeout: patient ? 600_000 : 90_000,
+    expect: { timeout: patient ? 120_000 : 10_000 },
+    use: {
+        trace: "retain-on-failure",
+    },
+    projects: hosted
+        ? [
+              {
+                  name: "hosted",
+                  testMatch: "hosted/**/*.spec.ts",
+                  use: { ...devices["Desktop Chrome"], baseURL: HOSTED_URL },
+              },
+          ]
+        : live
+          ? [
+                {
+                    name: "live",
+                    testMatch: "live/**/*.spec.ts",
+                    use: { ...devices["Desktop Chrome"], baseURL: DEV_WEB },
+                },
+            ]
+          : [
+                {
+                    name: "chromium",
+                    testIgnore: ["neon/**", "live/**", "hosted/**", "restart/**"],
+                    use: { ...devices["Desktop Chrome"], baseURL: DEV_WEB },
+                },
+                {
+                    name: "neon",
+                    testMatch: "neon/**/*.spec.ts",
+                    use: { ...devices["Desktop Chrome"], baseURL: NEON_WEB },
+                },
+                {
+                    name: "restart",
+                    testMatch: "restart/**/*.spec.ts",
+                    dependencies: ["chromium", "neon"],
+                    use: { ...devices["Desktop Chrome"], baseURL: DEV_WEB },
+                },
+            ],
+    webServer: hosted
+        ? []
+        : live
+          ? [devServer(8034, { VITE_AUTH_PROVIDER: "dev" })]
+          : [
+                devServer(8034, { VITE_AUTH_PROVIDER: "dev" }),
+                devServer(8035, { VITE_AUTH_PROVIDER: "neon" }),
+            ],
 });

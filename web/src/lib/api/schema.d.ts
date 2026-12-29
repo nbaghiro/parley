@@ -506,6 +506,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/gmail/sent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dev Gmail Sent */
+        get: operations["dev_gmail_sent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dev/jwks.json": {
         parameters: {
             query?: never;
@@ -515,23 +532,6 @@ export interface paths {
         };
         /** Dev Jwks */
         get: operations["dev_jwks"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/dev/outbox": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Dev Outbox */
-        get: operations["dev_outbox"];
         put?: never;
         post?: never;
         delete?: never;
@@ -694,23 +694,6 @@ export interface paths {
         get: operations["get_needs"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/needs/approve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Approve Many */
-        post: operations["approve_many"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1109,7 +1092,7 @@ export interface components {
         Act: {
             /** Args */
             args?: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             };
             /** Ref */
             ref: string;
@@ -1129,7 +1112,7 @@ export interface components {
             created_at: string;
             /** Data */
             data: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             };
             /** Id */
             id: string;
@@ -1152,16 +1135,6 @@ export interface components {
             before: string | null;
             /** Entries */
             entries: components["schemas"]["ActivityEntry"][];
-        };
-        /** Approve */
-        Approve: {
-            /** Decision Ids */
-            decision_ids: string[];
-        };
-        /** Approved */
-        Approved: {
-            /** Approved */
-            approved: number;
         };
         /**
          * Attachment
@@ -1222,7 +1195,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "plan" | "people" | "person" | "draft" | "reply" | "needs" | "stats" | "file" | "proposal" | "connection";
+            type: "plan" | "people" | "person" | "draft" | "reply" | "needs" | "stats" | "file" | "proposal" | "connection" | "resume";
         };
         /** CareerItem */
         CareerItem: {
@@ -1353,14 +1326,14 @@ export interface components {
         DecisionDetail: {
             /** Answer */
             answer: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             } | null;
             /** Answers */
             answers: string[];
             /** Candidate Id */
             candidate_id: string | null;
             /** Card */
-            card: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
+            card: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ResumeCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
             /** Card Key */
             card_key: string;
             /**
@@ -1374,12 +1347,12 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "person" | "message" | "reply" | "handoff" | "proposal";
+            kind: "person" | "message" | "reply" | "handoff" | "proposal" | "resume";
             /** Message Id */
             message_id: string | null;
             /** Payload */
             payload: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             };
             /** Person Id */
             person_id: string | null;
@@ -1403,7 +1376,7 @@ export interface components {
         DecisionOut: {
             /** Answer */
             answer: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             } | null;
             /** Answers */
             answers: string[];
@@ -1422,12 +1395,12 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "person" | "message" | "reply" | "handoff" | "proposal";
+            kind: "person" | "message" | "reply" | "handoff" | "proposal" | "resume";
             /** Message Id */
             message_id: string | null;
             /** Payload */
             payload: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             };
             /** Person Id */
             person_id: string | null;
@@ -1522,6 +1495,8 @@ export interface components {
             created_at: string;
             /** Decision Id */
             decision_id: string | null;
+            /** Discard Skips */
+            discard_skips: boolean;
             /** Due At */
             due_at: string | null;
             /** From */
@@ -1529,7 +1504,7 @@ export interface components {
             /** Guard */
             guard: string | null;
             /** Held */
-            held: string | null;
+            held: ("stage" | "paused" | "do_not_contact" | "excluded" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
             /** Key */
             key: string;
             /** Message Id */
@@ -1732,6 +1707,38 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /** GmailSent */
+        GmailSent: {
+            /** Candidate Id */
+            candidate_id: string | null;
+            /** Gmail Id */
+            gmail_id: string;
+            /** In Reply To */
+            in_reply_to: string | null;
+            /** Message Id */
+            message_id: string | null;
+            /** One Click */
+            one_click: boolean;
+            /** References */
+            references: string | null;
+            /** Sender */
+            sender: string;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
+            /** Subject */
+            subject: string;
+            /** Text */
+            text: string;
+            /** Thread Id */
+            thread_id: string;
+            /** To */
+            to: string;
+            /** Unsubscribe Url */
+            unsubscribe_url: string | null;
+        };
         /** GmailStart */
         GmailStart: {
             /** Url */
@@ -1806,6 +1813,7 @@ export interface components {
              */
             sync: boolean;
         };
+        JsonValue: unknown;
         /** Jwk */
         Jwk: {
             /** Alg */
@@ -1900,7 +1908,7 @@ export interface components {
         /** NeedItem */
         NeedItem: {
             /** Data */
-            data: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
+            data: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ResumeCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
             /** Decision Id */
             decision_id: string | null;
             /** Key */
@@ -1966,6 +1974,8 @@ export interface components {
         NeverContactOut: {
             /** Email */
             email: string | null;
+            /** Emails */
+            emails: string[];
             /** Linkedin */
             linkedin: string | null;
             /** Name */
@@ -2066,30 +2076,6 @@ export interface components {
             kind: "paste" | "pdf" | "export" | "pdl";
             /** Provider Id */
             provider_id: string | null;
-        };
-        /** OutboxEmail */
-        OutboxEmail: {
-            /** Candidate Id */
-            candidate_id: string;
-            /** Message Id */
-            message_id: string;
-            /** Sender */
-            sender: string;
-            /**
-             * Sent At
-             * Format: date-time
-             */
-            sent_at: string;
-            /** Subject */
-            subject: string;
-            /** Text */
-            text: string;
-            /** Thread Id */
-            thread_id: string | null;
-            /** To */
-            to: string;
-            /** Unsubscribe Url */
-            unsubscribe_url: string;
         };
         /** Paused */
         Paused: {
@@ -2322,6 +2308,8 @@ export interface components {
         };
         /** PersonRow */
         PersonRow: {
+            /** Can Approve */
+            can_approve: boolean;
             /** Candidate Id */
             candidate_id: string;
             /** Company */
@@ -2443,7 +2431,7 @@ export interface components {
             can_dismiss: boolean;
             /** Change */
             change: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             };
             /**
              * Created At
@@ -2511,10 +2499,9 @@ export interface components {
         };
         /**
          * Reach
-         * @description How the person can be reached. Email is a work address only.
-         *
-         *     `email_status` is the person's: `missing` without an address, `found` for one that hasn't
-         *     been checked, then MillionVerifier's `verified`, `risky` or `invalid`.
+         * @description How the person can be reached. `email` is the address Parley would write to next (see
+         *     `app.addresses`), with its `email_status`: `missing` when there's none to use. `emails` is
+         *     every address the person has, that one first, then personal before work.
          */
         Reach: {
             /** Email */
@@ -2524,8 +2511,29 @@ export interface components {
              * @enum {string}
              */
             email_status: "missing" | "found" | "verified" | "risky" | "invalid";
+            /** Emails */
+            emails: components["schemas"]["ReachEmail"][];
             /** Linkedin */
             linkedin: string | null;
+        };
+        /**
+         * ReachEmail
+         * @description One of the person's addresses. `status` is `found` until it's checked, then
+         *     MillionVerifier's `verified`, `risky` or `invalid`.
+         */
+        ReachEmail: {
+            /** Email */
+            email: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "personal" | "work";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "missing" | "found" | "verified" | "risky" | "invalid";
         };
         /** ReplyAnswer */
         ReplyAnswer: {
@@ -2541,7 +2549,7 @@ export interface components {
             /** From */
             from: string | null;
             /** Held */
-            held: string | null;
+            held: ("stage" | "paused" | "do_not_contact" | "excluded" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
             /** Message Id */
             message_id: string;
             /** Sent At */
@@ -2660,10 +2668,10 @@ export interface components {
              * Answer
              * @enum {string}
              */
-            answer: "approve" | "skip" | "discard" | "send" | "take_over" | "not_now" | "handled" | "accept" | "dismiss";
+            answer: "approve" | "skip" | "discard" | "mark_sent" | "send" | "take_over" | "not_now" | "handled" | "accept" | "dismiss" | "resume";
             /** Args */
             args?: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             };
         };
         /** ResolveMany */
@@ -2672,7 +2680,7 @@ export interface components {
              * Answer
              * @enum {string}
              */
-            answer: "approve" | "skip" | "discard" | "send" | "take_over" | "not_now" | "handled" | "accept" | "dismiss";
+            answer: "approve" | "skip" | "discard" | "mark_sent" | "send" | "take_over" | "not_now" | "handled" | "accept" | "dismiss" | "resume";
             /** Decision Ids */
             decision_ids: string[];
         };
@@ -2682,6 +2690,56 @@ export interface components {
             decisions: components["schemas"]["DecisionOut"][];
             /** Resolved */
             resolved: number;
+        };
+        /** ResumeCard */
+        ResumeCard: {
+            /** Can Dismiss */
+            can_dismiss: boolean;
+            /** Can Resume */
+            can_resume: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decision Id */
+            decision_id: string;
+            /** Key */
+            key: string;
+            /** People */
+            people: components["schemas"]["ResumePerson"][];
+            /** Ref */
+            ref: string;
+            /** Resumed */
+            resumed: boolean | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "resolved" | "withdrawn";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "resume";
+        };
+        /** ResumePerson */
+        ResumePerson: {
+            /** Candidate Id */
+            candidate_id: string;
+            /** Company */
+            company: string;
+            /** Name */
+            name: string;
+            /** Search Id */
+            search_id: string;
+            /** Search Title */
+            search_title: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
         };
         /** Role */
         Role: {
@@ -2847,7 +2905,7 @@ export interface components {
             closed_reason?: ("filled" | "cancelled") | null;
             /** Rules */
             rules?: {
-                [key: string]: unknown;
+                [key: string]: components["schemas"]["JsonValue"];
             } | null;
             /** Status */
             status?: ("draft" | "running" | "paused" | "closed") | null;
@@ -2906,8 +2964,7 @@ export interface components {
         };
         /** Section */
         Section: {
-            /** Value */
-            value: unknown;
+            value: components["schemas"]["JsonValue"];
         };
         /** Section[Criteria] */
         Section_Criteria_: {
@@ -3462,7 +3519,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
+                    "application/json": components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ResumeCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
                 };
             };
             /** @description Not signed in */
@@ -4225,7 +4282,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"])[];
+                    "application/json": (components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ResumeCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"])[];
                 };
             };
             /** @description Not signed in */
@@ -4471,7 +4528,7 @@ export interface operations {
             query?: {
                 status?: "open" | "resolved";
                 search?: string | null;
-                kind?: ("person" | "message" | "reply" | "handoff" | "proposal") | null;
+                kind?: ("person" | "message" | "reply" | "handoff" | "proposal" | "resume") | null;
                 before?: string | null;
                 limit?: number;
             };
@@ -4912,6 +4969,44 @@ export interface operations {
             };
         };
     };
+    dev_gmail_sent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GmailSent"][];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     dev_jwks: {
         parameters: {
             query?: never;
@@ -4928,35 +5023,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Jwks"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    dev_outbox: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OutboxEmail"][];
                 };
             };
             /** @description Not Found */
@@ -5350,66 +5416,6 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    approve_many: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Approve"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Approved"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Conflict */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };

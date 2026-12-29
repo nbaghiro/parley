@@ -2,7 +2,7 @@
 bounces.
 
 `sync(connection_id, since=history_id)` is one look at the mailbox, run by the mailbox workflow
-every two minutes:
+every `mail_poll_seconds`:
 
 1. Asks Gmail for the messages added since `since`. With no history id, or when Gmail no
    longer keeps history that old, it catches up instead: it lists the last `CATCH_UP_DAYS` days
@@ -20,10 +20,15 @@ Each message is recorded in its own transaction. A reply is an inbound `message`
 id as `external_id`; the unique index on `(user_id, external_id)` makes recording idempotent.
 Recording signals the candidate's workflow (`reply_received`), which reads the reply.
 
-When fetching fails part way, the history id isn't moved on, so the next sync reads the same
-changes again and the dedupe skips what was recorded. A message Gmail returns but Parley can't
-read or record is set aside (`SyncResult.set_aside`), so one bad email can't stall the mailbox.
-A grant Google no longer honours marks the connection `failed`, which shows in Needs you.
+When fetching fails part way, or Postgres can't be reached while recording, the history id
+isn't moved on, so the next sync reads the same changes again and the dedupe skips what was
+recorded. A message Gmail returns that Parley can't parse, or that Postgres refuses to store, is
+set aside (`SyncResult.set_aside`), so one bad email can't stall the mailbox. A grant Google no
+longer honours marks the connection `failed`, which shows in Needs you.
+
+The history id belongs to one mailbox. `sync` is told which (`mailbox`), and when the connection
+now holds another address (the recruiter reconnected Gmail as someone else), it catches up on
+the new mailbox instead of reading its history from the old one's id.
 """
 
 import logging
@@ -38,13 +43,15 @@ from email.message import Message as MailMessage
 from email.parser import BytesParser
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from html import unescape
-from typing import Any, Literal
+from typing import Literal
 
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import ColumnElement, select
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import crypto, replies
+from app import crypto, replies, signals
+from app.activity import record
 from app.db import get_sessionmaker
 from app.people import stop_contact
 from app.providers.gmail import (
@@ -55,7 +62,8 @@ from app.providers.gmail import (
     gmail_client,
     refresh_token_of,
 )
-from app.tables import Candidate, Connection, Message, Person
+from app.sending import mark_connection_failed
+from app.tables import Candidate, Connection, Message, Person, PersonEmail
 
 log = logging.getLogger("parley.mail")
 
@@ -66,9 +74,8 @@ PARLEY_ID = re.compile(
 )
 EMAIL = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DAEMONS = ("mailer-daemon", "postmaster", "mail-daemon")
-
-
-# --- reading one message ---------------------------------------------------------------------
+# Database failures that say nothing about the message: it's read again next time.
+TRANSIENT = (OperationalError, InterfaceError, PoolTimeout, OSError)
 
 
 @dataclass(frozen=True)
@@ -304,9 +311,6 @@ def read(fetched: Fetched, mailbox: str) -> Read:
     )
 
 
-# --- recording -------------------------------------------------------------------------------
-
-
 async def _match(
     session: AsyncSession, user_id: uuid.UUID, item: Reply
 ) -> tuple[Candidate, Person] | None:
@@ -361,7 +365,7 @@ async def record_reply(session: AsyncSession, user_id: uuid.UUID, item: Reply) -
         return None
 
 
-def _sent_email(user_id: uuid.UUID) -> list[Any]:
+def _sent_email(user_id: uuid.UUID) -> list[ColumnElement[bool]]:
     """Conditions for an email Parley sent for the recruiter (joined on `Message`)."""
     return [
         Message.user_id == user_id,
@@ -372,8 +376,10 @@ def _sent_email(user_id: uuid.UUID) -> list[Any]:
 
 
 async def record_bounce(session: AsyncSession, user_id: uuid.UUID, item: Bounce) -> list[Person]:
-    """A bounce or a complaint: the address's person goes on the never-contact list, which
-    declines them and stops what's waiting. Returns the people stopped now.
+    """A bounce or a complaint. A bounced address is marked `invalid`, and Parley carries on at
+    the person's next usable address; only once every address they have is invalid do they go
+    on the never-contact list (`bounced`). A complaint puts them on it at once. Going on the
+    list declines them and stops what's waiting. Returns the people the report reached.
 
     Only a report tied to Parley's own mail counts: it names one of the emails Parley sent
     (`refs`) or arrived on the Gmail thread of one, and only addresses Parley has sent email to
@@ -390,9 +396,15 @@ async def record_bounce(session: AsyncSession, user_id: uuid.UUID, item: Bounce)
     on_thread = bool(item.thread_id) and item.thread_id in await sent_threads(session, user_id)
     if not named and not on_thread:
         return []
+    recipients = [r.lower() for r in item.recipients]
+    held = (
+        select(PersonEmail.person_id)
+        .where(PersonEmail.user_id == user_id, PersonEmail.email.in_(recipients))
+        .scalar_subquery()
+    )
     people = (
-        list((await session.scalars(owned.where(Person.email.in_(item.recipients)))).unique())
-        if item.recipients
+        list((await session.scalars(owned.where(Person.id.in_(held)))).unique())
+        if recipients
         else named
     )
     people = list({p.id: p for p in people}.values())
@@ -400,16 +412,30 @@ async def record_bounce(session: AsyncSession, user_id: uuid.UUID, item: Bounce)
         return []
     reason: Literal["bounced", "complained"] = "bounced" if item.kind == "bounce" else "complained"
     why = "Email bounced" if item.kind == "bounce" else "Marked the email as spam"
-    stopped: list[Person] = []
+    bounced = set(recipients)
+    if not bounced and item.refs:
+        sent_to = select(Message.address).where(
+            Message.user_id == user_id, Message.id.in_(item.refs), Message.address.is_not(None)
+        )
+        bounced = {a.lower() for a in (await session.scalars(sent_to)).all() if a}
     for person in people:
+        if item.kind == "bounce":
+            hit = [r for r in person.emails if r.email.lower() in bounced]
+            for row in hit:
+                row.status = "invalid"
+            if hit and any(r.status != "invalid" for r in person.emails):
+                await record(
+                    session,
+                    user_id=user_id,
+                    actor="system",
+                    verb="person.address_bounced",
+                    data={"name": person.name, "person_id": str(person.id)},
+                )
+                continue
         if person.do_not_contact in ("bounced", "complained", "opted_out"):
             continue
         await stop_contact(session, person, reason, actor="system", why=why)
-        stopped.append(person)
-    return stopped
-
-
-# --- syncing a mailbox -----------------------------------------------------------------------
+    return people
 
 
 @dataclass
@@ -423,8 +449,10 @@ class SyncResult:
     bounces: int = 0
     # Messages that couldn't be read or recorded; pass them back as `skip` next time.
     set_aside: list[str] = field(default_factory=list)
-    # Where to read from next; None when this sync didn't get that far.
+    # Where to read from next, and the mailbox it belongs to; None when this sync didn't get
+    # that far.
     history_id: str | None = None
+    mailbox: str | None = None
     error: str | None = None
 
 
@@ -440,8 +468,6 @@ async def sent_threads(session: AsyncSession, user_id: uuid.UUID) -> set[str]:
 
 async def _failed(session: AsyncSession, connection: Connection, error: str, *, auth: bool) -> None:
     if auth:
-        from app.sending import mark_connection_failed
-
         await mark_connection_failed(session, connection, error)
         await session.commit()
 
@@ -450,13 +476,15 @@ async def sync(
     connection_id: uuid.UUID,
     *,
     since: str | None = None,
+    mailbox: str | None = None,
     skip: frozenset[str] = frozenset(),
     sessionmaker: async_sessionmaker[AsyncSession] | None = None,
 ) -> SyncResult:
-    """Read one Gmail connection's new mail since `since` (see the module docstring)."""
+    """Read one Gmail connection's new mail since `since`, a history id of `mailbox` (see the
+    module docstring)."""
     maker = sessionmaker or get_sessionmaker()
     try:
-        return await _sync(maker, connection_id, since, skip)
+        return await _sync(maker, connection_id, since, mailbox, skip)
     except Exception as e:
         log.exception("syncing Gmail connection %s failed", connection_id)
         return SyncResult(error=f"{type(e).__name__}: {e}")
@@ -466,10 +494,9 @@ async def _sync(
     maker: async_sessionmaker[AsyncSession],
     connection_id: uuid.UUID,
     since: str | None,
+    since_mailbox: str | None,
     skip: frozenset[str],
 ) -> SyncResult:
-    from app import signals
-
     out = SyncResult()
     async with maker() as session:
         connection = await session.get(Connection, connection_id)
@@ -485,6 +512,9 @@ async def _sync(
             await _failed(session, connection, "The stored grant can't be read.", auth=True)
             return SyncResult(error="unreadable")
         mailbox = connection.handle
+        if since_mailbox is not None and since_mailbox.lower() != mailbox.lower():
+            # Reconnected as another address: the history id is the old mailbox's.
+            since = None
         listed: Sequence[Listed] = ()
         catch_up = since is None
         latest = since
@@ -527,6 +557,11 @@ async def _sync(
                 continue
             try:
                 item = read(fetched, mailbox)
+            except Exception:
+                log.exception("reading Gmail message %s failed; set aside", gmail_id)
+                out.set_aside.append(gmail_id)
+                continue
+            try:
                 if isinstance(item, Reply):
                     row = await record_reply(session, user_id, item)
                     if row is not None:
@@ -534,15 +569,25 @@ async def _sync(
                 elif isinstance(item, Bounce) and await record_bounce(session, user_id, item):
                     out.bounces += 1
                 await session.commit()
-                await signals.deliver(session)
+            except TRANSIENT as e:
+                # Postgres was briefly unreachable: stop with the history id where it was, so
+                # the next sync reads this message again.
+                await session.rollback()
+                signals.discard(session)
+                log.error("recording Gmail message %s failed; read again next sync", gmail_id)
+                out.error = f"{type(e).__name__}: {e}"
+                return out
             except Exception:
                 await session.rollback()
                 signals.discard(session)
-                log.exception("reading Gmail message %s failed; set aside", gmail_id)
+                log.exception("recording Gmail message %s failed; set aside", gmail_id)
                 out.set_aside.append(gmail_id)
+                continue
+            await signals.deliver(session)
         connection = await session.get(Connection, connection_id)
         if connection is not None:
             connection.checked_at = datetime.now(UTC)
             await session.commit()
     out.history_id = latest
+    out.mailbox = mailbox
     return out

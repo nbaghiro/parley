@@ -5,7 +5,7 @@ to M6 are built (section 13), and the runtime has since moved onto Temporal. Thi
 product decisions, the design system, integrations, security, testing, the risks and the launch
 blockers. How the system works today is in two other docs:
 
-- [`data-model.md`](data-model.md): the nine tables, their JSON shapes, files, retention and
+- [`data-model.md`](data-model.md): the ten tables, their JSON shapes, files, retention and
   deletion.
 - [`agent-runtime.md`](agent-runtime.md): the Temporal workflows, the agent roles and their
   tools, the models, the Guard and the limits on each run.
@@ -24,7 +24,7 @@ sections 12 and 15 still hold.
 | Start page | Today opens on a centered prompt ("What should we work on, Avery?") with a two-sentence morning summary and what needs you. Sending anything turns the page into the Today conversation, with the composer at the bottom. |
 | Channels | Email from the recruiter's Gmail. LinkedIn through the recruiter's own LinkedIn: Parley drafts, the recruiter sends. No automated LinkedIn sending. |
 | Market | Canada and the US, English. |
-| Data | Nine tables: `user`, `connection`, `search`, `person`, `candidate`, `message`, `turn`, `decision`, `activity` ([`data-model.md`](data-model.md)). |
+| Data | Ten tables: `user`, `connection`, `search`, `person`, `person_email`, `candidate`, `message`, `turn`, `decision`, `activity` ([`data-model.md`](data-model.md)). |
 | Agents | One assistant called Parley. The Planner talks to the recruiter, and the other roles work for it. Each role runs on Claude or Gemini, set by the `LLM_*` settings ([`agent-runtime.md`](agent-runtime.md)). |
 | Autonomy | A recruiter default, overridable per search: `everything` (approve every send), `intros` (approve the first message to each person) or `autopilot`. |
 | Stack | FastAPI, SQLAlchemy, Postgres 18, Temporal, React, Vite, Tailwind. One API process, one Temporal worker, one database. |
@@ -37,7 +37,7 @@ sections 12 and 15 still hold.
    LinkedIn generates, or a Recruiter export), and the Sourcer searches People Data Labs on
    Parley's own key. Each candidate is scored against the rubric, with reasons.
 3. **Approve and draft.** The recruiter approves people from a `people` card. Parley finds and
-   verifies a work email and the Writer drafts the intro.
+   verifies an email address (a work one when it can) and the Writer drafts the intro.
 4. **Send.** The recruiter approves the `draft` card. The worker sends it from Gmail after the
    checks pass, and follow-ups go out on schedule.
 5. **Replies.** A reply stops the follow-ups. The Writer classifies it and drafts an answer in a
@@ -153,9 +153,10 @@ Roles, tools, prompts, models and limits are in [`agent-runtime.md`](agent-runti
 
 The worker runs the search, candidate, mailbox and day workflows on Temporal
 ([`agent-runtime.md`](agent-runtime.md) section 2). The send checks are in `api/app/checks.py`:
-the candidate's stage still allows the send, the person isn't on the never-contact list, they
-weren't contacted from another search in the last 90 days, sends today are under the daily
-limit, it's outside quiet hours, and the Gmail connection works. Every outbound email gets the
+the candidate's stage still allows the send, nothing is paused, the person isn't on the
+never-contact list or the account's exclusions, the address is usable, the step's day has come,
+sends today are under the daily limit, it's outside quiet hours, and the Gmail connection works.
+A check that a person wasn't contacted from another search in the last 90 days isn't built. Every outbound email gets the
 footer and an unsubscribe link.
 
 ## 9. Integrations
@@ -193,9 +194,14 @@ footer and an unsubscribe link.
 - Provider keys and OAuth tokens sealed at rest; only the provider and status are ever returned.
 - Every query is scoped by `user_id`, through the search where a row has no column of its
   own. A test walks every route with a second recruiter's ids and expects 404.
-- Provenance on every candidate (`origin`), one never-contact list across channels, work email only,
-  unsubscribe in every email, the postal address in the footer (CAN-SPAM), and implied consent
-  limited to work addresses (CASL).
+- Provenance on every candidate (`origin`), one never-contact list across channels, unsubscribe
+  in every email, and the postal address in the footer (CAN-SPAM).
+- Parley emails people at personal and work addresses, and every address is verified before
+  anything is sent to it. A person can have several addresses and all of them are kept; Parley
+  writes to a verified personal one first and to a work one when no personal address passes.
+  CASL needs express or implied consent to email a
+  personal address, so the recruiter is responsible for having a lawful basis for each person
+  they contact (decision 8 in section 15).
 - Scores use job-related evidence only and are presented as a priority for outreach, with the
   recruiter approving.
 - Deleting the account deletes every row (cascades), the uploaded files, the workflows and the
@@ -272,7 +278,7 @@ billing, an official LinkedIn integration, call booking.
 | LinkedIn imports are clumsy | Recruiters don't bring candidates | Test the PDF and CSV flows with pilot recruiters early in M3; PDL enrichment from a URL as a fallback |
 | Scores disagree with the recruiter | Trust drops | The eval set; reasons on every score; the recruiter can edit the rubric and the line |
 | Drafts sound generic | Low reply rates | Writer prompt grounded in one specific reason from the profile; recruiter edits feed the eval set |
-| Email deliverability | Bounces hurt the recruiter's domain | Verification before every send, a conservative daily limit, block on bounce |
+| Email deliverability | Bounces hurt the recruiter's domain | Verification before every send, a conservative daily limit, never reusing an address that bounced |
 | Token cost per search | Margin | Effort per task, caching, batch scoring, daily caps per search |
 
 ## 15. Decisions made after the plan
@@ -324,18 +330,33 @@ was built in M1a and revised on 2026-12-07.
    on Parley's own People Data Labs key, and Apollo is dropped (2026-12-05, `connections.md`).
 7. **Company.** Parley is operated by GalleoApp, Inc. (Vancouver, BC). The Privacy Policy and Terms
    name it, with British Columbia law.
+8. **Personal email addresses.** Decided by Naib on 2026-12-28. Parley may email candidates at
+   personal addresses as well as work ones, which replaces the work-only rule section 10 used to
+   set. Personal addresses come first for candidates, and a person can have several addresses:
+   imports, People Data Labs and Findymail add every address they give beside the ones already
+   stored, Parley writes to a verified personal address before a work one, and a conversation
+   stays on the address its intro went to. The same verification and send checks apply to every
+   address, and never contact covers the person, so it holds whichever address they use. A
+   bounce marks only that address invalid and Parley carries on at the next usable one; the
+   person goes on never contact (bounced) once every address they have is invalid (decided
+   2026-12-28).
 
 ### Launch blockers from the public site
 
 The public pages (home, how it works, pricing, security, privacy, terms, contact) describe
-Parley as it will work at launch. These have to be true before it goes live:
+Parley as it will work at launch. Signed-out visitors get the home page at `/`, and anyone can
+open `/how-it-works`, `/pricing`, `/security`, `/privacy`, `/terms` and `/contact`
+(`web/src/screens/marketing/`). They render without waiting on the session and stay in the
+light theme. The company, the plan's price and trial, and the date the legal pages last changed
+live in `web/src/lib/site.ts`; the contact addresses come from `VITE_SUPPORT_EMAIL` and
+`VITE_PRIVACY_EMAIL` at build time. The Privacy Policy and Terms were drafted from what the
+product does. These have to be true before it goes live:
 
 - [ ] Billing with Stripe: the trial clock from sign-up, choosing monthly or annual, pausing
       searches when a trial ends without a plan, cancelling from Settings, renewal and receipts.
-- [ ] Deleting an account from Settings. `DELETE /api/me` exists and deletes the rows, files and
-      workflows and revokes the Gmail grant. Still missing: a button in Settings and removing the
-      Neon Auth user. The Privacy Policy promises deletion within 30 days; until then it's done by
-      hand from a request to the privacy address.
+- [x] Deleting an account from Settings. Settings has a Delete account control, and
+      `DELETE /api/me` deletes the rows, files and workflows, revokes the Gmail grant and removes
+      the Neon Auth user and its sessions ([`data-model.md`](data-model.md) section 6).
 - [ ] The domain, and `VITE_SUPPORT_EMAIL` and `VITE_PRIVACY_EMAIL` pointing at real mailboxes.
 - [ ] A lawyer's review of the Privacy Policy and Terms.
 - [ ] The service providers listed in the Privacy Policy match production (Temporal Cloud and R2

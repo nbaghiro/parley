@@ -45,8 +45,9 @@ from typing import Literal, Protocol
 
 from sqlalchemy import select
 
-from app import mail, outreach
+from app import checks, mail, outreach
 from app.checks import Context
+from app.db import get_sessionmaker
 from app.providers.gmail import Fetched, GmailError, GoogleGmail, Listed, Sent
 from app.tables import Candidate, Message, Person, Search, User
 
@@ -117,8 +118,6 @@ def addressed_to_inbox(rendered: EmailMessage, inbox: str) -> bytes:
 
 async def journey_intro() -> Context | None:
     """The newest email the live journey sent (on the fake Gmail), with what renders it."""
-    from app.db import get_sessionmaker
-
     async with get_sessionmaker()() as session:
         message = await session.scalar(
             select(Message)
@@ -141,7 +140,7 @@ async def journey_intro() -> Context | None:
                 .where(Candidate.id == message.candidate_id)
             )
         ).first()
-        return None if found is None else Context(message, *found)
+        return None if found is None else await checks.context(session, message, *found)
 
 
 class Reader(Protocol):
@@ -212,13 +211,15 @@ async def run(env: dict[str, str]) -> Outcome:
         return Outcome(
             "failed",
             (
-                "Live Gmail step: LIVE_TEST_INBOX is the sending mailbox itself, and Parley reads "
-                "its own mail as its own, never as a reply. Use another address you own.",
+                (
+                    "Live Gmail step: LIVE_TEST_INBOX is the sending mailbox itself, and Parley "
+                    "reads its own mail as its own, never as a reply. Use another address you own."
+                ),
             ),
         )
 
     ctx = await journey_intro()
-    if ctx is None or not ctx.person.email:
+    if ctx is None or ctx.address is None:
         return Outcome("failed", ("Live Gmail step: the journey sent no email to copy.",))
     rendered = outreach.render(
         user=ctx.user,
@@ -226,6 +227,7 @@ async def run(env: dict[str, str]) -> Outcome:
         sender=sender,
         candidate=ctx.candidate,
         person=ctx.person,
+        address=ctx.address.email,
         message=ctx.message,
     )
     raw = addressed_to_inbox(rendered.email, guard.inbox)

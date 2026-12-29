@@ -8,7 +8,6 @@ import asyncio
 import base64
 import time
 from collections.abc import Iterator
-from typing import Any
 
 import httpx
 import jwt
@@ -17,8 +16,8 @@ import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from app import auth
-from app.settings import Settings, get_settings
+from app import auth, identity
+from app.settings import get_settings
 
 ISSUER = auth.neon_issuer()
 JWKS_URL = get_settings().neon_auth_url.rstrip("/") + "/.well-known/jwks.json"
@@ -43,9 +42,9 @@ class Neon:
         self.kid = "neon-key-2"
         self.published = [jwk(self.key, self.kid)]
 
-    def token(self, **overrides: Any) -> str:
+    def token(self, **overrides: object) -> str:
         now = int(time.time())
-        claims: dict[str, Any] = {
+        claims: dict[str, object] = {
             "iss": ISSUER,
             "aud": ISSUER,
             "sub": "0b0d6a2c-5d1e-4b7a-9a43-6f2f0e7c1a11",
@@ -122,7 +121,7 @@ async def test_an_unknown_kid_does_not_refetch_inside_the_floor(
     ids=["issuer", "audience", "expired", "no-sub", "no-email", "dev-subject"],
 )
 async def test_bad_claims_are_refused(
-    neon: tuple[Neon, respx.Route], overrides: dict[str, Any]
+    neon: tuple[Neon, respx.Route], overrides: dict[str, object]
 ) -> None:
     fake, _ = neon
     with pytest.raises(auth.InvalidToken):
@@ -170,8 +169,8 @@ async def test_an_unreachable_key_set_is_unavailable_not_invalid() -> None:
 def age_key_set(seconds: float) -> None:
     """Make the cached key set, and the last attempt to fetch it, `seconds` older."""
     jwks = auth.neon_jwks()
-    jwks._fetched -= seconds
-    jwks._attempted -= seconds
+    jwks.fetched -= seconds
+    jwks.attempted -= seconds
 
 
 async def test_a_failed_hourly_refresh_keeps_the_cached_key(
@@ -234,8 +233,7 @@ async def test_dev_tokens_are_accepted_only_with_the_dev_issuer_on(
         sub="dev:sam@example.com", email="sam@example.com", name="Sam Patel"
     )
 
-    off = Settings(auth_dev_issuer=False)
-    monkeypatch.setattr(auth, "get_settings", lambda: off)
+    monkeypatch.setattr(get_settings(), "auth_dev_issuer", False)
     with pytest.raises(auth.InvalidToken):
         await auth.verify_token(token)
 
@@ -292,8 +290,6 @@ def test_the_dev_key_is_stable_and_published_as_a_jwk() -> None:
 async def test_stand_in_tokens_are_accepted_only_with_the_stand_in_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app import identity
-
     stand_in = identity.StandIn()
     await stand_in.send_code("jo@example.com", "sign-in")
     new = await stand_in.sign_in_with_code("jo@example.com", identity.STAND_IN_CODE)

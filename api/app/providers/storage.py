@@ -12,6 +12,9 @@ Rows hold the key and the original name (`search.brief.source.file`, `person.ori
 its name, type, size, page count and extracted text, so a file can be read without parsing it
 again. Files are private: reads go through short-lived signed URLs.
 
+Today files are kept 30 days. One that becomes a search's job description is copied into the
+search's folder (`copy_to_search`) so it follows the search's retention instead.
+
 `STORAGE_URL` picks the backend: a path (relative to `api/`, or absolute) for `LocalStorage`, or
 `r2://{bucket}` (or `s3://`) for `R2Storage`, which needs `R2_ENDPOINT`, `R2_ACCESS_KEY_ID` and
 `R2_SECRET_ACCESS_KEY`.
@@ -23,12 +26,15 @@ import secrets
 import shutil
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Literal, NotRequired, Protocol, TypedDict
 from urllib.parse import quote
+
+from botocore.exceptions import ClientError
 
 from app import crypto
 from app.settings import get_settings
@@ -42,6 +48,14 @@ _KEY = re.compile(
 )
 
 
+@dataclass(frozen=True)
+class Listed:
+    """An object under a prefix and when it was last written."""
+
+    key: str
+    modified: datetime
+
+
 class Storage(Protocol):
     """Where file bytes live. Keys are validated before they reach an implementation."""
 
@@ -50,6 +64,12 @@ class Storage(Protocol):
     def get(self, key: str) -> bytes | None: ...
 
     def delete_prefix(self, prefix: str) -> None: ...
+
+    def delete(self, keys: list[str]) -> None: ...
+
+    def copy(self, source: str, target: str) -> None: ...
+
+    def listing(self, prefix: str) -> list[Listed]: ...
 
     def signed_url(self, key: str, *, name: str, content_type: str, seconds: int) -> str: ...
 
@@ -79,15 +99,107 @@ class LocalStorage:
         elif target.is_file():
             target.unlink()
 
+    def delete(self, keys: list[str]) -> None:
+        for key in keys:
+            self._path(key).unlink(missing_ok=True)
+
+    def copy(self, source: str, target: str) -> None:
+        path = self._path(target)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self._path(source), path)
+
+    def listing(self, prefix: str) -> list[Listed]:
+        folder = self._path(prefix.rstrip("/"))
+        if not folder.is_dir():
+            return []
+        return [
+            Listed(
+                key=path.relative_to(self.root).as_posix(),
+                modified=datetime.fromtimestamp(path.stat().st_mtime, UTC),
+            )
+            for path in sorted(folder.rglob("*"))
+            if path.is_file()
+        ]
+
     def signed_url(self, key: str, *, name: str, content_type: str, seconds: int) -> str:
         token = crypto.sign(json.dumps({"k": key, "e": int(time.time()) + seconds}))
         return f"{get_settings().api_url.rstrip('/')}/api/files/raw/{quote(token, safe='')}"
 
 
+class StorageError(Exception):
+    """The bucket refused to delete some of the files asked for."""
+
+
+class ObjectKey(TypedDict):
+    Key: str
+
+
+class ListedObject(TypedDict):
+    Key: str
+    LastModified: datetime
+
+
+class ListPage(TypedDict):
+    Contents: NotRequired[list[ListedObject]]
+
+
+class DeleteRequest(TypedDict):
+    Objects: list[ObjectKey]
+
+
+class DeleteError(TypedDict):
+    Key: NotRequired[str]
+    Code: NotRequired[str]
+    Message: NotRequired[str]
+
+
+class DeleteResult(TypedDict):
+    Errors: NotRequired[list[DeleteError]]
+
+
+class ClientErrorBody(TypedDict):
+    Error: NotRequired[dict[str, str]]
+
+
+class CopySource(TypedDict):
+    Bucket: str
+    Key: str
+
+
+class Readable(Protocol):
+    def read(self) -> bytes: ...
+
+
+class GetResult(TypedDict):
+    Body: Readable
+
+
+class ListPaginator(Protocol):
+    def paginate(self, *, Bucket: str, Prefix: str) -> Iterable[ListPage]: ...
+
+
+class S3Client(Protocol):
+    """The boto3 S3 calls R2Storage makes."""
+
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes, ContentType: str) -> object: ...
+
+    def get_object(self, *, Bucket: str, Key: str) -> GetResult: ...
+
+    def get_paginator(self, name: Literal["list_objects_v2"]) -> ListPaginator: ...
+
+    def delete_objects(self, *, Bucket: str, Delete: DeleteRequest) -> DeleteResult: ...
+
+    def copy_object(self, *, Bucket: str, Key: str, CopySource: CopySource) -> object: ...
+
+    def generate_presigned_url(
+        self, op: Literal["get_object"], *, Params: dict[str, str], ExpiresIn: int
+    ) -> str: ...
+
+
 class R2Storage:
     """Cloudflare R2 through its S3-compatible API (boto3)."""
 
-    def __init__(self, bucket: str, *, client: Any = None) -> None:
+    def __init__(self, bucket: str, *, client: S3Client | None = None) -> None:
         self.bucket = bucket
         if client is None:
             import boto3
@@ -100,7 +212,7 @@ class R2Storage:
                 aws_secret_access_key=s.r2_secret_access_key,
                 region_name="auto",
             )
-        self.client = client
+        self.client: S3Client = client
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
         self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
@@ -108,23 +220,52 @@ class R2Storage:
     def get(self, key: str) -> bytes | None:
         try:
             found = self.client.get_object(Bucket=self.bucket, Key=key)
-        except Exception as e:
-            code = getattr(e, "response", {}).get("Error", {}).get("Code")
-            if code in ("NoSuchKey", "404"):
+        except ClientError as e:
+            response: ClientErrorBody = e.response
+            if response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
                 return None
             raise
-        body: bytes = found["Body"].read()
-        return body
+        return found["Body"].read()
 
     def delete_prefix(self, prefix: str) -> None:
+        """Delete every object under `prefix`. Raises `StorageError` once every page has been
+        tried when the bucket kept any of them, so a retention sweep or an account deletion
+        never leaves files behind without saying so."""
+        kept: list[str] = []
         paginator = self.client.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
-            keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+            keys = [ObjectKey(Key=item["Key"]) for item in page.get("Contents", [])]
             if keys:
-                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": keys})
+                done = self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": keys})
+                kept += [e.get("Key", "?") for e in done.get("Errors", [])]
+        if kept:
+            raise StorageError(f"R2 kept {len(kept)} files under {prefix}: {', '.join(kept[:5])}")
+
+    def delete(self, keys: list[str]) -> None:
+        if not keys:
+            return
+        done = self.client.delete_objects(
+            Bucket=self.bucket, Delete={"Objects": [ObjectKey(Key=k) for k in keys]}
+        )
+        kept = [e.get("Key", "?") for e in done.get("Errors", [])]
+        if kept:
+            raise StorageError(f"R2 kept {len(kept)} files: {', '.join(kept[:5])}")
+
+    def copy(self, source: str, target: str) -> None:
+        self.client.copy_object(
+            Bucket=self.bucket, Key=target, CopySource={"Bucket": self.bucket, "Key": source}
+        )
+
+    def listing(self, prefix: str) -> list[Listed]:
+        paginator = self.client.get_paginator("list_objects_v2")
+        return [
+            Listed(key=item["Key"], modified=item["LastModified"])
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix)
+            for item in page.get("Contents", [])
+        ]
 
     def signed_url(self, key: str, *, name: str, content_type: str, seconds: int) -> str:
-        url: str = self.client.generate_presigned_url(
+        return self.client.generate_presigned_url(
             "get_object",
             Params={
                 "Bucket": self.bucket,
@@ -134,7 +275,6 @@ class R2Storage:
             },
             ExpiresIn=seconds,
         )
-        return url
 
 
 def local_root() -> Path:
@@ -167,9 +307,6 @@ def use_backend(storage: Storage | None) -> None:
     _override = storage
 
 
-# --- keys ------------------------------------------------------------------------------------
-
-
 def slug(name: str) -> str:
     cleaned = _SLUG.sub("-", name).strip("-.")[:120]
     return cleaned or "file"
@@ -187,6 +324,14 @@ def person_prefix(user_id: uuid.UUID, person_id: uuid.UUID) -> str:
     return f"u/{user_id}/p/{person_id}/"
 
 
+def today_prefix(user_id: uuid.UUID) -> str:
+    return f"u/{user_id}/t/"
+
+
+def in_today(user_id: uuid.UUID, key: str) -> bool:
+    return owns(user_id, key) and key.startswith(today_prefix(user_id))
+
+
 def new_key(
     user_id: uuid.UUID,
     name: str,
@@ -199,16 +344,13 @@ def new_key(
     elif person_id is not None:
         folder = person_prefix(user_id, person_id)
     else:
-        folder = f"u/{user_id}/t/"
+        folder = today_prefix(user_id)
     return f"{folder}{secrets.token_hex(16)}-{slug(name)}"
 
 
 def owns(user_id: uuid.UUID, key: str) -> bool:
     """The key is well formed and under this recruiter's prefix."""
     return bool(_KEY.match(key)) and key.startswith(user_prefix(user_id))
-
-
-# --- files -----------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -301,3 +443,49 @@ def delete_person(user_id: uuid.UUID, person_id: uuid.UUID) -> None:
 
 def delete_search(user_id: uuid.UUID, search_id: uuid.UUID) -> None:
     backend().delete_prefix(search_prefix(user_id, search_id))
+
+
+def name_of(key: str) -> str:
+    """The `{id}-{name}` part of a key, the same in whichever folder the file is."""
+    return key.rsplit("/", 1)[1]
+
+
+def moved_key(user_id: uuid.UUID, key: str, search_id: uuid.UUID) -> str:
+    """Where a Today file goes when it becomes a search's file: the same name in the search's
+    folder."""
+    return search_prefix(user_id, search_id) + name_of(key)
+
+
+def copy_to_search(user_id: uuid.UUID, key: str, search_id: uuid.UUID) -> str | None:
+    """Copy a Today file and its details into the search's folder and return the new key, or
+    None when the file isn't this recruiter's or is gone. The original stays until the
+    retention sweep sees nothing points at it (`app.people.sweep_today_files`)."""
+    found = get(user_id, key)
+    if found is None or not in_today(user_id, key):
+        return None
+    target = moved_key(user_id, key, search_id)
+    store = backend()
+    store.copy(key, target)
+    details = asdict(found) | {"key": target}
+    store.put(f"{target}.json", json.dumps(details).encode(), "application/json")
+    return target
+
+
+def today_files(user_id: uuid.UUID) -> list[Listed]:
+    """The Today conversation's files (without their details objects)."""
+    return [f for f in backend().listing(today_prefix(user_id)) if not f.key.endswith(".json")]
+
+
+def search_file_names(user_id: uuid.UUID) -> set[str]:
+    """The `name_of` every file in the recruiter's search folders."""
+    return {
+        name_of(f.key)
+        for f in backend().listing(f"{user_prefix(user_id)}s/")
+        if not f.key.endswith(".json")
+    }
+
+
+def delete_files(user_id: uuid.UUID, keys: list[str]) -> None:
+    """Delete these files of the recruiter's and their details."""
+    mine = [k for k in keys if owns(user_id, k)]
+    backend().delete([*mine, *(f"{k}.json" for k in mine)])

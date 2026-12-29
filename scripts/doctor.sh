@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `make doctor`: checks the local stack before a test run and says what to fix
-# (.docs/testing-plan.md, tier 0).
+# (.docs/testing.md, "The tiers", tier 0).
 #
 # Each check prints ok, warn or fail. A fail blocks the free tiers (make check, test, e2e and the
 # rest of make confirm) and prints the one command that fixes it. A warn is something only an
@@ -62,8 +62,6 @@ public_value() {
 
 listening_pid() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1; }
 
-# --- Tools ----------------------------------------------------------------------------------
-
 section "Tools"
 
 DOCKER_UP=0
@@ -93,6 +91,18 @@ else
   fail "Node isn't installed" "install Node 22 or later from https://nodejs.org"
 fi
 
+for linter in shellcheck actionlint; do
+  if command -v "$linter" >/dev/null 2>&1; then
+    ok "$linter is installed"
+  elif [[ "$DOCKER_UP" == 1 ]]; then
+    warn "$linter isn't installed, so make check runs it from its Docker image" \
+      "brew install shellcheck actionlint"
+  else
+    fail "$linter isn't installed and Docker isn't running, so make check can't lint" \
+      "brew install shellcheck actionlint"
+  fi
+done
+
 if [[ -x "$ROOT/api/.venv/bin/python" ]]; then
   ok "the API's virtualenv is installed (api/.venv)"
 else
@@ -113,8 +123,6 @@ if [[ -d "$ROOT/web/node_modules/@playwright/test" ]]; then
 else
   fail "the web app's dependencies aren't installed" "make install"
 fi
-
-# --- Services -------------------------------------------------------------------------------
 
 section "Services (docker compose)"
 
@@ -150,8 +158,6 @@ if [[ "$DOCKER_UP" == 1 ]]; then
 else
   fail "Postgres and Temporal can't be checked without Docker" "open -a Docker, then make up"
 fi
-
-# --- Ports ----------------------------------------------------------------------------------
 
 section "Ports"
 
@@ -212,8 +218,6 @@ check_e2e_port 8034 "e2e web app"
 check_e2e_port 8035 "e2e sign-in screens"
 check_compose_port 8036 temporal 7233
 
-# --- Settings -------------------------------------------------------------------------------
-
 section "Settings (.env, values never shown)"
 
 if [[ -f "$ROOT/.env" ]]; then
@@ -244,8 +248,8 @@ fi
 if has_key GOOGLE_CLIENT_ID && has_key GOOGLE_CLIENT_SECRET; then
   ok "a Google OAuth client is set, so real Gmail can be connected"
 else
-  warn "no Google OAuth client (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET): local runs use the fake Gmail" \
-    "create a Web application OAuth client with {APP_URL}/connect/gmail as a redirect URI"
+  warn "no Google OAuth client (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET): Gmail can't be connected unless FAKE_PROVIDERS includes gmail" \
+    "set FAKE_PROVIDERS=true in .env for the fake Gmail, or create a Web application OAuth client with {APP_URL}/connect/gmail as a redirect URI"
 fi
 
 live_missing=""
@@ -265,7 +269,7 @@ if [[ -z "$gmail_missing" ]]; then
   ok "make e2e-live ends with the live Gmail step, to LIVE_TEST_INBOX only"
 else
   warn "make e2e-live skips its live Gmail step: it needs${gmail_missing}" \
-    "see README, The live suite, once you have a Google OAuth client and an inbox to test with"
+    "see .docs/testing.md, Live, once you have a Google OAuth client and an inbox to test with"
 fi
 
 if has_key ANTHROPIC_API_KEY && has_key GEMINI_API_KEY; then
@@ -280,8 +284,6 @@ if command -v neon >/dev/null 2>&1 || command -v neonctl >/dev/null 2>&1; then
 else
   warn "make neon-check needs the neon CLI" "npm install -g neonctl && neon auth"
 fi
-
-# --- Network --------------------------------------------------------------------------------
 
 section "Network"
 
@@ -320,8 +322,6 @@ else
   warn "http://parley.localhost answers (HTTP $proxy_code) but not with the web app; the proxy may not know local.yaml" \
     "node ~/Documents/code/dev-proxy/sync.mjs"
 fi
-
-# --- Summary --------------------------------------------------------------------------------
 
 printf '\n'
 if [[ "$FAILS" -gt 0 ]]; then

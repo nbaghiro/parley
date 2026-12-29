@@ -1,32 +1,37 @@
-"""The Writer's tools (`.docs/agent-runtime.md` section 4.3): read the thread, find and verify a
-work email, draft the next message, answer a reply, and read a reply's intent.
+"""The Writer's tools (`.docs/agent-runtime.md` section 4.3): read the thread, find and verify
+email addresses, draft the next message, answer a reply, and read a reply's intent.
 
 Each is a thin wrapper over the domain functions (`app.outreach`, `app.drafts`,
 `app.replies`). There is no send tool: sending happens only in the candidate's workflow, after
 the gate and the send checks.
 
 A Writer run is about one candidate (`ctx.candidate_id`), and the runtime refuses ids of anyone
-else. Run inline from the Planner to rewrite a draft (`ctx.inputs["rewrite"]` holds its id),
+else. Run inline from the Planner to rewrite a draft (`ctx.inputs.rewrite` holds its id),
 `draft_message` and `draft_answer` replace that draft's text in place, and the decision on it
-stays open.
+stays open. Rewritten text that was already approved goes through the gate again
+(`_gate_again`).
 """
 
 import uuid
-from typing import Literal
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app import candidates, drafts, outreach, replies, signals
+from app import addresses, candidates, decisions, drafts, outreach, replies, signals
 from app.activity import record
-from app.agents.runtime import Effect, JsonObject, RunContext, Tool, ToolFailed
-from app.cards.base import ActionRefused, BadArgs, CardNotFound
+from app.agents import guard
+from app.agents.classify import classify
+from app.agents.engine import JsonObject
+from app.agents.runtime import AnyTool, Effect, RunContext, Tool, ToolFailed
 from app.providers.findymail import email_finder
 from app.providers.millionverifier import email_verifier
 from app.providers.people import ProviderError
+from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.replies import Thread
-from app.shapes import effective_rules
-from app.tables import Candidate, Message, Person, Search
+from app.shapes import Channel, effective_rules
+from app.status import first_name
+from app.tables import Candidate, Message, Person, Search, User
 
 
 class Input(BaseModel):
@@ -39,9 +44,9 @@ class CandidateInput(Input):
 
 class DraftInput(Input):
     candidate_id: str = Field(description="The candidate's id")
-    channel: Literal["email", "linkedin"] = Field(
+    channel: Channel = Field(
         description="email for the sequence step's email, or linkedin for a LinkedIn note (also "
-        "when there's no usable work email but there is a LinkedIn profile)"
+        "when there's no usable email address but there is a LinkedIn profile)"
     )
     subject: str = Field(
         "",
@@ -85,6 +90,21 @@ def _search(ctx: RunContext) -> Search:
     return ctx.search
 
 
+async def _gating(ctx: RunContext) -> Search:
+    """The run's search, locked, and the recruiter's rules as they are now: a gate decided on
+    the rules the run started with could approve what the recruiter has since asked to review,
+    and a change to the rules waits for this step to commit before it looks again."""
+    search = _search(ctx)
+    await ctx.session.flush()
+    locked = await ctx.session.get(
+        Search, search.id, with_for_update={"key_share": True}, populate_existing=True
+    )
+    user = await ctx.session.get(User, ctx.user.id, populate_existing=True)
+    if locked is None or user is None:
+        raise ToolFailed("This search no longer exists.")
+    return locked
+
+
 async def _candidate(ctx: RunContext, raw: str) -> tuple[Candidate, Person]:
     search = _search(ctx)
     try:
@@ -96,55 +116,96 @@ async def _candidate(ctx: RunContext, raw: str) -> tuple[Candidate, Person]:
     return candidate, person
 
 
-def _first(name: str) -> str:
-    return name.split()[0] if name.split() else name
-
-
 async def find_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
-    _, p = await _candidate(ctx, args.candidate_id)
-    if p.email:
-        status = outreach.email_status(p)
-        return {"found": True, "email": p.email, "already_known": True, "email_status": status}
+    c, p = await _candidate(ctx, args.candidate_id)
+    known = await addresses.next_for(ctx.session, c.id, p, datetime.now(UTC))
+    if known is not None:
+        status = outreach.email_status(known)
+        return {"found": True, "email": known.email, "already_known": True, "email_status": status}
     finder = email_finder()
     if finder is None:
         raise ToolFailed(
             "Email finding isn't set up, so Parley can't look for an address. Write on LinkedIn "
             "if there's a profile."
         )
-    ctx.status(f"Looking for {_first(p.name)}'s work email")
-    ctx.charge(1)
+    ctx.status(f"Looking for {first_name(p.name)}'s email address")
     ctx.looked_up.add(p.id)
     try:
-        email = await outreach.find_email(ctx.session, p, finder)
+        row = await outreach.find_email(ctx.session, p, finder)
     except ProviderError as e:
         raise ToolFailed(f"{e}. Try again later, or write on LinkedIn.") from None
-    return {"found": email is not None, "email": email}
+    ctx.charge(1)
+    return {"found": row is not None, "email": row.email if row else None}
 
 
 async def verify_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
-    _, p = await _candidate(ctx, args.candidate_id)
-    if not p.email:
-        raise ToolFailed(f"There's no address for {_first(p.name)} to verify. Call find_email.")
+    """Check the candidate's addresses in the order Parley uses them (`app.addresses`), until
+    one is verified."""
+    c, p = await _candidate(ctx, args.candidate_id)
+    now = datetime.now(UTC)
+    rows = [r for r in await addresses.choices(ctx.session, c.id, p) if r.status != "invalid"]
+    if not rows:
+        raise ToolFailed(f"There's no address for {first_name(p.name)} to verify. Call find_email.")
     verifier = email_verifier()
     if verifier is None:
         raise ToolFailed("Email verification isn't set up, so the address can't be checked.")
-    ctx.status(f"Checking {p.email}")
-    ctx.charge(1)
-    try:
-        verification = await outreach.verify_email(p, verifier)
-    except ProviderError as e:
-        raise ToolFailed(f"{e}. The address couldn't be checked right now.") from None
-    return {"email": p.email, "result": verification.result}
+    for row in rows:
+        if addresses.needs_verifying(row, now):
+            ctx.status(f"Checking {row.email}")
+            try:
+                await outreach.verify_email(row, verifier, now)
+            except ProviderError as e:
+                raise ToolFailed(f"{e}. The address couldn't be checked right now.") from None
+            ctx.charge(1)
+        if row.status == "verified":
+            break
+    chosen = addresses.first_choice(rows, now)
+    return {
+        "email": chosen.email if chosen else None,
+        "result": chosen.status if chosen else "invalid",
+        "checked": [{"email": r.email, "result": r.status} for r in rows],
+    }
+
+
+async def _gate_again(ctx: RunContext, c: Candidate, m: Message) -> None:
+    """Rewritten text goes through the gate a fresh draft would (`drafts.would_ask`). An
+    approved message stays approved only when nobody approved its old text and the gate would
+    approve it alone, so the Guard reads the new text before it goes. Otherwise it goes back to
+    a draft with a `message` decision, and nothing sends until the recruiter approves it."""
+    if m.status != "approved":
+        return
+    search = await _gating(ctx)
+    rules = effective_rules(ctx.user.rules, search.rules)
+    alone = (
+        m.channel == "email"
+        and not outreach.is_final_note(m)
+        and (outreach.is_answer(m) or outreach.step_number(m.key) is not None)
+        and not await drafts.would_ask(ctx.session, rules, m)
+    )
+    if alone and not await drafts.approved_by_you(ctx.session, m):
+        return
+    m.status = "draft"
+    await decisions.ask(
+        ctx.session,
+        user_id=ctx.user.id,
+        kind="message",
+        workflow_id=signals.candidate_workflow(c.id),
+        key=f"message:{m.key}:rewritten:{guard.digest(m.subject, m.body)}",
+        search_id=search.id,
+        candidate_id=c.id,
+        message_id=m.id,
+    )
 
 
 async def _rewritten(
     ctx: RunContext, c: Candidate, p: Person, subject: str, body: str
 ) -> Message | None:
     """In a rewrite run, replace the text of the draft being rewritten. None otherwise."""
-    raw = ctx.inputs.get("rewrite")
-    if not raw:
+    if ctx.inputs.rewrite is None:
         return None
-    m = await ctx.session.get(Message, uuid.UUID(str(raw)), with_for_update=True)
+    m = await ctx.session.get(
+        Message, ctx.inputs.rewrite, with_for_update=True, populate_existing=True
+    )
     if m is None or m.candidate_id != c.id:
         raise ToolFailed("The draft being rewritten is for someone else.")
     if m.status not in outreach.PENDING:
@@ -161,6 +222,7 @@ async def _rewritten(
     m.author = "parley"
     if m.status == "failed":
         m.status = "draft"
+    await _gate_again(ctx, c, m)
     await record(
         ctx.session,
         user_id=ctx.user.id,
@@ -180,19 +242,19 @@ async def _email_tried_first(
 ) -> None:
     """An email step falls back to LinkedIn only once Parley has looked for an address: a
     person with no address yet ("missing") hasn't been looked for, and PDL rarely has one."""
-    if channel != "linkedin" or p.email or p.id in ctx.looked_up or email_finder() is None:
+    if channel != "linkedin" or p.emails or p.id in ctx.looked_up or email_finder() is None:
         return
     rules = effective_rules(ctx.user.rules, search.rules)
     step = outreach.step_info(rules.sequence, await outreach.sent_steps(ctx.session, c.id))
     if step is not None and step.channel == "email":
         raise ToolFailed(
-            f"This step is an email and {_first(p.name)} has no address yet. Call find_email "
+            f"This step is an email and {first_name(p.name)} has no address yet. Call find_email "
             "first, and write on LinkedIn only if it finds nothing."
         )
 
 
 async def draft_message(ctx: RunContext, args: DraftInput) -> JsonObject:
-    search = _search(ctx)
+    search = await _gating(ctx)
     c, p = await _candidate(ctx, args.candidate_id)
     rewritten = await _rewritten(ctx, c, p, args.subject, args.body)
     if rewritten is not None:
@@ -222,26 +284,20 @@ async def draft_message(ctx: RunContext, args: DraftInput) -> JsonObject:
 
 async def _reply(ctx: RunContext, raw: str) -> Thread:
     search = _search(ctx)
-    try:
-        reply_id = uuid.UUID(raw)
-    except ValueError:
-        raise ToolFailed(f"{raw} isn't a reply id.") from None
-    found = await replies.owned_reply(ctx.session, ctx.user, reply_id)
+    found = await replies.owned_reply(ctx.session, ctx.user, uuid.UUID(raw))
     if found is None or found.search.id != search.id:
         raise ToolFailed(f"There's no reply {raw} in this search.")
     return found
 
 
 async def classify_reply(ctx: RunContext, args: ReplyInput) -> JsonObject:
-    from app.agents.classify import classify
     from app.agents.work import role_text, thread_of
-    from app.shapes import Brief, effective_rules
 
     t = await _reply(ctx, args.reply_id)
     rules = effective_rules(ctx.user.rules, t.search.rules)
     reading, usage = await classify(
         ctx.llm,
-        role=role_text(Brief.model_validate(t.search.brief)),
+        role=role_text(t.search.brief),
         candidate=t.person.name,
         thread=await thread_of(ctx.session, t.candidate, until=t.reply),
         reply=t.reply.body,
@@ -289,8 +345,8 @@ async def read_thread(ctx: RunContext, args: ThreadInput) -> JsonObject:
 async def draft_answer(ctx: RunContext, args: AnswerInput) -> JsonObject:
     t = await _reply(ctx, args.reply_id)
     answer = await replies.answer_for(ctx.session, t.reply)
-    rewriting = ctx.inputs.get("rewrite")
-    if rewriting and (answer is None or str(answer.id) != str(rewriting)):
+    rewriting = ctx.inputs.rewrite
+    if rewriting is not None and (answer is None or answer.id != rewriting):
         raise ToolFailed("The draft being rewritten isn't the answer to this reply.")
     if t.candidate.stage in ("declined", "handed_off"):
         words = "declined" if t.candidate.stage == "declined" else "handed to the recruiter"
@@ -305,8 +361,8 @@ async def draft_answer(ctx: RunContext, args: AnswerInput) -> JsonObject:
         )
     except (ActionRefused, BadArgs) as e:
         raise ToolFailed(str(e)) from None
-    ctx.inputs["confident"] = args.confident
-    if rewriting:
+    ctx.inputs.confident = args.confident
+    if rewriting is not None:
         await record(
             ctx.session,
             user_id=ctx.user.id,
@@ -322,7 +378,7 @@ async def draft_answer(ctx: RunContext, args: AnswerInput) -> JsonObject:
 
 SPEND: frozenset[Effect] = frozenset({"write", "external", "spend"})
 
-TOOLS = [
+TOOLS: list[AnyTool] = [
     Tool(
         "read_thread",
         "Read everything sent to and received from this person, across searches, oldest first.",
@@ -333,8 +389,9 @@ TOOLS = [
     ),
     Tool(
         "find_email",
-        "Find the candidate's work email with Findymail and save it. Returns the address already "
-        "known, if there is one. A lookup uses a provider credit.",
+        "Find an email address for the candidate with Findymail and add it beside any they have. "
+        "Returns the address Parley would use, if there already is one. A lookup uses a "
+        "provider credit.",
         CandidateInput,
         find_email,
         SPEND,
@@ -342,8 +399,9 @@ TOOLS = [
     ),
     Tool(
         "verify_email",
-        "Check the candidate's work email with MillionVerifier: verified, risky (the domain "
-        "accepts everything) or invalid (don't use it). Uses a provider credit.",
+        "Check the candidate's email addresses with MillionVerifier, personal first, until one "
+        "is verified. The result is verified, risky (the domain accepts everything) or invalid "
+        "(don't use it). Each address checked uses a provider credit.",
         CandidateInput,
         verify_email,
         SPEND,

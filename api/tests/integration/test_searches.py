@@ -4,10 +4,11 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.demo import _payments_brief
-from app.shapes import NextStep, dump
+from app import decisions, signals
+from app.demo import payments_brief
+from app.shapes import NextStep
 from app.signals import RecordingClient
-from app.tables import Activity, Person, Search
+from app.tables import Activity, Message, Person, Search
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
@@ -40,7 +41,8 @@ async def test_create_list_read_and_change_status(client: AsyncClient, make_user
         "credits": None,
     }
     assert created["effective"]["autonomy"] == "intros"
-    assert created["pipeline"]["found"] == 0 and created["next_step"] is None
+    assert created["pipeline"]["found"] == 0
+    assert created["next_step"] is None
 
     r = await client.post("/api/searches", json={"title": "  Senior payments engineer "})
     second = r.json()
@@ -59,7 +61,8 @@ async def test_create_list_read_and_change_status(client: AsyncClient, make_user
     status, body = await _status(client, created["id"], "closed", closed_reason="filled")
     assert (status, body["status"], body["closed_reason"]) == (200, "closed", "filled")
     r = await client.get(f"/api/searches/{created['id']}")
-    assert r.json()["status"] == "closed" and r.json()["closed_at"] is not None
+    assert r.json()["status"] == "closed"
+    assert r.json()["closed_at"] is not None
 
     bad = await client.patch(f"/api/searches/{created['id']}", json={"status": "archived"})
     assert bad.status_code == 422
@@ -80,7 +83,6 @@ async def test_needs_counts_open_decisions_per_search(
     sign_in(client, setup.user)
     proposed = await outreach.candidate(session, setup, name="Maya Okafor", stage="new")
     drafted = await outreach.candidate(session, setup, name="Daniel Reyes")
-    from app import decisions, signals
 
     await decisions.ask(
         session,
@@ -133,22 +135,25 @@ async def test_start_runs_the_checks_and_starts_the_workflow(
     assert status == 409
     assert "Add the job title." in str(body["detail"])
 
-    ready = Search(user_id=user.id, title="Ready", brief=_payments_brief())
+    ready = Search(user_id=user.id, title="Ready", brief=payments_brief())
     session.add(ready)
     await session.commit()
     status, body = await _status(client, ready.id, "running")
     assert status == 200, body
-    assert body["status"] == "running" and body["started_at"] is not None
+    assert body["status"] == "running"
+    assert body["started_at"] is not None
     started = await session.scalar(
         select(Activity).where(Activity.verb == "search.started", Activity.search_id == ready.id)
     )
-    assert started is not None and started.actor == "you"
+    assert started is not None
+    assert started.actor == "you"
     [start] = sent.named("SearchWorkflow")
     assert (start.kind, start.workflow_id) == ("start", f"search:{ready.id}")
 
     # Already running: nothing changes.
     status, body = await _status(client, ready.id, "running")
-    assert status == 200 and body["status"] == "running"
+    assert status == 200
+    assert body["status"] == "running"
 
 
 async def test_pause_resume_and_close_signal_the_workflow(
@@ -169,6 +174,8 @@ async def test_pause_resume_and_close_signal_the_workflow(
     assert names == [
         (f"search:{search_id}", "pause"),
         (f"search:{search_id}", "resume"),
+        # Resuming wakes everyone in outreach rather than leaving them to their next recheck.
+        (f"candidate:{talking.id}", "resume"),
         (f"search:{search_id}", "close"),
         (f"candidate:{talking.id}", "stop"),
     ]
@@ -190,7 +197,7 @@ async def test_patch_refuses_moves_that_skip_a_check(
 ) -> None:
     user = await make_user()
     sign_in(client, user)
-    running = Search(user_id=user.id, title="Running", brief=_payments_brief(), status="running")
+    running = Search(user_id=user.id, title="Running", brief=payments_brief(), status="running")
     closed = Search(user_id=user.id, title="Closed", status="closed", closed_reason="filled")
     draft = Search(user_id=user.id, title="Draft")
     session.add_all([running, closed, draft])
@@ -214,7 +221,8 @@ async def test_rules_per_search(
     r = await client.patch(path, json={"rules": {"autonomy": "autopilot", "target": 8}})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["rules"]["autonomy"] == "autopilot" and body["rules"]["target"] == 8
+    assert body["rules"]["autonomy"] == "autopilot"
+    assert body["rules"]["target"] == 8
     assert body["effective"]["autonomy"] == "autopilot"
     # The recruiter's account settings still apply.
     assert body["effective"]["daily_limit"] == 40
@@ -236,12 +244,49 @@ async def test_rules_per_search(
     assert [c.data["fields"] for c in changed] == [["autonomy", "target"], ["autonomy"]]
 
 
+async def _status_of(session: AsyncSession, m: Message) -> str | None:
+    found: str | None = await session.scalar(select(Message.status).where(Message.id == m.id))
+    return found
+
+
+async def test_tightening_a_searchs_rules_puts_what_went_alone_back_for_review(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+) -> None:
+    setup = await outreach.ready(session, make_user, autonomy="intros")
+    c = await outreach.candidate(session, setup, stage="contacted")
+    follow_up = await outreach.message(session, setup, c, status="approved", key="step:1")
+    question = await outreach.reply(session, setup, c, intent="question")
+    answer = await outreach.message(
+        session, setup, c, status="approved", key=f"answer:{question.id}"
+    )
+    sign_in(client, setup.user)
+    path = f"/api/searches/{setup.search.id}"
+
+    r = await client.patch(path, json={"rules": {"answers": ["not_now"]}})
+    assert r.status_code == 200, r.text
+    await session.refresh(answer)
+    assert answer.status == "draft"
+    assert await _status_of(session, follow_up) == "approved"
+
+    r = await client.patch(path, json={"rules": {"autonomy": "everything"}})
+    assert r.status_code == 200, r.text
+    assert await _status_of(session, follow_up) == "draft"
+    for m in (answer, follow_up):
+        assert await decisions.open_one(
+            session, user_id=setup.user.id, kind="message", message_id=m.id
+        )
+    assert [s.args for s in sent.named("edit")] == [
+        {"message_id": str(answer.id)},
+        {"message_id": str(follow_up.id)},
+    ]
+
+
 async def test_start_pause_resume_and_close_routes(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
 ) -> None:
     user = await make_user()
     sign_in(client, user)
-    search = Search(user_id=user.id, title="Ready", brief=_payments_brief())
+    search = Search(user_id=user.id, title="Ready", brief=payments_brief())
     session.add(search)
     await session.commit()
     url = f"/api/searches/{search.id}"
@@ -253,7 +298,8 @@ async def test_start_pause_resume_and_close_routes(
     assert r.status_code == 200, r.text
     assert r.json()["status_line"] == "Running · 0 in outreach"
     r = await client.post(f"{url}/pause")
-    assert r.json()["status"] == "paused" and r.json()["status_line"] == "Paused · 0 in outreach"
+    assert r.json()["status"] == "paused"
+    assert r.json()["status_line"] == "Paused · 0 in outreach"
     assert (await client.post(f"{url}/resume")).json()["status"] == "running"
     r = await client.post(f"{url}/close", json={"reason": "filled"})
     assert r.status_code == 200
@@ -273,8 +319,8 @@ async def test_the_status_line_names_the_next_send(
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     maya = await outreach.candidate(session, setup, stage="contacted")
-    maya.next_step = dump(
-        NextStep(kind="send", label="Follow-up", at=datetime.now(UTC) + timedelta(days=1))
+    maya.next_step = NextStep(
+        kind="send", label="Follow-up", at=datetime.now(UTC) + timedelta(days=1)
     )
     await session.commit()
     one = (await client.get(f"/api/searches/{setup.search.id}")).json()
@@ -298,5 +344,6 @@ async def test_editing_a_brief_section(
     r = await client.put(f"{url}/guidance", json={"value": ["Never mention the salary range."]})
     assert r.json()["brief"]["guidance"]["value"] == ["Never mention the salary range."]
     bad = await client.put(f"{url}/line", json={"value": 140})
-    assert bad.status_code == 422 and bad.json()["detail"]["code"] == "bad_section"
+    assert bad.status_code == 422
+    assert bad.json()["detail"]["code"] == "bad_section"
     assert (await client.put(f"{url}/source", json={"value": {}})).status_code == 422

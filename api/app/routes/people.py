@@ -18,7 +18,7 @@ person in a search.
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -28,20 +28,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import cards, people, status
 from app.auth import CurrentUser
 from app.cards import person as person_card
-from app.cards.base import ActionRefused, BadArgs, CardNotFound, key_of
-from app.cards.people import Reach, SearchStatus, Stage, reach_of
+from app.cards.base import CardData, key_of
+from app.cards.people import Reach, reach_of
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
+from app.refusals import CardNotFound
 from app.routes.searches import owned_search
-from app.shapes import NextStep, Origin, Profile, Rules
-from app.tables import STAGES, Candidate, Person, Search, User
+from app.shapes import NextStep, Origin, Profile
+from app.tables import STAGES, Candidate, DoNotContact, Person, Search, SearchStatus, Stage, User
 
 router = APIRouter(prefix="/api", tags=["people"], responses=UNAUTHENTICATED)
 
 PAGE = 50
-DoNotContact = Literal["opted_out", "bounced", "complained", "by_you"]
-STAGE_NAMES: tuple[Stage, ...] = get_args(Stage)
-assert set(STAGE_NAMES) == set(STAGES)
 CandidateAction = Literal["pause", "resume", "send_now", "cancel", "take_over"]
 
 
@@ -61,7 +59,6 @@ class PeopleRow(BaseModel):
     next_step_line: str
     paused: bool
     do_not_contact: DoNotContact | None
-    # The card for the person sheet.
     card_key: str
     created_at: datetime
 
@@ -93,7 +90,7 @@ def _matching(user: User, search: uuid.UUID | None, q: str | None) -> list[Colum
     if search is not None:
         conds.append(Candidate.search_id == search)
     if q and q.strip():
-        conds.append(Person.name.ilike(f"%{q.strip()}%"))
+        conds.append(Person.name.icontains(q.strip(), autoescape=True))
     return conds
 
 
@@ -128,7 +125,7 @@ async def list_people(
         )
     ).all()
     by_stage = {s: int(n) for s, n in counted}
-    counts: dict[Stage, int] = {s: by_stage.get(s, 0) for s in STAGE_NAMES}
+    counts: dict[Stage, int] = {s: by_stage.get(s, 0) for s in STAGES}
     query = (
         select(Candidate, Person, Search)
         .join(Person, Person.id == Candidate.person_id)
@@ -150,11 +147,11 @@ async def list_people(
         )
     ).all()
     more = len(rows) > limit
-    tz = Rules.model_validate(user.rules).quiet_hours.tz
+    tz = user.rules.quiet_hours.tz
     out: list[PeopleRow] = []
     for c, p, s in rows[:limit]:
-        profile = Profile.model_validate(p.profile)
-        step = NextStep.model_validate(c.next_step) if c.next_step else None
+        profile = p.profile
+        step = c.next_step
         out.append(
             PeopleRow(
                 candidate_id=str(c.id),
@@ -197,14 +194,14 @@ async def person_detail(session: AsyncSession, user: User, p: Person) -> PersonD
     return PersonDetail(
         id=str(p.id),
         name=p.name,
-        profile=Profile.model_validate(p.profile),
-        origin=Origin.model_validate(p.origin),
+        profile=p.profile,
+        origin=p.origin,
         reach=reach_of(p),
         do_not_contact=p.do_not_contact,
         do_not_contact_at=p.do_not_contact_at,
         last_contacted_at=p.last_contacted_at,
         created_at=p.created_at,
-        candidates=[await person_card.card(session, c, p, s) for c, s in rows],
+        candidates=[await person_card.card(session, user, c, p, s) for c, s in rows],
     )
 
 
@@ -231,12 +228,8 @@ async def never_contact(person_id: uuid.UUID, user: CurrentUser, session: Sessio
 )
 async def candidate_action(
     candidate_id: uuid.UUID, action: CandidateAction, user: CurrentUser, session: Session
-) -> object:
+) -> CardData:
     try:
         return await cards.act(session, user, action, f"person:candidate:{candidate_id}", {})
     except CardNotFound:
         raise not_found("That person") from None
-    except BadArgs as e:
-        raise problem(422, "bad_args", str(e)) from None
-    except ActionRefused as e:
-        raise problem(409, "action_refused", str(e)) from None

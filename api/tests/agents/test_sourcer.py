@@ -8,68 +8,53 @@ section 3.3). People Data Labs is the in-process fake, switched on per recruiter
 """
 
 import uuid
-from typing import Any
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.fake import FakeLLM, text_turn, tool_turn
+from app import addresses
 from app.agents.roles import SOURCER
-from app.agents.runtime import JsonObject, RunContext, ToolResults, run_agent
+from app.agents.runtime import RunInputs
 from app.providers import fake_people
-from app.tables import Candidate, Person, Search
+from app.providers.people import query_from_brief
+from app.shapes import Exclude, Profile
+from app.tables import Candidate, Json, Person, Search
 from tests import outreach
 from tests.conftest import MakeUser
+from tests.helpers import items, obj, run_tool, string
 
 AMARA = fake_people.POOL[0]
 
 
-async def run_tool(
-    session: AsyncSession,
-    setup: outreach.Setup,
-    tool: str,
-    args: dict[str, Any],
-    *,
-    inputs: dict[str, Any] | None = None,
-) -> tuple[RunContext, JsonObject, bool]:
-    """Run the Sourcer for one tool call on the setup's search. Returns the run's context (its
-    `credits` are what the call charged), the result the model got back and whether it failed."""
-    llm = FakeLLM([tool_turn(tool, args), text_turn("Done.")])
-    ctx = RunContext(
-        session=session,
-        user=setup.user,
-        search=setup.search,
-        run_id=uuid.uuid4(),
-        role=SOURCER.name,
-        llm=llm,
-        inputs=inputs or {},
-    )
-    async for _ in run_agent(ctx, system=[], history=[], tools=list(SOURCER.tools), effort="low"):
-        pass
-    results = llm.seen_history[1][-1]
-    assert isinstance(results, ToolResults)
-    return ctx, results.results[0].content, results.results[0].is_error
-
-
 async def with_pdl(
-    session: AsyncSession, make_user: MakeUser, mode: fake_people.Mode = "on", **kw: Any
+    session: AsyncSession,
+    make_user: MakeUser,
+    mode: fake_people.Mode = "on",
+    *,
+    email: str = "avery@example.com",
 ) -> outreach.Setup:
-    setup = await outreach.ready(session, make_user, **kw)
+    setup = await outreach.ready(session, make_user, email=email)
     fake_people.set_mode(setup.user.id, mode)
     return setup
 
 
-# --- search_people --------------------------------------------------------------------------
+def found(out: Json) -> list[str]:
+    """The names a search_people result offered."""
+    return [string(obj(f)["name"]) for f in items(out["found"])]
 
 
 async def test_a_search_charges_every_record_and_skips_people_already_in_the_search(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await with_pdl(session, make_user)
-    ctx, out, failed = await run_tool(session, setup, "search_people", {"limit": 3})
-    assert not failed and len(out["found"]) == 3 and out["searched"] == ["People Data Labs"]
+    ctx, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 3}, role=SOURCER
+    )
+    assert not failed
+    assert len(found(out)) == 3
+    assert out["searched"] == ["People Data Labs"]
     assert ctx.credits == 3
-    first = out["found"][0]["name"]
+    first = found(out)[0]
 
     # Once that person is in the search, a new search doesn't offer them again, though the
     # record PDL returned is still charged.
@@ -79,8 +64,11 @@ async def test_a_search_charges_every_record_and_skips_people_already_in_the_sea
         name=first,
         linkedin=next(p.linkedin for p in fake_people.POOL if p.name == first),
     )
-    ctx, out, failed = await run_tool(session, setup, "search_people", {"limit": 3})
-    assert not failed and first not in {f["name"] for f in out["found"]}
+    ctx, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 3}, role=SOURCER
+    )
+    assert not failed
+    assert first not in found(out)
     assert ctx.credits >= 3
 
 
@@ -88,23 +76,28 @@ async def test_a_search_leaves_out_the_companies_and_domains_in_ground_rules(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await with_pdl(session, make_user)
-    _, out, _ = await run_tool(session, setup, "search_people", {"limit": 5})
-    first, second = out["found"][0]["name"], out["found"][1]["name"]
+    _, out, _ = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 5}, role=SOURCER
+    )
+    first, second = found(out)[:2]
     hit = {p.name: p for p in fake_people.POOL}
-    address = hit[second].email
+    address = next(iter(hit[second].emails), None)
     assert address
     domain = address.rsplit("@", 1)[1]
     # Leave out is account-wide; the brief excludes nothing.
-    setup.user.rules = {
-        **setup.user.rules,
-        "exclude": {"companies": [hit[first].company.upper()], "domains": [f"@{domain}"]},
-    }
+    setup.user.rules = setup.user.rules.model_copy(
+        update={"exclude": Exclude(companies=[hit[first].company.upper()], domains=[f"@{domain}"])}
+    )
     await session.commit()
 
-    _, out, failed = await run_tool(session, setup, "search_people", {"limit": 5})
-    names = {f["name"] for f in out["found"]}
-    assert not failed and names
-    assert first not in names and second not in names
+    _, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 5}, role=SOURCER
+    )
+    names = set(found(out))
+    assert not failed
+    assert names
+    assert first not in names
+    assert second not in names
     assert all(hit[n].company != hit[first].company for n in names)
 
 
@@ -114,11 +107,35 @@ async def test_a_search_is_capped_by_the_credits_left_after_the_outreach_reserve
     setup = await with_pdl(session, make_user)
     search = await session.get(Search, setup.search.id)
     assert search is not None
-    search.rules = {**search.rules, "credits": 5}
+    search.rules = search.rules.model_copy(update={"credits": 5})
     await session.commit()
     # Five left, a fifth kept for finding and verifying addresses: four records at most.
-    ctx, out, failed = await run_tool(session, setup, "search_people", {"limit": 20})
-    assert not failed and len(out["found"]) == 4
+    ctx, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 20}, role=SOURCER
+    )
+    assert not failed
+    assert len(found(out)) == 4
+    assert ctx.credits == 4
+
+
+async def test_records_skipped_as_already_in_the_search_still_count_toward_the_cap(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await with_pdl(session, make_user)
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    first = await fake_people.FakePeople().search(query_from_brief(search.brief), limit=2)
+    for hit in first.hits:
+        await outreach.candidate(session, setup, name=hit.name, linkedin=hit.linkedin)
+    search.rules = search.rules.model_copy(update={"credits": 5})
+    await session.commit()
+    # Four records may be read; the first two returned are already in the search, so the
+    # search stops at the four it paid for rather than reading another page.
+    ctx, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 20}, role=SOURCER
+    )
+    assert not failed
+    assert len(found(out)) == 2
     assert ctx.credits == 4
 
 
@@ -126,8 +143,11 @@ async def test_a_search_with_no_people_search_charges_nothing(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await with_pdl(session, make_user, "off")
-    ctx, out, failed = await run_tool(session, setup, "search_people", {"limit": 5})
-    assert failed and out["error"].startswith("People search isn't available")
+    ctx, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 5}, role=SOURCER
+    )
+    assert failed
+    assert string(out["error"]).startswith("People search isn't available")
     assert ctx.credits == 0
 
 
@@ -136,14 +156,16 @@ async def test_a_search_pdl_fails_is_reported_not_charged(
 ) -> None:
     setup = await with_pdl(session, make_user, "unreachable")
     with caplog.at_level("WARNING", logger="parley.agents"):
-        ctx, out, failed = await run_tool(session, setup, "search_people", {"limit": 5})
-    assert not failed and out["found"] == [] and out["searched"] == []
-    assert out["errors"] and "couldn't be reached" in out["errors"][0]
+        ctx, out, failed = await run_tool(
+            session, setup.user, setup.search, "search_people", {"limit": 5}, role=SOURCER
+        )
+    assert not failed
+    assert out["found"] == []
+    assert out["searched"] == []
+    assert out["errors"]
+    assert "couldn't be reached" in string(items(out["errors"])[0])
     assert ctx.credits == 0
     assert any("People Data Labs failed" in r.getMessage() for r in caplog.records)
-
-
-# --- enrich_profile -------------------------------------------------------------------------
 
 
 async def test_enriching_charges_one_credit_and_fills_in_the_address(
@@ -153,24 +175,41 @@ async def test_enriching_charges_one_credit_and_fills_in_the_address(
     c = await outreach.candidate(
         session, setup, name=AMARA.name, email=None, linkedin=AMARA.linkedin
     )
-    ctx, out, failed = await run_tool(session, setup, "enrich_profile", {"candidate_id": str(c.id)})
-    assert not failed and out["email"] == AMARA.email
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "enrich_profile",
+        {"candidate_id": str(c.id)},
+        role=SOURCER,
+    )
+    assert not failed
+    assert out["emails"] == AMARA.emails
     assert ctx.credits == 1
     person = await session.get(Person, c.person_id)
-    assert person is not None and person.email == AMARA.email
-    assert "ledger" in person.profile["skills"]
+    assert person is not None
+    assert addresses.emails_of(person) == AMARA.emails
+    assert "ledger" in person.profile.skills
 
 
 async def test_enriching_never_takes_an_address_another_of_the_recruiters_people_has(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await with_pdl(session, make_user)
-    await outreach.candidate(session, setup, name="Amara O.", email=AMARA.email, linkedin=None)
+    await outreach.candidate(session, setup, name="Amara O.", email=AMARA.emails[0], linkedin=None)
     c = await outreach.candidate(
         session, setup, name=AMARA.name, email=None, linkedin=AMARA.linkedin
     )
-    ctx, out, failed = await run_tool(session, setup, "enrich_profile", {"candidate_id": str(c.id)})
-    assert not failed and out["email"] is None
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "enrich_profile",
+        {"candidate_id": str(c.id)},
+        role=SOURCER,
+    )
+    assert not failed
+    assert out["emails"] == []
     assert ctx.credits == 1
 
 
@@ -183,10 +222,18 @@ async def test_a_pasted_url_is_renamed_from_the_profile_it_finds(
     )
     person = await session.get(Person, c.person_id)
     assert person is not None
-    person.profile = {}
+    person.profile = Profile()
     await session.commit()
-    ctx, out, failed = await run_tool(session, setup, "enrich_profile", {"candidate_id": str(c.id)})
-    assert not failed and out["profile"]["title"] == "Senior Software Engineer"
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "enrich_profile",
+        {"candidate_id": str(c.id)},
+        role=SOURCER,
+    )
+    assert not failed
+    assert obj(out["profile"])["title"] == "Senior Software Engineer"
     assert ctx.credits == 1
 
 
@@ -197,8 +244,16 @@ async def test_enriching_someone_pdl_doesnt_know_fails_and_charges_nothing(
     c = await outreach.candidate(
         session, setup, name="Nobody Known", email=None, linkedin=None, company="Nowhere"
     )
-    ctx, out, failed = await run_tool(session, setup, "enrich_profile", {"candidate_id": str(c.id)})
-    assert failed and out["error"] == "People Data Labs had nothing more on Nobody Known."
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "enrich_profile",
+        {"candidate_id": str(c.id)},
+        role=SOURCER,
+    )
+    assert failed
+    assert out["error"] == "People Data Labs had nothing more on Nobody Known."
     assert ctx.credits == 0
 
 
@@ -210,15 +265,31 @@ async def test_enriching_while_pdl_fails_charges_nothing(
     c = await outreach.candidate(
         session, setup, name=AMARA.name, email=None, linkedin=AMARA.linkedin
     )
-    ctx, _, failed = await run_tool(session, setup, "enrich_profile", {"candidate_id": str(c.id)})
-    assert failed and ctx.credits == 0
+    ctx, _, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "enrich_profile",
+        {"candidate_id": str(c.id)},
+        role=SOURCER,
+    )
+    assert failed
+    assert ctx.credits == 0
 
 
 async def test_enriching_needs_people_search(session: AsyncSession, make_user: MakeUser) -> None:
     setup = await with_pdl(session, make_user, "off")
     c = await outreach.candidate(session, setup)
-    ctx, out, failed = await run_tool(session, setup, "enrich_profile", {"candidate_id": str(c.id)})
-    assert failed and out["error"].startswith("People search isn't available")
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "enrich_profile",
+        {"candidate_id": str(c.id)},
+        role=SOURCER,
+    )
+    assert failed
+    assert string(out["error"]).startswith("People search isn't available")
     assert ctx.credits == 0
 
 
@@ -236,17 +307,20 @@ async def test_a_recruiter_cant_enrich_another_recruiters_candidate(
         ("not-an-id", "not-an-id isn't a candidate id."),
     ):
         ctx, out, failed = await run_tool(
-            session, mine, "enrich_profile", {"candidate_id": candidate_id}
+            session,
+            mine.user,
+            mine.search,
+            "enrich_profile",
+            {"candidate_id": candidate_id},
+            role=SOURCER,
         )
-        assert failed and out["error"] == error
+        assert failed
+        assert out["error"] == error
         assert ctx.credits == 0
     person = await session.get(Person, their_candidate.person_id)
     assert person is not None
     await session.refresh(person)
-    assert person.email is None
-
-
-# --- import_people --------------------------------------------------------------------------
+    assert person.emails == []
 
 
 async def test_importing_a_bare_profile_url_fills_it_in_for_one_credit(
@@ -255,19 +329,24 @@ async def test_importing_a_bare_profile_url_fills_it_in_for_one_credit(
     setup = await with_pdl(session, make_user)
     ctx, out, failed = await run_tool(
         session,
-        setup,
+        setup.user,
+        setup.search,
         "import_people",
         {"notes": ""},
-        inputs={"body": AMARA.linkedin},
+        role=SOURCER,
+        inputs=RunInputs(body=AMARA.linkedin or ""),
     )
-    assert not failed and out["added"] == 1 and out["enriched"] == 1
+    assert not failed
+    assert out["added"] == 1
+    assert out["enriched"] == 1
     assert ctx.credits == 1
-    [cid] = out["candidate_ids"]
-    c = await session.get(Candidate, uuid.UUID(cid))
+    [cid] = items(out["candidate_ids"])
+    c = await session.get(Candidate, uuid.UUID(string(cid)))
     assert c is not None
     person = await session.get(Person, c.person_id)
-    assert person is not None and person.name == AMARA.name
-    assert person.profile["title"] == AMARA.title
+    assert person is not None
+    assert person.name == AMARA.name
+    assert person.profile.title == AMARA.title
 
 
 async def test_importing_without_people_search_adds_the_url_uncharged(
@@ -275,9 +354,17 @@ async def test_importing_without_people_search_adds_the_url_uncharged(
 ) -> None:
     setup = await with_pdl(session, make_user, "off")
     ctx, out, failed = await run_tool(
-        session, setup, "import_people", {"notes": ""}, inputs={"body": AMARA.linkedin}
+        session,
+        setup.user,
+        setup.search,
+        "import_people",
+        {"notes": ""},
+        role=SOURCER,
+        inputs=RunInputs(body=AMARA.linkedin or ""),
     )
-    assert not failed and out["added"] == 1 and out["enriched"] == 0
+    assert not failed
+    assert out["added"] == 1
+    assert out["enriched"] == 0
     assert ctx.credits == 0
 
 
@@ -294,7 +381,13 @@ async def test_enriching_is_scoped_to_the_runs_search(
         session, setup, name=AMARA.name, email=None, linkedin=AMARA.linkedin, search=other
     )
     ctx, out, failed = await run_tool(
-        session, setup, "enrich_profile", {"candidate_id": str(elsewhere.id)}
+        session,
+        setup.user,
+        setup.search,
+        "enrich_profile",
+        {"candidate_id": str(elsewhere.id)},
+        role=SOURCER,
     )
-    assert failed and out["error"] == f"{elsewhere.id} isn't a candidate in this search."
+    assert failed
+    assert out["error"] == f"{elsewhere.id} isn't a candidate in this search."
     assert ctx.credits == 0

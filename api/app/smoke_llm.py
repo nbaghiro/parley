@@ -27,24 +27,23 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import (
-    AgentLLM,
+from app.agents import guard
+from app.agents.engine import (
     AssistantTurn,
+    JsonObject,
     LLMTurn,
     Msg,
-    RunContext,
-    SystemBlock,
-    TextDelta,
-    Tool,
     ToolResult,
     ToolResults,
-    TurnDone,
     UserText,
 )
+from app.agents.runtime import AgentLLM, RunContext, SystemBlock, Tool, TurnDone
+from app.settings import get_settings
+from app.shapes import Brief, Intent, Rules
 
 PROVIDERS = ("anthropic", "gemini")
 TIMEOUT = 120.0
@@ -54,7 +53,7 @@ class LookupInput(BaseModel):
     name: str = Field(description="The candidate's full name")
 
 
-async def _never_run(ctx: RunContext, data: Any) -> dict[str, Any]:
+async def _never_run(ctx: RunContext, data: object) -> JsonObject:
     raise AssertionError("the smoke test answers tool calls itself")
 
 
@@ -64,7 +63,12 @@ LOOKUP = Tool(
     input_model=LookupInput,
     run=_never_run,
 )
-LOOKUP_RESULT = {"name": "Priya Raman", "stage": "replied", "fit": 87, "next_step": "check_in"}
+LOOKUP_RESULT: JsonObject = {
+    "name": "Priya Raman",
+    "stage": "replied",
+    "fit": 87,
+    "next_step": "check_in",
+}
 
 
 class Verdict(BaseModel):
@@ -91,7 +95,7 @@ PROFILE = (
 
 
 class ReplyOut(BaseModel):
-    intent: Literal["interested", "question", "not_now", "decline", "opt_out"]
+    intent: Intent
     summary: str = Field(description="One short sentence saying what the person wrote")
 
 
@@ -125,8 +129,6 @@ async def tool_turn(llm: AgentLLM) -> tuple[int, str]:
         async for item in llm.stream(system=system, history=history, tools=[LOOKUP], effort="low"):
             if isinstance(item, TurnDone):
                 turn = item.turn
-            elif not isinstance(item, TextDelta):  # pragma: no cover
-                raise AssertionError(item)
         if turn is None:
             raise AssertionError("the stream ended without a turn")
         tokens += turn.usage.total
@@ -180,9 +182,6 @@ async def classify(llm: AgentLLM) -> tuple[int, str]:
 
 
 async def guard_check(llm: AgentLLM) -> tuple[int, str]:
-    from app.agents import guard
-    from app.shapes import Brief, Rules
-
     brief = Brief.model_validate(
         {
             "role": {
@@ -234,8 +233,6 @@ async def run_checks(llm: AgentLLM) -> list[Check]:
 
 
 def make_llm(provider: str, model: str | None) -> tuple[AgentLLM | None, str]:
-    from app.settings import get_settings
-
     settings = get_settings()
     if provider == "anthropic":
         if not settings.anthropic_api_key:
@@ -270,15 +267,17 @@ async def _main(args: argparse.Namespace) -> bool:
     all_ok = True
     for provider in args.providers:
         llm, model = make_llm(provider, getattr(args, f"{provider}_model"))
-        print(f"\n{provider} ({model})")
+        sys.stdout.write(f"\n{provider} ({model})\n")
         if llm is None:
-            print(f"  FAIL  {provider.upper()}_API_KEY isn't set")
+            sys.stdout.write(f"  FAIL  {provider.upper()}_API_KEY isn't set\n")
             all_ok = False
             continue
         for c in await run_checks(llm):
             all_ok = all_ok and c.ok
             mark = "pass" if c.ok else "FAIL"
-            print(f"  {mark:<4}  {c.name:<10} {c.seconds:6.2f}s  {c.tokens:>6} tokens  {c.note}")
+            sys.stdout.write(
+                f"  {mark:<4}  {c.name:<10} {c.seconds:6.2f}s  {c.tokens:>6} tokens  {c.note}\n"
+            )
     return all_ok
 
 

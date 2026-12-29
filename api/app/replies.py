@@ -17,8 +17,15 @@ Reading it (`apply_reading`) stores the intent and acts on it:
   replies themselves.
 - `question` and `not_now`: the Writer drafts an answer (`save_answer`, keyed
   `answer:{reply id}`). It goes alone when the intent is in the rules' `answers`, the autonomy
-  level isn't Review everything, and the Writer is confident; otherwise a `reply` decision asks
-  the recruiter to send it, edit it or take over.
+  level isn't Review everything, the reply came by email and the Writer is confident; otherwise
+  a `reply` decision asks the recruiter to send it, edit it or take over. Parley doesn't send on
+  LinkedIn, so an answer there always waits for the recruiter.
+
+Only the newest reply is answered. When the person writes again, the earlier replies close:
+their decisions are withdrawn and an answer that hasn't gone is cancelled, even one already
+approved and waiting out its grace period (`supersede`, when the newer reply is recorded and
+again when it's read). An earlier reply that's read after a newer one arrived still counts as
+an opt-out, a decline or a hand-off; a question or a not-now in it is only noted.
 
 **A reply's state**, in the words the reply card uses: `open` (waiting on the recruiter),
 `answered` (the answer is approved or sent), `taken_over`, `not_now` (closed without an
@@ -30,28 +37,23 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import decisions, outreach, signals
-from app.activity import Actor, record
-from app.people import engaged, stop_contact
+from app import addresses, decisions, outreach, signals
+from app.activity import record
+from app.people import engaged, excluded, stop_contact
 from app.refusals import ActionRefused, BadArgs
-from app.shapes import Intent, NextStep, Rules, dump, effective_rules
-from app.stage import MOVES, set_stage
-from app.tables import Candidate, Decision, Message, Person, Search, User
+from app.shapes import By, Channel, Intent, NextStep, Rules, effective_rules
+from app.stage import CONTACTED, MOVES, set_stage
+from app.status import first_name
+from app.tables import Actor, Candidate, Decision, Message, Person, Search, User
 
 ReplyState = Literal["open", "answered", "taken_over", "not_now", "closed"]
-# Who can have a reply recorded: someone Parley has written to.
-REPLYABLE_STAGES = ("contacted", "replied", "interested", "handed_off")
 REPLY_MAX = 10_000
 SUBJECT_MAX = 200
 BODY_MAX = 10_000
 LINKEDIN_MESSAGE_MAX = 8_000
-
-
-def first_name(name: str) -> str:
-    return name.split()[0] if name.split() else name
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,8 @@ class Thread:
     candidate: Candidate
     person: Person
     search: Search
+    # The address an answer by email would go to (`addresses.next_for`), or None.
+    address: str | None
 
 
 async def owned_reply(session: AsyncSession, user: User, message_id: uuid.UUID) -> Thread | None:
@@ -78,7 +82,11 @@ async def owned_reply(session: AsyncSession, user: User, message_id: uuid.UUID) 
             )
         )
     ).first()
-    return Thread(found[0], found[1], found[2], found[3]) if found else None
+    if not found:
+        return None
+    m, c, p, s = found
+    address = await addresses.next_for(session, c.id, p, datetime.now(UTC))
+    return Thread(m, c, p, s, address.email if address else None)
 
 
 async def answer_for(session: AsyncSession, reply: Message) -> Message | None:
@@ -112,19 +120,18 @@ async def state_of(
     decision = await reply_decision(session, reply)
     if answer is not None and answer.status in ("approved", "sending", "sent"):
         return "answered"
+    got = decision.answer or {} if decision is not None and decision.status == "resolved" else {}
+    if got.get("take_over"):
+        return "taken_over"
+    if await superseded(session, reply):
+        return "closed"
     if decision is not None and decision.status == "resolved":
-        got = decision.answer or {}
-        if got.get("take_over"):
-            return "taken_over"
         return "answered" if got.get("send") else "not_now"
     if decision is not None and decision.status == "withdrawn":
         return "closed"
     if c.stage == "declined" or reply.intent in ("decline", "opt_out"):
         return "closed"
     return "open"
-
-
-# --- recording -------------------------------------------------------------------------------
 
 
 async def stop_follow_ups(session: AsyncSession, c: Candidate) -> int:
@@ -147,8 +154,22 @@ async def stop_follow_ups(session: AsyncSession, c: Candidate) -> int:
     return len(rows)
 
 
-async def supersede(session: AsyncSession, c: Candidate, newer: Message) -> None:
-    """The person wrote again: earlier open replies close, with any answer still waiting
+async def superseded(session: AsyncSession, reply: Message) -> bool:
+    """The person wrote again after this reply."""
+    newer = await session.scalar(
+        select(Message.id)
+        .where(
+            Message.candidate_id == reply.candidate_id,
+            Message.direction == "in",
+            tuple_(Message.created_at, Message.id) > tuple_(reply.created_at, reply.id),
+        )
+        .limit(1)
+    )
+    return newer is not None
+
+
+async def supersede(session: AsyncSession, c: Candidate, newer: Message, person: Person) -> None:
+    """The person wrote again: earlier open replies close, with any answer that hasn't gone
     cancelled, so only the newest is answered."""
     earlier = (
         await session.scalars(
@@ -161,7 +182,22 @@ async def supersede(session: AsyncSession, c: Candidate, newer: Message) -> None
     ).all()
     for reply in earlier:
         answer = await answer_for(session, reply)
-        if answer is not None and answer.status in ("draft", "failed"):
+        if answer is not None and answer.status in ("draft", "failed", "approved"):
+            if answer.status == "approved":
+                await record(
+                    session,
+                    user_id=c.user_id,
+                    actor="parley",
+                    verb="message.cancelled",
+                    search_id=c.search_id,
+                    candidate_id=c.id,
+                    data={
+                        "message_id": str(answer.id),
+                        "label": "answer",
+                        "name": person.name,
+                        "why": f"{first_name(person.name)} wrote again before it went",
+                    },
+                )
             answer.status = "cancelled"
         d = await reply_decision(session, reply)
         if d is not None:
@@ -173,7 +209,7 @@ async def record_reply(
     *,
     candidate: Candidate,
     person: Person,
-    channel: Literal["email", "linkedin"],
+    channel: Channel,
     body: str,
     subject: str | None = None,
     external_id: str | None = None,
@@ -198,7 +234,7 @@ async def record_reply(
     session.add(row)
     await session.flush()
     await stop_follow_ups(session, candidate)
-    await supersede(session, candidate, row)
+    await supersede(session, candidate, row, person)
     engaged(person)
     await record(
         session,
@@ -211,7 +247,7 @@ async def record_reply(
     )
     if candidate.stage == "contacted":
         await set_stage(session, candidate, "replied", actor=actor, why="Replied", name=person.name)
-    candidate.next_step = dump(NextStep(kind="none", label="Reading the reply"))
+    candidate.next_step = NextStep(kind="none", label="Reading the reply")
     signals.queue(
         session,
         signals.candidate_workflow(candidate.id),
@@ -232,7 +268,7 @@ async def record_linkedin_reply(
     first = first_name(p.name)
     if c.stage == "declined":
         raise ActionRefused(f"{p.name} is declined, so there's no conversation to add to.")
-    if c.stage not in REPLYABLE_STAGES:
+    if c.stage not in CONTACTED:
         raise ActionRefused(f"Nothing has gone to {first} yet, so there's no reply to add.")
     text = body.replace("\r\n", "\n").strip()
     if not text:
@@ -244,11 +280,8 @@ async def record_linkedin_reply(
     )
 
 
-# --- answers ---------------------------------------------------------------------------------
-
-
 def check_text(
-    channel: str, subject_line: str, body: str, *, note: bool = True
+    channel: Channel, subject_line: str, body: str, *, note: bool = True
 ) -> tuple[str | None, str]:
     """The subject and body, trimmed, or `BadArgs` saying what's wrong. On LinkedIn, `note` is a
     first note (300 characters); an answer in a conversation already going is a message."""
@@ -289,17 +322,26 @@ async def save_answer(
     *,
     subject_line: str | None,
     body: str | None,
-    author: Literal["you", "parley"],
+    author: By,
 ) -> Message:
     """Write the answer to the reply: replace the text of the one waiting, or create it as a
-    draft keyed `answer:{reply id}`. Raises `ActionRefused` or `BadArgs`."""
+    draft keyed `answer:{reply id}`. Nobody on the never-contact list or ruled out by the
+    account's exclusions is answered. Raises `ActionRefused` or `BadArgs`."""
     reply, c, p, s = t.reply, t.candidate, t.person, t.search
+    if p.do_not_contact is not None:
+        raise ActionRefused(
+            f"{p.name} is on your never-contact list, so there's no answer to write."
+        )
+    owner = await session.get(User, c.user_id)
+    why = excluded(effective_rules(owner.rules, s.rules), p) if owner else None
+    if why is not None:
+        raise ActionRefused(f"{why} Parley won't answer {first_name(p.name)}.")
     answer = await session.scalar(
         select(Message)
         .where(Message.candidate_id == c.id, Message.key == outreach.answer_key(reply.id))
         .with_for_update()
     )
-    if answer is not None and answer.status not in ("cancelled",):
+    if answer is not None and answer.status != "cancelled":
         if answer.status in ("approved", "sending", "sent"):
             raise ActionRefused(f"The answer to {first_name(p.name)} has already been approved.")
         new_subject = subject_line if subject_line is not None else (answer.subject or "")
@@ -312,8 +354,8 @@ async def save_answer(
         return answer
     if s.status == "closed":
         raise ActionRefused("This search is closed, so its messages can't change.")
-    channel: Literal["email", "linkedin"] = "linkedin" if reply.channel == "linkedin" else "email"
-    if channel == "email" and not p.email:
+    channel: Channel = "linkedin" if reply.channel == "linkedin" else "email"
+    if channel == "email" and t.address is None:
         raise ActionRefused(f"There's no email address to answer {first_name(p.name)} at.")
     if body is None or not body.strip():
         raise BadArgs("Write the answer, or take over and reply yourself.")
@@ -339,9 +381,6 @@ async def save_answer(
     answer.due_at = datetime.now(UTC)
     await session.flush()
     return answer
-
-
-# --- reading a reply -------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -396,12 +435,16 @@ async def ask_about_reply(
     )
 
 
-def may_answer_alone(rules: Rules, reading: Reading) -> bool:
+def may_answer_alone(rules: Rules, t: Thread, reading: Reading) -> bool:
+    """The rules let Parley answer this reply alone, the Writer is confident, and the reply came
+    by email: Parley doesn't send on LinkedIn."""
     return (
         rules.autonomy != "everything"
         and reading.intent in rules.answers
         and reading.confident
         and reading.handoff is None
+        and t.reply.channel == "email"
+        and t.address is not None
     )
 
 
@@ -411,12 +454,12 @@ def may_confirm_opt_out(rules: Rules, t: Thread) -> bool:
         rules.autonomy != "everything"
         and "opt_out" in rules.answers
         and t.reply.channel == "email"
-        and bool(t.person.email)
+        and t.address is not None
     )
 
 
 def opt_out_note(user: User, person: Person) -> str:
-    me = user.name.split()[0] if user.name.split() else user.name
+    me = first_name(user.name)
     return (
         f"Thanks for letting me know, {first_name(person.name)}. I've taken you off my list and "
         f"won't contact you again.\n\n{me}"
@@ -449,6 +492,16 @@ async def confirm_opt_out(session: AsyncSession, user: User, t: Thread) -> Messa
     return note
 
 
+async def current_rules(session: AsyncSession, user: User, t: Thread) -> Rules:
+    """The rules as they are now, with the search held until the transaction ends: a rules
+    change made while the reply was being read either lands first or waits and then puts back
+    what this approves (`drafts.regate`)."""
+    await session.flush()
+    await session.refresh(t.search, with_for_update={"key_share": True})
+    await session.refresh(user)
+    return effective_rules(user.rules, t.search.rules)
+
+
 async def apply_reading(
     session: AsyncSession,
     user: User,
@@ -464,7 +517,8 @@ async def apply_reading(
 
     `quiet` is for a reply that arrives after Parley stopped working with the person (handed
     off, taken over, declined, or the search closed): an opt-out or a decline is still
-    recorded, and anything else is only noted, since the recruiter is the one talking to them."""
+    recorded, and anything else is only noted, since the recruiter is the one talking to them.
+    A question or a not-now the person wrote again after is only noted too."""
     reply, c, p = t.reply, t.candidate, t.person
     reply.intent = reading.intent
     rules = effective_rules(user.rules, t.search.rules)
@@ -498,7 +552,13 @@ async def apply_reading(
         why = f"{first} {reading.handoff}" if reading.handoff else reading.summary or "Interested"
         await hand_off(session, t, why=why)
         return "handed_off"
-    if answer is not None and may_answer_alone(rules, reading):
+    if await superseded(session, reply):
+        if answer is not None and answer.status in ("draft", "failed"):
+            answer.status = "cancelled"
+        return "noted"
+    # An answer to an earlier reply approved while this one was being recorded doesn't go.
+    await supersede(session, c, reply, p)
+    if answer is not None and may_answer_alone(await current_rules(session, user, t), t, reading):
         answer.status = "approved"
         answer.due_at = datetime.now(UTC)
         return "answered"
@@ -508,13 +568,15 @@ async def apply_reading(
 
 async def mark_handoff_done(session: AsyncSession, user: User, c: Candidate, p: Person) -> None:
     """The recruiter has dealt with a handed-over person: the decision is resolved and the
-    candidate moves to `handed_off`."""
+    candidate moves to `handed_off`. The caller holds the candidate's row
+    (`candidates.lock`), so marking it twice at once refuses the second."""
     d = await decisions.open_one(session, user_id=user.id, kind="handoff", candidate_id=c.id)
-    if d is None and c.stage != "handed_off":
+    if d is None:
+        if c.stage == "handed_off":
+            raise ActionRefused(f"{p.name}'s hand-off is already marked handled.")
         words = "declined" if c.stage == "declined" else "not handed to you"
         raise ActionRefused(f"{p.name} is {words}, so there's nothing to mark handled.")
-    if d is not None:
-        await decisions.resolve(session, d, {"handled": True})
+    await decisions.resolve(session, d, {"handled": True})
     if "handed_off" in MOVES[c.stage]:
         await set_stage(session, c, "handed_off", actor="you", why="Handled", name=p.name)
     await record(

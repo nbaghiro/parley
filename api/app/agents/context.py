@@ -8,7 +8,8 @@ Every turn is built in the same order, so the stable parts stay cached between t
 4. the thread's subject: for a search, its brief, rules, pipeline, next steps, open decisions and
    the activity since Parley's last turn; for Today, every open search's status line, every open
    decision in summary and the activity since the last turn;
-5. the conversation: the turns after the latest summary, oldest first. Parley's cards are short
+5. the conversation: the turns after the latest summary, oldest first, stopping before any
+   recruiter message sent after the one being answered. Parley's cards are short
    text references (`[people card: proposed people in Staff ML Engineer]`) and updates are
    marked as automated events (`[update, 03:12] ...`).
 
@@ -32,15 +33,17 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
-from app import activity, decisions, turns
+from app import activity, candidates, decisions, turns
 from app.activity import RUN_FINISHED
+from app.agents.engine import AssistantTurn, Msg, Usage, UserText
 from app.agents.roles import PLANNER, Role
-from app.agents.runtime import AgentLLM, AssistantTurn, Msg, SystemBlock, Usage, UserText
+from app.agents.runtime import AgentLLM, SystemBlock
 from app.agents.summarise import summarise
 from app.providers import storage
 from app.settings import get_settings
-from app.shapes import SEARCH_RULE_KEYS, Brief, Rules, dump, effective_rules
+from app.shapes import SEARCH_RULE_KEYS, brief_view, dump, effective_rules
 from app.tables import (
     Activity,
     Candidate,
@@ -70,11 +73,8 @@ class Context:
     usage: list[Usage] = field(default_factory=list)
 
 
-# --- part 3: the recruiter -------------------------------------------------------------------
-
-
 async def recruiter_block(session: AsyncSession, user: User, now: datetime) -> str:
-    rules = Rules.model_validate(user.rules)
+    rules = user.rules
     local = now.astimezone(ZoneInfo(rules.quiet_hours.tz))
     connections = (
         await session.scalars(
@@ -97,9 +97,6 @@ async def recruiter_block(session: AsyncSession, user: User, now: datetime) -> s
             "Connections: " + (json.dumps(linked, sort_keys=True) if linked else "none"),
         ]
     )
-
-
-# --- part 4: the subject ---------------------------------------------------------------------
 
 
 async def last_parley_at(
@@ -127,7 +124,7 @@ async def activity_since(
         await session.scalars(query.order_by(Activity.created_at.desc()).limit(ACTIVITY_SHOWN))
     ).all()
     texts = await activity.describe(session, rows)
-    tz = Rules.model_validate(user.rules).quiet_hours.tz
+    tz = user.rules.quiet_hours.tz
     return [
         f"{_clock(r.created_at, tz)} {'you' if r.actor == 'you' else 'Parley'}: {texts[r.id]}"
         for r in reversed(rows)
@@ -143,7 +140,7 @@ def _clock(at: datetime, tz: str, now: datetime | None = None) -> str:
 
 async def pipeline(session: AsyncSession, search: Search) -> dict[str, dict[str, int]]:
     """People by stage, with how many of them reach the fit line."""
-    line = Brief.model_validate(search.brief).line.value
+    line = search.brief.line.value
     rows = (
         await session.execute(
             select(Candidate.stage, Candidate.fit).where(Candidate.search_id == search.id)
@@ -161,23 +158,11 @@ async def pipeline(session: AsyncSession, search: Search) -> dict[str, dict[str,
 
 
 async def next_due(session: AsyncSession, search: Search) -> list[str]:
-    rows = (
-        await session.execute(
-            select(Person.name, Candidate.next_step)
-            .join(Person, Person.id == Candidate.person_id)
-            .where(Candidate.search_id == search.id, Candidate.next_step.is_not(None))
-        )
-    ).all()
-    steps = [
-        (
-            str(step.get("at") or "~"),
-            f"{name}: {step.get('kind')} {step.get('label') or ''}".strip(),
-        )
-        for name, step in rows
-        if step and step.get("kind") not in (None, "none")
-    ]
-    steps.sort()
-    return [f"{text}{'' if at == '~' else f' at {at}'}" for at, text in steps[:NEXT_SHOWN]]
+    lines: list[str] = []
+    for step in await candidates.next_steps(session, search, NEXT_SHOWN):
+        text = f"{step['name']}: {step['kind']} {step['label'] or ''}".strip()
+        lines.append(text if step["at"] is None else f"{text} at {step['at']}")
+    return lines
 
 
 async def open_decisions(
@@ -205,7 +190,7 @@ async def open_decisions(
             continue
         d, name = by_id[item.decision_id]
         payload = d.payload or {}
-        detail = payload.get("why") or payload.get("summary") or payload.get("guard") or ""
+        detail = str(payload.get("why") or payload.get("summary") or payload.get("guard") or "")
         where = "" if search_id is not None else f" in {item.search_title}"
         who = f" {name}" if name else ""
         lines.append(f"{d.kind}{who}{where} (decision {d.id}){': ' + detail if detail else ''}")
@@ -218,8 +203,8 @@ async def open_decisions(
 
 
 async def status_line(session: AsyncSession, search: Search) -> str:
-    stages = await pipeline(session, search)
-    counts = ", ".join(f"{v['people']} {k}" for k, v in sorted(stages.items())) or "nobody yet"
+    stages = await candidates.by_stage(session, search)
+    counts = ", ".join(f"{n} {k}" for k, n in sorted(stages.items())) or "nobody yet"
     return f'"{search.title}" (id {search.id}): {search.status}; {counts}'
 
 
@@ -228,14 +213,11 @@ async def subject_block(
 ) -> str:
     lines: list[str]
     if search is not None:
-        brief = Brief.model_validate(search.brief)
-        view = dump(brief)
-        view["source"] = {"kind": brief.source.value.kind}
         rules = dump(effective_rules(user.rules, search.rules))
         lines = [
             "# This thread",
             f'The search "{search.title}" (id {search.id}), status {search.status}.',
-            "Brief: " + json.dumps(view, sort_keys=True),
+            "Brief: " + json.dumps(brief_view(search.brief), sort_keys=True),
             "Effective rules: "
             + json.dumps({k: v for k, v in rules.items() if k in SEARCH_RULE_KEYS}, sort_keys=True),
             "Pipeline by stage: " + json.dumps(await pipeline(session, search), sort_keys=True),
@@ -252,8 +234,10 @@ async def subject_block(
         ).all()
         lines = [
             "# This thread",
-            "The Today conversation, across every search. Name a search by its id when you act "
-            "on it.",
+            (
+                "The Today conversation, across every search. Name a search by its id when you "
+                "act on it."
+            ),
             "Open searches:",
             *[f"- {await status_line(session, s)}" for s in open_searches],
         ]
@@ -262,14 +246,11 @@ async def subject_block(
         scope = None
     waiting = await open_decisions(session, user, scope)
     lines.append("Open decisions:")
-    lines.extend(f"- {w}" for w in waiting) if waiting else lines.append("- none")
+    lines.extend([f"- {w}" for w in waiting] or ["- none"])
     happened = await activity_since(session, user, scope, since)
     lines.append("Since your last turn here:")
-    lines.extend(f"- {h}" for h in happened) if happened else lines.append("- nothing new")
+    lines.extend([f"- {h}" for h in happened] or ["- nothing new"])
     return "\n".join(lines)
-
-
-# --- part 5: the conversation ----------------------------------------------------------------
 
 
 class CardLabels:
@@ -345,10 +326,11 @@ class CardLabels:
         return card_type
 
 
-def attachments(user_id: uuid.UUID, turn: Turn) -> list[storage.StoredFile]:
+async def attachments(user_id: uuid.UUID, turn: Turn) -> list[storage.StoredFile]:
+    """The turn's files with their text, read from storage off the event loop."""
     found = []
     for item in turn.attachments:
-        stored = storage.get(user_id, str(item.get("key", "")))
+        stored = await run_in_threadpool(storage.get, user_id, item.key)
         if stored is not None:
             found.append(stored)
     return found
@@ -363,16 +345,22 @@ def _csv_preview(f: storage.StoredFile) -> str:
     return f'Attached file "{f.name}" (a CSV export, about {rows} rows). Its first lines:\n{head}'
 
 
-def recruiter_text(user_id: uuid.UUID, turn: Turn, *, with_files: bool) -> str:
+def recruiter_text(turn: Turn, files: list[storage.StoredFile]) -> str:
+    """The recruiter's newest message as the model reads it, with its files' text."""
     parts = [turn.body.strip()] if turn.body.strip() else []
-    for f in attachments(user_id, turn):
+    for f in files:
         pages = f" ({f.pages} pages)" if f.pages and f.pages > 1 else ""
-        if with_files and f.content_type == "text/csv":
+        if f.content_type == "text/csv":
             parts.append(_csv_preview(f))
-        elif with_files:
-            parts.append(f'Attached file "{f.name}"{pages}:\n{f.text}')
         else:
-            parts.append(f'[Attached file "{f.name}"]')
+            parts.append(f'Attached file "{f.name}"{pages}:\n{f.text}')
+    return "\n\n".join(parts)
+
+
+def _earlier_text(turn: Turn) -> str:
+    """An earlier message of the recruiter's: its files by name only."""
+    parts = [turn.body.strip()] if turn.body.strip() else []
+    parts.extend(f'[Attached file "{a.name}"]' for a in turn.attachments)
     return "\n\n".join(parts)
 
 
@@ -383,14 +371,14 @@ async def render(session: AsyncSession, user: User, rows: list[Turn], now: datet
     """Turns as the model sees them: the recruiter as user text, Parley as assistant text with
     card references, updates as marked automated events. History starts on a user message."""
     labels = CardLabels(session, user.id)
-    tz = Rules.model_validate(user.rules).quiet_hours.tz
+    tz = user.rules.quiet_hours.tz
     out: list[Msg] = []
     for t in rows:
-        cards = " ".join([await labels.label(c.get("type", ""), c.get("ref", "")) for c in t.cards])
+        cards = " ".join([await labels.label(c.type, c.ref) for c in t.cards])
         if t.kind == "summary":
             out.append(UserText(f"{SUMMARY_LEAD}\n{t.body}"))
         elif t.speaker == "you":
-            out.append(UserText(recruiter_text(user.id, t, with_files=False)))
+            out.append(UserText(_earlier_text(t)))
         elif t.kind == "update":
             body = " ".join(p for p in (t.body.strip(), cards) if p)
             out.append(UserText(f"[update, {_clock(t.created_at, tz, now)}] {body}"))
@@ -417,7 +405,7 @@ def transcript(rows: list[Turn]) -> str:
             if t.kind == "update"
             else "Parley"
         )
-        cards = ", ".join(f"{c.get('type')} card" for c in t.cards)
+        cards = ", ".join(f"{c.type} card" for c in t.cards)
         lines.append(f"{who}: {t.body.strip()}" + (f" (showed {cards})" if cards else ""))
     return "\n".join(lines)
 
@@ -453,7 +441,11 @@ async def fold(
     return [folded, *keep], usage
 
 
-# --- the whole context -----------------------------------------------------------------------
+def _upto(rows: list[Turn], answering: Turn) -> list[Turn]:
+    for i, t in enumerate(rows):
+        if t.speaker == "you" and t.id != answering.id and t.created_at > answering.created_at:
+            return rows[:i]
+    return rows
 
 
 async def build(
@@ -463,11 +455,14 @@ async def build(
     llm: AgentLLM,
     *,
     exclude: tuple[uuid.UUID, ...] = (),
+    answering: Turn | None = None,
     role: Role = PLANNER,
     now: datetime | None = None,
     fold_history: bool = True,
 ) -> Context:
-    """Everything but the newest recruiter message, which the caller appends with its files."""
+    """Everything but the newest recruiter message, which the caller appends with its files.
+    With `answering`, the conversation stops before the next recruiter message after it, so a
+    reply never sees a message the recruiter sent later."""
     when = now or datetime.now(UTC)
     search_id = search.id if search is not None else None
     since = await last_parley_at(session, user.id, search_id, set(exclude)) or (when - FIRST_LOOK)
@@ -483,6 +478,8 @@ async def build(
         )
         if t.id not in exclude
     ]
+    if answering is not None:
+        rows = _upto(rows, answering)
     usage: list[Usage] = []
     if fold_history:
         rows, spent = await fold(session, user, search_id, llm, rows)

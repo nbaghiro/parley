@@ -14,9 +14,11 @@ include them either way. With the flag on:
   a new address and returns a token for it, so each Playwright spec gets rows of its own. With
   `brief: false` the account gets no seeded morning summary (and no record of today's), so the
   day's run writes it once `brief_at` has passed.
-- `GET /api/dev/outbox` (signed in) lists the emails sent for the signed-in recruiter, newest
-  first, rendered as Gmail was given them: the body with the footer and the unsubscribe link.
-  The end-to-end specs read the link from here and follow it.
+- `GET /api/dev/gmail/sent` (signed in, and only with `FAKE_PROVIDERS=true`) lists what the
+  fake Gmail took from the signed-in recruiter's mailbox, newest first, read from the message
+  it stored: the recipient, the sender, the subject, the body with the footer, the unsubscribe
+  and threading headers, and the Parley message and candidate its Message-ID names (none for a
+  note to the recruiter). The end-to-end specs count sends and follow unsubscribe links here.
 - `GET /api/dev/gmail/expired-state` (signed in) answers a Gmail consent `state` for the
   signed-in recruiter that has already expired, so a spec can run the real callback on a stale
   link without waiting ten minutes.
@@ -44,28 +46,31 @@ include them either way. With the flag on:
   see `app.providers.fake_people`). Only with `FAKE_PROVIDERS=true`.
 """
 
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime
+from email import message_from_bytes, policy
 from email.message import EmailMessage
-from email.utils import format_datetime, formataddr, make_msgid
-from typing import Annotated, Literal
+from email.utils import format_datetime, formataddr, make_msgid, parseaddr
+from typing import Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import auth, demo
+from app import addresses, auth, demo, mail, morning, temporal
+from app.activity import RUN_FINISHED
 from app.checks import gmail_connection
 from app.db import Session
 from app.errors import errors, not_found, problem
-from app.outreach import header_id, render
-from app.providers import fake_people
+from app.outreach import header_id
+from app.providers import fake_outreach, fake_people
+from app.routes.auth import EmailField
+from app.routes.connections import gmail_state
 from app.settings import get_settings
-from app.shapes import Rules
+from app.signals import day_workflow
 from app.tables import Activity, Candidate, Message, Person
-
-router = APIRouter(prefix="/api/dev", tags=["dev"], responses=errors(404))
 
 
 async def dev_only() -> None:
@@ -73,19 +78,9 @@ async def dev_only() -> None:
         raise not_found("That page")
 
 
-DevOnly = Depends(dev_only)
-
-
-def _email(value: str) -> str:
-    value = auth.normalize_email(value)
-    local, at, domain = value.partition("@")
-    if not (local and at and "." in domain) or len(value) > 320 or " " in value:
-        raise ValueError("Enter a valid email address")
-    return value
-
-
-EmailField = Annotated[str, AfterValidator(_email)]
-Stage = demo.Stage
+router = APIRouter(
+    prefix="/api/dev", tags=["dev"], responses=errors(404), dependencies=[Depends(dev_only)]
+)
 
 
 class Jwk(BaseModel):
@@ -114,7 +109,7 @@ class Token(BaseModel):
 
 
 class DemoAccount(BaseModel):
-    key: Stage
+    key: demo.Stage
     email: str
     name: str
     stage: str
@@ -123,7 +118,7 @@ class DemoAccount(BaseModel):
 
 
 class NewAccount(BaseModel):
-    stage: Stage
+    stage: demo.Stage
     # False: no seeded morning summary, so the day's run writes today's.
     brief: bool = True
 
@@ -133,12 +128,12 @@ class SeededAccount(DemoAccount):
     expires_in: int
 
 
-@router.get("/jwks.json", response_model=Jwks, dependencies=[DevOnly])
+@router.get("/jwks.json", response_model=Jwks)
 async def dev_jwks() -> Jwks:
     return Jwks(keys=[Jwk.model_validate(auth.dev_jwk())])
 
 
-@router.post("/token", response_model=Token, dependencies=[DevOnly])
+@router.post("/token", response_model=Token)
 async def dev_token(body: TokenRequest) -> Token:
     return Token(
         token=auth.mint_dev_token(body.email, body.name, verified=body.verified),
@@ -146,7 +141,7 @@ async def dev_token(body: TokenRequest) -> Token:
     )
 
 
-@router.get("/accounts", response_model=list[DemoAccount], dependencies=[DevOnly])
+@router.get("/accounts", response_model=list[DemoAccount])
 async def dev_accounts() -> list[DemoAccount]:
     return [
         DemoAccount(
@@ -156,7 +151,7 @@ async def dev_accounts() -> list[DemoAccount]:
     ]
 
 
-@router.post("/accounts", status_code=201, response_model=SeededAccount, dependencies=[DevOnly])
+@router.post("/accounts", status_code=201, response_model=SeededAccount)
 async def dev_seed_account(body: NewAccount, session: Session) -> SeededAccount:
     template = demo.account_for(body.stage)
     email = f"e2e.{body.stage}.{secrets.token_hex(4)}@{demo.DOMAIN}"
@@ -175,78 +170,89 @@ async def dev_seed_account(body: NewAccount, session: Session) -> SeededAccount:
     )
 
 
-class OutboxEmail(BaseModel):
-    message_id: str
-    candidate_id: str
-    to: str
-    sender: str
-    subject: str
-    # The body as sent: the message, the footer and the unsubscribe link.
-    text: str
-    unsubscribe_url: str
-    thread_id: str | None
-    sent_at: datetime
-
-
 class GmailState(BaseModel):
     state: str
 
 
-@router.get("/gmail/expired-state", response_model=GmailState, dependencies=[DevOnly])
+@router.get("/gmail/expired-state", response_model=GmailState)
 async def dev_expired_gmail_state(user: auth.CurrentUser) -> GmailState:
-    from app.routes.connections import gmail_state
-
     return GmailState(state=gmail_state(user, "/settings", ttl=-60))
 
 
-@router.get("/outbox", response_model=list[OutboxEmail], dependencies=[DevOnly])
-async def dev_outbox(user: auth.CurrentUser, session: Session) -> list[OutboxEmail]:
-    rows = (
-        await session.execute(
-            select(Message, Candidate, Person)
-            .join(Candidate, Candidate.id == Message.candidate_id)
-            .join(Person, Person.id == Candidate.person_id)
-            .where(
-                Message.user_id == user.id,
-                Message.channel == "email",
-                Message.direction == "out",
-                Message.status == "sent",
-                Person.email.is_not(None),
-            )
-            .order_by(Message.sent_at.desc())
-            .limit(50)
-        )
-    ).all()
+class GmailSent(BaseModel):
+    gmail_id: str
+    thread_id: str
+    to: str
+    sender: str
+    subject: str
+    # The body as Gmail took it: the message, the footer and the unsubscribe link.
+    text: str
+    unsubscribe_url: str | None
+    one_click: bool
+    in_reply_to: str | None
+    references: str | None
+    # The Parley message its Message-ID names, and that message's candidate.
+    message_id: str | None
+    candidate_id: str | None
+    sent_at: datetime
+
+
+PARLEY_ID = re.compile(r"<parley-([0-9a-f-]{36})@")
+
+
+def _header(email: EmailMessage, name: str) -> str | None:
+    value = email.get(name)
+    return str(value).strip() if value is not None else None
+
+
+def _parley_id(email: EmailMessage) -> uuid.UUID | None:
+    found = PARLEY_ID.match(_header(email, "Message-ID") or "")
+    return uuid.UUID(found[1]) if found else None
+
+
+@router.get("/gmail/sent", response_model=list[GmailSent], responses=errors(409))
+async def dev_gmail_sent(user: auth.CurrentUser, session: Session) -> list[GmailSent]:
+    if not get_settings().fakes("gmail"):
+        raise problem(409, "not_fake", "What Gmail took is only kept by the fake Gmail.")
     connection = await gmail_connection(session, user.id)
-    sender = connection.handle if connection else user.email
-    rules = Rules.model_validate(user.rules)
-    out: list[OutboxEmail] = []
-    for message, candidate, person in rows:
-        rendered = render(
-            user=user,
-            rules=rules,
-            sender=sender,
-            candidate=candidate,
-            person=person,
-            message=message,
+    mailboxes = {user.email.lower(), *([connection.handle.lower()] if connection else [])}
+    taken = [
+        (m, message_from_bytes(m.raw, _class=EmailMessage, policy=policy.default))
+        for box in sorted(mailboxes)
+        for m in fake_outreach.mailbox_messages(box)
+        if "SENT" in m.labels
+    ]
+    ids = {i for _, email in taken if (i := _parley_id(email)) is not None}
+    rows = await session.execute(
+        select(Message.id, Message.candidate_id).where(
+            Message.user_id == user.id, Message.id.in_(ids)
         )
+    )
+    candidates = {row.id: row.candidate_id for row in rows}
+    out: list[GmailSent] = []
+    for m, email in taken:
+        message_id = _parley_id(email)
+        candidate_id = candidates.get(message_id) if message_id else None
+        body = email.get_body(("plain",))
         out.append(
-            OutboxEmail(
-                message_id=str(message.id),
-                candidate_id=str(candidate.id),
-                to=person.email or "",
-                sender=sender,
-                subject=message.subject or "",
-                text=rendered.text,
-                unsubscribe_url=rendered.unsubscribe,
-                thread_id=message.thread_id,
-                sent_at=message.sent_at or message.created_at,
+            GmailSent(
+                gmail_id=m.id,
+                thread_id=m.thread_id,
+                to=parseaddr(_header(email, "To") or "")[1],
+                sender=parseaddr(_header(email, "From") or "")[1],
+                subject=_header(email, "Subject") or "",
+                text=body.get_content() if isinstance(body, EmailMessage) else "",
+                unsubscribe_url=(_header(email, "List-Unsubscribe") or "").strip("<>") or None,
+                one_click=_header(email, "List-Unsubscribe-Post") == "List-Unsubscribe=One-Click",
+                in_reply_to=_header(email, "In-Reply-To"),
+                references=_header(email, "References"),
+                message_id=str(message_id) if message_id else None,
+                candidate_id=str(candidate_id) if candidate_id else None,
+                sent_at=datetime.fromtimestamp((m.internal_date or 0) / 1000, UTC),
             )
         )
-    return out
+    return sorted(out, key=lambda e: e.sent_at, reverse=True)
 
-
-# --- the fake inbox --------------------------------------------------------------------------
 
 InboxKind = Literal["reply", "auto_reply", "bounce", "complaint", "unrelated"]
 
@@ -280,7 +286,7 @@ DEFAULT_REPLY = (
 )
 
 
-def _inbox_mail(
+def inbox_mail(
     kind: InboxKind,
     *,
     candidate: Person,
@@ -291,6 +297,7 @@ def _inbox_mail(
 ) -> bytes:
     """The message as it would arrive, as raw RFC 2822 bytes."""
     original = header_id(sent.id, mailbox)
+    to = sent.address or next(iter(addresses.emails_of(candidate)), "")
     subject = sent.subject or "Your message"
     if kind in ("reply", "auto_reply", "unrelated"):
         mail = EmailMessage()
@@ -302,11 +309,7 @@ def _inbox_mail(
             mail["Subject"] = "This week's news"
             mail.set_content(body or "Nothing to do with any candidate.")
             return mail.as_bytes()
-        mail["From"] = (
-            formataddr(("", sender))
-            if sender
-            else formataddr((candidate.name, candidate.email or ""))
-        )
+        mail["From"] = formataddr(("", sender)) if sender else formataddr((candidate.name, to))
         mail["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
         mail["In-Reply-To"] = original
         mail["References"] = original
@@ -320,22 +323,20 @@ def _inbox_mail(
         return mail.as_bytes()
 
     boundary = f"report-{secrets.token_hex(8)}"
-    headers = f"Message-ID: {original}\r\nFrom: {mailbox}\r\nTo: {candidate.email}\r\n"
+    headers = f"Message-ID: {original}\r\nFrom: {mailbox}\r\nTo: {to}\r\n"
     if kind == "bounce":
         top = (
             "From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>\r\n"
             "Subject: Delivery Status Notification (Failure)\r\n"
-            f"X-Failed-Recipients: {candidate.email}\r\n"
+            f"X-Failed-Recipients: {to}\r\n"
             f"References: {original}\r\n"
         )
         report_type = "delivery-status"
-        text = body or (
-            f"Your message to {candidate.email} couldn't be delivered: the address doesn't exist."
-        )
+        text = body or (f"Your message to {to} couldn't be delivered: the address doesn't exist.")
         report = (
             "Content-Type: message/delivery-status\r\n\r\n"
             "Reporting-MTA: dns; googlemail.com\r\n\r\n"
-            f"Final-Recipient: rfc822; {candidate.email}\r\nAction: failed\r\nStatus: 5.1.1\r\n"
+            f"Final-Recipient: rfc822; {to}\r\nAction: failed\r\nStatus: 5.1.1\r\n"
         )
     else:
         top = "From: Feedback Loop <fbl@isp.example>\r\nSubject: Complaint about your message\r\n"
@@ -344,7 +345,7 @@ def _inbox_mail(
         report = (
             "Content-Type: message/feedback-report\r\n\r\n"
             "Feedback-Type: abuse\r\nUser-Agent: fake-fbl/1.0\r\nVersion: 1\r\n"
-            f"Original-Rcpt-To: {candidate.email}\r\n"
+            f"Original-Rcpt-To: {to}\r\n"
         )
     raw = (
         f"{top}To: {mailbox}\r\nDate: {format_datetime(datetime.now(UTC))}\r\n"
@@ -358,15 +359,10 @@ def _inbox_mail(
     return raw.encode()
 
 
-@router.post(
-    "/gmail/inbox", response_model=InboxDelivered, dependencies=[DevOnly], responses=errors(409)
-)
+@router.post("/gmail/inbox", response_model=InboxDelivered, responses=errors(409))
 async def dev_gmail_inbox(
     body: InboxRequest, user: auth.CurrentUser, session: Session
 ) -> InboxDelivered:
-    from app import mail
-    from app.providers import fake_outreach
-
     if not get_settings().fakes("gmail"):
         raise problem(409, "not_fake", "The fake inbox needs the fake Gmail (FAKE_PROVIDERS).")
     connection = await gmail_connection(session, user.id)
@@ -393,7 +389,7 @@ async def dev_gmail_inbox(
     if found is None:
         raise not_found("A sent email to that person")
     sent, candidate = found
-    raw = _inbox_mail(
+    raw = inbox_mail(
         body.kind,
         candidate=candidate,
         sent=sent,
@@ -431,13 +427,10 @@ class BriefWritten(BaseModel):
     turn_id: str
 
 
-@router.post("/brief", response_model=BriefWritten, dependencies=[DevOnly])
+@router.post("/brief", response_model=BriefWritten)
 async def dev_brief(
     user: auth.CurrentUser, session: Session, body: BriefRequest | None = None
 ) -> BriefWritten:
-    from app import morning
-    from app.activity import RUN_FINISHED
-
     if body is not None and body.allowance_spent:
         session.add(
             Activity(
@@ -460,16 +453,13 @@ class DayStarted(BaseModel):
     schedule_id: str
 
 
-@router.post("/day", response_model=DayStarted, dependencies=[DevOnly])
+@router.post("/day", response_model=DayStarted)
 async def dev_day(user: auth.CurrentUser) -> DayStarted:
     """Run the recruiter's day now: set their daily schedule in Temporal and trigger it, so the
     worker runs DayWorkflow (the brief, the digest, the quiet-search and skip-pattern checks)
     the way it would at `brief_at`."""
-    from app import temporal
-    from app.signals import day_workflow
-
     settings = get_settings()
-    rules = Rules.model_validate(user.rules)
+    rules = user.rules
     client = await temporal.connect(settings)
     await temporal.set_day_schedule(
         client,
@@ -488,7 +478,7 @@ class PeopleSearchMode(BaseModel):
     mode: fake_people.Mode
 
 
-@router.put("/people-search", response_model=PeopleSearchMode, dependencies=[DevOnly])
+@router.put("/people-search", response_model=PeopleSearchMode)
 async def dev_people_search(body: PeopleSearchMode, user: auth.CurrentUser) -> PeopleSearchMode:
     if not get_settings().fakes("pdl"):
         raise problem(409, "real_provider", "People search is the real People Data Labs here.")

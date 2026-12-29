@@ -49,13 +49,13 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime
-from typing import Annotated, Any
+from typing import Annotated
 from urllib.parse import urlsplit
 
 import httpx
 import jwt
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
@@ -69,7 +69,7 @@ from app.db import Session
 from app.errors import problem
 from app.observability import set_user
 from app.settings import get_settings
-from app.shapes import Footer, Rules, dump
+from app.shapes import Footer, Rules
 from app.tables import User
 
 ALGORITHM = "EdDSA"
@@ -116,9 +116,6 @@ def neon_issuer() -> str:
     return origin(get_settings().neon_auth_url)
 
 
-# --- Neon Auth's key set ---------------------------------------------------------------------
-
-
 class Jwks:
     """A cached JSON Web Key Set, fetched again on an unknown `kid` or after `JWKS_TTL`.
 
@@ -132,13 +129,13 @@ class Jwks:
     def __init__(self, url: str) -> None:
         self.url = url
         self._keys: dict[str, jwt.PyJWK] = {}
-        self._fetched = 0.0  # the last successful fetch (monotonic), 0 when none
-        self._attempted = 0.0  # the last fetch, successful or not
+        self.fetched = 0.0  # the last successful fetch (monotonic), 0 when none
+        self.attempted = 0.0  # the last fetch, successful or not
         self._error: AuthUnavailable | None = None  # why the last fetch failed, if it did
         self._lock = asyncio.Lock()
 
     async def _fetch(self) -> None:
-        self._attempted = time.monotonic()
+        self.attempted = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=JWKS_TIMEOUT) as client:
                 resp = await client.get(self.url)
@@ -148,14 +145,14 @@ class Jwks:
             self._error = AuthUnavailable(f"couldn't read {self.url}: {e}")
             raise self._error from e
         self._keys = {k.key_id: k for k in found.keys if k.key_id}
-        self._fetched = time.monotonic()
+        self.fetched = time.monotonic()
         self._error = None
 
     def _due(self, kid: str) -> bool:
         now = time.monotonic()
-        if self._attempted and now - self._attempted < REFRESH_FLOOR:
+        if self.attempted and now - self.attempted < REFRESH_FLOOR:
             return False
-        if not self._fetched or now - self._fetched > JWKS_TTL:
+        if not self.fetched or now - self.fetched > JWKS_TTL:
             return True
         return kid not in self._keys
 
@@ -196,9 +193,6 @@ def reset_jwks() -> None:
     _jwks = None
 
 
-# --- the development issuer ------------------------------------------------------------------
-
-
 def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -235,13 +229,9 @@ def dev_jwk() -> dict[str, str]:
     }
 
 
-def normalize_email(value: str) -> str:
-    return value.strip().lower()
-
-
 def dev_sub(email: str) -> str:
     """The `sub` a development token carries for an address, and so the demo rows' `auth_id`."""
-    return DEV_PREFIX + normalize_email(email)
+    return DEV_PREFIX + identity.normalize_email(email)
 
 
 def mint_dev_token(
@@ -257,7 +247,7 @@ def mint_dev_token(
         "iss": DEV_ISSUER,
         "aud": DEV_ISSUER,
         "sub": dev_sub(email),
-        "email": normalize_email(email),
+        "email": identity.normalize_email(email),
         "name": name.strip(),
         "emailVerified": verified,
         "iat": now,
@@ -267,12 +257,9 @@ def mint_dev_token(
     return jwt.encode(payload, dev_private_key(), algorithm=ALGORITHM, headers={"kid": dev_kid()})
 
 
-# --- verification ----------------------------------------------------------------------------
-
-
-def _decode(token: str, key: Any, issuer: str) -> dict[str, Any]:
+def _decode(token: str, key: Ed25519PublicKey | jwt.PyJWK, issuer: str) -> dict[str, object]:
     try:
-        claims: dict[str, Any] = jwt.decode(
+        claims: dict[str, object] = jwt.decode(
             token,
             key=key,
             algorithms=[ALGORITHM],
@@ -326,7 +313,7 @@ async def verify_token(token: str) -> Claims:
     email = claims.get("email")
     if not isinstance(email, str) or "@" not in email:
         raise InvalidToken("the token carries no email")
-    email = normalize_email(email)
+    email = identity.normalize_email(email)
     name = claims.get("name")
     name = name.strip() if isinstance(name, str) else ""
     image = claims.get("image", claims.get("picture"))
@@ -336,14 +323,14 @@ async def verify_token(token: str) -> Claims:
     )
 
 
-# --- the recruiter ---------------------------------------------------------------------------
-
-
 async def provision(session: AsyncSession, claims: Claims) -> User:
     """The `user` row for these claims, created on the first request. Two first requests in
-    parallel both land on the same row."""
+    parallel both land on the same row. Raises `InvalidToken` rather than make a row for an
+    account that is being deleted or was just deleted (`SessionCache.retire_sub`)."""
     user = await session.scalar(select(User).where(User.auth_id == claims.sub))
     if user is None:
+        if sessions.retired(claims.sub):
+            raise InvalidToken("the account was deleted")
         await session.scalar(
             insert(User)
             .values(
@@ -351,14 +338,12 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
                 email=claims.email,
                 name=claims.name,
                 image=claims.image,
-                rules=dump(Rules(footer=Footer(name=claims.name))),
+                rules=Rules(footer=Footer(name=claims.name)),
             )
             .on_conflict_do_nothing(index_elements=[User.auth_id])
             .returning(User.id)
         )
-        user = await session.scalar(select(User).where(User.auth_id == claims.sub))
-        if user is None:  # pragma: no cover - the row was just inserted or already there
-            raise InvalidToken("the user row vanished")
+        user = (await session.scalars(select(User).where(User.auth_id == claims.sub))).one()
     if user.email != claims.email:
         user.email = claims.email
     # A token without a photo leaves the stored one alone (dev tokens carry none).
@@ -367,8 +352,6 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
     return user
 
 
-# --- the session cookie ----------------------------------------------------------------------
-
 SESSION_COOKIE = "parley_session"
 # What may sit in a cookie value unquoted (RFC 6265's cookie-octet). Neon's value is URL-encoded.
 _COOKIE_VALUE = re.compile(r"^[!#-+\--:<-\[\]-~]{1,4096}$")
@@ -376,6 +359,9 @@ UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 SLOT_KEY = "parley.session"
 JWT_MARGIN = 60  # seconds before a cached JWT expires that it's fetched again
 CACHE_SIZE = 10_000
+# How long a deleted account's `sub` is refused: longer than a cached session lasts (Neon's
+# JWTs live 15 minutes) and than a deletion takes.
+RETIRED_SECONDS = 3600
 
 
 def cookie_header(value: str, expires_at: datetime | None) -> str:
@@ -490,6 +476,7 @@ class SessionCache:
         self.size = size
         self._entries: OrderedDict[str, _Cached] = OrderedDict()
         self._locks: dict[str, asyncio.Lock] = {}
+        self._retired: dict[str, float] = {}
 
     @staticmethod
     def key(token: str) -> str:
@@ -519,17 +506,32 @@ class SessionCache:
 
     def forget_email(self, email: str) -> None:
         """Every cached session of this address: a password reset ends them all."""
-        email = normalize_email(email)
+        email = identity.normalize_email(email)
         for key in [k for k, v in self._entries.items() if v.claims.email == email]:
             del self._entries[key]
 
-    def forget_sub(self, sub: str) -> None:
+    def retire_sub(self, sub: str) -> None:
+        """Forget every cached session of this account and refuse it for `RETIRED_SECONDS`:
+        deleting an account calls this before its commit, so a request on the same session
+        that arrives meanwhile is signed out instead of making the row again. Only this process
+        knows; another API instance refuses the account once Neon has ended its sessions."""
+        now = time.time()
+        self._retired = {s: until for s, until in self._retired.items() if until > now}
+        self._retired[sub] = now + RETIRED_SECONDS
         for key in [k for k, v in self._entries.items() if v.claims.sub == sub]:
             del self._entries[key]
+
+    def restore_sub(self, sub: str) -> None:
+        """Undo `retire_sub` for a deletion that failed before its commit."""
+        self._retired.pop(sub, None)
+
+    def retired(self, sub: str) -> bool:
+        return self._retired.get(sub, 0) > time.time()
 
     def clear(self) -> None:
         self._entries.clear()
         self._locks.clear()
+        self._retired.clear()
 
 
 sessions = SessionCache()
@@ -555,11 +557,14 @@ async def session_claims(token: str, slot: SessionSlot) -> Claims:
             sessions.forget(token)
             slot.clear()
             raise InvalidToken("the session has ended")
-        issuer = jwt.decode(state.jwt, options={"verify_signature": False}).get("iss")
-        if issuer == DEV_ISSUER:
+        try:
+            unverified = jwt.decode(state.jwt, options={"verify_signature": False})
+        except jwt.PyJWTError as e:
+            raise InvalidToken(str(e)) from None
+        if unverified.get("iss") == DEV_ISSUER:
             raise InvalidToken("a session can't carry a development token")
         claims = await verify_token(state.jwt)
-        exp = jwt.decode(state.jwt, options={"verify_signature": False}).get("exp")
+        exp = unverified.get("exp")
         if isinstance(exp, int | float):
             sessions.put(token, claims, float(exp) - JWT_MARGIN)
         if state.renewed:
@@ -570,9 +575,6 @@ async def session_claims(token: str, slot: SessionSlot) -> Claims:
 def reset_sessions() -> None:
     """Forget every cached session (tests)."""
     sessions.clear()
-
-
-# --- the recruiter's request -----------------------------------------------------------------
 
 
 def bearer(request: Request) -> str:
@@ -595,13 +597,17 @@ async def verify_bearer(token: str) -> Claims:
 
 
 async def identify(request: Request) -> Claims:
-    """The claims for this request: the bearer header when there is one, else the session."""
+    """The claims for this request: the bearer header when there is one, else the session.
+    An account being deleted is signed out."""
     if request.headers.get("authorization"):
-        return await verify_bearer(bearer(request))
-    token = request.cookies.get(SESSION_COOKIE)
-    if token:
-        return await session_claims(token, slot_of(request))
-    raise InvalidToken("not signed in")
+        claims = await verify_bearer(bearer(request))
+    elif token := request.cookies.get(SESSION_COOKIE):
+        claims = await session_claims(token, slot_of(request))
+    else:
+        raise InvalidToken("not signed in")
+    if sessions.retired(claims.sub):
+        raise InvalidToken("the account was deleted")
+    return claims
 
 
 _CHALLENGE = {"WWW-Authenticate": "Bearer"}
@@ -612,6 +618,7 @@ async def current_user(request: Request, session: Session) -> User:
     """FastAPI dependency: the signed-in recruiter, or a 401."""
     try:
         claims = await identify(request)
+        user = await provision(session, claims)
     except InvalidToken:
         raise problem(
             401, "unauthenticated", "Please sign in to continue.", headers=_CHALLENGE
@@ -625,7 +632,6 @@ async def current_user(request: Request, session: Session) -> User:
         ) from None
     except AuthUnavailable:
         raise problem(503, "auth_unavailable", AUTH_UNAVAILABLE) from None
-    user = await provision(session, claims)
     set_user(user.id)
     return user
 

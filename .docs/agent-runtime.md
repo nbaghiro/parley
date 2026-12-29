@@ -54,11 +54,26 @@ history stays small. Signals that carry meaning (`send_now`, a send held by the 
 A start or signal the API couldn't deliver (Temporal briefly unreachable) is logged and dropped.
 A waiting workflow also re-reads Postgres every six hours (`recheck` in
 `app/workflows/shared.py`), so a lost signal delays it rather than stranding it. To recover
-workflows that never started, the worker reconciles as it starts and hourly: it starts a `SearchWorkflow` for every
-running or paused search, a `CandidateWorkflow` for every working candidate whose workflow hasn't
-finished (`next_step` isn't `none`), and a `MailboxWorkflow` for every Gmail connection, all with
-Temporal's use-existing policy (`app/reconcile.py`). `make e2e` turns this off
-(`RECONCILE_WORKFLOWS=false`) so the seeded demo accounts stay still.
+workflows that never started or work a lost signal left behind, the worker reconciles as it
+starts and hourly (`app/reconcile.py`, in batches of 500, every start with Temporal's use-existing
+policy, so a duplicate is harmless):
+- a `SearchWorkflow` for every running or paused search;
+- a `CandidateWorkflow` for every working candidate whose workflow hasn't finished (`next_step`
+  isn't `none`), for a paused candidate whose workflow ended, and for approved people with nothing
+  written yet in a search whose credits were raised in the last three hours;
+- `reply_received` for every reply that has gone five minutes unread with no reply decision, in
+  any search, closed ones included, so an opt-out is always applied;
+- a start for every approved closing note or opt-out confirmation, in any search;
+- a `MailboxWorkflow` for every Gmail connection.
+
+Each pass also syncs every recruiter's daily schedule and removes the schedules of recruiters
+who are gone. `make e2e` turns reconciling off
+(`RECONCILE_WORKFLOWS=false`) so the seeded demo accounts stay still, and then the worker
+syncs the schedules once as it starts. That matters locally: the Temporal dev server keeps
+its state in memory, so a restart of its container drops every workflow and schedule until the
+worker starts again. A schedule Temporal refuses is logged and the rest are still set. Before
+any of this the worker waits for the database to reach the migrations' head, and on SIGTERM it
+gives running activities 290 seconds to finish (`.docs/deploy.md`, Deploy order).
 
 ### 2.1 `SearchWorkflow`
 
@@ -85,7 +100,11 @@ Keeps the pipeline at its target.
 
 **Other signals:**
 
-- `rubric_changed`: rescore every candidate (an activity), then continue.
+- `rubric_changed`: recompute every candidate's fit from their stored verdicts and the new
+  rubric and line (`search.rescore`, no model call), propose those who now reach the line, then
+  continue. Fit and proposed are derived from the verdicts (`api/app/scoring.py`): a rubric line
+  with no verdict counts as missed, and a verdict for a line the rubric no longer has is
+  ignored, so editing the rubric or the bar changes them without scoring anyone again.
 - `pause`: stop sourcing until `resume`.
 - `close`: signal every running candidate workflow to stop, create a `proposal` decision for a
   closing note to people mid-conversation, set the retention clock, and finish. Accepting the
@@ -98,9 +117,29 @@ Runs one person's sequence in one search: the steps in the effective `rules.sequ
 
 For each step:
 
-1. **Draft.** The Writer drafts the message (an activity), keyed `step:{n}`.
+1. **Draft.** The Writer drafts the message (`candidate.write_step`), keyed `step:{n}`. When
+   the person has no address it finds one with Findymail, and it verifies the address (work or
+   personal) with MillionVerifier, and with no usable address it writes a LinkedIn note instead. When it
+   produces no draft, the workflow tries again ten minutes later (`AFTER_FAILURE`), and after
+   three empty attempts in a row it stops and shows "Parley couldn't write to" the person as
+   their next step.
 2. **Gate.** If the autonomy level requires approval for this step, create a `message` decision
-   and wait for `decided`. While waiting, `next_step` reads "Waiting for you".
+   and wait for `decided`. While waiting, `next_step` reads "Waiting for you". Under Review
+   everything every step waits; under Approve intros the intro waits and follow-ups are
+   approved for their day; under Autopilot every step is approved (`api/app/drafts.py`). A
+   LinkedIn step always waits, because Parley never sends on LinkedIn: the recruiter copies it,
+   sends it and marks it sent. The Writer's tools re-read the recruiter's rules and the search
+   before each call, and `draft_message` holds the search row while it gates, so a change to
+   the autonomy made while a run is going applies to the draft it writes.
+
+   When the autonomy or `answers` tighten, for one search (`searches.set_rules`) or for every
+   search that inherits the account default (`PUT /api/settings`), the same gate
+   (`drafts.would_ask`) runs again over the emails it already approved that haven't gone,
+   including ones held by quiet hours or the daily limit. One it would now ask about goes back
+   to a draft with a `message` decision, and its workflow gets an `edit` signal, so it stops
+   waiting to send and waits for the recruiter instead. Emails the recruiter approved
+   themselves stay approved, and so do the two fixed notes. Loosening the rules later doesn't
+   approve anything again; the recruiter answers the decision.
 3. **Guard.** Before any message that would send without the recruiter approving it, the Guard
    checks it (section 4.4). A failed check turns the send into a `message` decision, with the
    Guard's reason in its payload. This also runs on answers to replies. It's the activity
@@ -111,12 +150,19 @@ For each step:
 4. **Wait for the send time.** That's the step's day offset, then the send window: outside quiet
    hours and under the daily limit. `next_step` shows the time. A `send_now` signal skips the
    wait; `pause` holds it. Send now is refused when nothing is waiting or due, and the workflow
-   drops it once nothing is left to send early. A `rules_changed` signal (the limits changed)
-   retries only a send the limits held, without a second grace period.
+   drops it once nothing is left to send early. A `rules_changed` signal (the limits changed, or
+   Gmail was connected again) retries only a send the limits or Gmail held, without a second
+   grace period, and only while that message stays approved: one cancelled and approved again
+   waits for its time and grace period like any other.
 5. **Grace period.** Wait a short grace period (configurable, a few minutes in production),
    during which `cancel` stops the send.
 6. **Send** (an activity), with the checks in `data-model.md` section 4.3 and the two-phase send.
 7. **Wait for a reply** until the next step's day, or a `reply_received` signal.
+
+A step that was cancelled (discarded, or stopped by a send check) ends the sequence there. One
+cancelled before the person was last approved or picked up again is drafted afresh instead: a
+person approved again after being skipped, or resumed from the card a removed exclusion opens
+(the `candidate.restarted` activity row marks that), gets their sequence back.
 
 When a reply arrives:
 
@@ -132,20 +178,41 @@ When a reply arrives:
      (two-phase, like outreach: a retry looks in Sent before sending again),
      and set stage `handed_off` once they mark it handled.
    - `not_now`: if the rules allow, draft and send (or gate) a short answer, then set a check-in
-     timer and `next_step` to `check_in`.
+     timer and `next_step` to `check_in`. The check-in is the sequence's next step written as a
+     check-in, so a not-now after the last step gets no check-in, and the Writer is told not to
+     offer one.
    - `question`: draft an answer (keyed `answer:{reply id}`). Send it alone if `question` is in
      the rules' `answers` and the Writer marked its confidence high. Otherwise create a `reply`
      decision.
    - `decline`: set stage `declined` and finish.
-3. **Continue.** The conversation goes on: each further reply repeats this.
+
+   An answer goes alone only to a reply that came by email: Parley doesn't send on LinkedIn, so
+   an answer there is always a `reply` decision.
+3. **Continue.** The conversation goes on: each further reply repeats this. Only the newest
+   reply is answered: when the person writes again, the earlier reply's decision is withdrawn
+   and its answer is cancelled if it hasn't gone, even one approved and in its grace period. An
+   earlier reply read late still counts as an opt-out, a decline or a hand-off.
 
 A reply that arrives after Parley stopped working with the person (handed off, taken over,
 declined, or the search closed) is still classified before the workflow finishes, but quietly:
 an opt-out or a decline is recorded, and nothing is drafted or asked.
 
+Reading a reply is `candidate.read_reply`, a structured call at effort `low`
+(`api/app/agents/classify.py`). When the model can't read it, the reply becomes a `reply`
+decision with no reading, so it waits in Needs you. A read that never finished (the worker
+restarted mid-run) is retried by Temporal's activity retries, and the workflow looks again ten
+minutes after the retries give up.
+
+Parley can't read LinkedIn, so the recruiter pastes a LinkedIn reply in from the candidate's
+conversation (the person card's `log_reply`). It's handled like an email reply: the follow-ups
+stop, the person moves to `replied`, and any answer is drafted for LinkedIn, so it always waits
+for the recruiter to copy, send and mark sent.
+
 A message left `sending` by a send Gmail never confirmed is settled first on every turn, even at
-a final stage: the send activity looks in Sent and records it, or cancels or holds it when the
-checks no longer pass (`data-model.md` section 2.6).
+a final stage. The send activity never sends it again: it looks in the Sent folder of the mailbox
+that made the attempt and records what it finds. A miss is looked at again a few minutes later,
+and a second miss fails the message for the recruiter to check Sent; a check the person or
+search now fails cancels it at once (`data-model.md` section 2.6).
 
 **Other signals:**
 
@@ -157,28 +224,69 @@ checks no longer pass (`data-model.md` section 2.6).
 
 Watches one Gmail account.
 
-Every two minutes, an activity reads Gmail's history since the last history id. It records each
+Every `MAIL_POLL_SECONDS` (120 by default, divided by `TIME_SCALE` with a floor of 3 seconds),
+the `mailbox.sync` activity reads Gmail's history since the last history id. It records each
 reply on a Parley thread as an inbound `message`, then signals that candidate's workflow with
 `reply_received`.
 
-Bounces and complaints set `person.do_not_contact` and signal `stop`. A failed token marks the
-connection `failed`, which shows in Needs you, and the workflow waits for `reconnected`.
+A message is a reply when it's on the Gmail thread of an email Parley sent, or names one of
+Parley's Message-IDs in `In-Reply-To` or `References` (`api/app/mail.py`). It's recorded once:
+Gmail's id is its `external_id`, unique per recruiter. An automatic answer, such as an out of
+office, is noted but isn't a reply. Other mail is left alone. The first sync, one after
+Gmail's history has expired, and one after Gmail was reconnected as another address, catches
+up on the last seven days of Parley's own threads. When Postgres can't be reached while a
+message is recorded, the sync stops without moving the history id on, so the next one reads it
+again; only a message that can't be parsed or stored is set aside.
+
+A bounce marks the address invalid; a complaint, or a bounce from the person's last usable
+address, sets `person.do_not_contact` and signals `stop`. While another address is usable the
+workflow isn't signalled and the next step goes to that address. Either counts only when the
+report names an email Parley sent or arrives on its thread, and only for addresses Parley
+wrote to. A
+failed token marks the connection `failed`, which shows in Needs you, and the workflow waits
+for `reconnected`.
+
+**Connecting Gmail** (`api/app/routes/connections.py`). Settings sends the browser to Google's
+consent screen with the `gmail.send` and `gmail.readonly` scopes, from the URL
+`GET /api/connections/gmail/start` answers. Google sends it back to the web app's
+`/connect/gmail`, which posts the code and the signed `state` to
+`POST /api/connections/gmail/callback` with the recruiter's session. The API refuses the
+callback unless the signed-in recruiter is the one who started the flow, so a consent link
+someone else started can't attach their Gmail to another account. It seals the refresh token,
+saves the connection and starts its mailbox workflow, and the page returns with
+`?gmail=connected`, `denied` or `failed`. `{APP_URL}/connect/gmail` has to be registered as an
+authorised redirect URI on the OAuth client. Connecting again after a failure sets the
+connection back to `ok` and signals `reconnected`, and every candidate workflow with an approved
+email held for later gets `rules_changed`, so one Gmail held goes now.
 
 Push notifications through Pub/Sub can replace the timer later. The workflow's shape stays the
 same.
 
 ### 2.4 `DayWorkflow`
 
-Runs once a day per recruiter, from a schedule at `brief_at`:
+Runs once a day per recruiter, from a Temporal schedule at their `brief_at` (07:00 by default)
+in their time zone. It runs five activities (`api/app/activities/day.py`) one after another, so
+one failing doesn't stop the rest, and each is safe to run twice on the same day:
 
-- writes the morning brief to the Today conversation through `post_update`, built from activity
-  since the last brief and the open decisions;
-- sends the daily digest email;
-- checks each running search for silence, for example no replies in 7 days, and creates a
-  `proposal` decision when it finds one, posted to that search's thread;
-- looks at the recruiter's recent person decisions per search, and proposes a rubric change when
-  the skips show a clear pattern, posted the same way;
-- runs the retention sweep for the recruiter's expired people and files.
+- `day.brief` writes the morning brief to the Today conversation, through the one turn writer
+  (section 3.4);
+- `day.digest` sends the daily digest email from the recruiter's own Gmail;
+- `day.quiet_searches` checks each running search for silence, no replies in 7 days, and
+  creates a `proposal` decision when it finds one, posted to that search's thread;
+- `day.skip_patterns` looks at the recruiter's recent person decisions per search, and proposes
+  raising the fit line when at least three in four of its last twelve (and at least eight) were
+  skips, posted the same way;
+- `day.sweep` runs the retention sweep for the recruiter's expired people and files.
+
+**The morning brief.** A recruiter gets one when they have a search that's running or paused;
+drafts and closed searches don't count. It's written once per local date: the activity records
+a `brief.requested` row with the date before it writes, and a `brief.sent` row marks the turn as
+the day's brief, so a retry or a second run that day writes nothing more. The Planner writes it
+at effort `high` from the facts of the morning (`api/app/morning.py`): what's waiting on the
+recruiter, yesterday's sends and replies, the funnel and each open search. It's two sentences,
+with the `needs` card and, when there's anything to count, the `stats` card. When the model
+can't be used (an error, a limit, or the Today conversation's allowance is spent), the brief is
+written from the facts alone, so Today always has one.
 
 ## 3. Chat
 
@@ -199,8 +307,14 @@ chat turn starts that has to outlive it goes to a workflow through a signal or a
 5. **Signal any workflows** whose state the turn changed. Signals are sent only after the
    transaction commits.
 
-If the connection drops mid-turn, the run still finishes and saves its turn. The web app shows it
-on the next load.
+If the connection drops mid-turn, the run still finishes and saves its turn: it lives in its own
+task, and the reply is saved as it streams. The web app shows it on the next load.
+
+The response is a stream of server-sent events (`api/app/agents/reply.py`): `message` with the
+turn's id, `status` lines while a tool works, `text` as it's written, `card` as a tool shows one,
+`error` when the run fails or hits a limit, and `done`, always last. When a run fails or hits a
+limit, a sentence saying what happened also ends the turn's text, and the recruiter can send the
+message again.
 
 ### 3.2 The context Parley sees
 
@@ -218,7 +332,9 @@ Each chat turn is built in the same order, so the stable parts stay cached betwe
 5. **The conversation.** Turns in this thread, oldest first, and Parley's cards written as short
    text references, such as `[people card: 6 strong fits for Staff ML Engineer]`. Update turns
    are marked as automated events (`[update, 03:12] Priya replied and is interested`), so the
-   model never reads them as something the recruiter said.
+   model never reads them as something the recruiter said. The conversation stops before any
+   message the recruiter sent after the one being answered, so when two messages arrive at
+   once, the reply to the first doesn't act on the second.
 
 When the conversation passes a token threshold (`FOLD_TOKENS`) or a turn count (60), the oldest
 turns are folded into a summary, keeping the newest `FOLD_KEEP`. Every turn after the latest
@@ -278,6 +394,53 @@ as one conversation with Parley.
 - **Workers never write turns.** The Sourcer, the Writer, the single calls and the Guard return
   results to the activity that called them. The activity decides whether to call `post_update`.
 
+### 3.5 Cards and the screens around them
+
+A card in a turn is `{type, ref}`, such as `{"type": "plan", "ref": "search:<id>"}`, and the API
+addresses one by its key, `type:ref`. `GET /api/cards?ref=plan:search:<id>` returns its current
+data, and `POST /api/act {verb, ref, args}` runs one of its actions and returns the refreshed
+card. Each type is one module in `api/app/cards/`, and `plan.md` section 5 says what each shows.
+A key naming a type Parley doesn't know loads as an `unavailable` card.
+
+| Card | Ref | Actions |
+|---|---|---|
+| `plan` | `search:<id>` | `edit_section`, `set_rules`, `start` |
+| `file` | `file:<key>`, the key `POST /api/files` returned | `open` |
+| `people` | `search:<id>[:<filter>[:<limit>]]`, filters `proposed`, `new`, `approved`, `skipped`, `contacted`, `declined` and `all` | `approve`, `skip`, `undo` and `open`, for one person or several |
+| `person` | `candidate:<id>` | `approve`, `skip`, `undo`, `resolve`, `log_reply`, `pause`, `resume`, `send_now`, `cancel`, `take_over` |
+| `draft` | `message:<id>` | `approve`, `edit`, `discard` (discarding the intro to someone approved also skips them, so their place in the pipeline is free again), `cancel` (an approved email that hasn't gone goes back for review), and for LinkedIn `copy_open` and `mark_sent` |
+| `reply` | `message:<id>`, the candidate's message | `send_answer` (with optional new text, sent on the reply's thread after the send checks), `edit_answer`, `take_over` (the person moves to `handed_off` and Parley stops answering), `not_now` (closed without an answer) |
+| `proposal` | `decision:<id>` | `accept`, `dismiss` |
+| `resume` | `decision:<id>`, a `resume` decision | `resume` (everyone it lists is picked up where they stopped, under their search's rules: a review is asked again, a sequence restarts, and a reply the exclusion left unanswered is back in Needs you for the recruiter to answer), `dismiss` |
+| `connection` | `connection:<provider>` | `reconnect` |
+| `needs` | `user:<id>[:<search id>]` | `open`, which checks ownership and leaves navigation to the web app |
+| `stats` | `search:<id>` or `user:<id>` | none |
+
+The `people` card lists people best fit first, with counts for every filter. The `draft` card's
+`problem` says why a message couldn't go as things stand. The `needs` card counts the six groups
+of Needs you with one line each ("For Priya, Marcus and Elena") and the key of each group's
+first item. The `stats` card shows the funnel (sourced, qualified, contacted, replied,
+interested, handed off), the reply rate, and replies and sends per day for the last 12 days; the
+recruiter's card adds a row per open search. Every decision on a person goes through `set_stage`
+and writes a `candidate.<stage>` activity row (`data-model.md` section 4.1).
+
+The routes behind the screens that aren't cards:
+
+- **Needs you.** `GET /api/needs[?search=<id>]` groups the open decisions (hand-offs, replies,
+  messages to approve, people to review and suggestions) and the connections that stopped
+  working, each with its card data. `GET /api/needs/count` answers the total. Answers go
+  through the decision routes, which take several decisions at once.
+- **Today.** `GET /api/today` answers what the start page needs: the recruiter's first name,
+  this morning's brief (or null before it's written), how much is waiting, the keys of the
+  `needs` and `stats` cards, whether they have searches, and `started`, which turns true once
+  they've written in the Today conversation today. Asking "what needs me?" or "how's it going?"
+  in any conversation shows the `needs` or `stats` card.
+- **Ground rules.** `GET` and `PUT /api/settings` are the rules. `GET /api/settings/usage` adds
+  emails sent today against the daily limit and when quiet hours end, if it's quiet now.
+  `GET /api/activity?decisions=true` lists the recent decisions (`app.activity.DECISION_VERBS`),
+  and every activity row carries `who` and `text` in plain words, with `why` when one was
+  recorded.
+
 ## 4. Agents and tools
 
 One conversational agent, Parley, runs as the Planner role. Two workers, the Sourcer and the
@@ -304,6 +467,17 @@ Every tool declares:
 Tools check ownership against the run's recruiter before they do anything. No tool sends a
 message. Sending happens only in `CandidateWorkflow` after its checks.
 
+The shared loop is split in two. `api/app/agents/engine.py` is a pure state machine with no
+I/O: `step(state, input, limits)` takes what just happened (the run started, the model replied,
+a tool ran, a step ended, the deadline passed, a call failed) and returns the next state and one
+command, `CallModel`, `RunTool`, `EndStep` or `Finish`. It decides when a run stops: the step
+limit, the token budget, a refusal, an answer with no tool calls, or a reply cut off at
+`max_tokens`. A cut-off is an error even when the reply was text only, so a chat answer that
+stops mid-sentence ends with the line saying the reply couldn't finish. `run_agent` in `api/app/agents/runtime.py` is the driver. It carries out each
+command (streaming the model call and retrying one that fails before it streams anything,
+running a tool with its scope, ownership and credit checks, logging and committing a step with
+the run's ledger row) and keeps the wall-clock deadline, then feeds the outcome back to `step`.
+
 ### 4.1 Planner
 
 The voice of Parley in chat, and the author of the morning brief.
@@ -322,9 +496,27 @@ The voice of Parley in chat, and the author of the morning brief.
 | `propose` | write | Create a `proposal` decision |
 | `show_plan`, `show_people`, `show_person`, `show_draft`, `show_reply`, `show_stats`, `show_needs` | none | Attach a card to the turn |
 
+`write_brief` sends the job description (pasted, or extracted from a PDF or text file the
+recruiter attached through `POST /api/files`) in one structured call and saves every section,
+keeping the sections the recruiter set themselves (`api/app/agents/brief.py`).
+
+`import_people` reads the latest message and its files (`api/app/imports.py`): a profile copied
+from LinkedIn, LinkedIn profile URLs one per line, the PDF LinkedIn generates ("Save to PDF"),
+or a CSV export from LinkedIn Recruiter, Sales Navigator or the connections export, with columns
+matched by name. Anyone already in the search (the same LinkedIn URL, email or provider id) is
+skipped. Every email address a profile or row gives is kept, personal and work, and someone
+found again gains any address Parley didn't have (plan section 10). Parley writes to a
+personal address first. When the parser can't read a pasted profile or
+a PDF, the model reads it once with structured output (`api/app/agents/profiles.py`). A CSV is
+shown to the model as a preview, and the tool reads the whole file.
+
 ### 4.2 Sourcer
 
-Runs inside `SearchWorkflow` activities. It has no chat of its own.
+Runs inside `SearchWorkflow` activities. It has no chat of its own. A round scores anyone
+waiting, searches People Data Labs with the brief's titles, locations and must-haves, scores who
+it found and posts the proposed people in the search's conversation. Each score is one
+structured call that returns `met`, `partial` or `missed` with evidence for every rubric line
+(`api/app/agents/scorer.py`). Without `PDL_API_KEY` a round only scores imported people.
 
 | Tool | Effects | Does |
 |---|---|---|
@@ -344,7 +536,7 @@ narrower `rewrite` role inline, with the Writer's prompt and only `read_thread`,
 | Tool | Effects | Does |
 |---|---|---|
 | `read_thread` | read | Everything sent and received with this person |
-| `find_email`, `verify_email` | external, spend | Find and check the address when the Sourcer didn't |
+| `find_email`, `verify_email` | external, spend | Find an address when there's none, and check them in order (personal first) until one passes |
 | `draft_message` | write | Write the draft for step `n` |
 | `draft_answer` | write | Write an answer to a reply, with a confidence |
 | `classify_reply` | none | Intent, a one-line summary and whether a hand-off trigger matched (a structured call) |
@@ -372,12 +564,17 @@ their model.
 ### 4.5 Limits per run
 
 - At most 12 steps, 50,000 tokens and 90 seconds per chat turn. Activities get their own limits:
-  a sourcing round can take several minutes, and Temporal's heartbeat timeout covers it.
-- A daily token allowance per recruiter, summed from `activity.data`.
+  a sourcing round can take several minutes, so its start-to-close timeout is 15 minutes.
+  Activities don't heartbeat, so a worker that dies mid-round is noticed when that timeout
+  passes.
+- A daily token allowance per recruiter, `DAILY_TOKENS` (2,000,000 by default) per day in their
+  time zone, summed from the tokens on today's `run.finished` activity rows and the Guard's
+  `message.guarded` rows.
 - Provider credits per search: `rules.credits`, 500 by default and overridable per search. A
   sourcing round leaves a fifth of what's left for finding and verifying the addresses of the
-  people approved from it. Once the allowance is spent, the next `spend` tool is refused and a
-  `proposal` asks to raise it. Raising it restarts the sequence of anyone approved who is still
+  people approved from it. The check of an address just before a send spends one too, recorded
+  on its own `email.verified` row. Once the allowance is spent, the next `spend` tool is
+  refused, a send whose address needs checking waits, and a `proposal` asks to raise it. Raising it restarts the sequence of anyone approved who is still
   waiting for their intro.
 
 ## 5. Models
@@ -394,10 +591,18 @@ against a schema. It has three implementations:
 The model can be chosen per use, so the comparison is easy to run and to change later:
 
 - `LLM` sets the default.
-- `LLM_CHAT`, `LLM_SOURCE`, `LLM_WRITE` and `LLM_CALLS` override it per role.
-- `ANTHROPIC_MODEL` and `GEMINI_MODEL` pick the models.
+- `LLM_CHAT`, `LLM_SOURCE`, `LLM_WRITE` and `LLM_CALLS` override it per role. A role's tool
+  loop runs on that role's provider, and every structured call (brief parsing, scoring, reply
+  classification, the Guard, summaries) runs on the `LLM_CALLS` provider, whichever role makes
+  it (`api/app/agents/llm.py`).
+- `ANTHROPIC_MODEL` (`claude-opus-5-5` by default) and `GEMINI_MODEL`
+  (`gemini-3.5-flash-lite`) pick the models. Keys come from `ANTHROPIC_API_KEY` and
+  `GEMINI_API_KEY`.
+- `LLM=fake` makes every role fake, whatever the overrides say, so tests and `make e2e` never
+  reach a real model. Production refuses it.
 
-For example, chat on Claude with scoring and classification on Gemini.
+For example, `LLM=anthropic LLM_CALLS=gemini` keeps chat and drafting on Claude and runs
+scoring and classification on Gemini.
 
 Model calls run inside activities, so a 429 or 5xx is retried by Temporal with backoff, on top of
 each SDK's own retries. Chat turns retry once in the API.
@@ -409,12 +614,34 @@ the same set: brief quality, scoring agreement, draft quality and reply classifi
 
 | Layer | Runs | Covers |
 |---|---|---|
-| Unit | pytest | Shapes, rules merging, checks, context building, each model adapter against recorded responses |
+| Unit | pytest | Shapes, rules merging, checks, context building, each model adapter against recorded responses, and the agent loop's rules on the pure engine (`api/tests/agents/test_engine.py`) |
 | Workflow | pytest with Temporal's time-skipping test environment and `FakeLLM` | Every workflow's paths: approval gates, autopilot, the Guard passing and failing, reply intents, pause, close, the daily limit, quiet hours, duplicate signals, activity retries, `post_update` posting once under retry and waiting for a running chat turn |
 | Integration | pytest against Postgres | API routes, decisions end to end with a test workflow client, isolation between recruiters |
 | E2E | Playwright against the real API, worker, Temporal dev server and Postgres, with `FakeLLM` and fake providers | The product loop through the browser |
 | Live | `make smoke-llm`, opt-in | One chat turn, one score, one classification and one Guard check against real Claude and real Gemini |
 
 E2E runs sequences in seconds through `TIME_SCALE`: a sequence day lasts `86400 / TIME_SCALE`
-seconds, and grace periods and polling intervals scale the same way. Production refuses to start
-with a `TIME_SCALE` other than 1.
+seconds, and grace periods, polls and the gap between sourcing rounds scale the same way
+(`app/workflows/shared.py`). `make e2e` uses 14400, so a sequence day is six seconds, and the
+live suite uses 60. Times an activity returns, such as the end of quiet hours, are on the real
+clock, so quiet hours and the daily limit still follow it. Production refuses to start with a
+`TIME_SCALE` other than 1. `testing.md` covers the tiers in full.
+
+## 7. Logs and errors
+
+The API and the worker log to stdout (`api/app/observability.py`). With `LOG_FORMAT=json` (the
+default in production) each line is one JSON object with the time, level, logger, message,
+process, the request's id and the signed-in recruiter's id, and any extra fields; locally the
+default is plain text. Every model turn is logged on the `parley.agents` logger with the tools
+it called and the tokens it used, under the run's `run_id`.
+
+Every API request gets an id (the caller's `X-Request-ID` when it's a sensible value) that comes
+back in the `X-Request-ID` header and appears on each log line for that request, and one
+`request` line records the route, status and duration. Paths and messages that carry a secret,
+such as an unsubscribe token, a signed file link or an email address, are redacted before
+they're written. An unhandled error answers 500 with the usual `{code, message}` body and the
+`request_id`, so the recruiter can quote it.
+
+With `SENTRY_DSN` set, errors and uncaught exceptions also go to Sentry, without request bodies,
+cookies, query strings, user details, local variables or the model's inputs and outputs. Without
+it nothing leaves the process, and production warns at startup.

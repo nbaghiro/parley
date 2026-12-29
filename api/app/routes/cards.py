@@ -11,6 +11,7 @@ from fastapi import APIRouter, Query
 
 from app import cards
 from app.auth import CurrentUser
+from app.cards.base import BadKey, CardData
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, problem
 
@@ -24,8 +25,8 @@ async def get_cards(
     user: CurrentUser,
     session: Session,
     ref: Annotated[list[str], Query(min_length=1, max_length=MAX_REFS)],
-) -> list[object]:
+) -> list[CardData]:
     try:
         return await cards.load_many(session, user, ref)
-    except cards.BadKey as e:
+    except BadKey as e:
         raise problem(422, "bad_ref", str(e)) from None

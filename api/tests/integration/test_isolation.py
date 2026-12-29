@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import candidates, decisions, demo
 from app.main import create_app
+from app.settings import get_settings
 from app.signals import RecordingClient
-from app.tables import Candidate, Decision, Search
+from app.tables import Candidate, Decision, Message, Person, Search
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import send, sign_in
@@ -74,7 +75,6 @@ CHECKED = {
     "POST /api/act",
     "GET /api/needs/count",
     "GET /api/needs",
-    "POST /api/needs/approve",
     "GET /api/decisions",
     "GET /api/decisions/{decision_id}",
     "POST /api/decisions/{decision_id}/resolve",
@@ -106,10 +106,13 @@ def test_every_route_is_checked() -> None:
 
 
 class Owner:
-    def __init__(self, setup: outreach.Setup, c: Candidate, d: Decision, file_key: str) -> None:
+    def __init__(
+        self, setup: outreach.Setup, c: Candidate, m: Message, d: Decision, file_key: str
+    ) -> None:
         self.setup = setup
         self.search = setup.search
         self.candidate = c
+        self.message = m
         self.decision = d
         self.file_key = file_key
 
@@ -118,7 +121,7 @@ class Owner:
 async def owner(client: AsyncClient, make_user: MakeUser, session: AsyncSession) -> Owner:
     setup = await outreach.ready(session, make_user)
     talking = await outreach.candidate(session, setup, stage="contacted")
-    await outreach.message(session, setup, talking, status="approved")
+    m = await outreach.message(session, setup, talking, status="approved")
     waiting = await outreach.candidate(session, setup, name="Dan Ray", stage="new")
     await candidates.propose(
         session, setup.user, setup.search, waiting, await outreach.person_of(session, waiting)
@@ -136,7 +139,7 @@ async def owner(client: AsyncClient, make_user: MakeUser, session: AsyncSession)
     )
     assert r.status_code == 201, r.text
     client.headers.pop("Authorization")
-    return Owner(setup, talking, d, r.json()["key"])
+    return Owner(setup, talking, m, d, r.json()["key"])
 
 
 async def _as_intruder(client: AsyncClient, make_user: MakeUser) -> None:
@@ -152,7 +155,7 @@ async def test_ids_from_another_recruiter_answer_404(
 ) -> None:
     await _as_intruder(client, make_user)
     sid, cid, pid = owner.search.id, owner.candidate.id, owner.candidate.person_id
-    did = owner.decision.id
+    did, mid = owner.decision.id, owner.message.id
     requests: list[tuple[str, str, dict[str, Any]]] = [
         ("GET", f"/api/searches/{sid}", {}),
         ("PATCH", f"/api/searches/{sid}", {"json": {"status": "paused"}}),
@@ -168,8 +171,10 @@ async def test_ids_from_another_recruiter_answer_404(
         ("POST", f"/api/people/{pid}/never-contact", {}),
         ("DELETE", f"/api/never-contact/{pid}", {}),
         ("POST", "/api/act", {"json": {"verb": "pause", "ref": f"person:candidate:{cid}"}}),
+        ("POST", "/api/act", {"json": {"verb": "approve", "ref": f"person:candidate:{cid}"}}),
+        ("POST", "/api/act", {"json": {"verb": "approve", "ref": f"draft:message:{mid}"}}),
+        ("POST", "/api/act", {"json": {"verb": "discard", "ref": f"draft:message:{mid}"}}),
         ("GET", "/api/needs", {"params": {"search": str(sid)}}),
-        ("POST", "/api/needs/approve", {"json": {"decision_ids": [str(did)]}}),
         ("GET", "/api/decisions", {"params": {"search": str(sid)}}),
         ("GET", f"/api/decisions/{did}", {}),
         ("POST", f"/api/decisions/{did}/resolve", {"json": {"answer": "approve"}}),
@@ -190,9 +195,11 @@ async def test_ids_from_another_recruiter_answer_404(
                 "data": {"search_id": str(sid)},
             },
         ),
+        *(
+            ("POST", f"/api/candidates/{cid}/{action}", {})
+            for action in ("pause", "resume", "send_now", "cancel", "take_over")
+        ),
     ]
-    for action in ("pause", "resume", "send_now", "cancel", "take_over"):
-        requests.append(("POST", f"/api/candidates/{cid}/{action}", {}))
     for method, url, extra in requests:
         r = await client.request(method, url, **extra)
         assert r.status_code == 404, (method, url, r.status_code, r.text)
@@ -201,8 +208,9 @@ async def test_ids_from_another_recruiter_answer_404(
     r, _ = await send(client, "Pause it", search_id=str(sid))
     assert r.status_code == 404
 
-    [card] = (await client.get("/api/cards", params={"ref": f"person:candidate:{cid}"})).json()
-    assert card["type"] == "unavailable" and card["reason"] == "not_found"
+    refs = [f"person:candidate:{cid}", f"draft:message:{mid}", f"stats:search:{sid}"]
+    cards = (await client.get("/api/cards", params=[("ref", ref) for ref in refs])).json()
+    assert [(c["type"], c["reason"]) for c in cards] == [("unavailable", "not_found")] * 3
 
     # Nothing of the owner's changed, and no workflow was told anything.
     await session.refresh(owner.search)
@@ -210,7 +218,14 @@ async def test_ids_from_another_recruiter_answer_404(
     await session.refresh(owner.candidate)
     assert owner.search.status == "running"
     assert owner.decision.status == "open"
-    assert owner.candidate.paused_at is None and owner.candidate.stage == "contacted"
+    assert owner.candidate.paused_at is None
+    assert owner.candidate.stage == "contacted"
+    await session.refresh(owner.message)
+    assert owner.message.status == "approved"
+    person = await session.get(Person, pid)
+    assert person is not None
+    await session.refresh(person)
+    assert person.do_not_contact is None
     assert sent.sent == []
 
 
@@ -225,12 +240,14 @@ async def test_lists_leave_out_another_recruiters_rows(
     resolved = await client.get("/api/decisions", params={"status": "resolved"})
     assert resolved.json()["decisions"] == []
     people = (await client.get("/api/people")).json()
-    assert people["people"] == [] and people["total"] == 0
+    assert people["people"] == []
+    assert people["total"] == 0
     assert (await client.get("/api/activity")).json()["entries"] == []
     assert (await client.get("/api/never-contact")).json() == []
     assert (await client.get("/api/turns", params={"today": 1})).json()["turns"] == []
     today = (await client.get("/api/today")).json()
-    assert today["needs_total"] == 0 and today["has_searches"] is False
+    assert today["needs_total"] == 0
+    assert today["has_searches"] is False
 
     # The owner still sees their own.
     sign_in(client, owner.setup.user)
@@ -245,7 +262,7 @@ async def test_a_batch_naming_another_recruiters_decision_changes_nothing(
     """Mixing one's own decision with someone else's is refused whole."""
     intruder = await make_user(email="blake@example.com", name="Blake Moss")
     search = Search(
-        user_id=intruder.id, title="Mine", status="running", brief=demo._payments_brief()
+        user_id=intruder.id, title="Mine", status="running", brief=demo.payments_brief()
     )
     session.add(search)
     await session.commit()
@@ -276,7 +293,6 @@ async def test_sign_in_routes_reach_no_one_elses_account(
 ) -> None:
     """Signed in as the intruder, the sign-in routes say nothing about the owner and change
     nothing of theirs, and a stand-in session of the intruder's own sees only their rows."""
-    from app.settings import get_settings
 
     monkeypatch.setattr(get_settings(), "auth_stand_in", True)
     origin = {"Origin": get_settings().app_url}
@@ -289,7 +305,8 @@ async def test_sign_in_routes_reach_no_one_elses_account(
     r = await client.post(
         "/api/auth/sign-in", json={"email": owner_email, "password": "guessing-1"}, headers=origin
     )
-    assert r.status_code == 401 and r.json()["detail"]["code"] == "wrong_password"
+    assert r.status_code == 401
+    assert r.json()["detail"]["code"] == "wrong_password"
     for path in ("/api/auth/code", "/api/auth/reset"):
         r = await client.post(path, json={"email": owner_email}, headers=origin)
         assert r.status_code == 202

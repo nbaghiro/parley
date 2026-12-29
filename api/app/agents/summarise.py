@@ -6,7 +6,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, Usage
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
 
 PROMPT = (Path(__file__).parent / "prompts" / "summarise.md").read_text(encoding="utf-8")
 SUMMARY_MAX = 6_000

@@ -15,15 +15,27 @@ its own checks.
 
 import json
 import uuid
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy import func, select
+from starlette.concurrency import run_in_threadpool
 
-from app import activity, cards, decisions, searches, signals
+from app import (
+    activity,
+    addresses,
+    candidates,
+    cards,
+    decisions,
+    people,
+    resolving,
+    searches,
+    signals,
+)
 from app.activity import record
 from app.agents.brief import apply_draft, parse_brief
-from app.agents.runtime import Effect, JsonObject, RunContext, Tool, ToolFailed
+from app.agents.engine import JsonObject
+from app.agents.runtime import AnyTool, Effect, RunContext, Tool, ToolFailed
 from app.cards import draft as draft_card
 from app.cards import needs as needs_card
 from app.cards import people as people_card
@@ -32,24 +44,27 @@ from app.cards import plan
 from app.cards import proposal as proposal_card
 from app.cards import reply as reply_card
 from app.cards import stats as stats_card
-from app.cards.base import ActionRefused, BadArgs, CardNotFound, parse_ref
+from app.cards.base import parse_ref
 from app.decisions import DecisionRefused
-from app.resolving import VERBS, Answer
+from app.providers import storage
+from app.refusals import ActionRefused, BadArgs, CardNotFound
+from app.resolving import Answer
 from app.shapes import (
+    EDITABLE,
     SEARCH_RULE_KEYS,
     AnswerIntent,
     Autonomy,
-    Brief,
+    Editable,
     FileRef,
-    Profile,
-    SearchRules,
     Source,
     Step,
     Trigger,
+    brief_view,
     dump,
     effective_rules,
 )
-from app.tables import Activity, Candidate, Decision, Message, Person, Search
+from app.status import first_name
+from app.tables import Activity, Candidate, ClosedReason, Decision, Message, Person, Search
 
 MIN_DESCRIPTION = 40
 READ_LIMIT = 50
@@ -117,7 +132,7 @@ class WriteBriefInput(Input):
 
 class SetSectionInput(Input):
     search_id: str = SEARCH_ID
-    section: searches.Editable
+    section: Editable
     value_json: str = Field(
         description=(
             "The section's whole new value as JSON, in the shape read_search returns it (85 for "
@@ -157,14 +172,16 @@ class PauseInput(Input):
 
 class CloseInput(Input):
     search_id: str = SEARCH_ID
-    reason: Literal["filled", "cancelled"]
+    reason: ClosedReason
 
 
 class DecideInput(Input):
     decision_ids: list[str] = Field(description="The open decisions to resolve, up to 25")
     answer: Answer = Field(
-        description="person: approve or skip. message: approve or discard. reply: send, "
-        "take_over or not_now. handoff: handled. proposal: accept or dismiss"
+        description="person: approve or skip. message: approve or discard (a LinkedIn note: "
+        "mark_sent, once the recruiter has sent it, or discard; discarding an intro also "
+        "skips the person). reply: send, take_over or not_now. handoff: handled. proposal: "
+        "accept or dismiss. resume (the people a lifted exclusion stopped): resume or dismiss"
     )
 
 
@@ -213,9 +230,6 @@ class ReplyInput(Input):
     reply_id: str = Field(description="The id of the candidate's reply")
 
 
-# --- helpers ---------------------------------------------------------------------------------
-
-
 async def target(ctx: RunContext, search_id: str) -> Search:
     """The search a tool is about: the one named, or the thread's own."""
     if search_id.strip():
@@ -234,23 +248,12 @@ def _excerpt(text: str, limit: int = EXCERPT) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _first(name: str) -> str:
-    return name.split()[0] if name.split() else name
-
-
 def _refused(e: Exception) -> ToolFailed:
     return ToolFailed(str(e) or "That can't be done right now.")
 
 
 async def status_line(ctx: RunContext, search: Search) -> JsonObject:
-    """Counts by stage, open decisions, and the soonest next step."""
-    rows = (
-        await ctx.session.execute(
-            select(Candidate.stage, func.count())
-            .where(Candidate.search_id == search.id)
-            .group_by(Candidate.stage)
-        )
-    ).all()
+    """Counts by stage and open decisions."""
     waiting = await ctx.session.scalar(
         select(func.count())
         .select_from(Decision)
@@ -260,36 +263,9 @@ async def status_line(ctx: RunContext, search: Search) -> JsonObject:
         "search_id": str(search.id),
         "title": search.title,
         "status": search.status,
-        "by_stage": {stage: n for stage, n in rows},
+        "by_stage": await candidates.by_stage(ctx.session, search),
         "open_decisions": int(waiting or 0),
     }
-
-
-async def next_steps(ctx: RunContext, search: Search, limit: int = 5) -> list[JsonObject]:
-    rows = (
-        await ctx.session.execute(
-            select(Candidate, Person)
-            .join(Person, Person.id == Candidate.person_id)
-            .where(Candidate.search_id == search.id, Candidate.next_step.is_not(None))
-        )
-    ).all()
-    out = [
-        {"candidate_id": str(c.id), "name": p.name, **(c.next_step or {})}
-        for c, p in rows
-        if (c.next_step or {}).get("kind") not in (None, "none")
-    ]
-    out.sort(key=lambda s: (s.get("at") is None, str(s.get("at") or "")))
-    return out[:limit]
-
-
-def brief_view(search: Search) -> JsonObject:
-    brief = Brief.model_validate(search.brief)
-    view: JsonObject = dump(brief)
-    view["source"] = {"kind": brief.source.value.kind}
-    return view
-
-
-# --- reading ---------------------------------------------------------------------------------
 
 
 async def read_search(ctx: RunContext, args: SearchInput) -> JsonObject:
@@ -306,15 +282,15 @@ async def read_search(ctx: RunContext, args: SearchInput) -> JsonObject:
     search = await target(ctx, args.search_id)
     return {
         **await status_line(ctx, search),
-        "brief": brief_view(search),
-        "missing": searches.missing(Brief.model_validate(search.brief)),
-        "search_rules": dump(SearchRules.model_validate(search.rules)),
+        "brief": brief_view(search.brief),
+        "missing": searches.missing(search.brief),
+        "search_rules": dump(search.rules),
         "effective_rules": {
             k: v
             for k, v in dump(effective_rules(ctx.user.rules, search.rules)).items()
             if k in SEARCH_RULE_KEYS
         },
-        "next_steps": await next_steps(ctx, search),
+        "next_steps": await candidates.next_steps(ctx.session, search),
     }
 
 
@@ -335,7 +311,7 @@ async def _open_decisions(
 
 async def read_pipeline(ctx: RunContext, args: PipelineInput) -> JsonObject:
     search = await target(ctx, args.search_id)
-    brief = Brief.model_validate(search.brief)
+    brief = search.brief
     limit = max(1, min(READ_LIMIT, args.limit))
     found = (
         await ctx.session.execute(
@@ -344,7 +320,10 @@ async def read_pipeline(ctx: RunContext, args: PipelineInput) -> JsonObject:
             .where(Candidate.search_id == search.id)
         )
     ).all()
-    rows = [(c, p, people_card.row(c, p, brief)) for c, p in found]
+    sent = await addresses.sent_to(ctx.session, [c.id for c, _ in found])
+    rows = [
+        (c, p, people_card.row(c, p, brief, ctx.user.rules, sent.get(c.id, []))) for c, p in found
+    ]
     rows = [r for r in rows if people_card.matches(args.filter, r[2].stage, r[2].proposed)]
     rows.sort(key=lambda r: (r[0].fit is None, -(r[0].fit or 0), r[1].name))
     rows = rows[:limit]
@@ -363,7 +342,7 @@ async def read_pipeline(ctx: RunContext, args: PipelineInput) -> JsonObject:
                 "proposed": r.proposed,
                 "reason": r.reason,
                 "paused": c.paused_at is not None,
-                "next_step": c.next_step,
+                "next_step": dump(c.next_step) if c.next_step else None,
                 "open_decision": {"id": str(d.id), "kind": d.kind}
                 if (d := open_.get(c.id))
                 else None,
@@ -377,7 +356,9 @@ async def _person_by_name(ctx: RunContext, name: str) -> Person:
     words = name.strip()
     if not words:
         raise ToolFailed("Give the candidate's id or the person's name.")
-    query = select(Person).where(Person.user_id == ctx.user.id, Person.name.ilike(f"%{words}%"))
+    query = select(Person).where(
+        Person.user_id == ctx.user.id, Person.name.icontains(words, autoescape=True)
+    )
     if ctx.search is not None:
         in_search = select(Candidate.person_id).where(Candidate.search_id == ctx.search.id)
         here = (await ctx.session.scalars(query.where(Person.id.in_(in_search)).limit(3))).all()
@@ -395,7 +376,7 @@ async def _person_by_name(ctx: RunContext, name: str) -> Person:
 async def read_person(ctx: RunContext, args: PersonInput) -> JsonObject:
     if args.candidate_id.strip():
         try:
-            _, person, _ = await cards_owned(ctx, args.candidate_id)
+            _, person, _ = await candidates.owned(ctx.session, ctx.user, args.candidate_id)
         except CardNotFound:
             raise ToolFailed(f"There's no candidate {args.candidate_id}.") from None
     else:
@@ -418,7 +399,7 @@ async def read_person(ctx: RunContext, args: PersonInput) -> JsonObject:
         )
     ).all()
     open_ = await _open_decisions(ctx, list(by_id))
-    profile = Profile.model_validate(person.profile)
+    profile = person.profile
     return {
         "person_id": str(person.id),
         "name": person.name,
@@ -426,8 +407,10 @@ async def read_person(ctx: RunContext, args: PersonInput) -> JsonObject:
         "company": profile.company,
         "location": profile.location,
         "summary": _excerpt(profile.summary, 400),
-        "email": person.email,
-        "email_status": person.email_status,
+        "emails": [
+            {"email": r.email, "kind": r.kind, "status": r.status}
+            for r in addresses.ordered(person.emails)
+        ],
         "do_not_contact": person.do_not_contact,
         "in_searches": [
             {
@@ -436,9 +419,9 @@ async def read_person(ctx: RunContext, args: PersonInput) -> JsonObject:
                 "search": s.title,
                 "stage": c.stage,
                 "fit": c.fit,
-                "verdicts": c.verdicts,
+                "verdicts": dump(c.verdicts),
                 "paused": c.paused_at is not None,
-                "next_step": c.next_step,
+                "next_step": dump(c.next_step) if c.next_step else None,
                 "open_decision": {"id": str(d.id), "kind": d.kind, "payload": d.payload}
                 if (d := open_.get(c.id))
                 else None,
@@ -460,12 +443,6 @@ async def read_person(ctx: RunContext, args: PersonInput) -> JsonObject:
             for m in messages
         ],
     }
-
-
-async def cards_owned(ctx: RunContext, candidate_id: str) -> tuple[Candidate, Person, Search]:
-    from app import candidates
-
-    return await candidates.owned(ctx.session, ctx.user, candidate_id)
 
 
 async def read_activity(ctx: RunContext, args: ActivityInput) -> JsonObject:
@@ -499,6 +476,7 @@ async def decision_view(ctx: RunContext, d: Decision) -> JsonObject:
         )
     title = await ctx.session.scalar(select(Search.title).where(Search.id == d.search_id))
     card_type, ref = decisions.card_of(d)
+    channel = await resolving.channel_of(ctx.session, d)
     return {
         "decision_id": str(d.id),
         "kind": d.kind,
@@ -507,6 +485,8 @@ async def decision_view(ctx: RunContext, d: Decision) -> JsonObject:
         "candidate_id": str(d.candidate_id) if d.candidate_id else None,
         "person": name,
         "message_id": str(d.message_id) if d.message_id else None,
+        "channel": channel,
+        "answers": resolving.answers_for(d.kind, channel) if d.status == "open" else [],
         "payload": d.payload,
         "card": f"{card_type}:{ref}",
         "asked_at": d.created_at.isoformat(),
@@ -547,11 +527,19 @@ async def _stats_ref(ctx: RunContext, search_id: str) -> str:
     return stats_card.ref_of_user(ctx.user)
 
 
-# --- the plan --------------------------------------------------------------------------------
+def holds_description(f: storage.StoredFile) -> bool:
+    """Whether a file the recruiter attached can be a brief's source: a CSV is a list of people,
+    imported as people and kept out of the brief."""
+    return f.content_type != "text/csv"
+
+
+async def _holds_description(ctx: RunContext, ref: FileRef) -> bool:
+    stored = await run_in_threadpool(storage.get, ctx.user.id, ref.key)
+    return stored is not None and holds_description(stored)
 
 
 async def write_brief(ctx: RunContext, args: WriteBriefInput) -> JsonObject:
-    text = str(ctx.inputs.get("text", "")).strip()
+    text = ctx.inputs.text.strip()
     if len(text) < MIN_DESCRIPTION:
         raise ToolFailed(
             "The recruiter's latest message has no job description. Ask them to paste it or "
@@ -563,11 +551,11 @@ async def write_brief(ctx: RunContext, args: WriteBriefInput) -> JsonObject:
     full = f"{text}\n\nRecruiter's notes: {args.notes}" if args.notes.strip() else text
     parsed = await parse_brief(ctx.llm, full)
     draft = parsed.draft
-    files = [f for f in ctx.inputs.get("files", []) if isinstance(f, dict)]
+    files = [f for f in ctx.inputs.files if await _holds_description(ctx, f)]
     source = Source(
         kind="file" if files else "paste",
-        text=str(ctx.inputs.get("source_text", text)),
-        file=FileRef(key=str(files[0]["key"]), name=str(files[0]["name"])) if files else None,
+        text=ctx.inputs.source_text or text,
+        file=files[0] if files else None,
     )
 
     search = ctx.search
@@ -588,8 +576,15 @@ async def write_brief(ctx: RunContext, args: WriteBriefInput) -> JsonObject:
             raise ToolFailed("This search is closed, so its plan can't change.")
     await ctx.spend("brief", parsed.usage)
 
-    applied = apply_draft(Brief.model_validate(search.brief), draft, source)
-    search.brief = dump(applied.brief)
+    before = search.brief
+    applied = apply_draft(before, draft, source)
+    search.brief = applied.brief
+    await people.adopt_source(ctx.session, search)
+    await searches.withdraw_overtaken(ctx.session, search, applied.written)
+    if any(
+        getattr(before, key).value != getattr(applied.brief, key).value for key in searches.SCORED
+    ):
+        await searches.rescored(ctx.session, search)
     if search.title.strip() in ("", "New search") and draft.title.strip():
         search.title = draft.title.strip()
     await record(
@@ -599,12 +594,16 @@ async def write_brief(ctx: RunContext, args: WriteBriefInput) -> JsonObject:
         verb="brief.drafted",
         search_id=search.id,
         run_id=ctx.run_id,
-        data={"written": applied.written, "kept": applied.kept, "source": source.kind},
+        data={
+            "written": list(applied.written),
+            "kept": list(applied.kept),
+            "source": source.kind,
+        },
     )
     return {
         "search_id": str(search.id),
         "title": search.title,
-        "brief": brief_view(search),
+        "brief": brief_view(search.brief),
         "missing": searches.missing(applied.brief),
         "written": applied.written,
         "kept_because_the_recruiter_set_them": applied.kept,
@@ -614,11 +613,11 @@ async def write_brief(ctx: RunContext, args: WriteBriefInput) -> JsonObject:
 async def set_brief_section(ctx: RunContext, args: SetSectionInput) -> JsonObject:
     search = await target(ctx, args.search_id)
     try:
-        value: Any = json.loads(args.value_json)
+        value: JsonValue = json.loads(args.value_json)
     except json.JSONDecodeError as e:
         raise ToolFailed(f"value_json isn't valid JSON: {e.msg}") from None
     await searches.lock(ctx.session, search)
-    current = Brief.model_validate(search.brief)
+    current = search.brief
     if getattr(current, args.section).by == "you" and not args.confirmed:
         raise ToolFailed(
             f"The recruiter set {args.section} themselves. Change it only if they asked for "
@@ -632,7 +631,7 @@ async def set_brief_section(ctx: RunContext, args: SetSectionInput) -> JsonObjec
         raise _refused(e) from None
     words = activity.SECTIONS.get(args.section, args.section)
     ctx.note_change(search, f"Changed the {words}.")
-    return {"search_id": str(search.id), "brief": brief_view(search)}
+    return {"search_id": str(search.id), "brief": brief_view(search.brief)}
 
 
 async def set_rules(ctx: RunContext, args: SetRulesInput) -> JsonObject:
@@ -664,9 +663,11 @@ async def start_search(ctx: RunContext, args: SearchInput) -> JsonObject:
 
 
 async def _person_action(ctx: RunContext, candidate_id: str, verb: str) -> JsonObject:
-    c, p, s = await cards_owned(ctx, candidate_id)
+    c, p, s = await candidates.owned(ctx.session, ctx.user, candidate_id)
     try:
-        await cards.act(ctx.session, ctx.user, verb, f"person:candidate:{c.id}", {})
+        await cards.act(
+            ctx.session, ctx.user, verb, f"person:candidate:{c.id}", {}, run_id=ctx.run_id
+        )
     except (ActionRefused, BadArgs) as e:
         raise _refused(e) from None
     words = "Paused" if verb == "pause" else "Resumed"
@@ -709,12 +710,14 @@ DONE_WORDS = {
     "approve": "Approved",
     "skip": "Skipped",
     "discard": "Discarded",
+    "mark_sent": "Marked sent the note to",
     "send": "Sent the answer for",
     "take_over": "Took over",
     "not_now": "Closed without an answer",
     "handled": "Marked handled",
     "accept": "Accepted",
     "dismiss": "Dismissed",
+    "resume": "Resumed",
 }
 MAX_DECIDE = 25
 
@@ -726,24 +729,19 @@ async def decide(ctx: RunContext, args: DecideInput) -> JsonObject:
     if len(ids) > MAX_DECIDE:
         raise ToolFailed(f"Resolve up to {MAX_DECIDE} decisions at a time.")
     results: list[JsonObject] = []
+    found: list[Decision] = []
     for raw in ids:
         d = await ctx.session.scalar(
             select(Decision).where(Decision.id == uuid.UUID(raw), Decision.user_id == ctx.user.id)
         )
         assert d is not None
+        found.append(d)
+    await resolving.hold(ctx.session, found)
+    for d in found:
         view = await decision_view(ctx, d)
-        verb = VERBS[d.kind].get(args.answer)
-        if verb is None:
-            allowed = " or ".join(VERBS[d.kind])
-            results.append({**view, "done": False, "error": f"A {d.kind} takes {allowed}."})
-            continue
-        if d.status != "open":
-            results.append({**view, "done": False, "error": "It was already answered."})
-            continue
-        card_type, ref = decisions.card_of(d)
         try:
             async with ctx.session.begin_nested():
-                await cards.act(ctx.session, ctx.user, verb, f"{card_type}:{ref}", {})
+                await resolving.answer(ctx.session, ctx.user, d, args.answer, run_id=ctx.run_id)
         except (ActionRefused, BadArgs, CardNotFound, DecisionRefused) as e:
             results.append({**view, "done": False, "error": str(e)})
             continue
@@ -764,15 +762,14 @@ async def find_more(ctx: RunContext, args: FindMoreInput) -> JsonObject:
     hints = [h.strip() for h in args.hints if h.strip()][:10]
     added: list[str] = []
     if hints:
-        brief = Brief.model_validate(search.brief)
-        criteria = dump(brief.criteria.value)
-        known = {n.lower() for n in criteria["nice"]}
+        criteria = search.brief.criteria.value
+        known = {n.lower() for n in criteria.nice}
         added = [h for h in hints if h.lower() not in known]
         if added:
-            criteria["nice"] = [*criteria["nice"], *added]
+            wider = dump(criteria.model_copy(update={"nice": [*criteria.nice, *added]}))
             try:
                 await searches.edit_section(
-                    ctx.session, search, "criteria", criteria, by="parley", run_id=ctx.run_id
+                    ctx.session, search, "criteria", wider, by="parley", run_id=ctx.run_id
                 )
             except (BadArgs, ActionRefused) as e:
                 raise _refused(e) from None
@@ -783,7 +780,7 @@ async def find_more(ctx: RunContext, args: FindMoreInput) -> JsonObject:
         verb="search.find_more",
         search_id=search.id,
         run_id=ctx.run_id,
-        data={"hints": added},
+        data={"hints": list(added)},
     )
     signals.queue(ctx.session, signals.search_workflow(search.id), "find_more", {"hints": added})
     ctx.note_change(search, "Asked for more people" + (f" ({', '.join(added)})." if added else "."))
@@ -798,7 +795,7 @@ async def find_more(ctx: RunContext, args: FindMoreInput) -> JsonObject:
 
 async def rewrite_draft(ctx: RunContext, args: RewriteInput) -> JsonObject:
     """Run the Writer inline on one draft: it rewrites the text in place and any open decision
-    on it stays open."""
+    on it stays open. An approved message goes through the gate again (`writer._gate_again`)."""
     from app.agents.work import rewrite
 
     m = await ctx.session.get(Message, uuid.UUID(args.message_id))
@@ -807,11 +804,11 @@ async def rewrite_draft(ctx: RunContext, args: RewriteInput) -> JsonObject:
         raise ToolFailed("That's a message the person sent. Give the id of the drafted answer.")
     if m.status not in ("draft", "approved", "failed"):
         raise ToolFailed("That message has already gone, so it can't be rewritten.")
-    _, p, s = await cards_owned(ctx, str(m.candidate_id))
+    _, p, s = await candidates.owned(ctx.session, ctx.user, str(m.candidate_id))
     if s.status == "closed":
         raise ToolFailed("This search is closed, so its messages can't change.")
     before = (m.subject, m.body)
-    ctx.status(f"Rewriting the message to {_first(p.name)}")
+    ctx.status(f"Rewriting the message to {first_name(p.name)}")
     result = await rewrite(ctx, m, args.instructions)
     await ctx.session.refresh(m)
     rewritten = (m.subject, m.body) != before
@@ -830,12 +827,12 @@ async def rewrite_draft(ctx: RunContext, args: RewriteInput) -> JsonObject:
 async def propose(ctx: RunContext, args: ProposeInput) -> JsonObject:
     search = await target(ctx, args.search_id)
     try:
-        change: Any = json.loads(args.change_json)
+        change: JsonValue = json.loads(args.change_json)
     except json.JSONDecodeError as e:
         raise ToolFailed(f"change_json isn't valid JSON: {e.msg}") from None
     if not isinstance(change, dict) or not change:
         raise ToolFailed("change_json is an object with at least one key.")
-    unknown = sorted(set(change) - set(searches.EDITABLE) - set(SEARCH_RULE_KEYS))
+    unknown = sorted(set(change) - set(EDITABLE) - set(SEARCH_RULE_KEYS))
     if unknown:
         raise ToolFailed(f"{', '.join(unknown)} can't be proposed for a search.")
     if search.status == "closed":
@@ -867,9 +864,6 @@ async def propose(ctx: RunContext, args: ProposeInput) -> JsonObject:
     return {"decision_id": str(d.id), "shown": f"proposal:{proposal_card.ref_of(d)}"}
 
 
-# --- cards -----------------------------------------------------------------------------------
-
-
 async def show_plan(ctx: RunContext, args: SearchInput) -> JsonObject:
     search = await target(ctx, args.search_id)
     ctx.show(plan.TYPE, plan.ref_of(search))
@@ -890,7 +884,7 @@ async def show_people(ctx: RunContext, args: ShowPeopleInput) -> JsonObject:
 
 
 async def show_person(ctx: RunContext, args: CandidateInput) -> JsonObject:
-    c, p, _ = await cards_owned(ctx, args.candidate_id)
+    c, p, _ = await candidates.owned(ctx.session, ctx.user, args.candidate_id)
     ctx.show(person_card.TYPE, person_card.ref_of(c))
     return {"shown": f"{person_card.TYPE}:{person_card.ref_of(c)}", "name": p.name}
 
@@ -940,7 +934,7 @@ async def show_reply(ctx: RunContext, args: ReplyInput) -> JsonObject:
     return {"shown": f"{reply_card.TYPE}:{ref}"}
 
 
-TOOLS = [
+TOOLS: list[AnyTool] = [
     Tool(
         "read_search",
         "Read a search: its status, brief, rules, counts by stage, open decisions and the next "
@@ -1060,7 +1054,8 @@ TOOLS = [
     Tool(
         "rewrite_draft",
         "Have the Writer rewrite one draft now, a message or an answer to a reply, with the "
-        "recruiter's instructions. The text changes in place and its decision stays open.",
+        "recruiter's instructions. The text changes in place and its decision stays open; an "
+        "approved message goes back for approval unless Parley would send it alone.",
         RewriteInput,
         rewrite_draft,
         frozenset({"write"}),

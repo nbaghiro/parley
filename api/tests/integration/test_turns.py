@@ -12,6 +12,7 @@ from app.shapes import CardRef
 from app.tables import Turn
 from tests import outreach
 from tests.conftest import MakeUser
+from tests.helpers import held_on_lock
 
 
 async def test_an_update_with_a_key_is_posted_once(
@@ -62,7 +63,7 @@ async def test_an_update_waits_for_the_turn_holding_the_thread(
                 order.append("update")
 
         task = asyncio.create_task(update())
-        await asyncio.sleep(0.2)
+        await held_on_lock()
         assert order == []
         await turns.write_turn(
             chat,

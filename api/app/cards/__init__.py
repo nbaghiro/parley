@@ -10,12 +10,14 @@ A key naming a type Parley doesn't know loads as an `UnavailableCard` with reaso
 `unsupported`, and the web app shows it as a link.
 """
 
-from collections.abc import Awaitable, Callable
-from types import ModuleType
-from typing import Annotated, Any, Literal
+import uuid
+from collections.abc import Awaitable, Mapping
+from typing import Annotated, Literal, Protocol
 
 from pydantic import Field
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.cards import (
     connection,
@@ -27,38 +29,28 @@ from app.cards import (
     plan,
     proposal,
     reply,
+    resume,
     stats,
 )
-from app.cards.base import (
-    CARD_TYPES,
-    ActionRefused,
-    Args,
-    BadArgs,
-    BadKey,
-    CardData,
-    CardKey,
-    CardNotFound,
-    parse_key,
-)
-from app.tables import User
+from app.cards.base import CARD_TYPES, Action, Args, CardData, Ref, parse_key
+from app.refusals import CardNotFound
+from app.tables import Activity, User
 
-__all__ = [
-    "ActionRefused",
-    "BadArgs",
-    "BadKey",
-    "Card",
-    "CardNotFound",
-    "UnavailableCard",
-    "UnknownAction",
-    "act",
-    "load",
-    "load_many",
-]
 
-MODULES: dict[str, ModuleType] = {
+class CardModule(Protocol):
+    """What each card module provides."""
+
+    @property
+    def ACTIONS(self) -> Mapping[str, Action]: ...
+
+    async def load(self, session: AsyncSession, user: User, ref: Ref) -> CardData: ...
+
+
+MODULES: dict[str, CardModule] = {
     plan.TYPE: plan,
     file.TYPE: file,
     proposal.TYPE: proposal,
+    resume.TYPE: resume,
     connection.TYPE: connection,
     people.TYPE: people,
     person.TYPE: person,
@@ -83,6 +75,7 @@ Card = Annotated[
     plan.PlanCard
     | file.FileCard
     | proposal.ProposalCard
+    | resume.ResumeCard
     | connection.ConnectionCard
     | people.PeopleCard
     | person.PersonCard
@@ -94,21 +87,34 @@ Card = Annotated[
     Field(discriminator="type"),
 ]
 
-Action = Callable[[AsyncSession, User, Any, Args], Awaitable[Any]]
+
+async def _in_run[T](session: AsyncSession, run_id: uuid.UUID, work: Awaitable[T]) -> T:
+    """Await `work`, then stamp `run_id` on the activity rows it wrote."""
+    written: list[Activity] = []
+
+    def collect(_: Session, row: object) -> None:
+        if isinstance(row, Activity):
+            written.append(row)
+
+    event.listen(session.sync_session, "transient_to_pending", collect)
+    try:
+        result = await work
+    finally:
+        event.remove(session.sync_session, "transient_to_pending", collect)
+    for row in written:
+        row.run_id = row.run_id or run_id
+    await session.flush()
+    return result
 
 
 class UnknownAction(Exception):
     pass
 
 
-def _module(key: CardKey) -> ModuleType | None:
-    return MODULES.get(key.type)
-
-
-async def load(session: AsyncSession, user: User, raw_key: str) -> Any:
+async def load(session: AsyncSession, user: User, raw_key: str) -> CardData:
     """The card for `raw_key`, or an `UnavailableCard`. Raises `BadKey` for a malformed key."""
     key = parse_key(raw_key)
-    module = _module(key)
+    module = MODULES.get(key.type)
     if module is None:
         known = key.type in CARD_TYPES
         return UnavailableCard(
@@ -130,22 +136,31 @@ async def load(session: AsyncSession, user: User, raw_key: str) -> Any:
         )
 
 
-async def load_many(session: AsyncSession, user: User, keys: list[str]) -> list[Any]:
+async def load_many(session: AsyncSession, user: User, keys: list[str]) -> list[CardData]:
     return [await load(session, user, k) for k in keys]
 
 
-async def act(session: AsyncSession, user: User, verb: str, raw_key: str, args: Args) -> Any:
+async def act(
+    session: AsyncSession,
+    user: User,
+    verb: str,
+    raw_key: str,
+    args: Args,
+    *,
+    run_id: uuid.UUID | None = None,
+) -> CardData:
     """Run `verb` on the card. Raises `BadKey`, `CardNotFound`, `UnknownAction`, `BadArgs` or
-    `ActionRefused`; the caller owns the transaction."""
+    `ActionRefused`; the caller owns the transaction. `run_id` is the chat run that asked for
+    it: the activity rows the action writes are still the recruiter's, and carry the run."""
     key = parse_key(raw_key)
-    module = _module(key)
+    module = MODULES.get(key.type)
     if module is None:
         raise CardNotFound
-    actions: dict[str, Action] = module.ACTIONS
-    action = actions.get(verb)
+    action = module.ACTIONS.get(verb)
     if action is None:
         raise UnknownAction(verb)
-    result = await action(session, user, key.ref, args)
+    run = action(session, user, key.ref, args)
+    result = await run if run_id is None else await _in_run(session, run_id, run)
     if result is not None:
         return result
     return await module.load(session, user, key.ref)

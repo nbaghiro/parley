@@ -2,12 +2,11 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app import main, openapi_export
-from app.settings import Settings, get_settings
+from app.settings import get_settings
 
 
 def test_create_app_refuses_unsafe_production_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    unsafe = Settings(environment="production")
-    monkeypatch.setattr(main, "get_settings", lambda: unsafe)
+    monkeypatch.setattr(get_settings(), "environment", "production")
     with pytest.raises(RuntimeError, match="SECRET_KEY"):
         main.create_app()
 

@@ -16,22 +16,18 @@ Actions:
 The Planner's tools call the same functions (`app.searches`).
 """
 
-import uuid
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import searches
-from app.cards.base import Args, BadArgs, CardData, CardNotFound, Ref, key_of
-from app.searches import Editable, missing
+from app.cards.base import Args, CardData, Ref, card_search, key_of, ref_uuid
+from app.refusals import BadArgs
+from app.searches import missing
 from app.shapes import Brief, Rules, SearchRules, effective_rules
-from app.tables import Search, User
+from app.tables import Search, SearchStatus, User
 
 TYPE = "plan"
-EDITABLE = searches.EDITABLE
-SearchStatus = Literal["draft", "running", "paused", "closed"]
-
-__all__ = ["EDITABLE", "Editable", "PlanCard", "missing"]
 
 
 class PlanCard(CardData):
@@ -54,20 +50,11 @@ def ref_of(search: Search) -> str:
 
 
 async def owned(session: AsyncSession, user: User, ref: Ref) -> Search:
-    if ref.kind != "search":
-        raise CardNotFound
-    try:
-        search_id = uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
-    search = await searches.owned(session, user, search_id)
-    if search is None:
-        raise CardNotFound
-    return search
+    return await card_search(session, user, ref_uuid(ref, "search"))
 
 
 def card(search: Search, user: User) -> PlanCard:
-    brief = Brief.model_validate(search.brief)
+    brief = search.brief
     gaps = missing(brief)
     ref = ref_of(search)
     return PlanCard(
@@ -77,7 +64,7 @@ def card(search: Search, user: User) -> PlanCard:
         title=search.title,
         status=search.status,
         brief=brief,
-        rules=SearchRules.model_validate(search.rules),
+        rules=search.rules,
         effective=effective_rules(user.rules, search.rules),
         missing=gaps,
         can_start=not gaps and search.status in ("draft", "paused"),

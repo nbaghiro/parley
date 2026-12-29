@@ -7,27 +7,28 @@ change only through `app.stage.set_stage`.
 - `score(...)` stores a candidate's verdicts and the fit they give against the rubric, so the
   pipeline sorts on an index; `rescore(...)` recomputes every fit when the rubric changes.
 - `propose(...)` is what happens to a new candidate at or above the fit line: a `person`
-  decision under Review everything and Approve intros, or approval under Autopilot.
+  decision under Review everything and Approve intros, or approval under Autopilot. Someone on
+  the never-contact list or ruled out by the account's exclusions is left out.
+  `withdraw_below(...)` takes back the open ones a raised line or a new rubric leaves below it.
 - `decide(...)` approves, skips or undoes. Approving resolves the person decision and starts
-  the candidate's workflow; moving someone back from approved cancels what hadn't gone and
-  stops their workflow.
+  the candidate's workflow, and is refused for someone Parley may not contact; moving someone
+  back from approved cancels what hadn't gone and stops their workflow.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, scoring, signals
-from app.activity import Actor
-from app.people import engaged
+from app.people import engaged, excluded
 from app.refusals import ActionRefused, BadArgs, CardNotFound
-from app.shapes import Brief, Verdict, dump, effective_rules
-from app.stage import set_stage
-from app.tables import Candidate, Decision, Message, Person, Search, User
+from app.shapes import Brief, Verdict, effective_rules
+from app.stage import IN_OUTREACH, set_stage
+from app.tables import Actor, Candidate, Decision, Json, Message, Person, Search, Stage, User
 
 Choice = Literal["approve", "skip", "undo"]
 TARGET: dict[Choice, Literal["approved", "skipped", "new"]] = {
@@ -35,12 +36,12 @@ TARGET: dict[Choice, Literal["approved", "skipped", "new"]] = {
     "skip": "skipped",
     "undo": "new",
 }
-FROM: dict[Choice, frozenset[str]] = {
+FROM: dict[Choice, frozenset[Stage]] = {
     "approve": frozenset({"new", "skipped"}),
     "skip": frozenset({"new", "approved"}),
     "undo": frozenset({"approved", "skipped"}),
 }
-STAGE_WORDS = {
+STAGE_WORDS: dict[Stage, str] = {
     "new": "waiting for a decision",
     "approved": "approved",
     "skipped": "skipped",
@@ -51,7 +52,6 @@ STAGE_WORDS = {
     "handed_off": "handed to you",
 }
 VERB_WORDS = {"approve": "approved", "skip": "skipped", "undo": "moved back"}
-CANDIDATE_WORKFLOW = "CandidateWorkflow"
 
 
 def parse_id(raw: object) -> uuid.UUID:
@@ -79,7 +79,21 @@ async def owned(
     return found[0], found[1], found[2]
 
 
-def ids_from(args: dict[str, object]) -> list[uuid.UUID]:
+async def lock(session: AsyncSession, ids: Sequence[uuid.UUID]) -> None:
+    """Hold these candidates' rows, in id order, and read them afresh. Every action on a person
+    takes this first, so two at once queue here and the second sees the first's stage."""
+    if ids:
+        rows = await session.scalars(
+            select(Candidate)
+            .where(Candidate.id.in_(ids))
+            .order_by(Candidate.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        rows.all()
+
+
+def ids_from(args: Mapping[str, object]) -> list[uuid.UUID]:
     """`candidate_id` or `candidate_ids` from an action's arguments."""
     raw: list[object] = []
     if "candidate_ids" in args:
@@ -115,12 +129,39 @@ async def in_search(
     return sorted(((c, p) for c, p in rows), key=lambda x: order[x[0].id])
 
 
-# --- scoring ---------------------------------------------------------------------------------
+async def by_stage(session: AsyncSession, search: Search) -> dict[str, int]:
+    rows = await session.execute(
+        select(Candidate.stage, func.count())
+        .where(Candidate.search_id == search.id)
+        .group_by(Candidate.stage)
+    )
+    return dict(rows.all())
+
+
+async def next_steps(session: AsyncSession, search: Search, limit: int = 5) -> list[Json]:
+    """The candidates' next steps, soonest first and undated last, then by name, so the list
+    reads the same on every call (it sits in a cached prompt prefix)."""
+    rows = (
+        await session.execute(
+            select(Candidate, Person)
+            .join(Person, Person.id == Candidate.person_id)
+            .where(Candidate.search_id == search.id, Candidate.next_step.is_not(None))
+        )
+    ).all()
+    out: list[Json] = [
+        {"candidate_id": str(c.id), "name": p.name, **c.next_step.model_dump(mode="json")}
+        for c, p in rows
+        if c.next_step is not None and c.next_step.kind != "none"
+    ]
+    out.sort(
+        key=lambda s: (s["at"] is None, str(s["at"] or ""), str(s["name"]), str(s["candidate_id"]))
+    )
+    return out[:limit]
 
 
 def score(candidate: Candidate, verdicts: Sequence[Verdict], brief: Brief) -> int | None:
     """Store the verdicts and the fit they give."""
-    candidate.verdicts = dump(list(verdicts))
+    candidate.verdicts = list(verdicts)
     candidate.fit = scoring.fit(list(verdicts), brief.rubric.value)
     return candidate.fit
 
@@ -128,19 +169,16 @@ def score(candidate: Candidate, verdicts: Sequence[Verdict], brief: Brief) -> in
 async def rescore(session: AsyncSession, search: Search) -> int:
     """Recompute every candidate's fit from their verdicts (the rubric changed). Returns how
     many fits changed."""
-    brief = Brief.model_validate(search.brief)
+    brief = search.brief
     changed = 0
     rows = (await session.scalars(select(Candidate).where(Candidate.search_id == search.id))).all()
     for c in rows:
-        value = scoring.fit(scoring.verdicts_of(c.verdicts), brief.rubric.value)
+        value = scoring.fit(c.verdicts, brief.rubric.value)
         if value != c.fit:
             c.fit = value
             changed += 1
     await session.flush()
     return changed
-
-
-IN_OUTREACH = ("approved", "contacted", "replied", "interested")
 
 
 async def in_outreach(session: AsyncSession, search_id: uuid.UUID) -> int:
@@ -165,6 +203,29 @@ def is_proposed(candidate: Candidate, brief: Brief) -> bool:
     return scoring.proposed(candidate.stage, candidate.fit, brief.line.value)
 
 
+async def withdraw_below(session: AsyncSession, search: Search) -> int:
+    """After a rescore: the open person decisions about people now below the fit line are
+    withdrawn, so a raised line takes them out of Needs you. Anyone already approved stays
+    approved. Returns how many were withdrawn."""
+    rows = (
+        await session.execute(
+            select(Decision, Candidate)
+            .join(Candidate, Candidate.id == Decision.candidate_id)
+            .where(
+                Decision.search_id == search.id,
+                Decision.kind == "person",
+                Decision.status == "open",
+            )
+            .order_by(Decision.id)
+        )
+    ).all()
+    withdrawn = 0
+    for d, c in rows:
+        if not is_proposed(c, search.brief) and await decisions.withdraw(session, d):
+            withdrawn += 1
+    return withdrawn
+
+
 async def propose(
     session: AsyncSession,
     user: User,
@@ -172,38 +233,40 @@ async def propose(
     candidate: Candidate,
     person: Person,
     *,
+    again: bool = False,
     run_id: uuid.UUID | None = None,
-) -> Literal["asked", "approved", "waiting", "below"]:
+) -> Literal["asked", "approved", "waiting", "below", "left_out"]:
     """A new candidate at or above the fit line: ask the recruiter, or approve them under
     Autopilot. Autopilot keeps about `target` people in outreach: past it, the person stays
-    `new` ("waiting") and the search workflow approves them when the pipeline has room."""
-    brief = Brief.model_validate(search.brief)
+    `new` ("waiting") and the search workflow approves them when the pipeline has room. Someone
+    Parley may not contact stays `new` without a decision ("left_out"). `again` asks afresh
+    about someone whose earlier decision was withdrawn."""
+    brief = search.brief
     if not is_proposed(candidate, brief):
         return "below"
     rules = effective_rules(user.rules, search.rules)
-    if rules.autonomy == "autopilot" and person.do_not_contact is None:
+    if person.do_not_contact is not None or excluded(rules, person) is not None:
+        return "left_out"
+    if rules.autonomy == "autopilot":
         if await in_outreach(session, search.id) >= rules.target:
             return "waiting"
-        await approve(session, search, candidate, person, actor="parley", why="Autopilot")
+        await approve(session, candidate, person, actor="parley", why="Autopilot", run_id=run_id)
         return "approved"
+    stamp = f":{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}" if again else ""
     await decisions.ask(
         session,
         user_id=user.id,
         kind="person",
         workflow_id=signals.search_workflow(search.id),
-        key=f"person:{candidate.id}",
+        key=f"person:{candidate.id}{stamp}",
         search_id=search.id,
         candidate_id=candidate.id,
     )
     return "asked"
 
 
-# --- decisions -------------------------------------------------------------------------------
-
-
 async def approve(
     session: AsyncSession,
-    search: Search,
     candidate: Candidate,
     person: Person,
     *,
@@ -217,12 +280,7 @@ async def approve(
     )
     if changed:
         engaged(person)
-        signals.start(
-            session,
-            CANDIDATE_WORKFLOW,
-            signals.candidate_workflow(candidate.id),
-            {"candidate_id": str(candidate.id)},
-        )
+        signals.start_candidate(session, candidate.id)
     return changed
 
 
@@ -241,6 +299,9 @@ async def decide(
     if search.status == "closed":
         raise ActionRefused("This search is closed, so its people can't change.")
     target = TARGET[choice]
+    await lock(session, [c.id for c, _ in people])
+    owner = await session.get(User, search.user_id)
+    assert owner is not None
     for c, p in people:
         if c.stage != target and c.stage not in FROM[choice]:
             raise ActionRefused(
@@ -248,6 +309,9 @@ async def decide(
             )
         if choice == "approve" and p.do_not_contact is not None:
             raise ActionRefused(f"{p.name} is on your never-contact list.")
+        ruled_out = excluded(owner.rules, p) if choice == "approve" else None
+        if ruled_out is not None:
+            raise ActionRefused(ruled_out)
     changed = 0
     for c, p in people:
         was = c.stage
@@ -257,7 +321,7 @@ async def decide(
         if open_ is not None and choice != "undo":
             await decisions.resolve(session, open_, {"approve": choice == "approve"})
         if choice == "approve":
-            moved = await approve(session, search, c, p, actor=actor, why=why, run_id=run_id)
+            moved = await approve(session, c, p, actor=actor, why=why, run_id=run_id)
         else:
             moved = await set_stage(
                 session, c, target, actor=actor, why=why, name=p.name, run_id=run_id
@@ -268,16 +332,21 @@ async def decide(
         if was == "approved":
             await drop_unsent(session, c, why=why)
         if choice == "undo":
-            await _ask_again(session, search, c)
+            await _ask_again(session, owner, search, c, p)
     if changed:
         signals.queue(session, signals.search_workflow(search.id), "pipeline_changed")
     return changed
 
 
-async def _ask_again(session: AsyncSession, search: Search, c: Candidate) -> None:
-    """Moved back to review: a fresh person decision, so it's in Needs you again."""
-    brief = Brief.model_validate(search.brief)
-    if not is_proposed(c, brief):
+async def _ask_again(
+    session: AsyncSession, owner: User, search: Search, c: Candidate, p: Person
+) -> None:
+    """Moved back to review: a fresh person decision, so it's in Needs you again, unless
+    they're someone Parley may not contact (as `propose` leaves them out)."""
+    if not is_proposed(c, search.brief):
+        return
+    rules = effective_rules(owner.rules, search.rules)
+    if p.do_not_contact is not None or excluded(rules, p) is not None:
         return
     stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S%f")
     await decisions.ask(
@@ -311,15 +380,3 @@ async def drop_unsent(session: AsyncSession, c: Candidate, *, why: str) -> int:
     c.next_step = None
     signals.queue(session, signals.candidate_workflow(c.id), "stop", {"why": why})
     return len(waiting)
-
-
-def view(c: Candidate, p: Person) -> dict[str, Any]:
-    """A short description for tools and logs."""
-    return {
-        "candidate_id": str(c.id),
-        "name": p.name,
-        "stage": c.stage,
-        "fit": c.fit,
-        "title": str(p.profile.get("title", "")),
-        "company": str(p.profile.get("company", "")),
-    }

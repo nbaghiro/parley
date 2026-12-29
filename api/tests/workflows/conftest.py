@@ -8,24 +8,25 @@ only moves when a test skips it (`flow.skip`), so a test can look at what a work
 for before letting it go on.
 
 `flow.restart()` stops the worker, cancelling whatever it was running, and starts a new one on
-the same queue, as a deploy or a crashed host does.
+the same queue, as a crashed host does. The test workers get no shutdown grace for that reason
+(production's is `app.temporal.SHUTDOWN_GRACE`).
 
 `flow.keep(name, workflow_id)` saves a workflow's history to `histories/{name}.json` when
 `RECORD_HISTORIES=1` (`make record-histories`), and does nothing otherwise. `test_replay.py`
-replays every saved history against the current workflow code, so a change that would break a
-run already in flight fails there first.
+replays every saved history, and those kept by hand under `histories/kept/`, against the
+current workflow code, so a change that would break a run already in flight fails there first.
 """
 
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowExecutionStatus, WorkflowHandle, WorkflowHistory
@@ -35,11 +36,14 @@ from temporalio.worker import Worker
 
 from app import signals
 from app.db import get_sessionmaker
-from app.providers.fake_outreach import FakeGmail
+from app.tables import Candidate
 from app.temporal import TemporalClient, build_worker
 from app.workflows.shared import Timing
+from tests.helpers import eventually
 
 GRACE = timedelta(seconds=120)
+# Stopping a test worker cancels what it runs at once, as a crash does.
+CRASH = timedelta(0)
 
 
 HISTORIES = Path(__file__).parent / "histories"
@@ -71,11 +75,13 @@ class Flow:
     async def skip(self, duration: timedelta) -> None:
         await self.env.sleep(duration)
 
-    async def restart(self, activities: Sequence[Any] | None = None) -> None:
+    async def restart(self, activities: Sequence[Callable[..., object]] | None = None) -> None:
         """Stop the worker (what it's running is cancelled) and start a fresh one, with the
         real activities or the ones given."""
         await self.stop()
-        self.worker = build_worker(self.env.client, self.queue, activities=activities)
+        self.worker = build_worker(
+            self.env.client, self.queue, activities=activities, shutdown_grace=CRASH
+        )
         self.running = asyncio.create_task(self.worker.run())
 
     async def stop(self) -> None:
@@ -104,6 +110,12 @@ class Flow:
             if run_id is None or last:
                 break
         for n, history in enumerate(runs):
+            # A failed activity's stack trace holds this machine's paths, and replay ignores it.
+            for event in history.events:
+                failure = event.activity_task_failed_event_attributes.failure
+                while failure.ByteSize():
+                    failure.stack_trace = ""
+                    failure = failure.cause
             suffix = f"-{n}" if len(runs) > 1 else ""
             (HISTORIES / f"{name}{suffix}.json").write_text(history.to_json(), encoding="utf-8")
 
@@ -112,7 +124,7 @@ class Flow:
         await session.commit()
         await signals.deliver(session)
 
-    def handle(self, workflow_id: str) -> WorkflowHandle[Any, Any]:
+    def handle(self, workflow_id: str) -> WorkflowHandle[object, object]:
         return self.env.client.get_workflow_handle(workflow_id)
 
     async def status(self, workflow_id: str) -> WorkflowExecutionStatus | None:
@@ -141,37 +153,29 @@ class Flow:
         )
 
 
-async def eventually[T](
-    read: Callable[[], Awaitable[T]],
-    ok: Callable[[T], bool] = bool,
-    *,
-    seconds: float = 15.0,
-) -> T:
-    """Read until `ok` holds (in real time; workflow time stands still meanwhile)."""
-    deadline = asyncio.get_running_loop().time() + seconds
-    while True:
-        value = await read()
-        if ok(value):
-            return value
-        if asyncio.get_running_loop().time() > deadline:
-            raise AssertionError(f"Still {value!r} after {seconds} seconds")
-        await asyncio.sleep(0.05)
-
-
-async def fetch(query: Any) -> Any:
+async def fetch[T](query: Select[T]) -> T | None:
     """One scalar from a fresh session, so a test sees what the activities committed."""
     async with get_sessionmaker()() as s:
         return await s.scalar(query)
 
 
-async def fetch_all(query: Any) -> list[Any]:
+async def stage_of(c: Candidate) -> str:
+    stage = await fetch(select(Candidate.stage).where(Candidate.id == c.id))
+    assert stage is not None
+    return stage
+
+
+async def count(query: Select[int]) -> int:
+    return await fetch(query) or 0
+
+
+async def fetch_all[T](query: Select[T]) -> list[T]:
     async with get_sessionmaker()() as s:
         return list((await s.scalars(query)).all())
 
 
 @pytest.fixture
 async def flow(db: str) -> AsyncIterator[Flow]:
-    FakeGmail.sent.clear()
     # A fixed identity, so recorded histories don't carry the machine's host name.
     env = await WorkflowEnvironment.start_time_skipping(
         data_converter=pydantic_data_converter, identity="parley-tests"
@@ -180,7 +184,7 @@ async def flow(db: str) -> AsyncIterator[Flow]:
         queue = f"test-{uuid.uuid4()}"
         client = TemporalClient(env.client, task_queue=queue, times=Timing(), schedules=False)
         signals.use_client(client)
-        worker = build_worker(env.client, queue)
+        worker = build_worker(env.client, queue, shutdown_grace=CRASH)
         flow = Flow(env, client, queue, worker, asyncio.create_task(worker.run()))
         try:
             yield flow

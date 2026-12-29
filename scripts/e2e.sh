@@ -3,16 +3,18 @@
 # it, and `make e2e-stack` starts it and waits, for `npx playwright test --ui` or poking at it by
 # hand.
 #
-#   1. Postgres and the Temporal dev server from docker compose (CI provides its own services
-#      instead). The stack runs its workflows in Temporal's `e2e` namespace on its own task queue,
-#      so a dev worker never picks them up.
+#   1. Postgres and the Temporal dev server from docker compose (on CI the job starts them before
+#      calling this, so it doesn't). The stack runs its workflows in Temporal's `e2e` namespace on
+#      its own task queue, so a dev worker never picks them up.
 #   2. A fresh `parley_e2e_test` database: created if missing, rebuilt from the migrations and
 #      seeded with the demo accounts (python -m app.e2e).
 #   3. The API on :8033 with the development issuer, the sign-in stand-in (AUTH_STAND_IN: every
 #      code is 000000, and Google is a page the API serves), FakeLLM and fake providers (People Data
-#      Labs and Apollo answer from an invented pool, see api/app/providers/fake_people.py; Gmail,
-#      Findymail and MillionVerifier are in api/app/providers/fake_outreach.py), and the Temporal
-#      worker, both against that database. TIME_SCALE makes a sequence day last six seconds, and
+#      Labs answers from an invented pool, see api/app/providers/fake_people.py; Gmail, Findymail
+#      and MillionVerifier are in api/app/providers/fake_outreach.py), and the Temporal worker,
+#      both against that database. The worker is restarted whenever it exits, and its process id
+#      is kept in .e2e/worker.pid, so a spec can kill it and see what a restart does
+#      (e2e/restart/). TIME_SCALE makes a sequence day last six seconds, and
 #      grace periods, rechecks and mailbox polls shrink the same way. The fake Gmail's consent
 #      link points at the web app's /connect/gmail on :8034, which posts the code to this API's
 #      callback. Its mailboxes live in the storage folder, so a spec can have a candidate reply
@@ -25,6 +27,11 @@
 # Only the processes this script starts are stopped.
 #
 # Usage: scripts/e2e.sh [--stack] [--live] [playwright args...].
+#
+# E2E_COVERAGE=1 runs the API and the worker under coverage.py, writes its data to .e2e/cov/
+# (apart from the unit tests' .coverage), and prints the report for the API code the specs
+# reached once Playwright is done, with a JSON copy in .e2e/cov/api-e2e.json. The report never
+# fails the run.
 #
 # --live (`make e2e-live`) runs the live suite instead (web/e2e/live/): the same stack, but with
 # the real model (LLM from the environment, else anthropic) and the real People Data Labs, on
@@ -138,35 +145,76 @@ export RECONCILE_WORKFLOWS=false
 export APP_URL="http://localhost:$WEB_PORT"
 export API_URL="http://localhost:$API_PORT"
 export STORAGE_URL="$LOGS/storage"
-export ANTHROPIC_API_KEY= GEMINI_API_KEY= GOOGLE_CLIENT_ID= GOOGLE_CLIENT_SECRET= FINDYMAIL_API_KEY= MILLIONVERIFIER_API_KEY= PDL_API_KEY=
-export LLM_CHAT= LLM_SOURCE= LLM_WRITE= LLM_CALLS=
+export ANTHROPIC_API_KEY='' GEMINI_API_KEY='' GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' FINDYMAIL_API_KEY='' MILLIONVERIFIER_API_KEY='' PDL_API_KEY=''
+export LLM_CHAT='' LLM_SOURCE='' LLM_WRITE='' LLM_CALLS=''
+# A developer's .env may redirect every send to one address or report errors to Sentry; neither
+# belongs in a run of fakes.
+export SEND_REDIRECT='' SENTRY_DSN=''
 if [[ "$LIVE" == 1 ]]; then
   export LLM="$LIVE_LLM" FAKE_PROVIDERS=gmail,findymail,millionverifier
   export ANTHROPIC_API_KEY="$LIVE_ANTHROPIC_API_KEY" GEMINI_API_KEY="$LIVE_GEMINI_API_KEY" PDL_API_KEY="$LIVE_PDL_API_KEY"
-  # A day lasts 24 minutes, a send's grace period two seconds, a mailbox poll two seconds, and a
-  # running search tops itself up every 2.8 hours, so only Start and Find more run a round.
+  # A day lasts 24 minutes, a send's grace period two seconds, a mailbox poll three seconds (two,
+  # raised to the mailbox workflow's minimum), and a running search tops itself up every 2.8
+  # hours, so only Start and Find more run a round.
   export TIME_SCALE=60 SEND_GRACE_SECONDS=120 SEND_RETRY_SECONDS=60 MAIL_POLL_SECONDS=120 SOURCE_EVERY_HOURS=168
 fi
 
 UV="${UV:-uv}"
-(cd "$ROOT/api" && "$UV" sync --quiet && "$UV" run --no-sync python -m app.e2e)
+(cd "$ROOT/api" && "$UV" sync --locked --quiet && "$UV" run --no-sync python -m app.e2e)
+
+# What runs the API and the worker: plain Python, or coverage.py in parallel mode, one data file
+# per process. The settings are the unit tests' (api/pyproject.toml), except that the worker
+# counts and the data is saved on SIGTERM: uvicorn re-raises the signal once it has shut down,
+# so without that the API would exit before coverage wrote anything.
+RUN=("$PY")
+COVERAGE="$LOGS/cov"
+if [[ "${E2E_COVERAGE:-}" == 1 ]]; then
+  rm -rf "$COVERAGE"
+  mkdir -p "$COVERAGE"
+  cat >"$COVERAGE/coveragerc" <<EOF
+[run]
+branch = true
+source = app
+concurrency = greenlet,thread
+omit = app/smoke_llm.py,app/openapi_export.py
+parallel = true
+sigterm = true
+data_file = $COVERAGE/.coverage
+EOF
+  RUN=("$PY" -m coverage run --rcfile="$COVERAGE/coveragerc")
+fi
 
 PIDS=()
 cleanup() {
   for pid in "${PIDS[@]:-}"; do
-    [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   wait 2>/dev/null || true
+  PIDS=()
 }
 trap cleanup EXIT INT TERM
 
 # Playwright's request context and the web app's proxy keep connections open between calls; a
 # keep-alive longer than theirs stops uvicorn closing one just as it's reused (ECONNRESET).
-(cd "$ROOT/api" && exec "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$API_PORT" \
+(cd "$ROOT/api" && exec "${RUN[@]}" -m uvicorn app.main:app --host 127.0.0.1 --port "$API_PORT" \
   --timeout-keep-alive 75) \
   >"$LOGS/api.log" 2>&1 &
 PIDS+=($!)
-(cd "$ROOT/api" && exec "$PY" -m app.worker) >"$LOGS/worker.log" 2>&1 &
+# The worker, started again whenever it exits until this script stops it.
+export E2E_WORKER_PID="$LOGS/worker.pid"
+: >"$LOGS/worker.log"
+(
+  worker=""
+  trap '[[ -n "$worker" ]] && kill "$worker" 2>/dev/null; wait; exit 0' TERM INT
+  while true; do
+    (cd "$ROOT/api" && exec "${RUN[@]}" -m app.worker) >>"$LOGS/worker.log" 2>&1 &
+    worker=$!
+    echo "$worker" >"$E2E_WORKER_PID"
+    wait "$worker" 2>/dev/null || true
+    echo "e2e.sh: the worker ($worker) exited; starting it again" >>"$LOGS/worker.log"
+    sleep 0.5
+  done
+) &
 PIDS+=($!)
 
 for _ in $(seq 1 60); do
@@ -195,8 +243,8 @@ if [[ "$STACK_ONLY" == 1 ]]; then
 fi
 
 cd "$ROOT/web"
-status=0
 if [[ "$LIVE" == 1 ]]; then
+  status=0
   E2E_SUITE=live npx playwright test "$@" || status=$?
   # The Gmail step copies the journey's sent intro, so it follows a whole journey that passed.
   if [[ "$status" == 0 && $# == 0 ]]; then
@@ -210,5 +258,16 @@ if [[ "$LIVE" == 1 ]]; then
   fi
   exit "$status"
 fi
+status=0
 npx playwright test "$@" || status=$?
+if [[ "${E2E_COVERAGE:-}" == 1 ]]; then
+  # Stopped first, so each process writes its data before it's combined.
+  cleanup
+  (cd "$ROOT/api" && "$PY" -m coverage combine --rcfile=pyproject.toml --quiet \
+    --data-file="$COVERAGE/.coverage" "$COVERAGE" &&
+    "$PY" -m coverage report --rcfile=pyproject.toml --data-file="$COVERAGE/.coverage" \
+      --fail-under=0 &&
+    "$PY" -m coverage json --rcfile=pyproject.toml --data-file="$COVERAGE/.coverage" \
+      --fail-under=0 -q -o "$COVERAGE/api-e2e.json") || true
+fi
 exit "$status"

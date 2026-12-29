@@ -9,8 +9,9 @@ Revises:
 Create Date: 2026-12-01 12:00:00
 """
 
+import uuid
 from collections.abc import Sequence
-from typing import Any
+from datetime import datetime
 
 import sqlalchemy as sa
 from alembic import op
@@ -22,21 +23,21 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-def _id() -> sa.Column[Any]:
+def _id() -> sa.Column[uuid.UUID]:
     return sa.Column("id", sa.Uuid(), server_default=sa.text("uuidv7()"), nullable=False)
 
 
-def _created_at() -> sa.Column[Any]:
+def _created_at() -> sa.Column[datetime]:
     return sa.Column(
         "created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
     )
 
 
-def _at(name: str) -> sa.Column[Any]:
+def _at(name: str) -> sa.Column[datetime]:
     return sa.Column(name, sa.DateTime(timezone=True), nullable=True)
 
 
-def _json(name: str, default: str) -> sa.Column[Any]:
+def _json(name: str, default: str) -> sa.Column[object]:
     return sa.Column(
         name,
         postgresql.JSONB(astext_type=sa.Text()),

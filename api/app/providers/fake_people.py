@@ -2,7 +2,10 @@
 
 Tests and `make e2e` use it in place of the real adapter; it never touches the network. It
 holds a fixed pool of invented people (every address is on an `.example` domain, so nothing can
-reach a real person) and answers searches from it, most relevant first, a page at a time.
+reach a real person) and answers searches from it, most relevant first, a page at a time. Most
+have a work address at their company's domain. Theo Novak has only a personal one, at
+`personal.example`, as when PDL has `personal_emails` and no `work_email`, and Lucas Bergeron has
+both.
 
 Parley's PDL key is one for everyone, so the fake is switched per account instead, with a mode
 kept in a file under the storage folder (`<STORAGE_URL>/fake-people/`), which the API and the
@@ -65,7 +68,8 @@ def _person(
     skills: list[str],
     summary: str,
     *,
-    email: bool = True,
+    work: bool = True,
+    personal: bool = False,
     previous: tuple[str, str] | None = None,
 ) -> PersonHit:
     slug = name.lower().replace(" ", "-").replace("é", "e").replace("á", "a")
@@ -92,7 +96,10 @@ def _person(
         title=title,
         company=company,
         location=location,
-        email=f"{slug.split('-')[0]}@{domain}" if email else None,
+        emails=[
+            *([f"{slug.split('-')[0]}@{domain}"] if work else []),
+            *([f"{slug.replace('-', '.')}@personal.example"] if personal else []),
+        ],
         linkedin=f"https://www.linkedin.com/in/{slug}-fake",
         skills=skills,
         years=years,
@@ -122,6 +129,7 @@ POOL: list[PersonHit] = [
         8,
         ["Java", "Postgres", "payments", "Kubernetes"],
         "Java services for card settlement and reconciliation at scale.",
+        personal=True,
     ),
     _person(
         3,
@@ -153,7 +161,7 @@ POOL: list[PersonHit] = [
         6,
         ["Python", "Django", "Postgres"],
         "Backend work on a B2B analytics product.",
-        email=False,
+        work=False,
     ),
     _person(
         6,
@@ -195,7 +203,7 @@ POOL: list[PersonHit] = [
         13,
         ["payments", "leadership"],
         "Manages the payments platform group; hands-on less than before.",
-        email=False,
+        work=False,
     ),
     _person(
         10,
@@ -206,6 +214,8 @@ POOL: list[PersonHit] = [
         4,
         ["Go", "AWS"],
         "Backend services for a lending product.",
+        work=False,
+        personal=True,
     ),
     _person(
         11,
@@ -335,7 +345,7 @@ class FakePeople:
             if (
                 (provider_id and p.provider_id == provider_id)
                 or (linkedin and p.linkedin == linkedin)
-                or (email and p.email == email)
+                or (email and email.lower() in p.emails)
                 or (name and p.name.lower() == name.lower())
             ):
                 return replace(p, provider=self.key)

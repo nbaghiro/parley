@@ -23,33 +23,33 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any, get_args
+from datetime import UTC, datetime
+from typing import get_args
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import outreach, replies, scoring, signals, turns
-from app.activity import RUN_FINISHED
-from app.agents import card_text
+from app import addresses, outreach, replies, scoring, signals, turns
+from app.activity import RUN_FINISHED, record, tokens_today
+from app.agents import card_text, scorer
 from app.agents.classify import classify
-from app.agents.llm import default_llm
+from app.agents.engine import Msg, RunStatus, UserText
+from app.agents.llm import llm_for
 from app.agents.roles import REWRITE, SOURCER, WRITER, Role
 from app.agents.runtime import (
     AgentLLM,
     LLMError,
-    Msg,
     RunContext,
     RunFinished,
-    RunStatus,
+    RunInputs,
     SystemBlock,
     TextDelta,
-    UserText,
-    daily_tokens,
     run_agent,
 )
 from app.cards import people as people_card
 from app.cards import proposal as proposal_card
 from app.db import get_sessionmaker
+from app.people import excluded
 from app.providers.people import people_search
 from app.replies import Thread
 from app.settings import get_settings
@@ -58,33 +58,28 @@ from app.shapes import (
     Brief,
     CardRef,
     Intent,
-    Profile,
     Rules,
+    brief_view,
     dump,
     effective_rules,
 )
-from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
+from app.status import first_name
+from app.tables import Activity, Candidate, Decision, Json, Message, Person, Search, User
 
 log = logging.getLogger("parley.agents")
-BATCH = 25
 THREAD_LIMIT = 20
-
-
 SKIPS_SHOWN = 10
 
 
 async def worker_context(session: AsyncSession, user: User, search: Search, role: Role) -> str:
     """What a worker sees besides its trigger: the brief (with its guidance), the effective
     rules and the recruiter's exclusions. The Sourcer also sees who was skipped recently."""
-    brief = Brief.model_validate(search.brief)
     rules = effective_rules(user.rules, search.rules)
-    view = dump(brief)
-    view["source"] = {"kind": brief.source.value.kind}
     lines = [
         "# The search",
         f'"{search.title}" (id {search.id}), status {search.status}.',
-        "Brief: " + json.dumps(view, sort_keys=True),
-        "Guidance from the recruiter: " + json.dumps(brief.guidance.value),
+        "Brief: " + json.dumps(brief_view(search.brief), sort_keys=True),
+        "Guidance from the recruiter: " + json.dumps(search.brief.guidance.value),
         "Rules: "
         + json.dumps(
             {k: v for k, v in dump(rules).items() if k in SEARCH_RULE_KEYS}, sort_keys=True
@@ -101,38 +96,30 @@ async def worker_context(session: AsyncSession, user: User, search: Search, role
                 .limit(SKIPS_SHOWN)
             )
         ).all()
-        recent = [
-            {
-                "title": (profile or {}).get("title", ""),
-                "company": (profile or {}).get("company", ""),
-            }
-            for _, profile in skipped
-        ]
+        recent = [{"title": profile.title, "company": profile.company} for _, profile in skipped]
         lines.append("Recently skipped by the recruiter: " + json.dumps(recent))
     return "\n".join(lines)
 
 
 async def _run(
-    ctx: RunContext, role: Role, user: User, search: Search, trigger: str, tools: list[Any]
-) -> tuple[str, RunFinished | None]:
+    ctx: RunContext, role: Role, search: Search, trigger: str
+) -> tuple[str, RunFinished]:
     system = [
         SystemBlock(role.system, cache=True),
-        SystemBlock(await worker_context(ctx.session, user, search, role), cache=True),
+        SystemBlock(await worker_context(ctx.session, ctx.user, search, role), cache=True),
     ]
     history: list[Msg] = [UserText(trigger)]
     body: list[str] = []
     finished: RunFinished | None = None
     async for event in run_agent(
-        ctx, system=system, history=history, tools=tools, effort=role.effort
+        ctx, system=system, history=history, tools=list(role.tools), effort=role.effort
     ):
         if isinstance(event, TextDelta):
             body.append(event.text)
         elif isinstance(event, RunFinished):
             finished = event
+    assert finished is not None
     return card_text.strip("".join(body)), finished
-
-
-# --- sourcing --------------------------------------------------------------------------------
 
 
 def source_trigger(search: Search, connected: list[str], backlog: list[str]) -> str:
@@ -188,7 +175,7 @@ async def post_round(
 ) -> uuid.UUID | None:
     """The round's update in the search's thread, if it found anything worth saying."""
     posted: uuid.UUID | None = None
-    scored: dict[str, str] = ctx.inputs.get("scored", {})
+    scored = ctx.inputs.scored
     if any(v in ("asked", "approved", "waiting") for v in scored.values()):
         asked = any(v == "asked" for v in scored.values())
         round_turn = await turns.write_turn(
@@ -208,7 +195,7 @@ async def post_round(
             run_id=ctx.run_id,
         )
         posted = round_turn.id
-    for decision_id in ctx.inputs.get("proposals", []):
+    for decision_id in ctx.inputs.proposals:
         d = await session.get(Decision, uuid.UUID(decision_id))
         if d is None:
             continue
@@ -226,10 +213,6 @@ async def post_round(
         )
         posted = posted or turn.id
     return posted
-
-
-# What a sourcing round's run keeps on its ledger row, so a retry of the round carries on.
-ROUND_CARRY = ("round", "searched", "scored", "proposals")
 
 
 @dataclass
@@ -255,12 +238,13 @@ async def earlier_attempts(session: AsyncSession, search: Search, key: str) -> E
     found = Earlier()
     for data in rows.all():
         found.searched = found.searched or bool(data.get("searched"))
-        if data.get("scored"):
-            found.scored = {**(found.scored or {}), **data["scored"]}
-        for decision_id in data.get("proposals") or []:
+        scored, proposals = data.get("scored"), data.get("proposals")
+        if isinstance(scored, dict) and scored:
+            found.scored = {**(found.scored or {}), **{k: str(v) for k, v in scored.items()}}
+        for decision_id in proposals if isinstance(proposals, list) else []:
             found.proposals = found.proposals or []
-            if decision_id not in found.proposals:
-                found.proposals.append(decision_id)
+            if str(decision_id) not in found.proposals:
+                found.proposals.append(str(decision_id))
     return found
 
 
@@ -273,7 +257,7 @@ async def source_round(
     People Data Labs again when that attempt already had (the credits were spent and are on
     its ledger row). It scores whoever that attempt added and left unscored, and its update
     counts the people the earlier attempt proposed too."""
-    model = llm or default_llm("source")
+    model = llm or llm_for("source")
     async with get_sessionmaker()() as session:
         search = await session.get(Search, search_id)
         if search is None or search.status != "running":
@@ -281,49 +265,55 @@ async def source_round(
         user = await session.get(User, search.user_id)
         if user is None or user.paused_at is not None:
             return None
-        tz = Rules.model_validate(user.rules).quiet_hours.tz
-        if await daily_tokens(session, user, tz) >= get_settings().daily_tokens:
+        tz = user.rules.quiet_hours.tz
+        if await tokens_today(session, user.id, tz) >= get_settings().daily_tokens:
             return None
         earlier = await earlier_attempts(session, search, key) if key else Earlier()
-        waiting = await unscored(session, search, BATCH)
+        waiting = await unscored(session, search, scorer.BATCH)
         connected = ["People Data Labs"] if people_search(user) and not earlier.searched else []
         unposted = earlier.scored or earlier.proposals
         if not connected and not waiting and not unposted:
             return None
-        run_id = uuid.uuid4()
         ctx = RunContext(
             session=session,
             user=user,
             search=search,
-            run_id=run_id,
+            run_id=uuid.uuid4(),
             role=SOURCER.name,
             llm=model,
             commit_steps=True,
-            carry=ROUND_CARRY if key else (),
+            inputs=RunInputs(
+                round=key,
+                searched=earlier.searched,
+                searched_before=earlier.searched,
+                scored=dict(earlier.scored or {}),
+                proposals=list(earlier.proposals or []),
+            ),
         )
-        if key:
-            ctx.inputs.update(
-                round=key, searched=earlier.searched, searched_before=earlier.searched
-            )
-        if earlier.scored:
-            ctx.inputs["scored"] = dict(earlier.scored)
-        if earlier.proposals:
-            ctx.inputs["proposals"] = list(earlier.proposals)
         if connected or waiting:
             trigger = source_trigger(search, connected, [str(c.id) for c in waiting])
-            await _run(ctx, SOURCER, user, search, trigger, list(SOURCER.tools))
+            await _run(ctx, SOURCER, search, trigger)
         posted = await post_round(session, ctx, search, key)
         await session.commit()
         await signals.deliver(session)
         return posted
 
 
-# --- writing a step --------------------------------------------------------------------------
-
-
 def _met(c: Candidate, brief: Brief) -> list[dict[str, str]]:
-    lines = scoring.lines(scoring.verdicts_of(c.verdicts), brief.rubric.value)
+    lines = scoring.lines(c.verdicts, brief.rubric.value)
     return [{"line": x.line, "evidence": x.evidence} for x in lines if x.result == "met"]
+
+
+def _role_block(user: User, brief: Brief) -> str:
+    role = brief.role.value
+    view = {
+        "title": role.title,
+        "company": role.company,
+        "location": role.location,
+        "salary": role.salary,
+        "recruiter": first_name(user.name),
+    }
+    return f"<role>{json.dumps(view)}</role>"
 
 
 async def write_trigger(
@@ -337,8 +327,9 @@ async def write_trigger(
     *,
     current: Message | None = None,
 ) -> str:
-    brief = Brief.model_validate(search.brief)
-    profile = Profile.model_validate(p.profile)
+    brief = search.brief
+    profile = p.profile
+    address = await addresses.next_for(session, c.id, p, datetime.now(UTC))
     candidate = {
         "id": str(c.id),
         "name": p.name,
@@ -352,13 +343,16 @@ async def write_trigger(
             {"title": x.title, "company": x.company, "from": x.from_, "to": x.to}
             for x in profile.career[:4]
         ],
-        "email": p.email,
-        "email_status": outreach.email_status(p),
+        "email": address.email if address else None,
+        "email_status": outreach.email_status(address),
+        "emails": [
+            {"email": r.email, "kind": r.kind, "status": outreach.email_status(r)}
+            for r in addresses.ordered(p.emails)
+        ],
         "linkedin": p.linkedin,
         "fit": c.fit,
         "met": _met(c, brief),
     }
-    role = brief.role.value
     sent = (
         await session.scalars(
             select(Message)
@@ -380,9 +374,23 @@ async def write_trigger(
         }
         for m in sent
     ]
-    first_name = user.name.split()[0] if user.name.split() else user.name
     what = "the intro" if step.number == 0 else f"follow-up {step.number} of {step.total - 1}"
-    asked: dict[str, Any] | None = (
+    fresh = (
+        [
+            (
+                "Earlier emails went to an address that bounced, so this one goes to "
+                f"{address.email}, which hasn't heard from the recruiter. Write it to stand on its"
+                " own: introduce the role again rather than follow up on an earlier note."
+            )
+        ]
+        if step.number > 0
+        and step.channel == "email"
+        and address is not None
+        and any(m.channel == "email" for m in sent)
+        and all(m.address != address.email for m in sent if m.channel == "email")
+        else []
+    )
+    asked: Json | None = (
         {"again": True, "after_failure": False, "instructions": instructions}
         if instructions or current is not None
         else None
@@ -397,17 +405,8 @@ async def write_trigger(
     return "\n".join(
         [
             f"Write {what} to {p.name}, a candidate the recruiter approved.",
-            "<role>"
-            + json.dumps(
-                {
-                    "title": role.title,
-                    "company": role.company,
-                    "location": role.location,
-                    "salary": role.salary,
-                    "recruiter": first_name,
-                }
-            )
-            + "</role>",
+            *fresh,
+            _role_block(user, brief),
             f"<candidate>{json.dumps(candidate)}</candidate>",
             "<step>"
             + json.dumps(
@@ -432,7 +431,7 @@ async def write_step(
     """Draft the candidate's next step. Returns the message id, or None when nothing was
     drafted (the sequence is done, the candidate can't be written to, or the Writer failed).
     Safe to run again: a step that's already drafted is returned, not drafted twice."""
-    model = llm or default_llm("write")
+    model = llm or llm_for("write")
     async with get_sessionmaker()() as session:
         found = (
             await session.execute(
@@ -451,25 +450,25 @@ async def write_step(
         info = outreach.step_info(rules.sequence, number)
         if info is None or search.status != "running" or c.stage not in ("approved", "contacted"):
             return None
+        if p.do_not_contact is not None or excluded(rules, p) is not None:
+            return None
         pending = await outreach.pending_for(session, c.id)
         if pending is not None:
             # Run again after a run that drafted this step (the activity was retried after it
             # committed): that draft is the answer, not "nothing was drafted".
             return pending.id if pending.key == outreach.step_key(number) else None
-        run_id = uuid.uuid4()
         ctx = RunContext(
             session=session,
             user=user,
             search=search,
-            run_id=run_id,
+            run_id=uuid.uuid4(),
             role=WRITER.name,
             llm=model,
             commit_steps=True,
             candidate_id=c.id,
-            inputs={"candidate_id": str(c.id), "step": number},
         )
         trigger = await write_trigger(session, user, search, c, p, info, instructions)
-        await _run(ctx, WRITER, user, search, trigger, list(WRITER.tools))
+        await _run(ctx, WRITER, search, trigger)
         drafted = await session.scalar(
             select(Message.id).where(
                 Message.candidate_id == c.id, Message.key == outreach.step_key(number)
@@ -478,9 +477,6 @@ async def write_step(
         await session.commit()
         await signals.deliver(session)
         return drafted
-
-
-# --- reading a reply -------------------------------------------------------------------------
 
 
 async def thread_of(session: AsyncSession, c: Candidate, *, until: Message) -> list[dict[str, str]]:
@@ -523,12 +519,12 @@ def answer_trigger(
     reading: replies.Reading,
     thread: list[dict[str, str]],
     *,
-    asked: dict[str, Any] | None = None,
+    asked: Json | None = None,
+    steps_left: bool = True,
 ) -> str:
-    role = brief.role.value
+    """`steps_left`: the sequence has a step left for a check-in after a not-now."""
     c, p, reply = t.candidate, t.person, t.reply
-    profile = Profile.model_validate(p.profile)
-    first_name = user.name.split()[0] if user.name.split() else user.name
+    profile = p.profile
     lead = (
         f"The recruiter asked for a new version of the answer to {p.name}'s reply. Write it "
         "with draft_answer, then show the reply card."
@@ -537,20 +533,21 @@ def answer_trigger(
         + (" on LinkedIn" if reply.channel == "linkedin" else "")
         + ". Draft the answer for the recruiter to send, or hand it over."
     )
+    no_check_in = (
+        [
+            (
+                "Every step of the sequence has gone, so Parley won't check back later. Thank "
+                "them without offering to."
+            )
+        ]
+        if reading.intent == "not_now" and not steps_left
+        else []
+    )
     return "\n".join(
         [
             lead,
-            "<role>"
-            + json.dumps(
-                {
-                    "title": role.title,
-                    "company": role.company,
-                    "location": role.location,
-                    "salary": role.salary,
-                    "recruiter": first_name,
-                }
-            )
-            + "</role>",
+            *no_check_in,
+            _role_block(user, brief),
             "<candidate>"
             + json.dumps(
                 {
@@ -584,24 +581,31 @@ def answer_trigger(
 ANSWERED_INTENTS = frozenset({"question", "not_now"})
 
 
+async def steps_left(session: AsyncSession, t: Thread, rules: Rules) -> bool:
+    """The sequence has a step left to send. A not-now's check-in is that step, so with none
+    left there's no check-in."""
+    sent = await outreach.sent_steps(session, t.candidate.id)
+    return outreach.step_info(rules.sequence, sent) is not None
+
+
 async def read_reply(
     reply_id: uuid.UUID, *, llm: AgentLLM | None = None, quiet: bool = False
 ) -> str | None:
     """Read a reply and act on it. Returns what happened (`app.replies.apply_reading`'s
     outcome), or None when the reply is gone or couldn't be read. `quiet`: Parley has stopped
     working with the person, so nothing is drafted and only an opt-out or decline is acted on."""
-    model = llm or default_llm("write")
+    model = llm or llm_for("write")
     async with get_sessionmaker()() as session:
         reply = await session.get(Message, reply_id)
         user = await session.get(User, reply.user_id) if reply else None
         t = await replies.owned_reply(session, user, reply_id) if user and reply else None
         if reply is None or user is None or t is None:
             return None
-        brief = Brief.model_validate(t.search.brief)
+        brief = t.search.brief
         rules = effective_rules(user.rules, t.search.rules)
         thread = await thread_of(session, t.candidate, until=reply)
         try:
-            reading, _ = await classify(
+            reading, usage = await classify(
                 model,
                 role=role_text(brief),
                 candidate=t.person.name,
@@ -620,6 +624,18 @@ async def read_reply(
             await session.commit()
             await signals.deliver(session)
             return None
+        # The reading is a structured call outside any run: its own ledger row counts it
+        # against the day's allowance.
+        await record(
+            session,
+            user_id=user.id,
+            actor="parley",
+            verb=RUN_FINISHED,
+            search_id=t.search.id,
+            candidate_id=t.candidate.id,
+            run_id=uuid.uuid4(),
+            data={"role": "classify", "status": "done", "steps": 0, "tokens": usage.total},
+        )
         answer = None
         if (
             not quiet
@@ -627,6 +643,7 @@ async def read_reply(
             and not reading.handoff
             and t.candidate.stage not in ("declined", "handed_off")
             and t.search.status != "closed"
+            and not await replies.superseded(session, reply)
         ):
             ctx = RunContext(
                 session=session,
@@ -636,12 +653,13 @@ async def read_reply(
                 role=WRITER.name,
                 llm=model,
                 candidate_id=t.candidate.id,
-                inputs={"reply_id": str(reply.id), "candidate_id": str(t.candidate.id)},
             )
-            trigger = answer_trigger(user, brief, t, reading, thread)
-            await _run(ctx, WRITER, user, t.search, trigger, list(WRITER.tools))
+            trigger = answer_trigger(
+                user, brief, t, reading, thread, steps_left=await steps_left(session, t, rules)
+            )
+            await _run(ctx, WRITER, t.search, trigger)
             answer = await replies.answer_for(session, reply)
-            if answer is not None and bool(ctx.inputs.get("confident")):
+            if answer is not None and ctx.inputs.confident:
                 reading = replies.Reading(
                     reading.intent, reading.summary, reading.handoff, confident=True
                 )
@@ -656,14 +674,13 @@ class Rewritten:
     status: RunStatus
     # What the Writer said about the new version, for the Planner to pass on.
     text: str
-    tokens: int
     error: str | None
 
 
 async def _answer_trigger(
     session: AsyncSession, user: User, t: Thread, current: Message, instructions: str
 ) -> str:
-    brief = Brief.model_validate(t.search.brief)
+    brief = t.search.brief
     thread = await thread_of(session, t.candidate, until=t.reply)
     d = await replies.reply_decision(session, t.reply)
     intent: Intent = next(
@@ -674,12 +691,15 @@ async def _answer_trigger(
         summary=str((d.payload or {}).get("summary") or "") if d else "",
         handoff=None,
     )
-    asked: dict[str, Any] = {
+    asked: Json = {
         "again": True,
         "instructions": instructions.strip(),
         "current": {"subject": current.subject or "", "body": current.body},
     }
-    return answer_trigger(user, brief, t, reading, thread, asked=asked)
+    rules = effective_rules(user.rules, t.search.rules)
+    return answer_trigger(
+        user, brief, t, reading, thread, asked=asked, steps_left=await steps_left(session, t, rules)
+    )
 
 
 async def rewrite(outer: RunContext, message: Message, instructions: str) -> Rewritten:
@@ -697,20 +717,20 @@ async def rewrite(outer: RunContext, message: Message, instructions: str) -> Rew
         )
     ).first()
     if found is None:
-        return Rewritten("error", "", 0, "That draft couldn't be found.")
+        return Rewritten("error", "", "That draft couldn't be found.")
     c, p, search = found
     reply_id = outreach.answer_reply_id(message.key)
     if reply_id is not None:
         t = await replies.owned_reply(session, user, reply_id)
         if t is None:
-            return Rewritten("error", "", 0, "The reply this answers couldn't be found.")
+            return Rewritten("error", "", "The reply this answers couldn't be found.")
         trigger = await _answer_trigger(session, user, t, message, instructions)
     else:
         rules = effective_rules(user.rules, search.rules)
         number = outreach.step_number(message.key) or 0
         info = outreach.step_info(rules.sequence, number)
         if info is None:
-            return Rewritten("error", "", 0, "That step isn't in the sequence any more.")
+            return Rewritten("error", "", "That step isn't in the sequence any more.")
         trigger = await write_trigger(
             session, user, search, c, p, info, instructions, current=message
         )
@@ -723,13 +743,11 @@ async def rewrite(outer: RunContext, message: Message, instructions: str) -> Rew
         llm=outer.llm,
         candidate_id=c.id,
         parent_run_id=outer.run_id,
-        inputs={"rewrite": str(message.id), "candidate_id": str(c.id)},
+        inputs=RunInputs(rewrite=message.id),
     )
-    text, finished = await _run(ctx, REWRITE, user, search, trigger, list(REWRITE.tools))
+    text, finished = await _run(ctx, REWRITE, search, trigger)
     for card in ctx.cards:
-        outer.show(card["type"], card["ref"])
-    if finished is None:
-        return Rewritten("error", "", 0, "The Writer's run ended without finishing.")
+        outer.show(card.type, card.ref)
     outer.spent += finished.tokens
     outer.child_tokens += finished.tokens
-    return Rewritten(finished.status, text, finished.tokens, finished.error)
+    return Rewritten(finished.status, text, finished.error)

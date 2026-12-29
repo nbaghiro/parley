@@ -21,9 +21,17 @@ import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { autonomyLine, sendingNote } from "@/lib/rules";
 import { needsOf, reloadSearches, useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";
-import { dailyLabel, dayLine, noSummaryLine, promptCards, statsCardFor, todayMode, useToday } from "@/lib/today";
+import {
+    dailyLabel,
+    dayLine,
+    noSummaryLine,
+    promptCards,
+    statsCardFor,
+    todayMode,
+    useToday,
+} from "@/lib/today";
 import { useAttachments } from "@/thread/attachments";
-import { Composer, type ComposerHandle } from "@/thread/Composer";
+import { Composer } from "@/thread/Composer";
 import { Prose } from "@/thread/Prose";
 import { Thread } from "@/thread/Thread";
 import { useConversation } from "@/thread/useConversation";
@@ -33,259 +41,305 @@ import { Link } from "@/ui/Link";
 import { TopBar } from "@/ui/TopBar";
 
 /** How often the Today thread is read again for the morning summary and other posts. */
-export const TODAY_POLL_MS = 10_000;
+const TODAY_POLL_MS = 10_000;
 
 const TODAY_CHIPS = ["What needs me today?", "How are my searches doing?"];
 
 /** Cards that count what's waiting, which read again whenever something may have changed. */
 function isCountCard(key: string): boolean {
-  return key.startsWith("needs:") || key.startsWith("stats:");
+    return key.startsWith("needs:") || key.startsWith("stats:");
 }
 
 export function Today({ now: fixedNow }: { now?: Date }) {
-  const me = useMe();
-  const searches = useSearches();
-  const needs = needsOf(searches);
-  const [draft, setDraft] = useState("");
-  const [sendError, setSendError] = useState<string | null>(null);
-  const attachments = useAttachments();
-  const composer = useRef<ComposerHandle>(null);
-  const scroller = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
+    const me = useMe();
+    const searches = useSearches();
+    const needs = needsOf(searches);
+    const [draft, setDraft] = useState("");
+    const [sendError, setSendError] = useState<string | null>(null);
+    const attachments = useAttachments();
+    const composer = useRef<HTMLTextAreaElement>(null);
+    const scroller = useRef<HTMLDivElement>(null);
+    const pinned = useRef(true);
 
-  const { state: todayLoad, reload: reloadToday } = useToday();
-  // Set once a message from this page has gone through, so the page stays the conversation
-  // while /api/today is read again.
-  const [startedHere, setStartedHere] = useState(false);
+    const { state: todayLoad, reload: reloadToday } = useToday();
+    // Set once a message from this page has gone through, so the page stays the conversation
+    // while /api/today is read again.
+    const [startedHere, setStartedHere] = useState(false);
 
-  const refreshCounts = useCallback(() => {
-    cardStore.refresh(isCountCard);
-    reloadSearches().catch(() => undefined);
-    reloadToday({ quiet: true }).catch(() => undefined);
-  }, [reloadToday]);
+    const refreshCounts = useCallback(() => {
+        cardStore.refresh(isCountCard);
+        reloadSearches().catch(() => undefined);
+        reloadToday({ quiet: true }).catch(() => undefined);
+    }, [reloadToday]);
 
-  const { state: convo, send, loadEarlier, reload } = useConversation(null, {
-    // Parley may have made a search from a pasted description, or changed what's waiting.
-    onReplyDone: refreshCounts,
-    onArrived: refreshCounts,
-    pollMs: TODAY_POLL_MS,
-  });
+    const {
+        state: convo,
+        send,
+        loadEarlier,
+        reload,
+    } = useConversation(null, {
+        // Parley may have made a search from a pasted description, or changed what's waiting.
+        onReplyDone: refreshCounts,
+        onArrived: refreshCounts,
+        pollMs: TODAY_POLL_MS,
+    });
 
-  const now = fixedNow ?? new Date();
-  const today = todayLoad.status === "ready" ? todayLoad.today : null;
-  const mode = todayMode(Boolean(today?.started) || startedHere, convo.sending || convo.outgoing !== null);
-  const summary = today?.summary ?? null;
+    const now = fixedNow ?? new Date();
+    const today = todayLoad.status === "ready" ? todayLoad.today : null;
+    const mode = todayMode(
+        Boolean(today?.started) || startedHere,
+        convo.sending || convo.outgoing !== null,
+    );
+    const summary = today?.summary ?? null;
 
-  const submit = useCallback(
-    async (body: string, files = attachments.ready) => {
-      setSendError(null);
-      setDraft("");
-      attachments.clear();
-      pinned.current = true;
-      const result = await send(body, files);
-      if (result.ok) {
-        setStartedHere(true);
-      } else {
-        setDraft(body);
-        setSendError(result.error);
-      }
-    },
-    [attachments, send],
-  );
+    const submit = useCallback(
+        async (body: string, files = attachments.ready) => {
+            setSendError(null);
+            setDraft("");
+            attachments.clear();
+            pinned.current = true;
+            const result = await send(body, files);
+            if (result.ok) {
+                setStartedHere(true);
+            } else {
+                setDraft(body);
+                setSendError(result.error);
+            }
+        },
+        [attachments, send],
+    );
 
-  const events = useMemo<CardEvents>(
-    () => ({
-      onActed: (card) => {
-        if (card.type === "plan") reloadSearches().catch(() => undefined);
-      },
-    }),
-    [],
-  );
+    const events = useMemo<CardEvents>(
+        () => ({
+            onActed: (card) => {
+                if (card.type === "plan") reloadSearches().catch(() => undefined);
+            },
+        }),
+        [],
+    );
 
-  // "/" puts the cursor in the composer from anywhere outside a text field.
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (isTypingTarget(event.target)) return;
-      if (isPlainKey(event, "/")) {
-        event.preventDefault();
-        composer.current?.focus();
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    // "/" puts the cursor in the composer from anywhere outside a text field.
+    useEffect(() => {
+        function onKey(event: KeyboardEvent) {
+            if (isTypingTarget(event.target)) return;
+            if (isPlainKey(event, "/")) {
+                event.preventDefault();
+                composer.current?.focus();
+            }
+        }
+        window.addEventListener("keydown", onKey);
+        return () => {
+            window.removeEventListener("keydown", onKey);
+        };
+    }, []);
 
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (mode === "thread" && el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [mode, convo.turns, convo.reply, convo.outgoing]);
+    useLayoutEffect(() => {
+        const el = scroller.current;
+        if (mode === "thread" && el && pinned.current) el.scrollTop = el.scrollHeight;
+    }, [mode, convo.turns, convo.reply, convo.outgoing]);
 
-  const composerProps = {
-    value: draft,
-    onChange: (value: string) => {
-      setDraft(value);
-      if (sendError) setSendError(null);
-    },
-    onSubmit: (value: string) => {
-      submit(value).catch(() => undefined);
-    },
-    autonomy: autonomyLine(me.rules.autonomy),
-    onAttach: attachments.add,
-    attachments: attachments.items,
-    onRemoveAttachment: attachments.remove,
-    busy: convo.sending,
-  };
+    const composerProps = {
+        value: draft,
+        onChange: (value: string) => {
+            setDraft(value);
+            if (sendError) setSendError(null);
+        },
+        onSubmit: (value: string) => {
+            submit(value).catch(() => undefined);
+        },
+        autonomy: autonomyLine(me.rules.autonomy),
+        onAttach: attachments.add,
+        attachments: attachments.items,
+        onRemoveAttachment: attachments.remove,
+        busy: convo.sending,
+    };
 
-  const sendAlert = sendError ? (
-    <p role="alert" className="m-0 mb-2 rounded-[10px] border border-line bg-card px-3 py-2 text-[13px] text-bad">
-      {sendError}
-    </p>
-  ) : null;
+    const sendAlert = sendError ? (
+        <p
+            role="alert"
+            className="m-0 mb-2 rounded-[10px] border border-line bg-card px-3 py-2 text-[13px] text-bad"
+        >
+            {sendError}
+        </p>
+    ) : null;
 
-  const actions = (
-    <>
-      <WeekButton userId={me.user.id} />
-      <Link
-        to="/settings"
-        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-[5px] text-[13px] font-medium text-mute no-underline hover:bg-soft2 hover:text-ink max-md:hidden"
-      >
-        <Icon name="calendar" size={14} />
-        {dailyLabel(me.rules.brief_at)}
-      </Link>
-    </>
-  );
+    const actions = (
+        <>
+            <WeekButton userId={me.user.id} />
+            <Link
+                to="/settings"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-[5px] text-[13px] font-medium text-mute no-underline hover:bg-soft2 hover:text-ink max-md:hidden"
+            >
+                <Icon name="calendar" size={14} />
+                {dailyLabel(me.rules.brief_at)}
+            </Link>
+        </>
+    );
 
-  return (
-    <CardEventsContext.Provider value={events}>
-      <TopBar parts={["Today", mode === "prompt" ? "Morning brief" : "Conversation"]} need={needs} actions={actions} />
-      {mode === "prompt" ? (
-        <div className="flex-1 overflow-auto">
-          <div className="mx-auto max-w-[720px] px-6 pt-[12vh] pb-24 max-md:px-4 max-md:pt-8">
-            <div className="min-h-[1.4em] text-center text-[13px] text-faint" data-testid="today-date">
-              {today ? dayLine(today.date) : null}
-            </div>
-            <h1 className="mx-0 mt-2.5 mb-4 text-center font-prose text-[44px] leading-[1.1] font-normal tracking-[-0.02em] max-md:text-[34px]">
-              {todayQuestion(me.user.name, me.user.email)}
-            </h1>
-
-            <div className="mx-auto mb-[26px] max-w-[60ch] text-center" data-testid="today-summary">
-              {todayLoad.status === "loading" ? (
-                <div aria-busy="true" aria-label="Loading the summary" className="flex flex-col items-center gap-2 pt-1">
-                  <div className="h-2.5 w-[70%] animate-pulse rounded-[5px] bg-soft2" />
-                  <div className="h-2.5 w-[52%] animate-pulse rounded-[5px] bg-soft2" />
-                </div>
-              ) : todayLoad.status === "failed" ? (
-                <div className="flex flex-col items-center gap-2">
-                  <p role="alert" className="m-0 text-[14px] text-mute">
-                    {describeError(todayLoad.error, "Today's summary couldn't be loaded.")}
-                  </p>
-                  <Button size="sm" onClick={() => reloadToday().catch(() => undefined)}>
-                    Try again
-                  </Button>
-                </div>
-              ) : summary && summary.body.trim() ? (
-                <div className="[&_.prose-parley]:text-center [&_.prose-parley]:text-mute">
-                  <Prose text={summary.body} />
-                </div>
-              ) : today ? (
-                <p className="m-0 text-[14px] text-mute">{noSummaryLine(today, now)}</p>
-              ) : null}
-            </div>
-
-            {sendAlert}
-            <Composer
-              ref={composer}
-              big
-              {...composerProps}
-              placeholder="Describe a role, ask about a search, or give an instruction"
+    return (
+        <CardEventsContext.Provider value={events}>
+            <TopBar
+                parts={["Today", mode === "prompt" ? "Morning brief" : "Conversation"]}
+                need={needs}
+                actions={actions}
             />
+            {mode === "prompt" ? (
+                <div className="flex-1 overflow-auto">
+                    <div className="mx-auto max-w-[720px] px-6 pt-[12vh] pb-24 max-md:px-4 max-md:pt-8">
+                        <div
+                            className="min-h-[1.4em] text-center text-[13px] text-faint"
+                            data-testid="today-date"
+                        >
+                            {today ? dayLine(today.date) : null}
+                        </div>
+                        <h1 className="mx-0 mt-2.5 mb-4 text-center font-prose text-[44px] leading-[1.1] font-normal tracking-[-0.02em] max-md:text-[34px]">
+                            {todayQuestion(me.user.name, me.user.email)}
+                        </h1>
 
-            {todayLoad.status !== "loading" ? (
-              <div className="mt-[22px]">
-                {promptCards(summary, me.user.id).map((c) => (
-                  <ThreadCard key={`${c.type}:${c.ref}`} type={c.type} cardRef={c.ref} />
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          <h1 className="sr-only">Today</h1>
-          <div
-            ref={scroller}
-            className="flex-1 overflow-auto"
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-            }}
-          >
-            <div className="mx-auto max-w-column px-6 pt-5 pb-[240px] max-md:px-4">
-              {convo.status === "failed" ? (
-                <div className="mb-4 flex items-center gap-3 rounded-[10px] border border-line bg-card px-3 py-2">
-                  <p role="alert" className="m-0 flex-1 text-[13.5px] text-mute">
-                    {describeError(convo.error, "Today's conversation couldn't be loaded.")}
-                  </p>
-                  <Button size="sm" onClick={() => reload()}>
-                    Try again
-                  </Button>
+                        <div
+                            className="mx-auto mb-[26px] max-w-[60ch] text-center"
+                            data-testid="today-summary"
+                        >
+                            {todayLoad.status === "loading" ? (
+                                <div
+                                    aria-busy="true"
+                                    aria-label="Loading the summary"
+                                    className="flex flex-col items-center gap-2 pt-1"
+                                >
+                                    <div className="h-2.5 w-[70%] animate-pulse rounded-[5px] bg-soft2" />
+                                    <div className="h-2.5 w-[52%] animate-pulse rounded-[5px] bg-soft2" />
+                                </div>
+                            ) : todayLoad.status === "failed" ? (
+                                <div className="flex flex-col items-center gap-2">
+                                    <p role="alert" className="m-0 text-[14px] text-mute">
+                                        {describeError(
+                                            todayLoad.error,
+                                            "Today's summary couldn't be loaded.",
+                                        )}
+                                    </p>
+                                    <Button
+                                        size="sm"
+                                        onClick={() => {
+                                            reloadToday().catch(() => undefined);
+                                        }}
+                                    >
+                                        Try again
+                                    </Button>
+                                </div>
+                            ) : summary?.body.trim() ? (
+                                <div className="[&_.prose-parley]:text-center [&_.prose-parley]:text-mute">
+                                    <Prose text={summary.body} />
+                                </div>
+                            ) : today ? (
+                                <p className="m-0 text-[14px] text-mute">
+                                    {noSummaryLine(today, now)}
+                                </p>
+                            ) : null}
+                        </div>
+
+                        {sendAlert}
+                        <Composer
+                            ref={composer}
+                            big
+                            {...composerProps}
+                            placeholder="Describe a role, ask about a search, or give an instruction"
+                        />
+
+                        {todayLoad.status !== "loading" ? (
+                            <div className="mt-[22px]">
+                                {promptCards(summary, me.user.id).map((c) => (
+                                    <ThreadCard
+                                        key={`${c.type}:${c.ref}`}
+                                        type={c.type}
+                                        cardRef={c.ref}
+                                    />
+                                ))}
+                            </div>
+                        ) : null}
+                    </div>
                 </div>
-              ) : null}
-              <Thread
-                turns={convo.turns}
-                recruiterName={me.user.name}
-                outgoing={convo.outgoing}
-                reply={convo.reply}
-                sending={convo.sending}
-                hasEarlier={convo.hasEarlier}
-                loadingEarlier={convo.loadingEarlier}
-                earlierError={convo.earlierError}
-                onLoadEarlier={() => {
-                  loadEarlier().catch(() => undefined);
-                }}
-                now={now}
-              />
-            </div>
-          </div>
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(to_bottom,transparent,var(--bg)_30px)] px-6 pt-9 pb-[18px] max-md:px-3">
-            <div className="pointer-events-auto mx-auto max-w-column">
-              {sendAlert}
-              <Composer
-                ref={composer}
-                {...composerProps}
-                placeholder="Ask Parley, or paste a job description to start a search"
-                chips={convo.sending ? [] : TODAY_CHIPS}
-              />
-              <p className="mt-2 mb-0 text-center text-[11.5px] text-faint">{sendingNote(me.rules.autonomy)}</p>
-            </div>
-          </div>
-        </div>
-      )}
-    </CardEventsContext.Provider>
-  );
+            ) : (
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                    <h1 className="sr-only">Today</h1>
+                    <div
+                        ref={scroller}
+                        className="flex-1 overflow-auto"
+                        onScroll={(e) => {
+                            const el = e.currentTarget;
+                            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                        }}
+                    >
+                        <div className="mx-auto max-w-column px-6 pt-5 pb-[240px] max-md:px-4">
+                            {convo.status === "failed" ? (
+                                <div className="mb-4 flex items-center gap-3 rounded-[10px] border border-line bg-card px-3 py-2">
+                                    <p role="alert" className="m-0 flex-1 text-[13.5px] text-mute">
+                                        {describeError(
+                                            convo.error,
+                                            "Today's conversation couldn't be loaded.",
+                                        )}
+                                    </p>
+                                    <Button size="sm" onClick={() => reload()}>
+                                        Try again
+                                    </Button>
+                                </div>
+                            ) : null}
+                            <Thread
+                                turns={convo.turns}
+                                recruiterName={me.user.name}
+                                outgoing={convo.outgoing}
+                                reply={convo.reply}
+                                sending={convo.sending}
+                                hasEarlier={convo.hasEarlier}
+                                loadingEarlier={convo.loadingEarlier}
+                                earlierError={convo.earlierError}
+                                onLoadEarlier={() => {
+                                    loadEarlier().catch(() => undefined);
+                                }}
+                                now={now}
+                            />
+                        </div>
+                    </div>
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(to_bottom,transparent,var(--bg)_30px)] px-6 pt-9 pb-[18px] max-md:px-3">
+                        <div className="pointer-events-auto mx-auto max-w-column">
+                            {sendAlert}
+                            <Composer
+                                ref={composer}
+                                {...composerProps}
+                                placeholder="Ask Parley, or paste a job description to start a search"
+                                chips={convo.sending ? [] : TODAY_CHIPS}
+                            />
+                            <p className="mt-2 mb-0 text-center text-[11.5px] text-faint">
+                                {sendingNote(me.rules.autonomy)}
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </CardEventsContext.Provider>
+    );
 }
 
 /** "This week": the pipeline across every search, in a popover under the top bar. */
 function WeekButton({ userId }: { userId: string }) {
-  const stats = statsCardFor(userId);
-  return (
-    <Popover.Root>
-      <Popover.Trigger asChild>
-        <Button variant="ghost" size="sm">
-          <Icon name="chart" size={14} />
-          This week
-        </Button>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content
-          align="end"
-          sideOffset={6}
-          aria-label="This week"
-          className="z-40 w-[440px] max-w-[calc(100vw-24px)] rounded-2xl border border-line bg-card px-3 pb-3 text-ink shadow-pop outline-none"
-        >
-          <ThreadCard type={stats.type} cardRef={stats.ref} />
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
-  );
+    const stats = statsCardFor(userId);
+    return (
+        <Popover.Root>
+            <Popover.Trigger asChild>
+                <Button variant="ghost" size="sm">
+                    <Icon name="chart" size={14} />
+                    This week
+                </Button>
+            </Popover.Trigger>
+            <Popover.Portal>
+                <Popover.Content
+                    align="end"
+                    sideOffset={6}
+                    aria-label="This week"
+                    className="z-40 w-[440px] max-w-[calc(100vw-24px)] rounded-2xl border border-line bg-card px-3 pb-3 text-ink shadow-pop outline-none"
+                >
+                    <ThreadCard type={stats.type} cardRef={stats.ref} />
+                </Popover.Content>
+            </Popover.Portal>
+        </Popover.Root>
+    );
 }

@@ -7,6 +7,7 @@ writes `web/openapi.json` this way and then runs `openapi-typescript` in `web/` 
 
 import json
 import sys
+from pathlib import Path
 
 from app.main import create_app
 
@@ -18,8 +19,7 @@ def render() -> str:
 def main() -> None:
     payload = render()
     if len(sys.argv) > 1:
-        with open(sys.argv[1], "w", encoding="utf-8") as f:
-            f.write(payload)
+        Path(sys.argv[1]).write_text(payload, encoding="utf-8")
     else:
         sys.stdout.write(payload)
 

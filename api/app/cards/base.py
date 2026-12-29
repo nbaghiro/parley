@@ -1,5 +1,4 @@
-"""What every card module shares: the card key, the errors an action can raise, and the base
-model each card's data extends.
+"""What every card module shares: the card key and the base model each card's data extends.
 
 A card in a turn is `{type, ref}`: `type` is the card type and `ref` names the row it shows, as
 `kind:id[:args]` (`search:0193...`, `decision:0193...`, `file:u/...`). The cards API addresses a
@@ -7,15 +6,18 @@ card by its **key**, `type:ref`, so one string says both what to show and what t
 `plan:search:0193...`, `proposal:decision:0193...`, `file:file:u/...`.
 """
 
+import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, get_args
+from typing import get_args
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.refusals import ActionRefused, BadArgs, CardNotFound
+from app import searches
+from app.refusals import BadArgs, CardNotFound
 from app.shapes import CardType
-
-__all__ = ["ActionRefused", "BadArgs", "CardNotFound"]
+from app.tables import Search, User
 
 CARD_TYPES: tuple[str, ...] = get_args(CardType)
 
@@ -58,6 +60,24 @@ def parse_key(value: str) -> CardKey:
     return CardKey(card_type, parse_ref(ref))
 
 
+def ref_uuid(ref: Ref, kind: str) -> uuid.UUID:
+    """The id of the row a `kind` ref names; `CardNotFound` for any other ref."""
+    if ref.kind != kind:
+        raise CardNotFound
+    try:
+        return uuid.UUID(ref.id)
+    except ValueError:
+        raise CardNotFound from None
+
+
+async def card_search(session: AsyncSession, user: User, search_id: uuid.UUID) -> Search:
+    """The recruiter's search; `CardNotFound` when it's missing or someone else's."""
+    search = await searches.owned(session, user, search_id)
+    if search is None:
+        raise CardNotFound
+    return search
+
+
 def key_of(card_type: str, ref: str) -> str:
     return f"{card_type}:{ref}"
 
@@ -71,4 +91,15 @@ class CardData(BaseModel):
     ref: str
 
 
-Args = dict[str, Any]
+Args = dict[str, JsonValue]
+
+# A card action: the refreshed card, or None to have the card loaded again.
+Action = Callable[[AsyncSession, User, Ref, Args], Awaitable[CardData | None]]
+
+
+def text_arg(args: Args, name: str, what: str) -> str | None:
+    """`args[name]` when it's text, None when it's missing or null; `BadArgs` otherwise."""
+    value = args.get(name)
+    if value is not None and not isinstance(value, str):
+        raise BadArgs(f"{what} must be text.")
+    return value

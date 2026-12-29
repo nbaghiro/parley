@@ -11,46 +11,65 @@ one email per send. A signal Temporal couldn't take is dropped after three tries
 Postgres or through reconcile."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
-from temporalio.client import WorkflowExecutionStatus
+from temporalio.client import (
+    Client,
+    Interceptor,
+    OutboundInterceptor,
+    SignalWorkflowInput,
+    StartWorkflowInput,
+    WorkflowExecutionStatus,
+    WorkflowHandle,
+)
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.service import RPCError, RPCStatusCode
 
-from app import candidates, signals
+from app import candidates, mail, morning, replies, searches, sending, signals
 from app.activities import ACTIVITIES, common
+from app.activities import candidate as candidate_acts
+from app.activities.candidate import CHECK_IN_INSTRUCTIONS
 from app.activity import RUN_FINISHED
 from app.agents import scorer, work
 from app.cards import person as person_card
 from app.cards.base import Ref
 from app.providers.fake_outreach import FakeGmail
 from app.providers.fake_people import FakePeople
+from app.providers.gmail import GmailError
 from app.reconcile import reconcile
+from app.routes import settings as settings_routes
+from app.shapes import QuietHours
 from app.tables import Activity, Candidate, Connection, Decision, Message, Person, Search, User
-from app.temporal import TemporalClient
+from app.temporal import TemporalClient, build_worker
+from app.workflows import shared
 from app.workflows.base import AFTER_FAILURE
-from app.workflows.shared import MailboxInput, NextStepIn, SearchInput, Timing
+from app.workflows.search import PUT_BACKS
+from app.workflows.shared import AskIn, MailboxInput, NextStepIn, SearchInput, Timing
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import sign_in
-from tests.workflows.conftest import GRACE, Flow, eventually, fetch, fetch_all
+from tests.helpers import eventually, sign_in
+from tests.workflows.conftest import GRACE, Flow, fetch, fetch_all, stage_of
 from tests.workflows.test_candidate import (
     DAY,
     approve_draft,
     approved,
     contacted,
+    history_length,
     message,
     next_step,
     one_open,
     reply,
+    resting,
     sent_to,
     status_of,
     waiting_on,
@@ -58,7 +77,6 @@ from tests.workflows.test_candidate import (
 from tests.workflows.test_day import run_day
 from tests.workflows.test_mailbox import POLL, arrive
 from tests.workflows.test_mailbox import contacted as mailbox_contacted
-from tests.workflows.test_mailbox import stage_of as candidate_stage
 from tests.workflows.test_search import ready, rounds, start, wf
 
 # Attempts an agent activity gets (`AGENT_RETRY`), and long enough for its first retry.
@@ -98,6 +116,38 @@ def count_calls[**P, R](
     return counted
 
 
+def fails_first[**P, R](
+    real: Callable[P, Awaitable[R]], times: int, error: str, calls: list[int]
+) -> Callable[P, Awaitable[R]]:
+    """`real`, raising `error` on each of its first `times` calls."""
+
+    async def failing(*args: P.args, **kwargs: P.kwargs) -> R:
+        calls.append(1)
+        if len(calls) <= times:
+            raise RuntimeError(error)
+        return await real(*args, **kwargs)
+
+    return failing
+
+
+async def gave_up(flow: Flow, workflow_id: str, calls: list[int]) -> None:
+    """Let an agent activity's retries run out, then wait until the workflow has started the
+    wait that follows, so the next skip ends it."""
+    for _ in range(ATTEMPTS):
+        await flow.skip(timedelta(minutes=2))
+    await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n >= ATTEMPTS)
+    await flow.settle(workflow_id)
+
+
+def gave_up_at_error(caplog: pytest.LogCaptureFixture, workflow: str) -> bool:
+    """Whether the workflow logged an activity that gave up at error, the level Sentry takes."""
+    return any(
+        r.levelno == logging.ERROR and r.getMessage().startswith(f"{workflow} ")
+        for r in caplog.records
+        if r.name.startswith("temporalio.workflow")
+    )
+
+
 async def skip_until[T](
     flow: Flow, read: Callable[[], Awaitable[T]], ok: Callable[[T], bool], step: timedelta
 ) -> T:
@@ -117,14 +167,11 @@ async def ledger_credits(search: Search) -> int:
     rows = await fetch_all(
         select(Activity.data).where(Activity.search_id == search.id, Activity.verb == RUN_FINISHED)
     )
-    return sum(int(d.get("credits") or 0) for d in rows)
+    return sum(credits for d in rows if isinstance(credits := d.get("credits"), int))
 
 
 async def people_count() -> int:
     return int(await fetch(select(func.count()).select_from(Person)) or 0)
-
-
-# --- a worker stopped mid-activity -----------------------------------------------------------
 
 
 async def test_a_worker_stopped_mid_round_leaves_the_next_one_to_finish_it_once(
@@ -141,7 +188,8 @@ async def test_a_worker_stopped_mid_round_leaves_the_next_one_to_finish_it_once(
     # the worker stops. The score never finishes on this worker.
     await asyncio.wait_for(gate.reached.wait(), 15)
     added = await people_count()
-    assert added > 0 and searched == [1]
+    assert added > 0
+    assert searched == [1]
     charged = await ledger_credits(setup.search)
     assert charged > 0
     await flow.restart()
@@ -167,10 +215,34 @@ async def test_a_worker_stopped_mid_round_leaves_the_next_one_to_finish_it_once(
             Decision.search_id == setup.search.id, Decision.kind == "person"
         )
     )
-    assert asked and len(asked) == len(set(asked))
+    assert asked
+    assert len(asked) == len(set(asked))
 
 
-# --- an activity retried after a partial write -----------------------------------------------
+async def test_a_worker_asked_to_stop_lets_the_running_round_finish(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deploy stops the worker with SIGTERM, and it gives what it's running time to finish
+    (`SHUTDOWN_GRACE`) rather than cancelling it."""
+    await flow.stop()
+    flow.worker = build_worker(flow.env.client, flow.queue)
+    flow.running = asyncio.create_task(flow.worker.run())
+    gate = Gate()
+    monkeypatch.setattr(scorer, "score_all", gate.around(scorer.score_all))
+    setup = await ready(session, make_user)
+    await start(session, flow, setup.search)
+    await asyncio.wait_for(gate.reached.wait(), 15)
+
+    stopping = asyncio.create_task(flow.worker.shutdown())
+    await asyncio.sleep(0.5)
+    assert not stopping.done()
+    gate.opened.set()
+    await asyncio.wait_for(stopping, 30)
+    await flow.running
+    posted = await rounds(setup.search)
+    assert [t.key for t in posted] == [f"round:{setup.search.id}:0"]
+    assert gate.calls == 1
+    await flow.restart()
 
 
 async def test_a_round_retried_after_a_partial_write_searches_and_charges_once(
@@ -178,34 +250,31 @@ async def test_a_round_retried_after_a_partial_write_searches_and_charges_once(
 ) -> None:
     searched: list[int] = []
     monkeypatch.setattr(FakePeople, "search", count_calls(FakePeople.search, searched))
-    real_post = work.post_round
-    posts = {"n": 0}
-
-    async def fails_once(*args: Any, **kwargs: Any) -> Any:
-        posts["n"] += 1
-        if posts["n"] == 1:
-            raise RuntimeError("The database went away before the round's update was posted.")
-        return await real_post(*args, **kwargs)
-
-    monkeypatch.setattr(work, "post_round", fails_once)
+    posts: list[int] = []
+    gone = "The database went away before the round's update was posted."
+    monkeypatch.setattr(work, "post_round", fails_first(work.post_round, 1, gone, posts))
     setup = await ready(session, make_user)
     await start(session, flow, setup.search)
-    await eventually(lambda: asyncio.sleep(0, posts["n"]), lambda n: n == 1)
+    await eventually(lambda: asyncio.sleep(0, len(posts)), lambda n: n == 1)
     assert await rounds(setup.search) == []
     added = await people_count()
     charged = await ledger_credits(setup.search)
-    assert added > 0 and charged > 0
+    assert added > 0
+    assert charged > 0
 
     await flow.skip(RETRY)
     posted = await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
-    assert posts["n"] == 2 and searched == [1]
+    assert len(posts) == 2
+    assert searched == [1]
     assert await people_count() == added
     assert await ledger_credits(setup.search) == charged
     # The update counts everyone the round proposed, including those the first attempt did.
     asked = await fetch_all(
         select(Decision).where(Decision.search_id == setup.search.id, Decision.kind == "person")
     )
-    assert asked and f"{len(asked)} " in posted[0].body and "above your line" in posted[0].body
+    assert asked
+    assert f"{len(asked)} " in posted[0].body
+    assert "above your line" in posted[0].body
     assert len({d.candidate_id for d in asked}) == len(asked)
 
 
@@ -231,95 +300,215 @@ async def test_a_draft_retried_after_it_committed_is_written_once(
     # draft in between.
     step = await waiting_on(c, "wait_you")
     asked = await one_open(c, "message")
-    assert step["decision_id"] == str(asked.id) and calls["n"] == 2
+    assert step["decision_id"] == str(asked.id)
+    assert calls["n"] == 2
     drafts = await fetch_all(select(Message.id).where(Message.candidate_id == c.id))
     assert len(drafts) == 1
 
 
-# --- an activity that gives up after its retries ---------------------------------------------
-
-
 async def test_a_send_gmail_never_confirmed_is_settled_first_after_the_activity_gives_up(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession,
+    flow: Flow,
+    make_user: MakeUser,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from app.providers.gmail import GmailError
-
-    real = FakeGmail.send
     calls = {"n": 0}
 
-    async def unconfirmed_five_times(self: FakeGmail, *args: Any, **kwargs: Any) -> Any:
+    async def never_answers(self: FakeGmail, *args: Any, **kwargs: Any) -> Any:
         calls["n"] += 1
-        if calls["n"] <= ATTEMPTS:
-            raise GmailError("Gmail didn't answer (ReadTimeout)", unconfirmed=True)
-        return await real(self, *args, **kwargs)
+        raise GmailError("Gmail didn't answer (ReadTimeout)", unconfirmed=True)
 
-    monkeypatch.setattr(FakeGmail, "send", unconfirmed_five_times)
+    monkeypatch.setattr(FakeGmail, "send", never_answers)
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
     await flow.skip(GRACE)
     for _ in range(ATTEMPTS):
         await flow.skip(timedelta(minutes=2))
-    await eventually(lambda: asyncio.sleep(0, calls["n"]), lambda n: n == ATTEMPTS)
-    assert await status_of(c, "step:0") == "sending" and sent_to("maya@") == 0
+    await eventually(lambda: asyncio.sleep(0, gave_up_at_error(caplog, "candidate")), bool)
+    # The first attempt sent; every retry only looked in Sent.
+    assert calls["n"] == 1
+    assert await status_of(c, "step:0") == "sending"
 
-    # The workflow waits after a failure, then settles the unconfirmed send before anything
-    # else: Gmail's Sent has nothing, so it goes, once.
+    # After the wait that follows a failure, the workflow settles the unconfirmed send before
+    # anything else. Sent missed it twice, minutes apart, so the recruiter is asked to check.
     await flow.skip(AFTER_FAILURE)
-    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
-    assert sent_to("maya@") == 1
-    await waiting_on(c, "wait_reply")
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "failed")
+    asked = await one_open(c, "message")
+    intro = await fetch(select(Message).where(Message.candidate_id == c.id))
+    assert intro is not None
+    assert asked.message_id == intro.id
+    assert calls["n"] == 1
+    failed = await fetch(select(Activity.data).where(Activity.verb == "message.failed"))
+    assert failed is not None
+    assert failed["reason"] == sending.NOT_FOUND
+    # Each look is timed by its own attempt, not the first one's.
+    looked = await fetch(select(Activity.data).where(Activity.verb == sending.NOT_IN_SENT))
+    assert looked is not None
+    assert intro.due_at is not None
+    assert datetime.fromisoformat(str(looked["at"])) > intro.due_at
 
 
 async def test_a_round_that_keeps_failing_is_tried_again_after_a_wait(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession,
+    flow: Flow,
+    make_user: MakeUser,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    real = work.source_round
-    calls = {"n": 0}
-
-    async def fails_five_times(*args: Any, **kwargs: Any) -> Any:
-        calls["n"] += 1
-        if calls["n"] <= ATTEMPTS:
-            raise RuntimeError("People Data Labs is down.")
-        return await real(*args, **kwargs)
-
-    monkeypatch.setattr(work, "source_round", fails_five_times)
+    calls: list[int] = []
+    monkeypatch.setattr(
+        work,
+        "source_round",
+        fails_first(work.source_round, ATTEMPTS, "People Data Labs is down.", calls),
+    )
     setup = await ready(session, make_user)
     await start(session, flow, setup.search)
     for _ in range(ATTEMPTS):
         await flow.skip(timedelta(minutes=2))
-    await eventually(lambda: asyncio.sleep(0, calls["n"]), lambda n: n == ATTEMPTS)
+    await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n == ATTEMPTS)
     assert await rounds(setup.search) == []
+    await eventually(lambda: asyncio.sleep(0, gave_up_at_error(caplog, "search")), bool)
     await flow.skip(AFTER_FAILURE)
     posted = await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     # The failed attempts never finished a round, so the first to finish is round 0.
     assert posted[0].key == f"round:{setup.search.id}:0"
 
 
-async def test_a_mailbox_sync_that_keeps_failing_is_tried_again_after_a_wait(
+async def test_find_more_whose_round_gave_up_is_asked_again_after_a_wait(
     session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app import mail
+    setup = await ready(session, make_user)
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+    calls: list[int] = []
+    monkeypatch.setattr(
+        work,
+        "source_round",
+        fails_first(work.source_round, ATTEMPTS, "People Data Labs is down.", calls),
+    )
+    signals.queue(session, wf(setup.search), "find_more")
+    await flow.send(session)
+    await gave_up(flow, wf(setup.search), calls)
+    # The next round isn't due for a day, so only the find_more still asks for one.
+    await flow.skip(AFTER_FAILURE)
+    await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n == ATTEMPTS + 1)
+    await flow.settle(wf(setup.search))
+    await flow.keep("search-find-more-gave-up", wf(setup.search))
 
+
+async def test_a_rescore_that_gave_up_is_tried_again_after_a_wait(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await ready(session, make_user)
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+    calls: list[int] = []
+    monkeypatch.setattr(
+        candidates,
+        "rescore",
+        fails_first(candidates.rescore, ATTEMPTS, "The database went away.", calls),
+    )
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    await searches.edit_section(session, search, "line", 40, by="you")
+    await flow.send(session)
+    await gave_up(flow, wf(setup.search), calls)
+    await flow.skip(AFTER_FAILURE)
+    await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n == ATTEMPTS + 1)
+    await flow.settle(wf(setup.search))
+    await flow.keep("search-rescore-gave-up", wf(setup.search))
+
+
+async def test_a_rescore_that_keeps_giving_up_is_dropped_so_sourcing_goes_on(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await ready(session, make_user)
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+    calls: list[int] = []
+    down = fails_first(candidates.rescore, 1000, "The database went away.", calls)
+    monkeypatch.setattr(candidates, "rescore", down)
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    await searches.edit_section(session, search, "line", 40, by="you")
+    await flow.send(session)
+    # Asked once, then put back `PUT_BACKS` times, each after the wait that follows a failure.
+    gave_up_every_time = (PUT_BACKS + 1) * ATTEMPTS
+    await skip_until(
+        flow, lambda: asyncio.sleep(0, len(calls)), lambda n: n == gave_up_every_time, AFTER_FAILURE
+    )
+    # Dropped after that, so the next wait ends with no rescore.
+    await flow.settle(wf(setup.search))
+    await flow.skip(AFTER_FAILURE * 2)
+    await flow.settle(wf(setup.search))
+    assert len(calls) == gave_up_every_time
+    signals.queue(session, wf(setup.search), "find_more")
+    await flow.send(session)
+    # The round runs. The people now at the line were never proposed, so after it the rescore
+    # is tried again, as for people Autopilot kept back.
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 2)
+
+
+async def test_a_failing_rescore_for_people_kept_back_doesnt_stop_sourcing(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await ready(session, make_user, autonomy="autopilot", target=2)
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+    calls: list[int] = []
+    down = fails_first(candidates.rescore, 1000, "The database went away.", calls)
+    monkeypatch.setattr(candidates, "rescore", down)
+    sourced: list[int] = []
+    monkeypatch.setattr(work, "source_round", count_calls(work.source_round, sourced))
+    # Skipping someone in outreach leaves room for the people Autopilot kept back, so every turn
+    # starts with a rescore, and that rescore keeps failing.
+    first = await fetch(
+        select(Candidate).where(
+            Candidate.search_id == setup.search.id, Candidate.stage == "approved"
+        )
+    )
+    assert first is not None
+    c = await session.get(Candidate, first.id)
+    p = await session.get(Person, first.person_id)
+    search = await session.get(Search, setup.search.id)
+    assert c is not None
+    assert p is not None
+    assert search is not None
+    await candidates.decide(session, search, [(c, p)], "skip", actor="you", why="Not now")
+    await flow.send(session)
+    tries = (PUT_BACKS + 1) * ATTEMPTS
+    await skip_until(
+        flow, lambda: asyncio.sleep(0, len(calls)), lambda n: n >= tries, AFTER_FAILURE
+    )
+    # Find more still runs a round once the rescore has given up that many times.
+    signals.queue(session, wf(setup.search), "find_more")
+    await flow.send(session)
+    await skip_until(flow, lambda: asyncio.sleep(0, len(sourced)), lambda n: n >= 1, AFTER_FAILURE)
+    await flow.settle(wf(setup.search))
+    await flow.keep("search-kept-back-rescore-held", wf(setup.search))
+
+
+async def test_a_mailbox_sync_that_keeps_failing_is_tried_again_after_a_wait(
+    session: AsyncSession,
+    flow: Flow,
+    make_user: MakeUser,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     setup, c = await mailbox_contacted(session, flow, make_user)
-    real = mail.sync
-    calls = {"n": 0}
-
-    async def fails_five_times(*args: Any, **kwargs: Any) -> Any:
-        calls["n"] += 1
-        if calls["n"] <= ATTEMPTS:
-            raise RuntimeError("Gmail is down.")
-        return await real(*args, **kwargs)
-
-    monkeypatch.setattr(mail, "sync", fails_five_times)
+    calls: list[int] = []
+    monkeypatch.setattr(mail, "sync", fails_first(mail.sync, ATTEMPTS, "Gmail is down.", calls))
     await arrive(session, setup, c, "reply", "Thanks, but I'm not interested.")
     await flow.skip(POLL)
     for _ in range(ATTEMPTS):
         await flow.skip(timedelta(minutes=2))
-    await eventually(lambda: asyncio.sleep(0, calls["n"]), lambda n: n >= ATTEMPTS)
-    assert await candidate_stage(c) == "contacted"
+    await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n >= ATTEMPTS)
+    assert await stage_of(c) == "contacted"
+    await eventually(lambda: asyncio.sleep(0, gave_up_at_error(caplog, "mailbox")), bool)
     await flow.skip(AFTER_FAILURE)
-    await eventually(lambda: candidate_stage(c), lambda s: s == "declined")
+    await eventually(lambda: stage_of(c), lambda s: s == "declined")
     assert setup.connection is not None
     mailbox = signals.mailbox_workflow(setup.connection.id)
     assert await flow.status(mailbox) == WorkflowExecutionStatus.RUNNING
@@ -331,7 +520,6 @@ async def test_a_check_in_whose_draft_failed_is_still_written_as_a_check_in(
     """The check-in is recorded and the stage moves before the Writer runs. When every attempt
     at the draft fails, the next turn drafts the step through the ordinary path, and it still
     has to be written as the check-in the person agreed to."""
-    from app.activities.candidate import CHECK_IN_INSTRUCTIONS
 
     setup, c = await contacted(session, flow, make_user)
     got = await reply(session, setup, c, "Not right now, maybe in a few months.")
@@ -362,22 +550,22 @@ async def test_a_check_in_whose_draft_failed_is_still_written_as_a_check_in(
 
 
 async def test_a_day_job_that_fails_doesnt_stop_the_others(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession,
+    flow: Flow,
+    make_user: MakeUser,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from app import morning
-
     async def model_down(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("The model is down.")
 
     monkeypatch.setattr(morning, "write", model_down)
     setup = await outreach.ready(session, make_user)
     assert await run_day(flow, setup.user) == ["brief"]
+    assert gave_up_at_error(caplog, "day")
     # The digest still went, once.
     assert len([s for s in FakeGmail.sent if "avery@example.com" in s.to]) == 1
     assert await fetch(select(func.count()).where(Activity.verb == "brief.sent")) == 0
-
-
-# --- a signal that arrives while an activity runs --------------------------------------------
 
 
 async def test_a_pause_sent_while_the_draft_is_written_holds_the_send(
@@ -395,9 +583,11 @@ async def test_a_pause_sent_while_the_draft_is_written_holds_the_send(
     step = await eventually(
         lambda: next_step(c), lambda s: s is not None and s["label"] == "Paused"
     )
-    assert step is not None and step["kind"] == "none"
+    assert step is not None
+    assert step["kind"] == "none"
     await flow.skip(GRACE * 3)
-    assert sent_to("maya@") == 0 and await status_of(c, "step:0") == "approved"
+    assert sent_to("maya@") == 0
+    assert await status_of(c, "step:0") == "approved"
 
     await person_card.resume(session, setup.user, Ref("candidate", str(c.id)), {})
     await flow.send(session)
@@ -405,6 +595,40 @@ async def test_a_pause_sent_while_the_draft_is_written_holds_the_send(
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
     assert sent_to("maya@") == 1
+
+
+async def test_an_ask_that_finds_nothing_to_ask_waits_instead_of_looping(
+    session: AsyncSession, flow: Flow, make_user: MakeUser
+) -> None:
+    """Gmail rejects the intro, and the message changes under the ask so there's no decision to
+    wait on: the workflow waits for a signal or the re-read rather than looking again at once,
+    and approving it again still ends the wait straight away."""
+
+    @activity.defn(name="candidate.ask")
+    async def nothing_to_ask(inp: AskIn) -> str | None:
+        return None
+
+    await flow.restart([a for a in ACTIVITIES if a is not candidate_acts.ask] + [nothing_to_ask])
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    c = await approved(session, flow, setup, email="rejected@lumenpay.example")
+    await waiting_on(c, "send")
+    await flow.skip(GRACE)
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "failed")
+    events = await resting(flow, c)
+    await asyncio.sleep(1)
+    assert await history_length(flow, c) == events
+
+    intro = await message(c, "step:0")
+    assert intro is not None
+    await approve_draft(session, setup.user, intro)
+    await waiting_on(c, "send")
+    await flow.skip(GRACE)
+    failed = select(func.count()).where(
+        Activity.candidate_id == c.id, Activity.verb == "message.failed"
+    )
+    await eventually(lambda: fetch(failed), lambda n: n == 2)
+    await resting(flow, c)
+    await flow.keep("candidate-nothing-to-ask", signals.candidate_workflow(c.id))
 
 
 async def test_an_approval_sent_while_the_workflow_is_busy_isnt_missed(
@@ -417,7 +641,8 @@ async def test_an_approval_sent_while_the_workflow_is_busy_isnt_missed(
 
     @activity.defn(name="set_next_step")
     async def held(inp: NextStepIn) -> None:
-        if (inp.next_step or {}).get("kind") == "wait_you" and not gate.reached.is_set():
+        waiting = inp.next_step is not None and inp.next_step.kind == "wait_you"
+        if waiting and not gate.reached.is_set():
             gate.reached.set()
             await gate.opened.wait()
         await common.set_next_step(inp)
@@ -452,9 +677,6 @@ async def test_find_more_sent_during_a_round_runs_another_round_after_it(
     assert keys[0] == f"round:{setup.search.id}:0"
 
 
-# --- pause and resume across a timer ---------------------------------------------------------
-
-
 async def test_pausing_while_a_follow_up_waits_for_its_day_holds_it_past_that_day(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
@@ -482,7 +704,6 @@ async def test_pausing_everything_holds_a_send_until_resumed(
     pause when the grace period ends and holds the message for a while (`PAUSE_RETRY`,
     which becomes the message's due time). After a resume the message goes once that hold
     is over, after a grace period, and once only."""
-    from app.routes import settings as settings_routes
 
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
     c = await approved(session, flow, setup)
@@ -495,7 +716,8 @@ async def test_pausing_everything_holds_a_send_until_resumed(
     await skip_until(
         flow, lambda: next_step(c), lambda s: s is not None and s["at"] != held["at"], GRACE
     )
-    assert sent_to("maya@") == 0 and await status_of(c, "step:0") == "approved"
+    assert sent_to("maya@") == 0
+    assert await status_of(c, "step:0") == "approved"
 
     await session.refresh(user)
     await settings_routes.resume_everything(user, session)
@@ -506,11 +728,32 @@ async def test_pausing_everything_holds_a_send_until_resumed(
     assert sent_to("maya@") == 1
 
 
-# --- Temporal unreachable when the API signals -----------------------------------------------
+class Unreachable(Interceptor):
+    """Temporal refusing every start and signal as if it couldn't be reached, keeping each try."""
+
+    def __init__(self) -> None:
+        self.tries: list[str] = []
+
+    def intercept_client(self, next: OutboundInterceptor) -> OutboundInterceptor:
+        return Refusing(next, self.tries)
+
+
+class Refusing(OutboundInterceptor):
+    def __init__(self, next: OutboundInterceptor, tries: list[str]) -> None:
+        super().__init__(next)
+        self.tries = tries
+
+    async def start_workflow(self, input: StartWorkflowInput) -> WorkflowHandle[Any, Any]:
+        self.tries.append(input.workflow)
+        raise RPCError("Temporal can't be reached", RPCStatusCode.UNAVAILABLE, b"")
+
+    async def signal_workflow(self, input: SignalWorkflowInput) -> None:
+        self.tries.append(input.signal)
+        raise RPCError("Temporal can't be reached", RPCStatusCode.UNAVAILABLE, b"")
 
 
 async def test_a_signal_temporal_couldnt_take_is_dropped_and_the_change_still_happens(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
     """The request commits and answers as usual. The client tries each signal three times,
     then logs and drops it (`app.signals.deliver`): it isn't queued for later. What brings
@@ -521,14 +764,12 @@ async def test_a_signal_temporal_couldnt_take_is_dropped_and_the_change_still_ha
     await one_open(c, "message")
     await waiting_on(c, "wait_you")
 
-    tries: list[str] = []
-    real = TemporalClient._send
-
-    async def unavailable(self: TemporalClient, signal: signals.Signal) -> None:
-        tries.append(signal.name)
-        raise RPCError("Temporal can't be reached", RPCStatusCode.UNAVAILABLE, b"")
-
-    monkeypatch.setattr(TemporalClient, "_send", unavailable)
+    down = Unreachable()
+    config = flow.env.client.config()
+    config["interceptors"] = [down]
+    signals.use_client(
+        TemporalClient(Client(**config), task_queue=flow.queue, times=Timing(), schedules=False)
+    )
     intro = await message(c, "step:0")
     assert intro is not None
     await approve_draft(session, setup.user, intro)
@@ -541,14 +782,14 @@ async def test_a_signal_temporal_couldnt_take_is_dropped_and_the_change_still_ha
     await candidates.decide(session, search, [(later, person)], "approve", actor="you", why="Test")
     await flow.send(session)
     # Each signal and the start were tried three times, and none raised into the request.
-    assert {"decided", "CandidateWorkflow"} <= set(tries)
-    assert all(tries.count(name) == 3 for name in tries)
+    assert {"decided", "CandidateWorkflow"} <= set(down.tries)
+    assert all(down.tries.count(name) == 3 for name in down.tries)
     assert await status_of(c, "step:0") == "approved"
     assert not await started(flow, signals.candidate_workflow(later.id))
 
     # Temporal is back. Nothing resends the approval: the waiting workflow finds it when it
     # looks again, and sends after the grace period.
-    monkeypatch.setattr(TemporalClient, "_send", real)
+    signals.use_client(flow.client)
     await flow.skip(Timing().recheck)
     await waiting_on(c, "send")
     await flow.skip(GRACE)
@@ -569,9 +810,6 @@ async def started(flow: Flow, workflow_id: str) -> bool:
             return False
         raise
     return True
-
-
-# --- rows deleted under a running workflow ---------------------------------------------------
 
 
 async def test_a_candidate_deleted_mid_sequence_ends_its_workflow(
@@ -629,7 +867,7 @@ async def test_deleting_the_account_ends_every_workflow_it_had(
     setup = await ready(session, make_user, autonomy="autopilot")
     assert setup.connection is not None
     mailbox = signals.mailbox_workflow(setup.connection.id)
-    signals.start(session, "MailboxWorkflow", mailbox, {"connection_id": str(setup.connection.id)})
+    signals.start_mailbox(session, setup.connection.id)
     await start(session, flow, setup.search)
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     people = await fetch_all(
@@ -652,7 +890,6 @@ async def test_deleting_the_account_ends_every_workflow_it_had(
     assert FakeGmail.sent == []
 
 
-# --- continue-as-new -------------------------------------------------------------------------
 #
 # Each looping workflow continues as new after `MAX_ITERATIONS` turns (or when Temporal
 # suggests it), carrying its state in its input. With the limit at one, every turn starts a new
@@ -662,8 +899,6 @@ async def test_deleting_the_account_ends_every_workflow_it_had(
 
 @pytest.fixture
 def one_turn_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.workflows import shared
-
     monkeypatch.setattr(shared, "MAX_ITERATIONS", 1)
 
 
@@ -686,7 +921,8 @@ async def latest_input[T](flow: Flow, workflow_id: str, kind: type[T]) -> T:
     history = await flow.handle(workflow_id).fetch_history()
     payloads = history.events[0].workflow_execution_started_event_attributes.input.payloads
     [value] = pydantic_data_converter.payload_converter.from_payloads(list(payloads), [kind])
-    return value  # type: ignore[no-any-return]
+    assert isinstance(value, kind)
+    return value
 
 
 async def test_send_now_survives_continue_as_new(
@@ -711,9 +947,6 @@ async def test_a_held_send_survives_continue_as_new(
 ) -> None:
     """Quiet hours hold the intro; the run continues as new; ending quiet hours sends it at
     once, which needs the held message's id carried into the new run."""
-    from zoneinfo import ZoneInfo
-
-    from app.shapes import QuietHours
 
     tz = "America/Toronto"
     now = datetime.now(UTC).astimezone(ZoneInfo(tz))
@@ -741,7 +974,11 @@ async def test_a_held_send_survives_continue_as_new(
 
     user = await session.get(User, setup.user.id)
     assert user is not None
-    user.rules = {**user.rules, "quiet_hours": {"from": "00:00", "to": "00:00", "tz": tz}}
+    user.rules = user.rules.model_copy(
+        update={
+            "quiet_hours": QuietHours.model_validate({"from": "00:00", "to": "00:00", "tz": tz})
+        }
+    )
     signals.queue(session, signals.candidate_workflow(c.id), "rules_changed")
     await flow.send(session)
     # Sent in a new run with no time passing: no second grace period, because the new run
@@ -762,7 +999,8 @@ async def test_the_round_count_survives_continue_as_new(
     # The next round's time is carried, so a new run doesn't source again before it.
     await flow.skip(timedelta(hours=1))
     carried = await latest_input(flow, wf(setup.search), SearchInput)
-    assert carried.round == 1 and carried.next_round_at is not None
+    assert carried.round == 1
+    assert carried.next_round_at is not None
 
     signals.queue(session, wf(setup.search), "find_more")
     await flow.send(session)
@@ -781,7 +1019,7 @@ async def round_keys(search: Search) -> list[str]:
             Activity.data.has_key("round"),
         )
     )
-    return sorted({d["round"] for d in rows})
+    return sorted({key for d in rows if isinstance(key := d["round"], str)})
 
 
 async def test_the_mailbox_history_id_survives_continue_as_new(
@@ -791,7 +1029,7 @@ async def test_the_mailbox_history_id_survives_continue_as_new(
     assert setup.connection is not None
     mailbox = signals.mailbox_workflow(setup.connection.id)
     await arrive(session, setup, c, "reply", "Thanks, but I'm not interested.")
-    await skip_until(flow, lambda: candidate_stage(c), lambda s: s == "declined", POLL)
+    await skip_until(flow, lambda: stage_of(c), lambda s: s == "declined", POLL)
     await flow.skip(POLL)
     carried = await latest_input(flow, mailbox, MailboxInput)
     assert carried.history_id is not None
@@ -801,3 +1039,37 @@ async def test_the_mailbox_history_id_survives_continue_as_new(
     )
     assert replies == 1
     await flow.keep("mailbox-continued", mailbox, last=True)
+
+
+async def test_a_reply_whose_signal_was_lost_is_read_after_reconcile(
+    session: AsyncSession, flow: Flow, make_user: MakeUser
+) -> None:
+    """The process stopped between recording a reply and signalling the workflow, which is
+    waiting days for the next step. Reconcile signals it, and the opt-out is read."""
+    _, c = await contacted(session, flow, make_user)
+    await waiting_on(c, "wait_reply")
+    fresh = await session.get(Candidate, c.id)
+    assert fresh is not None
+    await session.refresh(fresh)
+    person = await outreach.person_of(session, fresh)
+    row = await replies.record_reply(
+        session, candidate=fresh, person=person, channel="email", body="Please remove me."
+    )
+    await session.commit()
+    signals.discard(session)
+    await session.execute(
+        update(Message)
+        .where(Message.id == row.id)
+        .values(created_at=func.now() - timedelta(minutes=10))
+    )
+    await session.commit()
+
+    await reconcile()
+
+    intent = await eventually(
+        lambda: fetch(select(Message.intent).where(Message.id == row.id)),
+        lambda found: found is not None,
+    )
+    assert intent == "opt_out"
+    gone = await fetch(select(Person.do_not_contact).where(Person.id == person.id))
+    assert gone == "opted_out"

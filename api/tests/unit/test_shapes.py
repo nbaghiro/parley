@@ -5,10 +5,10 @@ from pydantic import ValidationError
 
 from app.shapes import (
     ANSWERS,
-    BRIEF_SECTIONS,
     PAYLOADS,
     Brief,
     CardRef,
+    DecisionKind,
     NextStep,
     Origin,
     Profile,
@@ -35,7 +35,8 @@ def test_empty_rules_read_as_the_defaults() -> None:
     assert "asks about pay" in rules.handoff
     assert rules.daily_limit == 40
     assert rules.quiet_hours.from_ == "19:00"
-    assert rules.exclude.companies == [] and rules.exclude.domains == []
+    assert rules.exclude.companies == []
+    assert rules.exclude.domains == []
     assert rules.brief_at == "07:00"
 
 
@@ -78,31 +79,34 @@ def test_search_rules_hold_only_the_overrides() -> None:
 
 
 def test_effective_rules_put_the_search_over_the_recruiter() -> None:
-    mine = dump(Rules(autonomy="everything", target=10, daily_limit=25))
-    merged = effective_rules(mine, {"autonomy": "autopilot", "handoff": ["asks about visas"]})
+    mine = Rules(autonomy="everything", target=10, daily_limit=25)
+    merged = effective_rules(mine, SearchRules(autonomy="autopilot", handoff=["asks about visas"]))
     assert merged.autonomy == "autopilot"
     assert merged.handoff == ["asks about visas"]
     # Absent keys keep the recruiter's default, and account-level settings always do.
     assert merged.target == 10
     assert merged.daily_limit == 25
-    assert effective_rules(mine, {}) == Rules.model_validate(mine)
+    assert effective_rules(mine, SearchRules()) == mine
     assert effective_rules(mine, None).autonomy == "everything"
-    short = effective_rules({}, {"sequence": [{"day": 0, "channel": "email"}]})
+    short = effective_rules(Rules(), SearchRules(sequence=[Step(day=0, channel="email")]))
     assert short.sequence == [Step(day=0, channel="email")]
 
 
 def test_empty_brief_has_every_section_and_no_rules() -> None:
     brief = dump(Brief.model_validate({}))
-    assert set(brief) == set(BRIEF_SECTIONS)
-    assert set(BRIEF_SECTIONS) == {
-        "role",
-        "objective",
-        "criteria",
-        "rubric",
-        "line",
-        "guidance",
-        "source",
-    }
+    assert (
+        set(brief)
+        == set(Brief.model_fields)
+        == {
+            "role",
+            "objective",
+            "criteria",
+            "rubric",
+            "line",
+            "guidance",
+            "source",
+        }
+    )
     assert brief["line"] == {"value": 80, "by": None, "at": None}
     with pytest.raises(ValidationError):
         Brief.model_validate({"sequence": {"value": []}})
@@ -142,7 +146,8 @@ def test_person_shapes() -> None:
             "file": {"key": "u/x/p/y/cv.pdf", "name": "cv.pdf"},
         }
     )
-    assert origin.basis == "legitimate_interest" and origin.file is not None
+    assert origin.basis == "legitimate_interest"
+    assert origin.file is not None
     with pytest.raises(ValidationError):
         Origin.model_validate({"kind": "scraped", "fetched_at": "2026-12-01T00:00:00Z"})
 
@@ -168,7 +173,7 @@ def test_candidate_shapes() -> None:
     ],
 )
 def test_decision_payloads_and_answers(
-    kind: str, payload: dict[str, object], answer: dict[str, object]
+    kind: DecisionKind, payload: dict[str, object], answer: dict[str, object]
 ) -> None:
     PAYLOADS[kind].model_validate(payload)
     ANSWERS[kind].model_validate(answer)

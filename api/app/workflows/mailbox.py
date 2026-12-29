@@ -4,12 +4,12 @@ connection is healthy (`.docs/agent-runtime.md` section 2.3).
 Every poll interval it reads Gmail's history since the last history id (`mailbox.sync`), which
 records replies and bounces and signals the candidates' workflows. When the token fails, the
 connection is marked `failed` (it shows in Needs you) and the workflow waits for `reconnected`.
-`stop`, or the connection being removed, ends it. The history id is the workflow's own state,
-carried across continue-as-new.
+`stop`, or the connection being removed, ends it. The history id, and the address it belongs to,
+are the workflow's own state, carried across continue-as-new: after a reconnect as another
+address, the next sync catches up on the new mailbox.
 """
 
 from datetime import timedelta
-from typing import Any
 
 from temporalio import workflow
 from temporalio.exceptions import ActivityError
@@ -33,11 +33,11 @@ class MailboxWorkflow(Woken):
         self._stopped = False
 
     @workflow.signal(name="reconnected")
-    def reconnected(self, args: dict[str, Any] | None = None) -> None:
+    def reconnected(self, args: object = None) -> None:
         self._signal()
 
     @workflow.signal(name="stop")
-    def stop(self, args: dict[str, Any] | None = None) -> None:
+    def stop(self, args: object = None) -> None:
         self._stopped = True
         self._signal()
 
@@ -51,18 +51,22 @@ class MailboxWorkflow(Woken):
                 out: SyncOut = await workflow.execute_activity(
                     acts.sync,
                     SyncIn(
-                        connection_id=inp.connection_id, since=inp.history_id, skip=inp.set_aside
+                        connection_id=inp.connection_id,
+                        since=inp.history_id,
+                        mailbox=inp.mailbox,
+                        skip=inp.set_aside,
                     ),
                     start_to_close_timeout=AGENT,
                     retry_policy=AGENT_RETRY,
                 )
             except ActivityError as e:
-                workflow.logger.warning("mailbox %s: %s", inp.connection_id, e.cause or e)
+                workflow.logger.error("mailbox %s: %s", inp.connection_id, e.cause or e)
                 await self._wait(inp.timing.of(AFTER_FAILURE))
                 continue
             if out.state == "gone":
                 return
             inp.history_id = out.history_id
+            inp.mailbox = out.mailbox
             inp.set_aside = [*inp.set_aside, *out.set_aside][-SET_ASIDE_MAX:]
             if out.state == "failed":
                 await self._wait(inp.timing.recheck)

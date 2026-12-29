@@ -116,7 +116,10 @@ retry, so a 429 should back off and retry, not fail the round.
   United States;
 - pages with `scroll_token`, at most 100 per page;
 - enriches by LinkedIn URL, email, or name and company;
-- maps only the work email, ignoring personal addresses and photos.
+- maps every email it gives: the work email (`work_email`), the recommended personal address
+  (`recommended_personal_email`) and each of `personal_emails`, once each, and maps no photo.
+  Plans that withhold contact fields send `true` in their place, which maps to no address.
+  Enriching someone Parley already has adds the addresses it didn't have.
 
 Since 2026-12-05 it runs on Parley's own key (`PDL_API_KEY`, read by `people_search` in
 `api/app/providers/people.py`), the `pdl` connection and Apollo are gone (migration `0002`),

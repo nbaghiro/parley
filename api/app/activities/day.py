@@ -20,12 +20,12 @@ from temporalio import activity
 
 from app import decisions, morning, outreach, people, signals
 from app.activities.common import email_recruiter, post, uid
-from app.agents.llm import default_llm
+from app.agents.llm import llm_for
 from app.cards import proposal as proposal_card
 from app.db import get_sessionmaker
 from app.settings import get_settings
-from app.shapes import Brief, CardRef, Rules
-from app.tables import Activity, Candidate, Decision, Message, Search, User
+from app.shapes import CardRef
+from app.tables import Activity, Candidate, Decision, Json, Message, Search, User
 from app.workflows.shared import DayIn
 
 QUIET_DAYS = 7
@@ -33,10 +33,6 @@ QUIET_DAYS = 7
 SKIP_WINDOW = 12
 SKIP_MIN = 8
 LINE_STEP = 5
-
-
-async def _user(session: AsyncSession, user_id: str) -> User | None:
-    return await session.get(User, uid(user_id))
 
 
 async def _open_searches(session: AsyncSession, user_id: uuid.UUID) -> list[Search]:
@@ -49,10 +45,10 @@ async def _open_searches(session: AsyncSession, user_id: uuid.UUID) -> list[Sear
 @activity.defn(name="day.brief")
 async def brief(inp: DayIn) -> str | None:
     async with get_sessionmaker()() as session:
-        user = await _user(session, inp.user_id)
+        user = await session.get(User, uid(inp.user_id))
         if user is None or not await _open_searches(session, user.id):
             return None
-        day = morning.local_date(Rules.model_validate(user.rules).quiet_hours.tz, inp.at)
+        day = morning.local_date(user.rules.quiet_hours.tz, inp.at)
         stamp = day.isoformat()
 
         async def has(verb: str) -> bool:
@@ -70,14 +66,14 @@ async def brief(inp: DayIn) -> str | None:
         if not await has(morning.REQUESTED):
             await morning.claim(session, user, inp.at)
             await session.commit()
-    turn_id = await morning.write(user.id, llm=default_llm("chat"), now=inp.at)
+    turn_id = await morning.write(user.id, llm=llm_for("chat"), now=inp.at)
     return str(turn_id) if turn_id else None
 
 
 @activity.defn(name="day.digest")
 async def digest(inp: DayIn) -> bool:
     async with get_sessionmaker()() as session:
-        user = await _user(session, inp.user_id)
+        user = await session.get(User, uid(inp.user_id))
         if user is None:
             return False
         facts = await morning.gather(session, user, inp.at)
@@ -108,7 +104,7 @@ async def _propose(
     search: Search,
     *,
     key: str,
-    change: dict[str, object],
+    change: Json,
     why: str,
     lead: str,
 ) -> str:
@@ -134,12 +130,13 @@ async def _propose(
 
 @activity.defn(name="day.quiet_searches")
 async def quiet_searches(inp: DayIn) -> list[str]:
-    """Running searches with emails out and no reply for a week: propose a lower fit line, so
-    Parley reaches more people."""
+    """Running searches with emails out and no reply for a week, counted from the first email
+    or the last reply, whichever is later: propose a lower fit line, so Parley reaches more
+    people."""
     quiet = outreach.sequence_day(QUIET_DAYS)
     asked: list[str] = []
     async with get_sessionmaker()() as session:
-        user = await _user(session, inp.user_id)
+        user = await session.get(User, uid(inp.user_id))
         if user is None:
             return []
         for search in await _open_searches(session, user.id):
@@ -153,16 +150,20 @@ async def quiet_searches(inp: DayIn) -> list[str]:
             last_in = await session.scalar(
                 select(func.max(Message.sent_at)).where(in_search, Message.direction == "in")
             )
-            sent = await session.scalar(
-                select(func.count())
-                .select_from(Message)
-                .where(in_search, Message.direction == "out", Message.status == "sent")
-            )
-            anchor = last_in or search.started_at
-            if not sent or anchor > inp.at - quiet:
+            sent, first_out = (
+                await session.execute(
+                    select(func.count(), func.min(Message.sent_at)).where(
+                        in_search, Message.direction == "out", Message.status == "sent"
+                    )
+                )
+            ).one()
+            if not sent or first_out is None:
                 continue
-            line = Brief.model_validate(search.brief).line.value
-            change: dict[str, object] = {"line": max(line - LINE_STEP, 0)} if line > 50 else {}
+            anchor = max(last_in, first_out) if last_in is not None else first_out
+            if anchor > inp.at - quiet:
+                continue
+            line = search.brief.line.value
+            change: Json = {"line": line - LINE_STEP} if line > 50 else {}
             emails = "email" if sent == 1 else "emails"
             why = f"No replies in {QUIET_DAYS} days after {sent} {emails}." + (
                 f" Lowering the fit line to {line - LINE_STEP} lets Parley reach more people."
@@ -189,7 +190,7 @@ async def skip_patterns(inp: DayIn) -> list[str]:
     """When most of the people a search proposed were skipped, propose a higher fit line."""
     asked: list[str] = []
     async with get_sessionmaker()() as session:
-        user = await _user(session, inp.user_id)
+        user = await session.get(User, uid(inp.user_id))
         if user is None:
             return []
         for search in await _open_searches(session, user.id):
@@ -208,7 +209,7 @@ async def skip_patterns(inp: DayIn) -> list[str]:
             skipped = sum(1 for d in recent if not (d.answer or {}).get("approve"))
             if len(recent) < SKIP_MIN or skipped * 4 < len(recent) * 3:
                 continue
-            line = Brief.model_validate(search.brief).line.value
+            line = search.brief.line.value
             if line >= 95:
                 continue
             higher = min(line + LINE_STEP, 95)
@@ -236,6 +237,3 @@ async def sweep(inp: DayIn) -> int:
         gone = await people.sweep(session, uid(inp.user_id), inp.at)
         await session.commit()
         return gone
-
-
-ACTIVITIES = [brief, digest, quiet_searches, skip_patterns, sweep]

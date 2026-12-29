@@ -15,7 +15,6 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -54,8 +53,7 @@ class FakeNeon:
     down: bool = False
     delete_enabled: bool = False
     renew: bool = False  # answer get-session with the cookie sent again, as on renewal
-
-    # --- helpers for tests
+    bad_jwt: bool = False  # answer get-session with a `set-auth-jwt` that isn't a JWT
 
     def add(
         self, email: str, password: str | None = "correct horse", *, verified: bool = True
@@ -64,7 +62,7 @@ class FakeNeon:
         self.accounts[email] = account
         return account
 
-    def jwks(self) -> dict[str, Any]:
+    def jwks(self) -> dict[str, list[dict[str, str]]]:
         raw = self.key.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw
         )
@@ -98,8 +96,6 @@ class FakeNeon:
             r.url.path.removeprefix(httpx.URL(self.base).path).lstrip("/") for r in self.requests
         ]
 
-    # --- the server
-
     @staticmethod
     def _error(status: int, code: str) -> httpx.Response:
         return httpx.Response(status, json={"message": code.lower(), "code": code})
@@ -110,7 +106,7 @@ class FakeNeon:
             "SameSite=None; Partitioned"
         )
 
-    def _signed_in(self, account: Account, body: dict[str, Any]) -> httpx.Response:
+    def _signed_in(self, account: Account, body: dict[str, object]) -> httpx.Response:
         cookie = self.open(account)
         return httpx.Response(
             200,
@@ -146,7 +142,7 @@ class FakeNeon:
             return httpx.Response(200, json=self.jwks())
         if request.headers.get("origin") != auth.origin(get_settings().app_url):
             return self._error(403, "INVALID_ORIGIN")
-        body: dict[str, Any] = json.loads(request.content) if request.content else {}
+        body: dict[str, str] = json.loads(request.content) if request.content else {}
         email = str(body.get("email", "")).lower()
         account = self.accounts.get(email)
         match (request.method, path):
@@ -213,7 +209,7 @@ class FakeNeon:
                         200, content=b"null", headers={"content-type": "application/json"}
                     )
                 cookie, owner = found
-                headers = {"set-auth-jwt": self.mint(owner)}
+                headers = {"set-auth-jwt": "not-a-jwt" if self.bad_jwt else self.mint(owner)}
                 if self.renew:
                     headers["set-cookie"] = self._session_cookie(cookie)
                 expires = time.strftime(

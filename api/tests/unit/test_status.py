@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from app.shapes import NextStep
 from app.status import search_line, step_line, when
+from app.tables import ClosedReason, SearchStatus
 
 TZ = "America/Toronto"
 # Tuesday 1 December 2026, 10:00 in Toronto.
@@ -42,7 +43,9 @@ def test_step_lines() -> None:
     assert step_line(NextStep(kind="none"), "Priya", TZ, NOW) == "Nothing planned"
 
 
-def line(status: str, next_send: datetime | None, needs: int, reason: str | None = None) -> str:
+def line(
+    status: SearchStatus, next_send: datetime | None, needs: int, reason: ClosedReason | None = None
+) -> str:
     return search_line(
         status=status,
         closed_reason=reason,

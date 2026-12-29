@@ -25,7 +25,7 @@ Two ways to drive it:
     needs and stats cards and writes two sentences from the facts.
   - The Sourcer (when the tools include `search_people`) scores anyone waiting, searches, adds
     what it found with `add_candidates`, scores them and says how many clear the line.
-  - The Writer (when the tools include `draft_message`) finds and verifies a work email for an
+  - The Writer (when the tools include `draft_message`) finds and verifies an email address for an
     email step, falls back to a LinkedIn note when there's no usable address, and drafts from a
     template. Asked again after the address couldn't be checked, it drafts the email anyway.
     Given a draft to rewrite (`<asked>` with `current`), it keeps the channel and writes a new
@@ -48,7 +48,7 @@ prefix shows up in tests.
 
 Phrases the specs use to reach the error and limit states (in the recruiter's message):
 
-- "simulate an error": the model fails, and the reply becomes a notice with Try again.
+- "simulate an error": the model fails, and the reply ends with an error the recruiter can retry.
 - "simulate a long run": one turn uses more than a run's token budget.
 - "simulate the daily limit": one turn uses more than the recruiter's daily allowance.
 - "simulate a slow reply": the reply starts after `SLOW_SECONDS`, to show the loading state.
@@ -58,32 +58,37 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
-from app.agents.runtime import (
-    AgentLLM,
+from app.agents.engine import (
     AssistantTurn,
-    Effort,
     JsonObject,
-    LLMError,
     LLMTurn,
     Msg,
+    StopReason,
+    ToolCall,
+    ToolResults,
+    Usage,
+    UserText,
+)
+from app.agents.runtime import (
+    AgentLLM,
+    AnyTool,
+    Effort,
+    LLMError,
     StreamItem,
     Structured,
     SystemBlock,
     TextDelta,
-    Tool,
-    ToolCall,
-    ToolResults,
     TurnDone,
-    Usage,
-    UserText,
 )
+from app.imports import emails_in, normalize_linkedin, parse_linkedin_pdf, parse_profile_text
 from app.settings import get_settings
+from app.status import first_name
+from app.tables import Json
 
 SLOW_SECONDS = 2.0
 # How the scripted Planner knows it's in the Today conversation (`app.agents.context`).
@@ -93,7 +98,9 @@ LONG_RUN_TOKENS = 60_000
 STRUCTURED_OUT = 400
 
 
-def text_turn(text: str, *, usage: Usage | None = None, stop_reason: str = "end_turn") -> LLMTurn:
+def text_turn(
+    text: str, *, usage: Usage | None = None, stop_reason: StopReason = "end_turn"
+) -> LLMTurn:
     return LLMTurn(
         text=text,
         tool_calls=[],
@@ -109,7 +116,7 @@ def tool_turn(
     call_id: str | None = None,
     text: str = "",
     usage: Usage | None = None,
-    stop_reason: str = "tool_use",
+    stop_reason: StopReason = "tool_use",
 ) -> LLMTurn:
     return LLMTurn(
         text=text,
@@ -147,9 +154,9 @@ class FakeLLM(AgentLLM):
         self.structured_calls: list[tuple[str, str]] = []
         self._prefixes: set[str] = set()
 
-    # --- the prompt cache --------------------------------------------------------------
-
-    def _usage(self, system: list[SystemBlock], history: list[Msg], tools: list[Tool]) -> Usage:
+    def _usage(
+        self, system: list[SystemBlock], history: list[Msg], tools: Sequence[AnyTool]
+    ) -> Usage:
         cached = [json.dumps([t.name, t.schema()], sort_keys=True) for t in tools]
         rest = 0
         for block in system:
@@ -169,14 +176,12 @@ class FakeLLM(AgentLLM):
             cache_creation_input_tokens=0 if hit else size,
         )
 
-    # --- AgentLLM ------------------------------------------------------------------------
-
     async def stream(
         self,
         *,
         system: list[SystemBlock],
         history: list[Msg],
-        tools: list[Tool],
+        tools: Sequence[AnyTool],
         effort: Effort,
     ) -> AsyncIterator[StreamItem]:
         self.seen_history.append(list(history))
@@ -238,9 +243,6 @@ class FakeLLM(AgentLLM):
         raise LLMError(f"FakeLLM has no structured answer for {name!r}.")
 
 
-# --- the scripted Planner ------------------------------------------------------------------
-
-
 def _latest_user(history: list[Msg]) -> str:
     for m in reversed(history):
         if isinstance(m, UserText):
@@ -259,7 +261,6 @@ def _last_call(history: list[Msg]) -> tuple[ToolCall, JsonObject, bool] | None:
     return turn.tool_calls[-1], result.content, result.is_error
 
 
-SECTION_WORDS = {"title": "title", "location": "location", "salary": "salary", "level": "level"}
 _ROLE_CHANGE = re.compile(
     r"\b(title|location|salary|level)\b\s+(?:to|is|should be)\s+(.+?)\s*[.!]?$", re.I
 )
@@ -281,7 +282,7 @@ _REWRITE = re.compile(
 )
 
 
-def _named(text: str, candidates: list[Any]) -> JsonObject | None:
+def _named(text: str, candidates: list[JsonObject]) -> JsonObject | None:
     """The candidate the recruiter named: by full name first, then by first name."""
     lower = text.lower()
     rows = [c for c in candidates if isinstance(c, dict) and c.get("name")]
@@ -289,7 +290,7 @@ def _named(text: str, candidates: list[Any]) -> JsonObject | None:
         if str(c["name"]).lower() in lower:
             return c
     for c in rows:
-        first = str(c["name"]).split()[0].lower()
+        first = first_name(str(c["name"])).lower()
         if re.search(rf"\b{re.escape(first)}\b", lower):
             return c
     return None
@@ -383,7 +384,7 @@ def _search_named(text: str, listed: JsonObject | None) -> JsonObject | None:
     rows = [s for s in (listed or {}).get("searches", []) if s.get("status") != "closed"]
     words = {w for w in re.findall(r"[a-z]{4,}", text.lower()) if w not in ("search", "this")}
     for s in rows:
-        title = [t for t in re.findall(r"[a-z]{4,}", str(s.get("title", "")).lower())]
+        title = re.findall(r"[a-z]{4,}", str(s.get("title", "")).lower())
         if any(t.startswith(w) for w in words for t in title):
             return dict(s)
     return dict(rows[0]) if len(rows) == 1 else None
@@ -537,7 +538,7 @@ def _flow_guidance(f: Flow) -> LLMTurn:
         view = f.result("read_search") if not f.today else None
         if view is None and not f.today:
             return f.call("read_search", {})
-        current: list[Any] = []
+        current: list[str] = []
         if view is not None:
             current = list(view.get("brief", {}).get("guidance", {}).get("value", []))
         line = f.latest.strip().rstrip(".") + "."
@@ -611,7 +612,7 @@ def _flow_rewrite(f: Flow) -> LLMTurn:
             return f.say("Whose message should I rewrite? Tell me their name.")
         return f.call("read_person", {"candidate_id": str(named["candidate_id"])})
     person = f.result("read_person") or {}
-    first = str(person.get("name", "them")).split()[0]
+    first = first_name(str(person.get("name", "them")))
     if not f.called("rewrite_draft"):
         waiting = _pending_message(person)
         if waiting is None:
@@ -724,7 +725,7 @@ def _flow_person(f: Flow) -> LLMTurn:
     places = person.get("in_searches") or []
     if places and not f.called("show_person"):
         return f.call("show_person", {"candidate_id": str(places[-1]["candidate_id"])})
-    first = str(person.get("name", name)).split()[0] if person.get("name") else name
+    first = first_name(str(person["name"])) if person.get("name") else name
     timeline = person.get("timeline") or []
     sent = [m for m in timeline if m.get("direction") == "out" and m.get("status") == "sent"]
     got = [m for m in timeline if m.get("direction") == "in"]
@@ -947,7 +948,7 @@ def _after_people(history: list[Msg], shown: JsonObject) -> str:
     return " ".join(parts)
 
 
-def _reweighted(rubric: list[Any], topic: str, more: bool) -> list[Any]:
+def _reweighted(rubric: list[JsonObject], topic: str, more: bool) -> list[JsonObject]:
     """The rubric with the line about `topic` 10 points heavier (or lighter), taken from (or
     given to) the heaviest other line, so the weights still add up."""
     lines = [dict(r) for r in rubric if isinstance(r, dict)]
@@ -967,7 +968,7 @@ def _reweighted(rubric: list[Any], topic: str, more: bool) -> list[Any]:
     return lines
 
 
-def _change_from(text: str, view: JsonObject) -> tuple[str, Any] | None:
+def _change_from(text: str, view: JsonObject) -> tuple[str, object] | None:
     brief = view.get("brief", {})
     weight = _WEIGHT.search(text)
     if weight:
@@ -977,7 +978,7 @@ def _change_from(text: str, view: JsonObject) -> tuple[str, Any] | None:
     role = _ROLE_CHANGE.search(text)
     if role:
         value = dict(brief.get("role", {}).get("value", {}))
-        value[SECTION_WORDS[role.group(1).lower()]] = role.group(2).strip()
+        value[role.group(1).lower()] = role.group(2).strip()
         return "role", value
     must = _MUST.search(text)
     if must:
@@ -1018,8 +1019,6 @@ def _after_plan(history: list[Msg]) -> str:
     parts.append("Change anything here or on the card, then start the search when it's right.")
     return " ".join(parts)
 
-
-# --- brief parsing, by pattern ---------------------------------------------------------------
 
 CITIES = [
     "Toronto",
@@ -1134,7 +1133,7 @@ def fake_brief(user: str) -> JsonObject:
         must.append(f"{years}+ years of experience")
     nice = found[3:6]
 
-    rubric_lines = [m for m in must[:3]] or ["Relevant experience"]
+    rubric_lines = must[:3] or ["Relevant experience"]
     rubric_lines += ["Seniority and scope", "Location fit"]
     weight = 100 // len(rubric_lines)
     rubric = [
@@ -1173,8 +1172,6 @@ def fake_brief(user: str) -> JsonObject:
         "handoff": [],
     }
 
-
-# --- the scripted Sourcer --------------------------------------------------------------------
 
 _BACKLOG = re.compile(r"^Not scored yet: (.+)$", re.M)
 
@@ -1249,8 +1246,6 @@ def sourcer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
     return done()
 
 
-# --- scoring and profile reading, by pattern -------------------------------------------------
-
 _STOP = {
     "and",
     "or",
@@ -1284,14 +1279,30 @@ _STOP = {
 _SENIOR = re.compile(r"\b(senior|staff|principal|lead|head|manager|director|sr\.?)\b", re.I)
 
 
-def _block(user: str, tag: str) -> Any:
+def _block(user: str, tag: str) -> JsonValue:
     match = re.search(rf"<{tag}>\s*(.*?)\s*</{tag}>", user, re.S)
     if not match:
         return None
     try:
-        return json.loads(match.group(1))
+        found: JsonValue = json.loads(match.group(1))
     except json.JSONDecodeError:
         return None
+    return found
+
+
+def _block_obj(user: str, tag: str) -> Json | None:
+    found = _block(user, tag)
+    return found if isinstance(found, dict) else None
+
+
+def _block_list(user: str, tag: str) -> list[JsonValue]:
+    found = _block(user, tag)
+    return found if isinstance(found, list) else []
+
+
+def _block_text(user: str, tag: str) -> str:
+    found = _block(user, tag)
+    return found if isinstance(found, str) else ""
 
 
 def _verdict(line: JsonObject, role: JsonObject, person: JsonObject) -> JsonObject:
@@ -1368,9 +1379,9 @@ def _verdict(line: JsonObject, role: JsonObject, person: JsonObject) -> JsonObje
 
 
 def fake_score(user: str) -> JsonObject:
-    rubric = _block(user, "rubric") or []
-    role = _block(user, "role") or {}
-    person = _block(user, "profile") or {}
+    rubric = _block_list(user, "rubric")
+    role = _block_obj(user, "role") or {}
+    person = _block_obj(user, "profile") or {}
     return {"verdicts": [_verdict(line, role, person) for line in rubric if isinstance(line, dict)]}
 
 
@@ -1386,11 +1397,9 @@ def _labelled_profile(text: str) -> JsonObject | None:
     fields = {k.lower(): v.strip() for k, v in _LABELLED.findall(text)}
     if not fields.get("name"):
         return None
-    from app.imports import normalize_linkedin, work_email
-
     return {
         "name": fields["name"],
-        "email": work_email(fields.get("email")),
+        "emails": emails_in([fields.get("email")]),
         "linkedin": normalize_linkedin(fields.get("linkedin")),
         "profile": {
             "title": fields.get("title") or fields.get("role", ""),
@@ -1405,8 +1414,6 @@ def fake_profile(user: str) -> JsonObject:
     """Reads a profile the way the model would for the cases the specs drive: the LinkedIn
     parsers' answer when it has something to score, a labelled "Name: ..." profile, and an empty
     name (not a profile) for anything else, such as an instruction or a note."""
-    from app.imports import parse_linkedin_pdf, parse_profile_text
-
     kind = re.search(r"<kind>(\w+)</kind>", user)
     text_match = re.search(r"<text>\s*(.*?)\s*</text>", user, re.S)
     text = text_match.group(1) if text_match else user
@@ -1425,13 +1432,10 @@ def fake_profile(user: str) -> JsonObject:
         return NOT_A_PROFILE
     return {
         "name": p.name,
-        "email": p.email,
+        "emails": p.emails,
         "linkedin": p.linkedin,
         "profile": p.profile.model_dump(mode="json", by_alias=True),
     }
-
-
-# --- the scripted Writer ---------------------------------------------------------------------
 
 
 def _article(word: str) -> str:
@@ -1444,7 +1448,7 @@ def fake_message(
     """A message the way the Writer would draft it, from a template. `short` is the version a
     recruiter gets after asking for a shorter one."""
     name = str(person.get("name", "")).strip()
-    first = name.split()[0] if name else "there"
+    first = first_name(name) if name else "there"
     title = str(role.get("title") or "role").strip()
     company = str(role.get("company") or "").strip()
     at = f" at {company}" if company else ""
@@ -1525,11 +1529,11 @@ def fake_guard(user: str) -> JsonObject:
     """The Guard the way the model would check a message, from plain rules: a message that
     breaks a "Never mention ..." guidance line fails, and so does one carrying the marker
     GUARD-FAIL. Everything else passes."""
-    text = f"{_block(user, 'subject') or ''}\n{_block(user, 'message') or ''}".lower()
+    text = f"{_block_text(user, 'subject')}\n{_block_text(user, 'message')}".lower()
     if "guard-fail" in text:
         return {"passed": False, "reason": "It makes a claim the brief doesn't support."}
-    for line in _block(user, "guidance") or []:
-        found = _NEVER.match(str(line))
+    for line in map(str, _block_list(user, "guidance")):
+        found = _NEVER.match(line)
         if not found:
             continue
         words = [w for w in re.findall(r"[a-z0-9]+", found.group(1).lower()) if w not in _FILLER]
@@ -1540,8 +1544,8 @@ def fake_guard(user: str) -> JsonObject:
 
 def fake_classify(user: str) -> JsonObject:
     """Reading a reply the way the classifier would, from plain phrases."""
-    reply = str(_block(user, "reply") or "")
-    rules = [str(r) for r in (_block(user, "rules") or [])]
+    reply = _block_text(user, "reply")
+    rules = [str(r) for r in _block_list(user, "rules")]
     lower = reply.lower()
     if "simulate an error once" in lower:
         # Fails the first time this reply is read in this process, then reads it, so a spec can
@@ -1603,7 +1607,7 @@ def fake_summary(user: str) -> JsonObject:
 def fake_answer(
     role: JsonObject, person: JsonObject, reply: JsonObject, *, asked: JsonObject | None = None
 ) -> str:
-    first = str(person.get("name", "")).split()[0] if person.get("name") else "there"
+    first = first_name(str(person["name"])) if person.get("name") else "there"
     sender = str(role.get("recruiter") or "").strip()
     title = str(role.get("title") or "role").strip()
     intent = str(reply.get("intent", "question"))
@@ -1646,13 +1650,13 @@ def fake_answer(
 
 def reply_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
     trigger = _trigger(history)
-    role = _block(trigger, "role") or {}
-    person = _block(trigger, "candidate") or {}
-    reply = _block(trigger, "reply") or {}
+    role = _block_obj(trigger, "role") or {}
+    person = _block_obj(trigger, "candidate") or {}
+    reply = _block_obj(trigger, "reply") or {}
     reply_id = str(reply.get("id", ""))
     n = sum(1 for m in history if isinstance(m, ToolResults))
-    first = str(person.get("name", "")).split()[0] if person.get("name") else "They"
-    asked = _block(trigger, "asked")
+    first = first_name(str(person["name"])) if person.get("name") else "They"
+    asked = _block_obj(trigger, "asked")
     last = _last_call(history)
     if last is None:
         body = fake_answer(role, person, reply, asked=asked)
@@ -1691,18 +1695,18 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
     trigger = _trigger(history)
     if "<reply>" in trigger:
         return reply_turn(history, usage, names)
-    role = _block(trigger, "role") or {}
-    person = _block(trigger, "candidate") or {}
-    step = _block(trigger, "step") or {}
+    role = _block_obj(trigger, "role") or {}
+    person = _block_obj(trigger, "candidate") or {}
+    step = _block_obj(trigger, "step") or {}
     n = sum(1 for m in history if isinstance(m, ToolResults))
     cid = str(person.get("id", ""))
     name = str(person.get("name", "")).strip()
-    first = name.split()[0] if name else "them"
+    first = first_name(name) if name else "them"
     planned = str(step.get("channel", "email"))
     linkedin = person.get("linkedin")
     email = person.get("email")
     status = str(person.get("email_status", "missing"))
-    asked = _block(trigger, "asked") or {}
+    asked = _block_obj(trigger, "asked") or {}
     short = "short" in str(asked.get("instructions", "")).lower()
     for found in _results(history, "find_email"):
         email = found.get("email") or email
@@ -1721,13 +1725,13 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
         if linkedin:
             return draft("linkedin")
         return _say(
-            f"I couldn't find a usable work email for {first}, and there's no LinkedIn profile "
+            f"I couldn't find a usable email address for {first}, and there's no LinkedIn profile "
             "to write to.",
             usage,
         )
 
     last = _last_call(history)
-    current = asked.get("current") if isinstance(asked.get("current"), dict) else None
+    current = prior if isinstance(prior := asked.get("current"), dict) else None
     if last is None and current is not None:
         # A rewrite of a draft: keep its channel and write the new version.
         return draft(str(current.get("channel") or planned))
@@ -1765,13 +1769,13 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
         drafted = _drafted(history)
         channel = str(drafted.get("channel", planned))
         approved = drafted.get("status") == "approved"
-        if int(step.get("number", 0) or 0) > 0:
+        if isinstance(number := step.get("number"), int) and number > 0:
             text = f"Here's the follow-up to {first}."
             if approved:
                 text += " It's approved and goes on schedule."
         elif channel == "linkedin" and planned == "email":
             text = (
-                f"I couldn't find a usable work email for {first}, so I wrote a LinkedIn note "
+                f"I couldn't find a usable email address for {first}, so I wrote a LinkedIn note "
                 "instead."
             )
         elif channel == "linkedin":
@@ -1784,7 +1788,7 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
                 "mail, so it may not reach them."
             )
         else:
-            text = f"Here's an intro for {first}. Their work email is verified."
+            text = f"Here's an intro for {first}. Their email address is verified."
         return _say(text, usage)
     return _say("Done.", usage)
 

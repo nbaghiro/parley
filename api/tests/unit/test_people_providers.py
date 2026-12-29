@@ -3,6 +3,7 @@ brief, and the in-process fake used by tests and `make e2e`. Nothing calls a pro
 
 import json
 import uuid
+from datetime import date
 
 import pytest
 import respx
@@ -11,7 +12,9 @@ from httpx import Response
 from app.providers import fake_people, pdl
 from app.providers.fake_people import POOL, FakePeople
 from app.providers.people import ProviderError, Query, people_search, query_from_brief
-from app.shapes import Brief, Criteria, Role, Section
+from app.settings import get_settings
+from app.shapes import Brief, CareerItem, Criteria, Role, Section
+from app.tables import User
 
 PDL_SEARCH = "https://api.peopledatalabs.com/v5/person/search"
 PDL_ENRICH = "https://api.peopledatalabs.com/v5/person/enrich"
@@ -56,10 +59,12 @@ async def test_pdl_search_maps_records_and_sends_the_query() -> None:
     page = await pdl.PDLProvider("k").search(QUERY, limit=10)
     [hit] = page.hits
     assert (hit.name, hit.title, hit.company) == ("Jane Doe", "Staff Engineer", "Lumen Pay")
-    assert hit.email == "jane@lumenpay.example"
+    assert hit.emails == ["jane@lumenpay.example"]
     assert hit.linkedin == "https://www.linkedin.com/in/janedoe"
-    assert hit.years == 9.0 and hit.skills == ["go", "payments"]
-    assert hit.career[0].from_ == "2021-03" and hit.career[0].company == "Lumen Pay"
+    assert hit.years == 9.0
+    assert hit.skills == ["go", "payments"]
+    assert hit.career[0].from_ == "2021-03"
+    assert hit.career[0].company == "Lumen Pay"
     assert (page.total, page.cursor) == (40, "next-1")
 
     sent = json.loads(route.calls[0].request.content)
@@ -109,8 +114,9 @@ async def test_a_withheld_location_is_the_one_city_searched_and_years_come_from_
     respx.post(PDL_SEARCH).mock(return_value=Response(200, json={"total": 1, "data": [WITHHELD]}))
     [hit] = (await pdl.PDLProvider("k").search(QUERY, limit=1)).hits
     assert hit.location == "Toronto, Canada"
-    assert hit.email is None
-    assert hit.years is not None and hit.years >= 9.2
+    assert hit.emails == []
+    assert hit.years is not None
+    assert hit.years >= 9.2
 
 
 @respx.mock
@@ -122,10 +128,6 @@ async def test_a_withheld_location_is_only_the_country_when_several_cities_were_
 
 
 def test_career_years_count_from_the_first_start_date() -> None:
-    from datetime import date
-
-    from app.shapes import CareerItem
-
     career = [
         CareerItem(**{"from": "2021-03", "to": None, "title": "", "company": "", "detail": ""}),
         CareerItem(
@@ -145,11 +147,20 @@ def test_career_years_count_from_the_first_start_date() -> None:
 
 
 @respx.mock
-async def test_pdl_personal_addresses_are_dropped_and_no_match_is_empty() -> None:
-    record = {**PDL_RECORD, "work_email": "jane@gmail.com"}
-    respx.post(PDL_SEARCH).mock(return_value=Response(200, json={"data": [record]}))
-    [hit] = (await pdl.PDLProvider("k").search(QUERY, limit=5)).hits
-    assert hit.email is None
+async def test_pdl_keeps_every_address_it_gives_and_no_match_is_empty() -> None:
+    personal = {"personal_emails": ["Jane.Doe@gmail.com", "jd@yahoo.com"]}
+    both = {**PDL_RECORD, **personal, "recommended_personal_email": "jane.doe@gmail.com"}
+    personal_only = {**PDL_RECORD, **personal, "work_email": None}
+    withheld = {**PDL_RECORD, "work_email": True, "personal_emails": True}
+    respx.post(PDL_SEARCH).mock(
+        return_value=Response(200, json={"data": [both, personal_only, withheld]})
+    )
+    hits = (await pdl.PDLProvider("k").search(QUERY, limit=5)).hits
+    assert [h.emails for h in hits] == [
+        ["jane@lumenpay.example", "jane.doe@gmail.com", "jd@yahoo.com"],
+        ["jane.doe@gmail.com", "jd@yahoo.com"],
+        [],
+    ]
     respx.post(PDL_SEARCH).mock(return_value=Response(404, json={"error": "no records"}))
     assert (await pdl.PDLProvider("k").search(QUERY, limit=5)).hits == []
 
@@ -168,10 +179,47 @@ async def test_pdl_failures_raise_rather_than_look_like_no_one() -> None:
 
 
 @respx.mock
+async def test_an_answer_pdl_sent_that_isnt_readable_raises_rather_than_look_like_no_one() -> None:
+    for answer in (
+        Response(200, text="<html>Service Unavailable</html>"),
+        Response(200, json=["not", "an", "object"]),
+        Response(200, json={"data": "nobody"}),
+    ):
+        respx.post(PDL_SEARCH).mock(return_value=answer)
+        with pytest.raises(ProviderError) as unread:
+            await pdl.PDLProvider("k").search(QUERY, limit=5)
+        assert not unread.value.rejected
+        respx.get(PDL_ENRICH).mock(return_value=answer)
+        with pytest.raises(ProviderError):
+            await pdl.PDLProvider("k").enrich(linkedin="https://www.linkedin.com/in/janedoe")
+
+
+@respx.mock
+async def test_an_odd_value_in_one_record_costs_that_field_and_not_the_page() -> None:
+    odd = {
+        **PDL_RECORD,
+        "id": 7,
+        "full_name": "sam lee",
+        "skills": ["go", None, True],
+        "experience": [None, {"title": {"name": True}, "company": True, "start_date": "2019"}],
+    }
+    respx.post(PDL_SEARCH).mock(
+        return_value=Response(200, json={"total": 3, "data": [PDL_RECORD, odd, None]})
+    )
+    good, kept = (await pdl.PDLProvider("k").search(QUERY, limit=5)).hits
+    assert good.name == "Jane Doe"
+    assert kept.name == "Sam Lee"
+    assert kept.provider_id is None
+    assert kept.skills == ["go"]
+    assert [(c.title, c.company, c.from_) for c in kept.career] == [("", "", "2019")]
+
+
+@respx.mock
 async def test_pdl_enrich() -> None:
     route = respx.get(PDL_ENRICH).mock(return_value=Response(200, json={"data": PDL_RECORD}))
     hit = await pdl.PDLProvider("k").enrich(linkedin="https://www.linkedin.com/in/janedoe")
-    assert hit is not None and hit.name == "Jane Doe"
+    assert hit is not None
+    assert hit.name == "Jane Doe"
     assert route.calls[0].request.url.params["profile"] == "https://www.linkedin.com/in/janedoe"
     respx.get(PDL_ENRICH).mock(return_value=Response(404))
     assert await pdl.PDLProvider("k").enrich(email="x@y.example") is None
@@ -205,12 +253,19 @@ def test_the_query_comes_from_the_brief() -> None:
 async def test_the_fake_ranks_pages_and_steers_by_mode() -> None:
     fake = FakePeople("on")
     first = await fake.search(QUERY, limit=3)
-    assert len(first.hits) == 3 and first.cursor == "3"
+    assert len(first.hits) == 3
+    assert first.cursor == "3"
     assert all(h.provider == "pdl" for h in first.hits)
     assert "Payments" in first.hits[0].title or "payments" in first.hits[0].skills
     second = await fake.search(QUERY, limit=3, cursor=first.cursor)
     assert not {h.provider_id for h in first.hits} & {h.provider_id for h in second.hits}
-    assert all((h.email or "").endswith(".example") for h in POOL if h.email)
+    assert all(e.endswith(".example") for h in POOL for e in h.emails)
+    theo = await fake.enrich(linkedin="https://www.linkedin.com/in/theo-novak-fake")
+    assert theo is not None
+    assert theo.emails == ["theo.novak@personal.example"]
+    lucas = await fake.enrich(linkedin="https://www.linkedin.com/in/lucas-bergeron-fake")
+    assert lucas is not None
+    assert lucas.emails == ["lucas@brightledger.example", "lucas.bergeron@personal.example"]
 
     with pytest.raises(ProviderError) as refused:
         await FakePeople("refused").search(QUERY, limit=3)
@@ -220,9 +275,11 @@ async def test_the_fake_ranks_pages_and_steers_by_mode() -> None:
     assert not down.value.rejected
     assert (await FakePeople("empty").search(QUERY, limit=3)).hits == []
     no_lumen = await fake.search(Query(titles=["Staff Engineer"], exclude=["LUMEN PAY"]), limit=20)
-    assert no_lumen.hits and all(h.company != "Lumen Pay" for h in no_lumen.hits)
+    assert no_lumen.hits
+    assert all(h.company != "Lumen Pay" for h in no_lumen.hits)
     enriched = await fake.enrich(linkedin="https://www.linkedin.com/in/ada-lovelace")
-    assert enriched is not None and enriched.name == "Ada Lovelace"
+    assert enriched is not None
+    assert enriched.name == "Ada Lovelace"
 
 
 async def test_slow_mode_waits_before_every_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,31 +297,30 @@ async def test_slow_mode_waits_before_every_answer(monkeypatch: pytest.MonkeyPat
 
 
 def test_the_fake_is_switched_per_account(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.settings import get_settings
-
-    class Someone:
-        id = uuid.uuid4()
-
-    user = Someone()
-    assert people_search(user) is None  # type: ignore[arg-type]
+    user = User(id=uuid.uuid4(), auth_id="dev:sam@example.com", email="sam@example.com")
+    assert people_search(user) is None
     fake_people.set_mode(user.id, "empty")
-    found = people_search(user)  # type: ignore[arg-type]
-    assert isinstance(found, FakePeople) and found.mode == "empty"
+    found = people_search(user)
+    assert isinstance(found, FakePeople)
+    assert found.mode == "empty"
     fake_people.set_mode(user.id, "off")
-    assert people_search(user) is None  # type: ignore[arg-type]
+    assert people_search(user) is None
 
     # Without the fakes it's PDL on Parley's key, or nothing when the key isn't set.
     settings = get_settings()
     monkeypatch.setattr(settings, "fake_providers", frozenset())
     monkeypatch.setattr(settings, "pdl_api_key", "")
-    assert people_search(user) is None  # type: ignore[arg-type]
+    assert people_search(user) is None
     monkeypatch.setattr(settings, "pdl_api_key", "platform-key")
-    assert isinstance(people_search(user), pdl.PDLProvider)  # type: ignore[arg-type]
+    assert isinstance(people_search(user), pdl.PDLProvider)
 
 
 def test_locations_match_the_city_on_pdl() -> None:
     q = Query(titles=["Engineer"], locations=["Toronto, ON", "Greater Toronto Area", "Waterloo"])
-    must = pdl.es_query(q)["bool"]["must"]
+    query = pdl.es_query(q)["bool"]
+    assert isinstance(query, dict)
+    must = query["must"]
+    assert isinstance(must, list)
     assert must[2] == {
         "bool": {
             "should": [

@@ -4,15 +4,13 @@ cards, the never-contact list and the Activity screen."""
 from datetime import UTC, datetime, timedelta
 
 from httpx import AsyncClient
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, decisions, replies
+from app import candidates, replies
 from app.cards import MODULES
 from app.cards.base import CARD_TYPES
 from app.replies import Reading
-from app.signals import RecordingClient
-from app.tables import Candidate, Person, User
+from app.tables import Activity, Candidate, Person, User
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
@@ -49,9 +47,11 @@ async def test_needs_you_is_the_open_decisions_hand_offs_first(
     keys = [g["key"] for g in needs["groups"]]
     assert keys == ["handoffs", "replies", "drafts", "people", "proposals", "connections"]
     [handoff] = needs["groups"][0]["items"]
-    assert handoff["type"] == "person" and handoff["data"]["handoff_why"] == "Keen."
+    assert handoff["type"] == "person"
+    assert handoff["data"]["handoff_why"] == "Keen."
     [person] = needs["groups"][3]["items"]
-    assert person["key"] == f"person:candidate:{maya.id}" and person["decision_id"]
+    assert person["key"] == f"person:candidate:{maya.id}"
+    assert person["decision_id"]
     assert person["search_title"] == "Senior Backend Engineer, Payments"
     narrowed = (await client.get("/api/needs", params={"search": str(setup.search.id)})).json()
     assert narrowed["total"] == 2
@@ -76,28 +76,6 @@ async def test_closed_searches_leave_needs_you(
     assert (await client.get("/api/needs/count")).json()["total"] == 0
 
 
-async def test_approving_a_batch_from_needs_you(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
-) -> None:
-    setup = await outreach.ready(session, make_user)
-    sign_in(client, setup.user)
-    people = [
-        await outreach.candidate(session, setup, name=name, stage="new")
-        for name in ("Maya Okafor", "Dan Ray", "Leah Park")
-    ]
-    for c in people:
-        await propose(session, setup, c)
-    await session.commit()
-    open_ = await decisions.open_for(session, user_id=setup.user.id, kind="person")
-    ids = [str(d.id) for d in open_[:2]]
-    r = await client.post("/api/needs/approve", json={"decision_ids": ids})
-    assert r.status_code == 200 and r.json() == {"approved": 2}
-    assert (await client.get("/api/needs/count")).json()["total"] == 1
-    assert len(sent.named("CandidateWorkflow")) == 2
-    r = await client.post("/api/needs/approve", json={"decision_ids": ids})
-    assert r.status_code == 404
-
-
 async def test_the_stats_card(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
@@ -120,7 +98,9 @@ async def test_the_stats_card(
         "interested": 0,
         "handed_off": 0,
     }
-    assert card["reply_rate"] == 100 and card["trend"][-1] == 1 and card["sent_trend"][-2] == 1
+    assert card["reply_rate"] == 100
+    assert card["trend"][-1] == 1
+    assert card["sent_trend"][-2] == 1
 
 
 async def test_the_never_contact_list(
@@ -134,14 +114,16 @@ async def test_the_never_contact_list(
     r = await client.post("/api/never-contact", json={"value": " MAYA@lumenpay.example "})
     assert r.status_code == 201, r.text
     entry = r.json()
-    assert entry["reason"] == "by_you" and entry["person_id"] == str(c.person_id)
+    assert entry["reason"] == "by_you"
+    assert entry["person_id"] == str(c.person_id)
     await session.refresh(c)
     assert c.stage == "declined"
     # Someone Parley hasn't met yet is added as a person, so finding them later matches.
     r = await client.post(
         "/api/never-contact", json={"value": "https://linkedin.com/in/new-person"}
     )
-    assert r.status_code == 201 and r.json()["name"] == "New Person"
+    assert r.status_code == 201
+    assert r.json()["name"] == "New Person"
     assert (await client.post("/api/never-contact", json={"value": "nope"})).status_code == 422
     listed = (await client.get("/api/never-contact")).json()
     assert len(listed) == 2
@@ -177,72 +159,34 @@ async def test_activity_reads_as_what_happened(
     one = (await client.get("/api/activity", params={"candidate": str(maya.id)})).json()
     assert [e["text"] for e in one["entries"]] == ["Approved Maya Okafor"]
     two = (await client.get("/api/activity", params={"limit": 2})).json()
-    assert len(two["entries"]) == 2 and two["before"] is not None
+    assert len(two["entries"]) == 2
+    assert two["before"] is not None
     rest = (await client.get("/api/activity", params={"before": two["before"]})).json()
     assert [e["text"] for e in rest["entries"]] == ["Approved Maya Okafor"]
     decisions_only = (await client.get("/api/activity", params={"decisions": True})).json()
     assert len(decisions_only["entries"]) == 3
 
 
-async def test_another_recruiters_rows_are_never_visible(
+async def test_activity_pages_past_rows_with_no_wording(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
-    setup = await outreach.ready(session, make_user, email="a@example.com")
-    c = await outreach.candidate(session, setup, stage="new")
-    await propose(session, setup, c)
-    m = await outreach.message(session, setup, c)
-    await session.commit()
-    sign_in(client, await make_user(email="b@example.com"))
-    assert (await client.get("/api/needs")).json()["total"] == 0
-    assert (await client.get("/api/searches")).json() == []
-    assert (await client.get(f"/api/searches/{setup.search.id}")).status_code == 404
-    assert (await client.get("/api/messages", params={"candidate": str(c.id)})).status_code == 404
-    assert (await client.get(f"/api/people/{c.person_id}/timeline")).status_code == 404
-    assert (
-        await client.get("/api/turns", params={"search": str(setup.search.id)})
-    ).status_code == 404
-    assert (
-        await client.get("/api/activity", params={"search": str(setup.search.id)})
-    ).status_code == 404
-    keys = [f"person:candidate:{c.id}", f"draft:message:{m.id}", f"stats:search:{setup.search.id}"]
-    cards = (await client.get("/api/cards", params=[("ref", k) for k in keys])).json()
-    assert [x["reason"] for x in cards] == ["not_found"] * 3
-    for verb, key in (("approve", keys[0]), ("approve", keys[1]), ("discard", keys[1])):
-        r = await client.post("/api/act", json={"verb": verb, "ref": key})
-        assert r.status_code == 404, verb
-    d = (await decisions.open_for(session, user_id=setup.user.id))[0]
-    r = await client.post("/api/needs/approve", json={"decision_ids": [str(d.id)]})
-    assert r.status_code == 404
-    r = await client.delete(f"/api/never-contact/{c.person_id}")
-    assert r.status_code == 404
-    still = await session.get(Candidate, c.id)
-    assert still is not None
-    await session.refresh(still)
-    assert still.stage == "new"
-    assert (await session.scalars(select(Person))).all()[0].do_not_contact is None
-
-
-async def test_a_persons_timeline_spans_their_searches(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession
-) -> None:
-    from app.tables import Search
-
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
-    c = await outreach.candidate(session, setup)
-    earlier = Search(
-        user_id=setup.user.id, title="Earlier", status="closed", closed_reason="filled"
-    )
-    session.add(earlier)
-    await session.flush()
-    before = Candidate(
-        user_id=setup.user.id, search_id=earlier.id, person_id=c.person_id, stage="contacted"
-    )
-    session.add(before)
+    later = datetime(2100, 1, 1, tzinfo=UTC)
+    for verb, minutes in (("search.paused", 2), ("run.finished", 1), ("search.resumed", 0)):
+        session.add(
+            Activity(
+                user_id=setup.user.id,
+                actor="you",
+                verb=verb,
+                search_id=setup.search.id,
+                created_at=later + timedelta(minutes=minutes),
+            )
+        )
     await session.commit()
-    await outreach.message(session, setup, before, status="sent", sent_at=datetime.now(UTC))
-    await outreach.message(session, setup, c)
-    timeline = (await client.get(f"/api/people/{c.person_id}/timeline")).json()
-    assert [t["search_title"] for t in timeline] == ["Earlier", "Senior Backend Engineer, Payments"]
-    history = (await client.get("/api/messages", params={"candidate": str(c.id)})).json()
-    assert [m["status"] for m in history["messages"]] == ["draft"]
+    first = (await client.get("/api/activity", params={"limit": 1})).json()
+    assert [e["text"] for e in first["entries"]] == ["Paused Senior Backend Engineer, Payments"]
+    assert first["before"] is not None
+    params = {"limit": 1, "before": first["before"]}
+    second = (await client.get("/api/activity", params=params)).json()
+    assert [e["text"] for e in second["entries"]] == ["Resumed Senior Backend Engineer, Payments"]

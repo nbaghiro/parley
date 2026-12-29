@@ -3,8 +3,8 @@
 `look` reads everything the workflow decides on, in one go, so the workflow never keeps state
 Postgres doesn't have. The rest act, each idempotent through a key: drafts are keyed
 `step:{n}` and `answer:{reply id}`, decisions `(workflow_id, key)`, updates by their turn key,
-and a send is two-phase (`app.sending`), so a retried send searches Gmail's Sent folder before
-sending again.
+and a send is two-phase (`app.sending`), so a retried send only looks for the email in Gmail's
+Sent folder, and never sends it again.
 """
 
 import logging
@@ -18,15 +18,17 @@ from temporalio.exceptions import ApplicationError
 
 from app import decisions, outreach, sending, signals
 from app.activities.common import email_recruiter, post, uid
-from app.activity import record
+from app.activity import GUARDED, record
 from app.agents import guard, work
-from app.agents.llm import default_llm
+from app.agents.llm import llm_for
 from app.agents.runtime import LLMError
 from app.cards import person as person_card
 from app.db import get_sessionmaker
+from app.people import excluded
 from app.settings import get_settings
-from app.shapes import Brief, CardRef, effective_rules
+from app.shapes import CardRef, effective_rules
 from app.stage import MOVES, set_stage
+from app.status import first_name
 from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
 from app.workflows.shared import (
     AskIn,
@@ -46,10 +48,6 @@ CHECK_IN_INSTRUCTIONS = (
     "Earlier they said now wasn't a good time. This is the check-in they agreed to: keep it "
     "short, friendly and easy to say no to."
 )
-
-
-def first_name(name: str) -> str:
-    return name.split()[0] if name.split() else name
 
 
 async def _found(
@@ -97,6 +95,30 @@ async def _final_note(session: AsyncSession, c: Candidate) -> Message | None:
     )
 
 
+async def _stopped_at(session: AsyncSession, c: Candidate, step: Message) -> bool:
+    """Whether the sequence stops at this step: it was cancelled since the person was last
+    approved or picked up again. One cancelled before that (they were skipped and approved
+    again, or an exclusion that stopped them was lifted) is written afresh."""
+    if step.status != "cancelled":
+        return False
+    since = await session.scalar(
+        select(func.max(Activity.created_at)).where(
+            Activity.candidate_id == c.id,
+            Activity.verb.in_(("candidate.approved", "candidate.restarted")),
+        )
+    )
+    if since is None:
+        return True
+    drafted = await session.scalar(
+        select(func.max(Activity.created_at)).where(
+            Activity.candidate_id == c.id,
+            Activity.verb == "message.drafted",
+            Activity.data["message_id"].astext == str(step.id),
+        )
+    )
+    return (drafted or step.created_at) >= since
+
+
 @activity.defn(name="candidate.look")
 async def look(inp: LookIn) -> CandidateView:
     async with get_sessionmaker()() as session:
@@ -123,11 +145,11 @@ async def look(inp: LookIn) -> CandidateView:
         discarded = False
         if pending is None and info is not None:
             step = await session.scalar(
-                select(Message.status).where(
+                select(Message).where(
                     Message.candidate_id == c.id, Message.key == outreach.step_key(sent)
                 )
             )
-            discarded = step == "cancelled"
+            discarded = step is not None and await _stopped_at(session, c, step)
         decision = await session.scalar(
             select(Decision)
             .where(
@@ -160,7 +182,8 @@ async def look(inp: LookIn) -> CandidateView:
             .limit(1)
         )
         not_now: Message | None = None
-        if latest_in is not None and latest_in.intent == "not_now":
+        # The check-in is the sequence's next step, so with every step gone there's none.
+        if latest_in is not None and latest_in.intent == "not_now" and info is not None:
             checked = await session.scalar(
                 select(Activity.id).where(
                     Activity.candidate_id == c.id,
@@ -184,7 +207,8 @@ async def look(inp: LookIn) -> CandidateView:
             stage=c.stage,
             search_status=s.status,
             paused=u.paused_at is not None or s.status == "paused" or c.paused_at is not None,
-            do_not_contact=p.do_not_contact is not None,
+            # An excluded person is done with like one on the never-contact list.
+            do_not_contact=p.do_not_contact is not None or excluded(rules, p) is not None,
             taken_over=taken_over is not None,
             discarded=discarded,
             steps=len(rules.sequence),
@@ -215,7 +239,6 @@ async def look(inp: LookIn) -> CandidateView:
         )
 
 
-GUARDED = "message.guarded"
 GUARD_UNAVAILABLE = (
     "Parley couldn't check this message before sending it, so it's waiting for you to approve."
 )
@@ -275,9 +298,9 @@ async def guard_message(inp: AskIn) -> bool:
         )
         try:
             answer, usage = await guard.check(
-                default_llm("calls"),
+                llm_for("calls"),
                 message=outbound,
-                brief=Brief.model_validate(s.brief),
+                brief=s.brief,
                 rules=rules,
                 last_inbound=last_in,
             )
@@ -351,7 +374,7 @@ async def write_step(candidate_id: str) -> str | None:
         checking_in = await unwritten_check_in(session, uid(candidate_id))
     drafted = await work.write_step(
         uid(candidate_id),
-        llm=default_llm("write"),
+        llm=llm_for("write"),
         instructions=CHECK_IN_INSTRUCTIONS if checking_in else "",
     )
     return str(drafted) if drafted else None
@@ -360,17 +383,23 @@ async def write_step(candidate_id: str) -> str | None:
 @activity.defn(name="candidate.read_reply")
 async def read_reply(inp: ReplyIn) -> str | None:
     """Classify the reply and act on it. Returns what happened (`app.replies.apply_reading`)."""
-    return await work.read_reply(uid(inp.reply_id), llm=default_llm("write"), quiet=inp.quiet)
+    return await work.read_reply(uid(inp.reply_id), llm=llm_for("write"), quiet=inp.quiet)
 
 
 @activity.defn(name="candidate.ask")
 async def ask(inp: AskIn) -> str | None:
-    """Ask the recruiter about a message nobody is deciding on (a draft held back, or a send
-    that failed): a `message` decision under `key`."""
+    """Ask the recruiter about a message nobody is deciding on (a draft held back, a send that
+    failed, or a LinkedIn message, which only the recruiter sends): a `message` decision under
+    `key`. None when there's nothing to ask about."""
     async with get_sessionmaker()() as session:
         m = await session.get(Message, uid(inp.message_id))
         c = await session.get(Candidate, uid(inp.candidate_id))
-        if m is None or c is None or m.status not in ("draft", "failed"):
+        if m is None or c is None:
+            return None
+        if m.status == "approved" and m.channel != "email":
+            # Approved by older code that let a LinkedIn answer go alone: Parley can't send it.
+            m.status = "draft"
+        if m.status not in ("draft", "failed"):
             return None
         d = await decisions.ask(
             session,
@@ -387,7 +416,14 @@ async def ask(inp: AskIn) -> str | None:
 
 
 class Unconfirmed(ApplicationError):
-    """Gmail may have taken the message: the retry searches Sent before sending again."""
+    """Gmail may have taken the message: the retry looks for it in Sent, and never sends it
+    again."""
+
+
+def attempt_time(at: datetime) -> datetime:
+    """When this attempt runs: `at` for the first, the retry's own time after that."""
+    info = activity.info()
+    return at if info.attempt <= 1 else max(at, info.current_attempt_scheduled_time)
 
 
 @activity.defn(name="candidate.send")
@@ -395,20 +431,21 @@ async def send(inp: SendIn) -> SendResult:
     """The two-phase send with every check in `app.checks`. Raises (and is retried) only when
     Gmail may already have the message."""
     message_id = uid(inp.message_id)
+    at = attempt_time(inp.at)
     async with get_sessionmaker()() as session:
-        prepared = await sending.prepare(session, message_id, now=inp.at, early=inp.early)
+        prepared = await sending.prepare(session, message_id, now=at, early=inp.early)
         await session.commit()
         if prepared.outcome == "gone":
             return SendResult(outcome="gone")
         if prepared.outcome != "ready":
             check = prepared.check
             return SendResult(
-                outcome="held" if prepared.outcome == "held" else prepared.outcome,
+                outcome=prepared.outcome,
                 retry_at=check.retry_at if check else None,
                 reason=check.reason if check else "",
             )
         sent = await sending.deliver(
-            session, message_id, now=inp.at, fresh=prepared.fresh, stop=prepared.stop
+            session, message_id, now=at, fresh=prepared.fresh, stop=prepared.stop
         )
         await session.commit()
         await signals.deliver(session)
@@ -419,7 +456,7 @@ async def send(inp: SendIn) -> SendResult:
             return SendResult(outcome="gone")
         await session.refresh(m)
         if m.status == "sending":
-            raise Unconfirmed("Gmail didn't confirm the send; looking in Sent before trying again.")
+            raise Unconfirmed("Gmail didn't confirm the send; looking for it in Sent.")
         if m.status == "approved":
             return SendResult(outcome="held", retry_at=m.due_at, reason="Gmail asked to wait.")
         return SendResult(outcome="cancelled" if m.status == "cancelled" else "failed")
@@ -465,12 +502,16 @@ async def announce_handoff(candidate_id: str) -> None:
 @activity.defn(name="candidate.check_in")
 async def check_in(inp: ReplyIn) -> str | None:
     """The check-in a "not now" reply asked for: the conversation picks up with the next step
-    of the sequence, written as a check-in."""
+    of the sequence, written as a check-in. With no step left there's nothing to check in
+    with, and nothing is recorded."""
     async with get_sessionmaker()() as session:
         found = await _found(session, uid(inp.candidate_id))
         if found is None:
             return None
-        c, p, _, u = found
+        c, p, s, u = found
+        sequence = effective_rules(u.rules, s.rules).sequence
+        if outreach.step_info(sequence, await outreach.sent_steps(session, c.id)) is None:
+            return None
         done = await session.scalar(
             select(Activity.id).where(
                 Activity.candidate_id == c.id,
@@ -494,18 +535,6 @@ async def check_in(inp: ReplyIn) -> str | None:
                 )
             await session.commit()
     drafted = await work.write_step(
-        uid(inp.candidate_id), llm=default_llm("write"), instructions=CHECK_IN_INSTRUCTIONS
+        uid(inp.candidate_id), llm=llm_for("write"), instructions=CHECK_IN_INSTRUCTIONS
     )
     return str(drafted) if drafted else None
-
-
-ACTIVITIES = [
-    look,
-    guard_message,
-    write_step,
-    read_reply,
-    ask,
-    send,
-    announce_handoff,
-    check_in,
-]

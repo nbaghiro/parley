@@ -12,28 +12,29 @@ import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 type Target = "box" | "frame";
 
 export function useEditFocus(
-  editing: boolean,
-  frame: RefObject<HTMLElement | null>,
-  box: RefObject<HTMLElement | null>,
+    editing: boolean,
+    frame: RefObject<HTMLElement | null>,
+    box: RefObject<HTMLElement | null>,
 ): { focusBox: () => void; focusFrame: () => void } {
-  const next = useRef<Target | null>(null);
+    const next = useRef<Target | null>(null);
 
-  useLayoutEffect(() => {
-    const target = next.current;
-    next.current = null;
-    if (target === "box") {
-      box.current?.focus();
-    } else if (target === "frame") {
-      const active = document.activeElement;
-      if (!active || active === document.body || frame.current?.contains(active)) frame.current?.focus();
-    }
-  }, [editing, frame, box]);
+    useLayoutEffect(() => {
+        const target = next.current;
+        next.current = null;
+        if (target === "box") {
+            box.current?.focus();
+        } else if (target === "frame") {
+            const active = document.activeElement;
+            if (!active || active === document.body || frame.current?.contains(active))
+                frame.current?.focus();
+        }
+    }, [editing, frame, box]);
 
-  const focusBox = useCallback(() => {
-    next.current = "box";
-  }, []);
-  const focusFrame = useCallback(() => {
-    next.current = "frame";
-  }, []);
-  return { focusBox, focusFrame };
+    const focusBox = useCallback(() => {
+        next.current = "box";
+    }, []);
+    const focusFrame = useCallback(() => {
+        next.current = "frame";
+    }, []);
+    return { focusBox, focusFrame };
 }

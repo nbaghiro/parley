@@ -35,19 +35,41 @@ def test_linkedin_urls_are_normalised() -> None:
     assert imports.normalize_linkedin("") is None
 
 
-def test_only_work_addresses_are_kept() -> None:
-    assert imports.work_email("Maya.Okafor@LumenPay.com") == "maya.okafor@lumenpay.com"
-    assert imports.work_email("someone@gmail.com") is None
-    assert imports.work_email("someone@hotmail.ca") is None
-    assert imports.work_email("not an address") is None
-    assert imports.is_free_mail("x@icloud.com") and not imports.is_free_mail("x@acme.com")
+def test_every_address_is_kept_once() -> None:
+    assert imports.email_address("Maya.Okafor@LumenPay.com") == "maya.okafor@lumenpay.com"
+    assert imports.email_address("Someone@Gmail.com") == "someone@gmail.com"
+    assert imports.email_address("not an address") is None
+    assert imports.is_free_mail("x@icloud.com")
+    assert not imports.is_free_mail("x@acme.com")
+    assert imports.emails_in(["Maya@Gmail.com", "maya@lumenpay.com", "maya@gmail.com"]) == [
+        "maya@gmail.com",
+        "maya@lumenpay.com",
+    ]
+    assert imports.emails_in([None, "nothing here"]) == []
+
+
+def test_a_pasted_profile_with_both_addresses_keeps_both() -> None:
+    text = sample("profile-paste.txt").replace(
+        "daniel@gmail.com", "daniel@gmail.com\ndaniel.reyes@brightledger.example"
+    )
+    [person] = imports.parse_profile_text(text, now=NOW).people
+    assert person.emails == ["daniel@gmail.com", "daniel.reyes@brightledger.example"]
+
+
+def test_a_csv_with_a_personal_email_column_keeps_both_addresses() -> None:
+    parsed = imports.parse_csv(
+        "First Name,Last Name,Email,Personal Email,Company\n"
+        "Ana,Silva,ana@quill.example,ana.silva@gmail.com,Quill\n"
+    )
+    [person] = parsed.people
+    assert person.emails == ["ana@quill.example", "ana.silva@gmail.com"]
 
 
 def test_the_profile_pdf() -> None:
     person = imports.parse_linkedin_pdf(sample("linkedin-pdf.txt"), now=NOW)
     assert person is not None
     assert person.name == "Maya Okafor"
-    assert person.email == "maya.okafor@lumenpay.com"
+    assert person.emails == ["maya.okafor@lumenpay.com"]
     # The sidebar wraps the URL onto a second line; the parser joins it back.
     assert person.linkedin == "https://www.linkedin.com/in/maya-okafor-4a7b2c"
     p = person.profile
@@ -73,7 +95,8 @@ def test_the_profile_pdf_through_extraction() -> None:
     data = pdf_bytes([lines[:30], lines[30:]])
     text = extract("Profile.pdf", data).text
     person = imports.parse_linkedin_pdf(text, now=NOW)
-    assert person is not None and person.name == "Maya Okafor"
+    assert person is not None
+    assert person.name == "Maya Okafor"
     assert len(person.profile.career) == 3
 
 
@@ -81,11 +104,13 @@ def test_the_profile_pdf_fixture_the_e2e_specs_attach() -> None:
     """linkedin-profile.pdf is the same file as web/e2e/fixtures/linkedin-profile.pdf: two pages,
     with the profile URL wrapped onto a second line the way LinkedIn's sidebar does."""
     extracted = extract("Profile.pdf", (SAMPLES / "linkedin-profile.pdf").read_bytes())
-    assert extracted.content_type == "application/pdf" and extracted.pages == 2
+    assert extracted.content_type == "application/pdf"
+    assert extracted.pages == 2
     person = imports.parse_linkedin_pdf(extracted.text, now=NOW)
-    assert person is not None and person.name == "Kwabena Asante"
+    assert person is not None
+    assert person.name == "Kwabena Asante"
     assert person.linkedin == "https://www.linkedin.com/in/kwabena-asante-e2e"
-    assert person.email == "kwabena.asante@harbourline.example"
+    assert person.emails == ["kwabena.asante@harbourline.example"]
     assert (person.profile.title, person.profile.company) == (
         "Staff Engineer, Payments",
         "Harbourline",
@@ -106,11 +131,9 @@ def test_a_copied_profile_page() -> None:
     [person] = parsed.people
     assert person.name == "Daniel Reyes"
     assert person.linkedin == "https://www.linkedin.com/in/daniel-reyes-dev"
-    # The only address in it is personal, so it's left out and the recruiter is told.
-    assert person.email is None and parsed.dropped_emails == 1
-    assert parsed.problems == [
-        "The address in that profile is a personal one, so Parley left it out."
-    ]
+    # The only address in it is personal, and it's kept.
+    assert person.emails == ["daniel@gmail.com"]
+    assert parsed.problems == []
     p = person.profile
     assert (p.title, p.company) == ("Senior Backend Engineer", "Brightledger")
     assert p.location == "Vancouver, British Columbia, Canada"
@@ -155,23 +178,25 @@ def test_an_instruction_or_a_note_isnt_read_as_a_name() -> None:
 
 def test_a_recruiter_export() -> None:
     parsed = imports.parse_csv(sample("recruiter-export.csv"))
-    assert [(p.name, p.email, p.linkedin) for p in parsed.people] == [
+    assert [(p.name, p.emails, p.linkedin) for p in parsed.people] == [
         (
             "Priya Natarajan",
-            "priya@coastline.example",
+            ["priya@coastline.example"],
             "https://www.linkedin.com/in/priya-natarajan",
         ),
-        ("Tomás Alvarez", None, "https://www.linkedin.com/in/tomas-alvarez"),
-        ("Hannah Lee", None, "https://www.linkedin.com/in/hannah-lee"),
+        (
+            "Tomás Alvarez",
+            ["tomas.alvarez@gmail.com"],
+            "https://www.linkedin.com/in/tomas-alvarez",
+        ),
+        ("Hannah Lee", [], "https://www.linkedin.com/in/hannah-lee"),
     ]
     priya = parsed.people[0].profile
     assert (priya.title, priya.company) == ("Backend Lead", "Coastline")
     assert parsed.people[2].profile.title == "Senior Backend Engineer, Payments"
-    assert parsed.dropped_emails == 1
     assert parsed.problems == [
         "Row 7 has no name, so it was skipped.",
         "1 row repeats someone listed earlier in the file, so each person was read once.",
-        "1 personal email address was left out. Parley contacts people at work addresses only.",
     ]
     assert all(p.kind == "export" for p in parsed.people)
 
@@ -186,9 +211,9 @@ def test_a_sales_navigator_export_with_semicolons() -> None:
 
 def test_the_connections_export_skips_its_notes() -> None:
     parsed = imports.parse_csv(sample("connections.csv"))
-    assert [(p.name, p.profile.title, p.email) for p in parsed.people] == [
-        ("Grace Kim", "Senior Backend Engineer", "grace.kim@northbeam.example"),
-        ("Ethan Brooks", "Backend Engineer", None),
+    assert [(p.name, p.profile.title, p.emails) for p in parsed.people] == [
+        ("Grace Kim", "Senior Backend Engineer", ["grace.kim@northbeam.example"]),
+        ("Ethan Brooks", "Backend Engineer", []),
     ]
 
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `make image-check`: build the production image and boot it the way Render does, then build the
-# web app the way Render does and check the bundle (.docs/testing-plan.md, tier 5, section 3.6).
+# web app the way Render does and check the bundle (.docs/testing.md, "The production image").
 #
 #   1. Build api/Dockerfile.
 #   2. Start the API and the worker with ENVIRONMENT=production and nothing else: both must exit
@@ -54,21 +54,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- 0. the compose services ---------------------------------------------------------------
-
 postgres_id="$(docker compose ps -q postgres 2>/dev/null || true)"
 temporal_id="$(docker compose ps -q temporal 2>/dev/null || true)"
 [[ -n "$postgres_id" && -n "$temporal_id" ]] || die "Postgres and Temporal aren't running: make up"
 NETWORK="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$postgres_id" | awk '{print $1}')"
 [[ -n "$NETWORK" ]] || die "couldn't find docker compose's network"
 
-# --- 1. build ------------------------------------------------------------------------------
-
 say "Building api/Dockerfile as $IMAGE"
 docker build --quiet -t "$IMAGE" api >/dev/null
 pass "built"
-
-# --- 2. production refuses to start on the defaults ------------------------------------------
 
 say "ENVIRONMENT=production with no settings"
 for process in API worker; do
@@ -87,8 +81,6 @@ for process in API worker; do
   grep -qF "SECRET_KEY must be set" <<<"$out" || die "the $process didn't list SECRET_KEY"
   pass "the $process refuses to start and says why"
 done
-
-# --- 3. production-shaped settings ---------------------------------------------------------
 
 psql_admin -c "create database \"$DATABASE\"" >/dev/null
 SECRET="$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 64 || true)"
@@ -166,8 +158,6 @@ pass "the worker passes the production checks and gets as far as connecting to T
 uid="$(docker inspect -f '{{.Config.User}}' "$IMAGE")"
 [[ -n "$uid" && "$uid" != root && "$uid" != 0 ]] || die "the image's user is '$uid'"
 
-# --- 4. the worker against the local Temporal ----------------------------------------------
-
 say "The worker against the local Temporal dev server (queue $RUN)"
 worker="$RUN-worker"
 CONTAINERS+=("$worker")
@@ -192,8 +182,6 @@ code="$(docker inspect -f '{{.State.ExitCode}}' "$worker")"
 docker logs "$worker" 2>&1 | grep -q "worker stopped" ||
   die "the worker didn't stop cleanly on SIGTERM (exit $code): $(docker logs "$worker" 2>&1 | tail -5)"
 pass "the worker stops cleanly on SIGTERM (exit $code)"
-
-# --- 5. the web bundle ---------------------------------------------------------------------
 
 say "Building web/ as Render does"
 mkdir -p "$WORK/env" "$WORK/dist"

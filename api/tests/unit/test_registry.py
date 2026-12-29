@@ -5,8 +5,9 @@ import inspect
 import re
 from typing import get_args
 
-from app.agents.roles import PLANNER, REGISTRY, REWRITE, ROLES, SOURCER, WRITER
-from app.agents.runtime import EFFECTS, Scope
+from app.agents import roles
+from app.agents.roles import PLANNER, REGISTRY, REWRITE, SOURCER, WRITER, Role
+from app.agents.runtime import Effect, Scope
 from app.agents.tools import planner, sourcer, writer
 
 
@@ -15,14 +16,17 @@ def test_every_tool_is_registered_once_with_effects_and_a_scope() -> None:
     assert len({t.name for t in defined}) == len(defined)
     assert set(REGISTRY) == {t.name for t in defined}
     for tool in defined:
-        assert tool.effects <= set(EFFECTS), tool.name
+        assert tool.effects <= set(get_args(Effect)), tool.name
         assert tool.scope in get_args(Scope), tool.name
         schema = tool.schema()
-        assert schema["type"] == "object" and schema.get("additionalProperties") is False
+        assert schema["type"] == "object"
+        assert schema.get("additionalProperties") is False
 
 
 def test_roles_are_sorted_allow_lists() -> None:
-    for role in ROLES:
+    defined = [v for v in vars(roles).values() if isinstance(v, Role)]
+    assert {r.name for r in defined} == {"planner", "sourcer", "writer", "rewrite"}
+    for role in defined:
         names = [t.name for t in role.tools]
         assert names == sorted(role.allowed)
         assert all(REGISTRY[n] is t for n, t in zip(names, role.tools, strict=True))

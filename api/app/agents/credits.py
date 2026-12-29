@@ -2,9 +2,11 @@
 
 Tools with the `spend` effect (searching people, enriching a profile, finding or verifying an
 email) charge the run (`RunContext.charge`), and the run's `run.finished` row records what it
-spent. A search may spend its effective `rules.credits`. Once it has, the runtime refuses the
-next `spend` tool and asks a `proposal` decision to raise the allowance, keyed by the allowance
-so it's asked once per level.
+spent. The check of an address just before it's sent (`app.sending.prepare`) is outside any
+run, so it writes its own `email.verified` row with the credit. A search may spend its
+effective `rules.credits`. Once it has, the runtime refuses the next `spend` tool, a send that
+needs its address checked waits, and a `proposal` decision asks to raise the allowance, keyed
+by the allowance so it's asked once per level.
 
 A sourcing round leaves a fifth of what's left (`reserve`) for finding and verifying the
 addresses of the people the recruiter approves from it. Raising the allowance restarts the
@@ -17,20 +19,23 @@ from sqlalchemy import Integer, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, signals
-from app.activity import RUN_FINISHED
+from app.activity import RUN_FINISHED, record
 from app.agents.runtime import RunContext, ToolFailed
 from app.shapes import effective_rules
-from app.tables import Activity, Decision, Search, User
+from app.tables import Activity, Candidate, Decision, Search, User
 
 CEILING = 100_000
+# An address checked just before a send, outside any agent run.
+VERIFIED = "email.verified"
 
 
 async def spent(session: AsyncSession, search_id: uuid.UUID) -> int:
-    """Credits the search's runs have spent, from their `run.finished` rows."""
+    """Credits the search has spent, from its runs' `run.finished` rows and the checks made
+    just before a send."""
     total = await session.scalar(
         select(func.coalesce(func.sum(Activity.data["credits"].astext.cast(Integer)), 0)).where(
             Activity.search_id == search_id,
-            Activity.verb == RUN_FINISHED,
+            Activity.verb.in_((RUN_FINISHED, VERIFIED)),
             Activity.data.has_key("credits"),
         )
     )
@@ -48,6 +53,25 @@ def reserve(left: int) -> int:
 
 def raised(current: int) -> int:
     return min(CEILING, max(100, current * 2))
+
+
+async def left(session: AsyncSession, user: User, search: Search) -> int:
+    return allowance(user, search) - await spent(session, search.id)
+
+
+async def charge_check(
+    session: AsyncSession, user: User, search: Search, candidate: Candidate, result: str
+) -> None:
+    """One credit for an address checked just before a send."""
+    await record(
+        session,
+        user_id=user.id,
+        actor="parley",
+        verb=VERIFIED,
+        search_id=search.id,
+        candidate_id=candidate.id,
+        data={"credits": 1, "result": result},
+    )
 
 
 async def remaining(ctx: RunContext) -> int | None:
@@ -85,7 +109,7 @@ async def ensure(ctx: RunContext) -> None:
         return
     assert ctx.search is not None
     d = await ask_to_raise(ctx.session, ctx.user, ctx.search)
-    asked = ctx.inputs.setdefault("proposals", [])
+    asked = ctx.inputs.proposals
     if str(d.id) not in asked:
         asked.append(str(d.id))
     raise ToolFailed(

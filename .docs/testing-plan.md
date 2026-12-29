@@ -114,7 +114,7 @@ command to run before calling something done.
   and a mailbox cycle) into `api/tests/workflows/histories/`. A test replays every recorded
   history with `temporalio.worker.Replayer` against the current workflows. `make
   record-histories` refreshes them on purpose when a change is meant to be incompatible, and
-  that change then has to use `workflow.patched`. The README says how.
+  that change then has to use `workflow.patched`. `testing.md` (Workflows) says how.
 - **Resilience**, each on the time-skipping server:
   - a worker stopped mid-activity and a new one started: the workflow finishes, and the
     activity's writes happen once;
@@ -272,9 +272,12 @@ Each was fixed in the code under test. Two tests were changed, and both are note
    without the check-in instructions. The `write_step` activity now passes them when a check-in
    was recorded and nothing has been written to the person since.
 4. Deleting an account while its workflows were mid-activity could deadlock in Postgres and
-   answer 500. The account delete is now a single DELETE, tried up to three times when Postgres
-   reports a deadlock (SQLSTATE 40P01), with nothing written earlier in the transaction and the
-   queued terminate signals kept on the session.
+   answer 500. The account delete now takes its locks in the order the account's own work
+   takes them (its searches, then its candidates and people, then the user row), so a Writer
+   step under way finishes first instead of deadlocking with it. A send, which holds the user
+   row first, can still collide; then the delete waits a moment and runs again, up to five
+   times, with nothing written earlier in the transaction and the queued terminate signals
+   kept on the session.
 
 **Product flows**
 

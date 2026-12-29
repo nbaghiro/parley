@@ -17,47 +17,48 @@ const temporalUiTarget = process.env.TEMPORAL_UI_URL ?? "http://localhost:8037";
 const envDir = process.env.PARLEY_ENV_DIR ?? fileURLToPath(new URL("..", import.meta.url));
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss()],
-  envDir,
-  define: {
-    // The same rule as providerFromEnv in src/lib/auth/index.ts, settled at build time so the
-    // bundler can drop the dev adapter from builds that don't use it.
-    __DEV_AUTH__: JSON.stringify(
-      loadEnv(mode, envDir, "VITE_").VITE_AUTH_PROVIDER?.trim().toLowerCase() === "dev",
-    ),
-  },
-  resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    plugins: [react(), tailwindcss()],
+    envDir,
+    define: {
+        // Which auth client src/lib/auth/client.ts builds, settled here so the bundler can drop the
+        // dev adapter from builds that don't use it.
+        __DEV_AUTH__: JSON.stringify(
+            loadEnv(mode, envDir, "VITE_").VITE_AUTH_PROVIDER?.trim().toLowerCase() === "dev",
+        ),
     },
-  },
-  server: {
-    port: 8030,
-    strictPort: true,
-    proxy: {
-      "/api": { target: apiTarget, changeOrigin: false },
-      "/u/": { target: apiTarget, changeOrigin: false },
-      "/temporal": { target: temporalUiTarget, changeOrigin: true, ws: true },
+    resolve: {
+        alias: {
+            "@": fileURLToPath(new URL("./src", import.meta.url)),
+        },
     },
-  },
-  preview: {
-    port: 8030,
-    strictPort: true,
-  },
-  test: {
-    environment: "jsdom",
-    include: ["src/**/*.test.{ts,tsx}"],
-    restoreMocks: true,
-    unstubGlobals: true,
-    // `npm run coverage` (make test-web). Every source file counts, loaded by a test or not, so
-    // a module no test touches shows as 0% rather than dropping out of the total. The floors
-    // sit a point below the totals measured when the gate went in (.docs/testing.md).
-    coverage: {
-      provider: "v8",
-      include: ["src/**/*.{ts,tsx}"],
-      exclude: ["src/**/*.test.{ts,tsx}", "src/**/*.d.ts", "src/test/**"],
-      reporter: ["text-summary", "json-summary"],
-      thresholds: { statements: 85, branches: 80, functions: 80, lines: 89 },
+    server: {
+        port: 8030,
+        strictPort: true,
+        proxy: {
+            "/api": { target: apiTarget, changeOrigin: false },
+            "/u/": { target: apiTarget, changeOrigin: false },
+            "/temporal": { target: temporalUiTarget, changeOrigin: true, ws: true },
+        },
     },
-  },
+    preview: {
+        port: 8030,
+        strictPort: true,
+    },
+    test: {
+        environment: "jsdom",
+        include: ["src/**/*.test.{ts,tsx}"],
+        setupFiles: ["src/test/setup.ts"],
+        restoreMocks: true,
+        unstubGlobals: true,
+        // `npm run coverage` (make test-web). Every source file counts, loaded by a test or not, so
+        // a module no test touches shows as 0% rather than dropping out of the total. The floors
+        // sit a point below the totals measured when the gate went in (.docs/testing.md).
+        coverage: {
+            provider: "v8",
+            include: ["src/**/*.{ts,tsx}"],
+            exclude: ["src/**/*.test.{ts,tsx}", "src/**/*.d.ts", "src/test/**"],
+            reporter: ["text-summary", "json-summary"],
+            thresholds: { statements: 85, branches: 80, functions: 80, lines: 89 },
+        },
+    },
 }));

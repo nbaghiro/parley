@@ -14,32 +14,32 @@ Companies and email domains to leave out are the account's `rules.exclude`, in S
 import re
 import uuid
 from datetime import UTC, datetime
-from typing import Literal
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import people
+from app import addresses, people
 from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.imports import name_from_slug, normalize_linkedin
-from app.shapes import Origin, Profile, dump
-from app.tables import Person
+from app.shapes import Origin, Profile
+from app.tables import DoNotContact, Person
 
 router = APIRouter(prefix="/api", tags=["never_contact"], responses=UNAUTHENTICATED)
 
-Reason = Literal["opted_out", "bounced", "complained", "by_you"]
 _EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 class NeverContactOut(BaseModel):
     person_id: str
     name: str
+    # The first of `emails`, personal before work.
     email: str | None
+    emails: list[str]
     linkedin: str | None
-    reason: Reason
+    reason: DoNotContact
     since: datetime
 
 
@@ -57,11 +57,13 @@ def normalize(value: str) -> tuple[str | None, str | None] | None:
 
 
 def _out(p: Person) -> NeverContactOut:
-    assert p.do_not_contact is not None and p.do_not_contact_at is not None
+    assert p.do_not_contact is not None
+    assert p.do_not_contact_at is not None
     return NeverContactOut(
         person_id=str(p.id),
         name=p.name,
-        email=p.email,
+        email=next(iter(addresses.emails_of(p)), None),
+        emails=addresses.emails_of(p),
         linkedin=p.linkedin,
         reason=p.do_not_contact,
         since=p.do_not_contact_at,
@@ -96,13 +98,13 @@ async def add_entry(body: NewEntry, user: CurrentUser, session: Session) -> Neve
         person = Person(
             user_id=user.id,
             name=name,
-            email=email,
             linkedin=linkedin,
-            profile=dump(Profile()),
-            origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
+            profile=Profile(),
+            origin=Origin(kind="paste", fetched_at=datetime.now(UTC)),
         )
         session.add(person)
         await session.flush()
+        await addresses.add(session, person, email, source="you")
     await people.stop_contact(
         session, person, "by_you", actor="you", why="On your never-contact list"
     )

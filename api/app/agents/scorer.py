@@ -19,15 +19,16 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import candidates, scoring
-from app.agents.runtime import AgentLLM, LLMError, Usage, daily_tokens
+from app.activity import tokens_today
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM, LLMError
 from app.settings import get_settings
-from app.shapes import Brief, Profile, Rules, Verdict, dump
+from app.shapes import Brief, Profile, Verdict, VerdictResult, dump
 from app.tables import Candidate, Person, Search, User
 
 PROMPT = (Path(__file__).parent / "prompts" / "score.md").read_text(encoding="utf-8")
@@ -38,7 +39,7 @@ BATCH = 25
 
 class VerdictOut(BaseModel):
     line: str = Field(description="The rubric line's text, exactly as given")
-    result: Literal["met", "partial", "missed"]
+    result: VerdictResult
     evidence: str = Field(description="One short sentence from the profile, or what's missing")
 
 
@@ -119,11 +120,11 @@ async def score_all(
 ) -> Batch:
     """Score `people` (at most `BATCH`) and save their verdicts. `spend` records each request's
     usage against the run and the day."""
-    brief = Brief.model_validate(search.brief)
+    brief = search.brief
     if not brief.rubric.value or sum(r.weight for r in brief.rubric.value) <= 0:
         return Batch([])
-    tz = Rules.model_validate(user.rules).quiet_hours.tz
-    if await daily_tokens(session, user, tz) >= get_settings().daily_tokens:
+    tz = user.rules.quiet_hours.tz
+    if await tokens_today(session, user.id, tz) >= get_settings().daily_tokens:
         return Batch([], capped=True)
 
     chosen = list(people)[:BATCH]
@@ -132,7 +133,7 @@ async def score_all(
     async def one(p: Person) -> tuple[list[Verdict], Usage] | LLMError:
         async with gate:
             try:
-                return await score_one(llm, brief, p.name, Profile.model_validate(p.profile))
+                return await score_one(llm, brief, p.name, p.profile)
             except (LLMError, ValueError) as e:
                 return LLMError(str(e))
 

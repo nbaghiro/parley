@@ -46,7 +46,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 from urllib.parse import unquote, urlencode, urlsplit
 
 import httpx
@@ -77,9 +77,6 @@ STAND_IN_CODE = "000000"
 CODE_TRIES = 3  # wrong codes allowed; the next one spends the code, as on Neon
 CODE_TTL = 300
 JWT_TTL = 15 * 60
-
-
-# --- what the providers raise ----------------------------------------------------------------
 
 
 class IdentityError(Exception):
@@ -179,9 +176,6 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-# --- Neon's own tables -----------------------------------------------------------------------
-
-
 _engines: dict[str, AsyncEngine] = {}
 
 
@@ -212,9 +206,6 @@ async def delete_neon_auth_user(auth_id: str) -> None:
             )
     except SQLAlchemyError as e:
         raise Unavailable(f"neon_auth couldn't be reached ({type(e).__name__})") from None
-
-
-# --- Neon --------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -269,7 +260,7 @@ class Neon:
         method: str,
         path: str,
         *,
-        body: dict[str, Any] | None = None,
+        body: dict[str, str] | None = None,
         params: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> httpx.Response:
@@ -337,7 +328,7 @@ class Neon:
                 expires = _parse_time(data["session"].get("expiresAt"))
         return NewSession(token=cookie.value, expires_at=expires or _now() + timedelta(days=7))
 
-    async def _post(self, path: str, body: dict[str, Any]) -> httpx.Response:
+    async def _post(self, path: str, body: dict[str, str]) -> httpx.Response:
         resp = await self._call("POST", path, body=body)
         if resp.status_code != 200:
             raise self._refuse(resp, path)
@@ -483,9 +474,6 @@ class Neon:
         except SQLAlchemyError as e:
             raise Unavailable(f"neon_auth couldn't be reached ({type(e).__name__})") from None
         return True
-
-
-# --- the stand-in ------------------------------------------------------------------------------
 
 
 def stand_in_private_key() -> Ed25519PrivateKey:
@@ -760,9 +748,6 @@ class StandIn:
             if s.account_id == account.id:
                 del self.sessions[t]
         return True
-
-
-# --- which one ---------------------------------------------------------------------------------
 
 
 def app_origin() -> str:

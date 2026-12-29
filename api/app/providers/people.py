@@ -56,7 +56,8 @@ class PersonHit:
     title: str = ""
     company: str = ""
     location: str = ""
-    email: str | None = None
+    # Every address the provider gave, personal and work.
+    emails: list[str] = field(default_factory=list)
     linkedin: str | None = None
     skills: list[str] = field(default_factory=list)
     years: float | None = None
@@ -118,23 +119,26 @@ def excluded(hit: PersonHit, exclude: list[str]) -> bool:
 
 
 def excluded_domain(hit: PersonHit, domains: list[str]) -> bool:
-    """Whether the hit's address is on one of the account's excluded email domains, or a
-    subdomain of one, the same comparison `app.people.excluded` makes before a send."""
-    if not hit.email or "@" not in hit.email:
-        return False
-    domain = hit.email.rsplit("@", 1)[1].lower()
+    """Whether any of the hit's addresses is on one of the account's excluded email domains, or
+    a subdomain of one, the same comparison `app.people.excluded` makes before a send."""
+    return any(domain_excluded(e, domains) for e in hit.emails)
+
+
+def domain_excluded(email: str, domains: list[str]) -> str | None:
+    """The address's domain when it's one of `domains` or a subdomain of one, else None."""
+    if "@" not in email:
+        return None
+    domain = email.rsplit("@", 1)[1].lower()
     for d in domains:
         wanted = d.lower().lstrip("@").strip()
         if wanted and (domain == wanted or domain.endswith("." + wanted)):
-            return True
-    return False
+            return domain
+    return None
 
 
 def _company_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
-
-# --- the query -------------------------------------------------------------------------------
 
 _SHORT = 40
 
@@ -167,9 +171,6 @@ def query_from_brief(brief: Brief) -> Query:
         companies=[c for c in criteria.companies if c.strip()][:10],
         exclude=[e for e in criteria.exclude if e.strip()][:10],
     )
-
-
-# --- the provider -------------------------------------------------------------------------
 
 
 def people_search(user: User) -> PeopleProvider | None:

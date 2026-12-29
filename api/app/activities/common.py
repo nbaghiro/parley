@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
 
-from app import crypto, outreach
+from app import crypto, outreach, turns
 from app.activity import record
 from app.db import get_sessionmaker
 from app.providers.gmail import GmailError, gmail_client, refresh_token_of
@@ -43,8 +43,6 @@ async def post(
     key: str,
 ) -> Turn:
     """Post an update in the thread, once per key."""
-    from app import turns
-
     return await turns.write_turn(
         session,
         user_id=user_id,
@@ -79,10 +77,6 @@ async def _keyed(session: AsyncSession, user_id: uuid.UUID, verb: str, key: str)
     return found is not None
 
 
-async def emailed(session: AsyncSession, user_id: uuid.UUID, key: str) -> bool:
-    return await _keyed(session, user_id, "recruiter.emailed", key)
-
-
 def recruiter_message_id(user_id: uuid.UUID, key: str, sender: str) -> str:
     """The Message-ID of the note for `key`: the same on every attempt, so a retry can look for
     it in the Sent folder."""
@@ -99,7 +93,7 @@ async def email_recruiter(
     Two-phase like outreach: a `recruiter.emailing` row is committed before Gmail is called.
     When a retry finds it, Sent is searched for the note's Message-ID first, so a send Gmail
     took but never confirmed isn't sent again. A failed search raises, to be retried."""
-    if await emailed(session, user.id, key):
+    if await _keyed(session, user.id, "recruiter.emailed", key):
         return True
     connection = await session.scalar(
         select(Connection).where(

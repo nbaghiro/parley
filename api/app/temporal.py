@@ -12,15 +12,21 @@ daily schedules, and the worker (`.docs/agent-runtime.md` sections 1 and 2).
   re-reads of Postgres pick the change up.
 - `day_schedule(...)` and `set_day_schedule(...)` keep one schedule per recruiter, id
   `user:{id}:day`, that starts `DayWorkflow` at `brief_at` in their time zone.
-- `build_worker(client, task_queue)` hosts every workflow and activity.
+  `sync_schedules(...)` sets them all and removes those whose recruiter is gone; the worker
+  runs it as it starts and hourly.
+- `build_worker(client, task_queue)` hosts every workflow and activity. Asked to stop, it stops
+  polling and gives running activities `SHUTDOWN_GRACE` to finish, just under the 300 seconds
+  Render waits for the worker (`render.yaml`), so a deploy doesn't cut a round or a send short.
 """
 
 import asyncio
 import logging
+import re
 import uuid
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Iterable, Sequence
+from datetime import timedelta
 
+from sqlalchemy import select
 from temporalio.client import (
     Client,
     Schedule,
@@ -39,8 +45,10 @@ from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import Worker
 
+from app.db import get_sessionmaker
 from app.settings import Settings, get_settings
-from app.signals import Signal, day_workflow
+from app.signals import Args, Signal, day_workflow
+from app.tables import User
 from app.workflows.shared import (
     CandidateInput,
     DayInput,
@@ -58,6 +66,11 @@ RETRYABLE = frozenset(
     {RPCStatusCode.UNAVAILABLE, RPCStatusCode.DEADLINE_EXCEEDED, RPCStatusCode.RESOURCE_EXHAUSTED}
 )
 ATTEMPTS = 3
+DAY_SCHEDULE = re.compile(
+    r"user:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):day"
+)
+ORPHAN_BATCH = 1000
+SHUTDOWN_GRACE = timedelta(seconds=290)
 
 
 def timing(settings: Settings | None = None) -> Timing:
@@ -82,7 +95,9 @@ async def connect(settings: Settings | None = None, *, lazy: bool = False) -> Cl
     )
 
 
-def workflow_input(workflow_type: str, args: dict[str, Any], t: Timing) -> Any:
+def workflow_input(
+    workflow_type: str, args: Args, t: Timing
+) -> SearchInput | CandidateInput | MailboxInput | DayInput:
     """The input a workflow starts with, from the ids the domain code queued."""
     if workflow_type == "SearchWorkflow":
         return SearchInput(search_id=str(args["search_id"]), timing=t)
@@ -176,9 +191,9 @@ class TemporalClient:
                 return
             await set_day_schedule(
                 client,
-                signal.args["user_id"],
-                signal.args["brief_at"],
-                signal.args["tz"],
+                str(signal.args["user_id"]),
+                str(signal.args["brief_at"]),
+                str(signal.args["tz"]),
                 self.task_queue,
                 self.timing,
             )
@@ -230,30 +245,88 @@ class TemporalClient:
 
 
 async def sync_schedules(client: Client, task_queue: str, t: Timing) -> int:
-    """Set every recruiter's daily schedule (the worker does this as it starts)."""
-    from sqlalchemy import select
-
-    from app.db import get_sessionmaker
-    from app.shapes import Rules
-    from app.tables import User
-
+    """Set every recruiter's daily schedule and remove those of recruiters who are gone (the
+    worker does this as it starts and hourly, `app.reconcile.keep_reconciling`). A schedule
+    Temporal refuses is logged and the rest are still set, so one recruiter can't hold up the
+    others; the API sets it again when their rules change. Returns how many were set."""
     async with get_sessionmaker()() as session:
         users = (await session.execute(select(User.id, User.rules))).all()
+    done = 0
     for user_id, rules in users:
-        r = Rules.model_validate(rules)
-        await set_day_schedule(client, user_id, r.brief_at, r.quiet_hours.tz, task_queue, t)
-    return len(users)
+        try:
+            await set_day_schedule(
+                client, user_id, rules.brief_at, rules.quiet_hours.tz, task_queue, t
+            )
+        except Exception:
+            log.exception("couldn't set the daily schedule for user %s", user_id)
+            continue
+        done += 1
+    await remove_orphan_schedules(client)
+    return done
+
+
+async def orphaned(schedule_ids: Iterable[str]) -> list[str]:
+    """The daily schedules among `schedule_ids` whose recruiter no longer exists. Read after
+    the schedules were listed, so a recruiter who signed up meanwhile is found."""
+    owners: dict[uuid.UUID, str] = {}
+    for schedule_id in schedule_ids:
+        found = DAY_SCHEDULE.fullmatch(schedule_id)
+        if found:
+            owners[uuid.UUID(found[1])] = schedule_id
+    ids = list(owners)
+    present: set[uuid.UUID] = set()
+    async with get_sessionmaker()() as session:
+        for start in range(0, len(ids), ORPHAN_BATCH):
+            chunk = ids[start : start + ORPHAN_BATCH]
+            present.update((await session.scalars(select(User.id).where(User.id.in_(chunk)))).all())
+    return [schedule_id for user_id, schedule_id in owners.items() if user_id not in present]
+
+
+async def remove_orphan_schedules(client: Client) -> int:
+    """Delete the daily schedule of every recruiter who is gone: an account deletion whose
+    `unschedule` Temporal never took. Returns how many went."""
+    try:
+        listed = [s.id async for s in await client.list_schedules()]
+    except RPCError as e:
+        log.warning("couldn't list the daily schedules: %s", e.message)
+        return 0
+    removed = 0
+    for schedule_id in await orphaned(listed):
+        try:
+            await client.get_schedule_handle(schedule_id).delete()
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:
+                log.exception("couldn't remove the orphaned schedule %s", schedule_id)
+            continue
+        log.info("removed the daily schedule %s: its recruiter is gone", schedule_id)
+        removed += 1
+    return removed
+
+
+def workflows() -> list[type[object]]:
+    """Every workflow the worker runs. Imported here rather than at the top, so the API, which
+    signals through this module, doesn't load the workflow code."""
+    from app.workflows.candidate import CandidateWorkflow
+    from app.workflows.day import DayWorkflow
+    from app.workflows.mailbox import MailboxWorkflow
+    from app.workflows.search import SearchWorkflow
+
+    return [SearchWorkflow, CandidateWorkflow, MailboxWorkflow, DayWorkflow]
 
 
 def build_worker(
-    client: Client, task_queue: str, *, activities: Sequence[Any] | None = None
+    client: Client,
+    task_queue: str,
+    *,
+    activities: Sequence[Callable[..., object]] | None = None,
+    shutdown_grace: timedelta = SHUTDOWN_GRACE,
 ) -> Worker:
     from app.activities import ACTIVITIES
-    from app.workflows.all import WORKFLOWS
 
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=WORKFLOWS,
+        workflows=workflows(),
         activities=list(activities if activities is not None else ACTIVITIES),
+        graceful_shutdown_timeout=shutdown_grace,
     )

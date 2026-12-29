@@ -7,13 +7,13 @@ check the order directly.
 """
 
 from collections.abc import AsyncIterator
-from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Message, Receive, Scope, Send
 
 from app.auth import mint_dev_token
 from app.tables import User
@@ -37,8 +37,8 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture
 async def watched(app: FastAPI, db: str, events: list[str]) -> AsyncIterator[AsyncClient]:
-    async def recorder(scope: Any, receive: Any, send: Any) -> None:
-        async def recording_send(message: Any) -> None:
+    async def recorder(scope: Scope, receive: Receive, send: Send) -> None:
+        async def recording_send(message: Message) -> None:
             if scope["type"] == "http":
                 events.append(message["type"])
             await send(message)
@@ -94,4 +94,5 @@ async def test_a_failed_commit_is_an_error_not_a_success(
     assert r.status_code == 500
 
     stored = await session.scalar(select(User.rules).where(User.id == user.id))
-    assert stored is not None and stored["daily_limit"] == rules["daily_limit"]
+    assert stored is not None
+    assert stored.daily_limit == rules["daily_limit"]

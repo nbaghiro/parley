@@ -2,15 +2,14 @@
 
 import asyncio
 import threading
-import time
 from pathlib import Path
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.extract import MAX_BYTES, extract
+from app.extract import MAX_BYTES, Extracted, extract
 from app.providers import storage
 from app.tables import Activity
 from tests.conftest import MakeUser
@@ -19,7 +18,9 @@ from tests.helpers import pdf_bytes, sign_in
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
 
-async def upload(client: AsyncClient, name: str, data: bytes, kind: str = "application/pdf"):  # type: ignore[no-untyped-def]
+async def upload(
+    client: AsyncClient, name: str, data: bytes, kind: str = "application/pdf"
+) -> Response:
     return await client.post("/api/files", files={"file": (name, data, kind)})
 
 
@@ -33,29 +34,36 @@ async def test_a_pdf_is_read_and_stored(
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["name"] == "jd.pdf"
-    assert body["pages"] == 2 and body["content_type"] == "application/pdf"
+    assert body["pages"] == 2
+    assert body["content_type"] == "application/pdf"
     assert body["size"] == len(data)
     assert body["text"] == "Staff Designer\nToronto\n\nSecond page"
-    assert body["key"].startswith(f"u/{user.id}/t/") and body["key"].endswith("-jd.pdf")
+    assert body["key"].startswith(f"u/{user.id}/t/")
+    assert body["key"].endswith("-jd.pdf")
     assert storage.owns(user.id, body["key"])
     stored = storage.get(user.id, body["key"])
-    assert stored is not None and stored.text == body["text"]
+    assert stored is not None
+    assert stored.text == body["text"]
     logged = await session.scalar(select(Activity).where(Activity.verb == "file.uploaded"))
-    assert logged is not None and logged.data["key"] == body["key"]
+    assert logged is not None
+    assert logged.data["key"] == body["key"]
 
     key = f"file:file:{body['key']}"
     [card] = (await client.get("/api/cards", params={"ref": key})).json()
-    assert card["type"] == "file" and card["name"] == "jd.pdf"
+    assert card["type"] == "file"
+    assert card["name"] == "jd.pdf"
     assert card["lines"] == ["Staff Designer", "Toronto", "Second page"]
     assert card["text"] is None
     assert card["url"] is None
     r = await client.post("/api/act", json={"verb": "open", "ref": key})
-    assert r.status_code == 200 and r.json()["text"] == body["text"]
+    assert r.status_code == 200
+    assert r.json()["text"] == body["text"]
     # The original is read through a short-lived signed link.
     url = r.json()["url"]
     assert url.startswith("http://localhost:8031/api/files/raw/")
     raw = await client.get(url.removeprefix("http://localhost:8031"))
-    assert raw.status_code == 200 and raw.content == data
+    assert raw.status_code == 200
+    assert raw.content == data
     assert raw.headers["content-type"] == "application/pdf"
     assert (await client.get("/api/files/raw/forged")).status_code == 404
 
@@ -64,7 +72,8 @@ async def test_text_files_and_the_fixture(client: AsyncClient, make_user: MakeUs
     sign_in(client, await make_user())
     r = await upload(client, "jd.md", "\ufeff# Role\r\n\r\n\r\nDetails\n".encode(), "text/markdown")
     assert r.status_code == 201
-    assert r.json()["text"] == "# Role\n\nDetails" and r.json()["content_type"] == "text/markdown"
+    assert r.json()["text"] == "# Role\n\nDetails"
+    assert r.json()["content_type"] == "text/markdown"
     r = await upload(client, "job-description.pdf", (FIXTURES / "job-description.pdf").read_bytes())
     assert r.status_code == 201
     assert r.json()["text"].startswith("Senior Backend Engineer, Payments")
@@ -109,11 +118,13 @@ async def test_extraction_runs_off_the_event_loop(
     """A slow extraction (a long PDF) runs in a worker thread, so other requests on the same
     process keep being answered while it works."""
     sign_in(client, await make_user())
-    started = threading.Event()
+    started, answered = threading.Event(), threading.Event()
 
-    def slow(name: str, data: bytes):  # type: ignore[no-untyped-def]
+    def slow(name: str, data: bytes) -> Extracted:
+        # On the event loop this would hold every other request back, so the wait would run
+        # out before the other request is answered and the order below would flip.
         started.set()
-        time.sleep(0.6)
+        answered.wait(5)
         return extract(name, data)
 
     monkeypatch.setattr("app.routes.files.extract", slow)
@@ -129,6 +140,7 @@ async def test_extraction_runs_off_the_event_loop(
         r = await client.get("/api/searches")
         assert r.status_code == 200
         finished.append("searches")
+        answered.set()
 
     await asyncio.gather(upload_slowly(), meanwhile())
     assert finished == ["searches", "upload"]
@@ -142,7 +154,9 @@ async def test_csv_exports_are_kept_whole(client: AsyncClient, make_user: MakeUs
     r = await upload(client, "export.csv", ("﻿" + rows).encode(), "text/csv")
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["content_type"] == "text/csv" and body["pages"] is None
+    assert body["content_type"] == "text/csv"
+    assert body["pages"] is None
     # Not cleaned like prose: the blank line inside a quoted cell survives, and so does every row.
-    assert body["text"].startswith("First Name,Last Name") and "\n\nline three" in body["text"]
+    assert body["text"].startswith("First Name,Last Name")
+    assert "\n\nline three" in body["text"]
     assert body["text"].count("Person,") == 400

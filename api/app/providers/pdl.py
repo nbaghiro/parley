@@ -5,8 +5,10 @@
 - Person Enrichment, `GET /v5/person/enrich`, by PDL id, LinkedIn URL, email, or name and
   company.
 
-Only the work email is mapped (`work_email`); personal addresses PDL may hold are ignored, and
-no photo is mapped. A response at 400 or above raises `ProviderError` with its status.
+Every address PDL gives is kept: the work email (`work_email`), the recommended personal one
+(`recommended_personal_email`) and the rest of `personal_emails` (plan section 10). No photo is
+mapped. A response at 400 or above raises `ProviderError` with its
+status.
 
 `credits()` reads what the key has left this month, per credit pool (`search`, `enrich`), from
 the `x-totallimit-remaining` header PDL puts on every answer. It sends a bare `HEAD` to each
@@ -16,25 +18,57 @@ suite can check its budget before it spends any (`app.pdl_credits`).
 
 import re
 from datetime import UTC, date, datetime
-from typing import Any, Final
+from typing import Final
 
 import httpx
+from pydantic import BaseModel, JsonValue, ValidationError
 
-from app.imports import normalize_linkedin, work_email
+from app.imports import emails_in, normalize_linkedin
 from app.providers.people import COUNTRIES, PersonHit, ProviderError, Query, SearchPage
 from app.shapes import CareerItem
+from app.tables import Json
 
 BASE = "https://api.peopledatalabs.com/v5"
 TIMEOUT = 20.0
-JsonObject = dict[str, Any]
 
 
-def _str(value: Any) -> str:
+# Every field is read leniently, so one odd value costs that field and never the record or the
+# page. Some PDL plans withhold a field: it comes back `true` (there's a value, the plan doesn't
+# show it) in place of the value.
+class _Record(BaseModel):
+    id: JsonValue = None
+    full_name: JsonValue = None
+    job_title: JsonValue = None
+    job_company_name: JsonValue = None
+    location_name: JsonValue = None
+    location_country: JsonValue = None
+    location_locality: JsonValue = None
+    work_email: JsonValue = None
+    recommended_personal_email: JsonValue = None
+    personal_emails: JsonValue = None
+    linkedin_url: JsonValue = None
+    skills: JsonValue = None
+    inferred_years_experience: JsonValue = None
+    summary: JsonValue = None
+    experience: JsonValue = None
+
+
+class _Search(BaseModel):
+    data: list[JsonValue] = []
+    total: int | None = None
+    scroll_token: str | None = None
+
+
+class _Enriched(BaseModel):
+    data: _Record | None = None
+
+
+def _str(value: JsonValue) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _name_of(value: Any) -> str:
-    """PDL nests names: `{"title": {"name": "staff engineer"}}`."""
+def _name_of(value: JsonValue) -> str:
+    # PDL nests names: `{"title": {"name": "staff engineer"}}`.
     if isinstance(value, dict):
         return _str(value.get("name"))
     return _str(value)
@@ -45,26 +79,28 @@ def _titled(text: str) -> str:
     return text.title() if text and text == text.lower() else text
 
 
-def _career(rec: JsonObject) -> list[CareerItem]:
-    out: list[CareerItem] = []
-    experience = rec.get("experience")
-    if not isinstance(experience, list):
-        return out
-    for item in experience[:20]:
-        if not isinstance(item, dict):
-            continue
-        out.append(
-            CareerItem(
-                **{
-                    "from": _str(item.get("start_date")) or None,
-                    "to": _str(item.get("end_date")) or None,
-                    "title": _titled(_name_of(item.get("title"))),
-                    "company": _titled(_name_of(item.get("company"))),
-                    "detail": _str(item.get("summary"))[:1000],
-                }
-            )
+def _emails(rec: _Record) -> list[str]:
+    personal = rec.personal_emails if isinstance(rec.personal_emails, list) else []
+    values = (rec.work_email, rec.recommended_personal_email, *personal)
+    return emails_in(_str(v) for v in values)
+
+
+def _career(rec: _Record) -> list[CareerItem]:
+    if not isinstance(rec.experience, list):
+        return []
+    return [
+        CareerItem(
+            **{
+                "from": _str(item.get("start_date")) or None,
+                "to": _str(item.get("end_date")) or None,
+                "title": _titled(_name_of(item.get("title"))),
+                "company": _titled(_name_of(item.get("company"))),
+                "detail": _str(item.get("summary"))[:1000],
+            }
         )
-    return out
+        for item in rec.experience[:20]
+        if isinstance(item, dict)
+    ]
 
 
 def career_years(career: list[CareerItem], today: date | None = None) -> float | None:
@@ -88,37 +124,41 @@ def career_years(career: list[CareerItem], today: date | None = None) -> float |
     return round(max(months, 0) / 12, 1)
 
 
-def _location(rec: JsonObject, searched_cities: list[str]) -> str:
+def _location(rec: _Record, searched_cities: list[str]) -> str:
     """The person's location. Some PDL plans withhold it: the field comes back `true` (the
     person has one, the plan doesn't show it) and only the country is given. A search that
     filtered on one city only returns people PDL places in that city, so then the location is
     that city and the country; with several cities, or none, it's the country alone."""
-    name = _str(rec.get("location_name"))
+    name = _str(rec.location_name)
     if name:
         return _titled(name)
-    country = _titled(_str(rec.get("location_country")))
-    if len(searched_cities) == 1 and rec.get("location_locality") is True:
+    country = _titled(_str(rec.location_country))
+    if len(searched_cities) == 1 and rec.location_locality is True:
         city = searched_cities[0].strip().title()
         return f"{city}, {country}" if country else city
     return country
 
 
-def normalize(rec: JsonObject, searched_cities: list[str] | None = None) -> PersonHit:
-    years = rec.get("inferred_years_experience")
-    skills = rec.get("skills")
+def _normalize(rec: _Record, searched_cities: list[str] | None = None) -> PersonHit:
+    years = rec.inferred_years_experience
+    skills = [_str(s) for s in rec.skills[:30]] if isinstance(rec.skills, list) else []
     career = _career(rec)
     return PersonHit(
         provider="pdl",
-        provider_id=_str(rec.get("id")) or None,
-        name=_titled(_str(rec.get("full_name"))),
-        title=_titled(_str(rec.get("job_title"))),
-        company=_titled(_str(rec.get("job_company_name"))),
+        provider_id=_str(rec.id) or None,
+        name=_titled(_str(rec.full_name)),
+        title=_titled(_str(rec.job_title)),
+        company=_titled(_str(rec.job_company_name)),
         location=_location(rec, searched_cities or []),
-        email=work_email(_str(rec.get("work_email"))),
-        linkedin=normalize_linkedin(_str(rec.get("linkedin_url"))),
-        skills=[_str(s) for s in skills[:30] if _str(s)] if isinstance(skills, list) else [],
-        years=float(years) if isinstance(years, int | float) else career_years(career),
-        summary=_str(rec.get("summary"))[:2000],
+        emails=_emails(rec),
+        linkedin=normalize_linkedin(_str(rec.linkedin_url)),
+        skills=[s for s in skills if s],
+        years=(
+            float(years)
+            if isinstance(years, int | float) and not isinstance(years, bool)
+            else career_years(career)
+        ),
+        summary=_str(rec.summary)[:2000],
         career=career,
     )
 
@@ -137,13 +177,15 @@ def searched_cities(query: Query) -> list[str]:
     return list(dict.fromkeys(c for loc in query.locations if (c := _city(loc))))
 
 
-def es_query(query: Query) -> JsonObject:
+def es_query(query: Query) -> Json:
     # PDL's search refuses `minimum_should_match`. A bool with only `should` clauses already
     # needs one of them to match, which is what each group here means.
-    def any_of(field: str, values: list[str]) -> JsonObject:
-        return {"bool": {"should": [{"match": {field: v}} for v in values]}}
+    def any_of(field: str, values: list[str]) -> Json:
+        should: list[JsonValue] = [{"match": {field: v}} for v in values]
+        return {"bool": {"should": should}}
 
-    must: list[JsonObject] = [{"terms": {"location_country": list(COUNTRIES)}}]
+    countries: list[JsonValue] = list(COUNTRIES)
+    must: list[JsonValue] = [{"terms": {"location_country": countries}}]
     if query.titles:
         must.append(any_of("job_title", query.titles))
     cities = searched_cities(query)
@@ -152,29 +194,24 @@ def es_query(query: Query) -> JsonObject:
     if query.companies:
         must.append(any_of("job_company_name", query.companies))
     if query.keywords:
-        must.append(
-            {
-                "bool": {
-                    "should": [{"match": {"skills": k}} for k in query.keywords]
-                    + [{"match": {"summary": k}} for k in query.keywords],
-                }
-            }
-        )
-    body: JsonObject = {"must": must}
+        skills: list[JsonValue] = [{"match": {"skills": k}} for k in query.keywords]
+        summaries: list[JsonValue] = [{"match": {"summary": k}} for k in query.keywords]
+        must.append({"bool": {"should": skills + summaries}})
+    body: Json = {"must": must}
     if query.exclude:
         # Whole names only: an analysed match would rule out every company sharing a word.
-        body["must_not"] = [
-            {"bool": {"should": [{"match_phrase": {"job_company_name": e}} for e in query.exclude]}}
-        ]
+        names: list[JsonValue] = [{"match_phrase": {"job_company_name": e}} for e in query.exclude]
+        body["must_not"] = [{"bool": {"should": names}}]
     return {"bool": body}
 
 
-def _json(resp: httpx.Response) -> JsonObject:
+def _parsed[M: BaseModel](shape: type[M], resp: httpx.Response) -> M:
+    """The answer read as `shape`. One Parley can't read raises, so it never looks like
+    nobody matched."""
     try:
-        data = resp.json()
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
+        return shape.model_validate_json(resp.content)
+    except ValidationError as e:
+        raise ProviderError("pdl", "sent an answer Parley can't read") from e
 
 
 # The endpoints whose credit pools `credits()` reads, by the pool PDL names.
@@ -189,13 +226,24 @@ class PDLProvider:
         self._key = api_key
         self._client = client
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Json | None = None,
+        params: dict[str, str] | None = None,
+    ) -> httpx.Response:
         headers = {"X-Api-Key": self._key, "Accept": "application/json"}
         try:
             if self._client is not None:
-                return await self._client.request(method, BASE + path, headers=headers, **kwargs)
+                return await self._client.request(
+                    method, BASE + path, headers=headers, json=json, params=params
+                )
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-                return await client.request(method, BASE + path, headers=headers, **kwargs)
+                return await client.request(
+                    method, BASE + path, headers=headers, json=json, params=params
+                )
         except httpx.HTTPError as e:
             raise ProviderError("pdl", f"couldn't be reached ({type(e).__name__})") from e
 
@@ -219,7 +267,7 @@ class PDLProvider:
         return left
 
     async def search(self, query: Query, *, limit: int, cursor: str | None = None) -> SearchPage:
-        body: JsonObject = {"query": es_query(query), "size": max(1, min(limit, 100))}
+        body: Json = {"query": es_query(query), "size": max(1, min(limit, 100))}
         if cursor:
             body["scroll_token"] = cursor
         resp = await self._request("POST", "/person/search", json=body)
@@ -228,21 +276,12 @@ class PDLProvider:
             return SearchPage(hits=[], total=0)
         if resp.status_code >= 400:
             raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
-        data = _json(resp)
-        records = data.get("data")
+        page = _parsed(_Search, resp)
         cities = searched_cities(query)
-        hits = (
-            [normalize(r, cities) for r in records if isinstance(r, dict)]
-            if isinstance(records, list)
-            else []
-        )
-        total = data.get("total")
-        token = data.get("scroll_token")
-        return SearchPage(
-            hits=hits,
-            total=total if isinstance(total, int) else None,
-            cursor=token if isinstance(token, str) and token and hits else None,
-        )
+        hits = [
+            _normalize(_Record.model_validate(r), cities) for r in page.data if isinstance(r, dict)
+        ]
+        return SearchPage(hits=hits, total=page.total, cursor=page.scroll_token if hits else None)
 
     async def enrich(
         self,
@@ -269,5 +308,5 @@ class PDLProvider:
             return None
         if resp.status_code >= 400:
             raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
-        record = _json(resp).get("data")
-        return normalize(record) if isinstance(record, dict) and record else None
+        record = _parsed(_Enriched, resp).data
+        return _normalize(record) if record is not None and record.model_fields_set else None

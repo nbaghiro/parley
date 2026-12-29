@@ -6,12 +6,14 @@
 
 import { flushSync } from "react-dom";
 
+import { prefersReducedMotion } from "@/ui/theme";
+
 export function withViewTransition(change: () => void): void {
-  const start = (document as Document & { startViewTransition?: (cb: () => void) => unknown }).startViewTransition;
-  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  if (!start || reduced) {
-    change();
-    return;
-  }
-  start.call(document, () => flushSync(change));
+    if (!("startViewTransition" in document) || prefersReducedMotion()) {
+        change();
+        return;
+    }
+    document.startViewTransition(() => {
+        flushSync(change);
+    });
 }

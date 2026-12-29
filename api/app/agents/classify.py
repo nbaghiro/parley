@@ -8,19 +8,20 @@ trimmed to one line.
 
 import json
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, Usage
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
 from app.replies import Reading
+from app.shapes import Intent
 
 PROMPT = (Path(__file__).parent / "prompts" / "classify.md").read_text(encoding="utf-8")
 SUMMARY_MAX = 240
 
 
 class ReplyAnswer(BaseModel):
-    intent: Literal["interested", "question", "not_now", "decline", "opt_out"]
+    intent: Intent
     summary: str = Field(description="One short sentence saying what the person wrote")
     handoff: str | None = Field(
         description="The hand-off rule the reply matches, exactly as given, or null"

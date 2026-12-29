@@ -30,7 +30,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import outreach
-from app.shapes import Brief
 from app.tables import Candidate, Message, Search
 
 TREND_DAYS = 12
@@ -108,7 +107,7 @@ async def for_searches(
     if not searches:
         return Stats(total, by_search)
     ids = list(by_search)
-    briefs = {s.id: Brief.model_validate(s.brief) for s in searches}
+    briefs = {s.id: s.brief for s in searches}
 
     people = (
         await session.execute(
@@ -156,8 +155,6 @@ async def for_searches(
     ).all()
     contacted: set[uuid.UUID] = set()
     for c_id, sent_at in sent:
-        if c_id is None:
-            continue
         contacted.add(c_id)
         if sent_at is None:
             continue
@@ -186,8 +183,6 @@ async def for_searches(
     ).all()
     replied: set[uuid.UUID] = set()
     for c_id, intent, at in got:
-        if c_id is None:
-            continue
         replied.add(c_id)
         if intent == "interested":
             interested.add(c_id)

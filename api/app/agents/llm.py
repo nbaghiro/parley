@@ -13,20 +13,13 @@ Tests and `make e2e` run with `LLM=fake`, which makes every role fake; productio
 (`Settings.production_errors`).
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from functools import lru_cache
 
 from pydantic import BaseModel
 
-from app.agents.runtime import (
-    AgentLLM,
-    Effort,
-    Msg,
-    StreamItem,
-    Structured,
-    SystemBlock,
-    Tool,
-)
+from app.agents.engine import Msg
+from app.agents.runtime import AgentLLM, AnyTool, Effort, StreamItem, Structured, SystemBlock
 from app.settings import LLMProvider, LLMRole, get_settings
 
 
@@ -68,7 +61,7 @@ class RoutedLLM(AgentLLM):
         *,
         system: list[SystemBlock],
         history: list[Msg],
-        tools: list[Tool],
+        tools: Sequence[AnyTool],
         effort: Effort,
     ) -> AsyncIterator[StreamItem]:
         return self.turns.stream(system=system, history=history, tools=tools, effort=effort)
@@ -96,10 +89,6 @@ def llm_for(role: LLMRole) -> AgentLLM:
     if turns == calls:
         return provider_llm(turns)
     return RoutedLLM(turns=provider_llm(turns), calls=provider_llm(calls))
-
-
-def default_llm(role: LLMRole = "chat") -> AgentLLM:
-    return llm_for(role)
 
 
 def get_llm() -> AgentLLM:

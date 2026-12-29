@@ -4,11 +4,15 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.shapes import Origin, dump
+from app import cards, decisions
+from app.agents import credits
+from app.shapes import Origin, SearchRules
 from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Message, Person, Search, User
+from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
+from tests.integration.test_outreach import draft
 
 
 async def test_read_and_replace_rules(
@@ -71,7 +75,8 @@ async def test_a_default_searches_inherit_tells_their_workflows(
 async def test_pause_everything(client: AsyncClient, make_user: MakeUser) -> None:
     sign_in(client, await make_user())
     r = await client.post("/api/settings/pause")
-    assert r.status_code == 200 and r.json()["paused_at"] is not None
+    assert r.status_code == 200
+    assert r.json()["paused_at"] is not None
     assert (await client.get("/api/settings/usage")).json()["paused"] is True
     assert (await client.get("/api/me")).json()["user"]["paused_at"] is not None
     r = await client.post("/api/settings/resume")
@@ -86,8 +91,8 @@ async def _held_send(session: AsyncSession, user: User) -> tuple[Search, Candida
     person = Person(
         user_id=user.id,
         name="Priya",
-        email="priya@x.co",
-        origin=dump(Origin(kind="paste", fetched_at=datetime.now(UTC))),
+        emails=[outreach.address(user, "priya@x.co")],
+        origin=Origin(kind="paste", fetched_at=datetime.now(UTC)),
     )
     session.add_all([search, person])
     await session.flush()
@@ -143,3 +148,119 @@ async def test_resuming_everything_wakes_the_workflows(
     # Resuming when nothing is paused wakes nothing.
     await client.post("/api/settings/resume")
     assert len(sent.named("resume")) == 2
+
+
+async def _put(client: AsyncClient, **changes: object) -> None:
+    rules = (await client.get("/api/settings")).json()
+    r = await client.put("/api/settings", json={**rules, **changes})
+    assert r.status_code == 200, r.text
+
+
+async def test_tightening_the_default_autonomy_puts_emails_approved_alone_back_for_review(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+) -> None:
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    alone = await outreach.candidate(session, setup)
+    auto = await draft(session, setup, alone)
+    yours_c = await outreach.candidate(session, setup, name="Dan Ray", email="dan@x.example")
+    yours = await outreach.message(session, setup, yours_c, status="draft")
+    await cards.act(session, setup.user, "approve", f"draft:message:{yours.id}", {})
+    own = Search(
+        user_id=setup.user.id,
+        title="Own rules",
+        brief=setup.search.brief,
+        status="running",
+        rules=SearchRules(autonomy="autopilot"),
+    )
+    session.add(own)
+    await session.commit()
+    kept_c = await outreach.candidate(
+        session, setup, name="Lee Wu", email="lee@x.example", search=own
+    )
+    kept = await outreach.message(session, setup, kept_c, status="approved")
+    assert [auto.status, yours.status] == ["approved", "approved"]
+    sign_in(client, setup.user)
+
+    await _put(client, autonomy="everything")
+    for m in (auto, yours, kept):
+        await session.refresh(m)
+    assert auto.status == "draft"
+    asked = await decisions.open_one(
+        session, user_id=setup.user.id, kind="message", message_id=auto.id
+    )
+    assert asked is not None
+    await session.refresh(alone)
+    assert alone.next_step is not None
+    assert alone.next_step.decision_id == str(asked.id)
+    assert [s.workflow_id for s in sent.named("edit")] == [f"candidate:{alone.id}"]
+    # The recruiter approved this one, and the other search keeps its own autonomy.
+    assert yours.status == "approved"
+    assert kept.status == "approved"
+    assert [s.workflow_id for s in sent.named("rules_changed")] == [f"search:{setup.search.id}"]
+
+    # Loosening it again leaves the draft for the recruiter.
+    await _put(client, autonomy="autopilot")
+    await session.refresh(auto)
+    assert auto.status == "draft"
+
+
+async def test_dropping_an_intent_from_the_default_answers_puts_its_answer_back(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+) -> None:
+    setup = await outreach.ready(session, make_user, autonomy="intros")
+    c = await outreach.candidate(session, setup, stage="contacted")
+    question = await outreach.reply(session, setup, c, intent="question")
+    later = await outreach.reply(session, setup, c, body="Maybe in spring.", intent="not_now")
+    asked = await outreach.message(
+        session, setup, c, status="approved", key=f"answer:{question.id}"
+    )
+    waits = await outreach.message(session, setup, c, status="approved", key=f"answer:{later.id}")
+    sign_in(client, setup.user)
+
+    await _put(client, answers=["not_now", "opt_out"])
+    await session.refresh(asked)
+    await session.refresh(waits)
+    assert asked.status == "draft"
+    assert await decisions.open_one(
+        session, user_id=setup.user.id, kind="message", message_id=asked.id
+    )
+    assert waits.status == "approved"
+    assert [s.args for s in sent.named("edit")] == [{"message_id": str(asked.id)}]
+
+
+async def test_raising_the_default_credits_withdraws_the_old_suggestion(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    waiting = await outreach.candidate(session, setup)
+    own = Search(
+        user_id=setup.user.id,
+        title="Own allowance",
+        brief=setup.search.brief,
+        status="running",
+        rules=SearchRules(credits=200),
+    )
+    session.add(own)
+    await session.commit()
+    old = await credits.ask_to_raise(session, setup.user, setup.search)
+    theirs = await credits.ask_to_raise(session, setup.user, own)
+    await session.commit()
+    sign_in(client, setup.user)
+
+    await _put(client, credits=5000)
+    await session.refresh(old)
+    await session.refresh(theirs)
+    assert old.status == "withdrawn"
+    assert theirs.status == "open"
+    r = await client.post(f"/api/decisions/{old.id}/resolve", json={"answer": "accept"})
+    assert r.status_code == 409
+    await session.refresh(setup.search)
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    await session.refresh(user)
+    assert credits.allowance(user, setup.search) == 5000
+    # Someone the old allowance left without an intro is tried again.
+    assert [s.workflow_id for s in sent.named("CandidateWorkflow")] == [f"candidate:{waiting.id}"]
+
+    await _put(client, credits=1000)
+    assert len(sent.named("CandidateWorkflow")) == 1

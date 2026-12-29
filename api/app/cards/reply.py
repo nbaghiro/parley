@@ -27,15 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import checks, decisions, replies
 from app.activity import record
-from app.cards.base import ActionRefused, Args, BadArgs, CardData, CardNotFound, Ref, key_of
+from app.cards.base import Args, CardData, Ref, key_of, ref_uuid, text_arg
 from app.cards.draft import DraftStatus, held_by
-from app.cards.people import Stage
-from app.checks import Context
+from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.replies import Thread
 from app.sending import mark_sent
-from app.shapes import Intent, Profile
+from app.shapes import Channel, Intent
 from app.stage import MOVES, set_stage
-from app.tables import Message, User
+from app.tables import Json, Message, Stage, User
 
 TYPE = "reply"
 ReplyState = replies.ReplyState
@@ -58,7 +57,7 @@ class ReplyAnswer(BaseModel):
     )
 
     message_id: str
-    channel: Literal["email", "linkedin"]
+    channel: Channel
     subject: str
     body: str
     status: DraftStatus
@@ -66,7 +65,7 @@ class ReplyAnswer(BaseModel):
     sent_at: datetime | None
     # The Gmail address it goes from; null while Gmail isn't connected.
     from_: str | None = Field(alias="from")
-    held: str | None
+    held: checks.CheckName | None
 
 
 class ReplyCard(CardData):
@@ -75,7 +74,7 @@ class ReplyCard(CardData):
     search_id: str
     search_title: str
     candidate: ReplyCandidate
-    channel: Literal["email", "linkedin"]
+    channel: Channel
     received_at: datetime | None
     subject: str
     body: str
@@ -97,13 +96,7 @@ def ref_of(message: Message | uuid.UUID) -> str:
 
 
 async def _owned(session: AsyncSession, user: User, ref: Ref) -> Thread:
-    if ref.kind != "message":
-        raise CardNotFound
-    try:
-        message_id = uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
-    found = await replies.owned_reply(session, user, message_id)
+    found = await replies.owned_reply(session, user, ref_uuid(ref, "message"))
     if found is None:
         raise CardNotFound
     return found
@@ -111,14 +104,14 @@ async def _owned(session: AsyncSession, user: User, ref: Ref) -> Thread:
 
 async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
     reply, c, p, s = t.reply, t.candidate, t.person, t.search
-    profile = Profile.model_validate(p.profile)
+    profile = p.profile
     answer = await replies.answer_for(session, reply)
     state = await replies.state_of(session, reply, c, answer)
     decision = await replies.reply_decision(session, reply)
     problem = ""
     out_answer = None
     if answer is not None:
-        ctx = Context(answer, c, p, s, user)
+        ctx = await checks.context(session, answer, c, p, s, user)
         if answer.status in ("draft", "approved", "failed"):
             problem = await checks.problem(session, ctx)
         connection = await checks.gmail_connection(session, user.id)
@@ -137,7 +130,7 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
     pending = answer is not None and answer.status in ("draft", "failed")
     answerable = c.stage in checks.ANSWERABLE_STAGES
     ref = ref_of(reply)
-    summary = str((decision.payload or {}).get("summary") or "") if decision else ""
+    summary = str(decision.payload.get("summary") or "") if decision else ""
     return ReplyCard(
         key=key_of(TYPE, ref),
         ref=ref,
@@ -151,7 +144,7 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
             title=profile.title,
             company=profile.company,
             stage=c.stage,
-            email=p.email,
+            email=t.address,
             linkedin=p.linkedin,
         ),
         channel="linkedin" if reply.channel == "linkedin" else "email",
@@ -198,13 +191,8 @@ async def _open(session: AsyncSession, user: User, ref: Ref) -> Thread:
 
 
 def _text_args(args: Args) -> tuple[str | None, str | None]:
-    subject_line = args.get("subject")
-    body = args.get("body")
-    if subject_line is not None and not isinstance(subject_line, str):
-        raise BadArgs("The subject must be text.")
-    if body is not None and not isinstance(body, str):
-        raise BadArgs("The answer must be text.")
-    return subject_line or None, body
+    subject_line = text_arg(args, "subject", "The subject")
+    return subject_line or None, text_arg(args, "body", "The answer")
 
 
 def _answerable(t: Thread) -> None:
@@ -213,7 +201,7 @@ def _answerable(t: Thread) -> None:
         raise ActionRefused(f"{t.person.name} is {words}, so Parley won't answer them.")
 
 
-async def _resolve(session: AsyncSession, t: Thread, answer: dict[str, bool]) -> None:
+async def _resolve(session: AsyncSession, t: Thread, answer: Json) -> None:
     d = await replies.reply_decision(session, t.reply)
     if d is not None and d.status == "open":
         await decisions.resolve(session, d, answer)
@@ -222,7 +210,7 @@ async def _resolve(session: AsyncSession, t: Thread, answer: dict[str, bool]) ->
         made = await replies.ask_about_reply(
             session,
             t,
-            replies.Reading(intent=t.reply.intent or "question", summary="", handoff=None),  # type: ignore[arg-type]
+            replies.Reading(intent=t.reply.intent or "question", summary="", handoff=None),
             await replies.answer_for(session, t.reply),
         )
         await decisions.resolve(session, made, answer)
@@ -251,7 +239,7 @@ async def send_answer(session: AsyncSession, user: User, ref: Ref, args: Args) -
         return
     if answer.status not in ("draft", "failed"):
         raise ActionRefused("This answer has already gone.")
-    ctx = Context(answer, t.candidate, t.person, t.search, user)
+    ctx = await checks.context(session, answer, t.candidate, t.person, t.search, user)
     reason = await checks.problem(session, ctx)
     if reason:
         raise ActionRefused(reason)

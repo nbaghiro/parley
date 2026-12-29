@@ -59,7 +59,21 @@ img = np.zeros((H, W, 3), np.float32)
 # Sky: lighter toward the horizon
 img[:] = mix(col(*TONE[0]), col(*TONE[1]), yy / (H * 0.3))
 
-def layer(base, amp, octaves, rough, body, crest, gold, gold_amt, trees, tree_dark, spikes=0.0, ridged=False):
+
+def layer(
+    base,
+    amp,
+    octaves,
+    rough,
+    body,
+    crest,
+    gold,
+    gold_amt,
+    trees,
+    tree_dark,
+    spikes=0.0,
+    ridged=False,
+):
     global img
     n = fractal(W, octaves, rough, 1.0)
     if ridged:
@@ -79,32 +93,94 @@ def layer(base, amp, octaves, rough, body, crest, gold, gold_amt, trees, tree_da
     c = mix(crest, body, depth / 0.08)
     # Golden light on faces turned to the light (left-facing slopes), near crests, in patches.
     patch = (fractal(W, 4, 0.5, 1.0) + 1) / 2
-    lit = np.clip(-slope * 0.9, 0, 1)[None, :] * np.clip(1 - depth / 0.07, 0, 1) * (patch[None, :] ** 2) * gold_amt
+    lit = (
+        np.clip(-slope * 0.9, 0, 1)[None, :]
+        * np.clip(1 - depth / 0.07, 0, 1)
+        * (patch[None, :] ** 2)
+        * gold_amt
+    )
     c = mix(c, gold, lit)
     # Forest speckle: dark flecks, streaked horizontally.
     noise = rng.random((H, W // 6)).astype(np.float32)
-    noise = np.array(Image.fromarray((noise * 255).astype(np.uint8)).resize((W, H), Image.BILINEAR), np.float32) / 255
+    noise = (
+        np.array(
+            Image.fromarray((noise * 255).astype(np.uint8)).resize((W, H), Image.BILINEAR),
+            np.float32,
+        )
+        / 255
+    )
     fleck = (noise > 1 - trees) * np.clip(depth / 0.02, 0, 1)
     c = mix(c, tree_dark, fleck * 0.85)
     img = np.where(inside[..., None], c, img)
     return top
 
 
-def fog(center, spread, strength, tint=col(214, 219, 222)):
+FOG_TINT = col(214, 219, 222)
+
+
+def fog(center, spread, strength, tint=FOG_TINT):
     global img
-    t = np.exp(-((yy - center * H) / (spread * H)) ** 2) * strength
+    t = np.exp(-(((yy - center * H) / (spread * H)) ** 2)) * strength
     wob = (fractal(W, 5, 0.6, 0.35) + 1)[None, :]
     img = mix(img, tint, t * wob)
 
 
 # Ridges sit high in the frame, so the crests show above and beside the product window in the band.
-layer(0.20, 0.12, 6, 0.55, col(112, 124, 134), col(156, 162, 166), col(228, 182, 108), 1.6, 0.10, col(70, 78, 84), ridged=True)
+layer(
+    0.20,
+    0.12,
+    6,
+    0.55,
+    col(112, 124, 134),
+    col(156, 162, 166),
+    col(228, 182, 108),
+    1.6,
+    0.10,
+    col(70, 78, 84),
+    ridged=True,
+)
 fog(0.30, 0.06, 0.5)
-layer(0.34, 0.17, 7, 0.52, col(78, 86, 88), col(140, 138, 126), col(232, 172, 88), 2.2, 0.35, col(34, 40, 40), ridged=True)
+layer(
+    0.34,
+    0.17,
+    7,
+    0.52,
+    col(78, 86, 88),
+    col(140, 138, 126),
+    col(232, 172, 88),
+    2.2,
+    0.35,
+    col(34, 40, 40),
+    ridged=True,
+)
 fog(0.48, 0.07, 0.6)
-layer(0.56, 0.06, 6, 0.6, col(52, 60, 60), col(92, 98, 96), col(200, 150, 90), 0.4, 0.55, col(22, 28, 28), spikes=0.02)
+layer(
+    0.56,
+    0.06,
+    6,
+    0.6,
+    col(52, 60, 60),
+    col(92, 98, 96),
+    col(200, 150, 90),
+    0.4,
+    0.55,
+    col(22, 28, 28),
+    spikes=0.02,
+)
 fog(0.72, 0.07, 0.7, col(188, 196, 200))
-layer(0.80, 0.04, 6, 0.6, col(34, 40, 40), col(60, 66, 64), col(180, 140, 90), 0.2, 0.6, col(16, 20, 20), spikes=0.035)
+layer(
+    0.80,
+    0.04,
+    6,
+    0.6,
+    col(34, 40, 40),
+    col(60, 66, 64),
+    col(180, 140, 90),
+    0.2,
+    0.6,
+    col(16, 20, 20),
+    spikes=0.035,
+)
 fog(0.97, 0.06, 0.55, col(170, 178, 182))
 
 # Pixel-stretch streaks: rows smeared sideways from a source column, fading out.
@@ -129,4 +205,6 @@ wide = pil.resize((W // 8, H), Image.BILINEAR).resize((W, H), Image.BILINEAR)
 img = np.asarray(pil, np.float32) * 0.65 + np.asarray(wide, np.float32) * 0.35
 img = img * np.array(TONE[2], np.float32) + np.array(TONE[3], np.float32)
 img += rng.normal(0, 4, (H, W, 1))
-Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).filter(ImageFilter.SMOOTH).save(sys.argv[1], quality=92)
+Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).filter(ImageFilter.SMOOTH).save(
+    sys.argv[1], quality=92
+)

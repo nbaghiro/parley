@@ -18,8 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions
 from app.activity import PROVIDERS
-from app.cards.base import Args, BadArgs, CardData, CardNotFound, Ref, key_of
+from app.cards.base import Args, CardData, Ref, card_search, key_of, ref_uuid
 from app.decisions import Item
+from app.refusals import BadArgs, CardNotFound
+from app.status import first_name, join_words
 from app.tables import Candidate, Decision, Person, Search, User
 
 TYPE = "needs"
@@ -50,19 +52,6 @@ def ref_of(user: User, search_id: uuid.UUID | None = None) -> str:
     return f"user:{user.id}" + (f":{search_id}" if search_id else "")
 
 
-def names(items: list[str], shown: int = NAMES_SHOWN) -> str:
-    """ "A", "A and B", "A, B and C", "A, B and 4 more"."""
-    if not items:
-        return ""
-    if len(items) <= shown:
-        return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
-    return ", ".join(items[:shown]) + f" and {len(items) - shown} more"
-
-
-def first_name(name: str) -> str:
-    return name.split()[0] if name.split() else name
-
-
 def _short(text: str) -> str:
     text = " ".join(text.split())
     return text if len(text) <= 140 else text[:139].rstrip() + "…"
@@ -80,7 +69,7 @@ async def _who(session: AsyncSession, items: list[Item]) -> list[str]:
             .where(Decision.id.in_(ids))
         )
     ).all()
-    by_id = {d_id: name for d_id, name in rows}
+    by_id = dict(rows)
     return [by_id[i] for i in ids if i in by_id]
 
 
@@ -89,43 +78,39 @@ async def line_for(session: AsyncSession, group: Group, items: list[Item]) -> st
         return ""
     if group == "connections":
         providers = [PROVIDERS.get(i.ref.partition(":")[2], "A service") for i in items]
-        return _short(f"{names(providers)} stopped working. Reconnect to carry on.")
+        listed = join_words(providers, NAMES_SHOWN)
+        return _short(f"{listed} stopped working. Reconnect to carry on.")
     if group == "proposals":
         d = await session.get(Decision, items[0].decision_id) if items[0].decision_id else None
-        return _short(str((d.payload or {}).get("why") or "") if d else "")
+        if d is not None and d.kind == "resume":
+            return _short("People an exclusion had stopped can be picked up again")
+        return _short(str(d.payload.get("why") or "") if d else "")
     if group == "people":
         titles = list(dict.fromkeys(i.search_title for i in items if i.search_title))
         if len(titles) > 1:
-            return _short("In " + names(titles, 2))
+            return _short("In " + join_words(titles, 2))
     who = await _who(session, items)
     if group == "drafts":
-        return _short("For " + names([first_name(w) for w in who])) if who else ""
+        return _short("For " + join_words([first_name(w) for w in who], NAMES_SHOWN)) if who else ""
     if group == "replies" and len(items) == 1 and who:
         d = await session.get(Decision, items[0].decision_id) if items[0].decision_id else None
-        summary = str((d.payload or {}).get("summary") or "") if d else ""
+        summary = str(d.payload.get("summary") or "") if d else ""
         return _short(f"{who[0]}: {summary}" if summary else f"{who[0]} replied")
     if group == "replies":
-        return _short("From " + names(who)) if who else ""
-    return _short(names(who))
+        return _short("From " + join_words(who, NAMES_SHOWN)) if who else ""
+    return _short(join_words(who, NAMES_SHOWN))
 
 
 async def _scope(session: AsyncSession, user: User, ref: Ref) -> Search | None:
-    if ref.kind != "user":
+    if ref_uuid(ref, "user") != user.id:
         raise CardNotFound
     try:
-        if uuid.UUID(ref.id) != user.id:
-            raise CardNotFound
         search_id = uuid.UUID(ref.args[0]) if ref.args else None
     except ValueError:
         raise CardNotFound from None
     if search_id is None:
         return None
-    search = await session.scalar(
-        select(Search).where(Search.id == search_id, Search.user_id == user.id)
-    )
-    if search is None:
-        raise CardNotFound
-    return search
+    return await card_search(session, user, search_id)
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> NeedsCard:

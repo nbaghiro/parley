@@ -47,10 +47,15 @@ Hand-offs stop at "interested" at launch; booking calls through a connected cale
 | Decision | The recruiter can |
 |---|---|
 | A person Parley found | Approve or skip |
-| A message | Approve, edit or discard |
+| A message | Approve, edit or discard. Discarding an intro also skips the person |
 | A reply with a drafted answer | Send it, edit it or take over |
 | A hand-off | Mark it handled or reply themselves |
 | A proposal, such as a rubric change | Accept or dismiss |
+| The people an exclusion had stopped, after it's removed | Resume them all or dismiss |
+
+Raising a search's fit line takes the people now below it out of Needs you, and anyone already
+approved stays approved. Removing an exclusion puts the people it had stopped on one card, and
+Resume picks each of them up where they stopped.
 
 Failed connections (Gmail disconnected, a provider key rejected) also show in Needs you, with
 their fix. Needs you is ordered by urgency, hand-offs first, and supports the keyboard (J and K

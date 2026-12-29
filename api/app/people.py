@@ -1,39 +1,72 @@
 """People (`.docs/data-model.md` sections 2.4 and 6): someone the recruiter might contact, once
 per recruiter, and the never-contact rules that hold across every search.
 
-- **Finding someone again** matches the recruiter's existing row by LinkedIn URL, then email
-  (both unique per recruiter), then the provider's id, then name and current company when
-  neither URL nor email contradicts. A match fills in the URL or email the row lacks, so a
-  verified email is checked once and an opt-out holds in every search.
+- **Finding someone again** matches the recruiter's existing row by LinkedIn URL, then any of
+  their email addresses (both unique per recruiter), then the provider's id, then name and
+  current company when neither URL nor email contradicts. A match fills in the URL the row
+  lacks and adds addresses it doesn't hold (`app.addresses.add`), so a verified email is
+  checked once and an opt-out holds in every search.
 - **Never contact** is `person.do_not_contact` (`opted_out`, `bounced`, `complained`, `by_you`)
-  and the account's `rules.exclude` (companies and email domains). `stop_contact` sets it and
-  stops everything waiting: the person is declined in every search, drafts and approved
-  messages are cancelled and their open decisions withdrawn. Only `by_you` can be lifted.
+  and the account's `rules.exclude` (companies, and email domains matched against every address
+  the person has). `stop_contact` sets it and
+  stops everything waiting: the person is declined in every search, messages that haven't
+  gone are cancelled and their open decisions withdrawn. Only `by_you` can be lifted.
+  `excluded` is the exclusions test, and `leave_out` applies a change to them: for everyone
+  they now rule out in an open search, open decisions are withdrawn and what hasn't gone is
+  cancelled. Their stage stays. Lifting an exclusion lists the people it had stopped on one
+  `resume` decision (`ask_to_resume`), and Resume on that card picks them up again.
 - **Retention**: a person sourced from a provider gets `delete_after` 90 days ahead, cleared
-  when they're approved in any search. `sweep` deletes the expired, and reduces an opted-out
-  person to name, email and LinkedIn instead, so finding them again still matches.
+  when they're approved in any search. `sweep` deletes the expired (with every address they
+  have), and reduces someone on the never-contact list to name, email addresses and LinkedIn
+  instead (dropping their files and the evidence their scores quoted), so finding them again by
+  any address still matches. A bounce is reduced the moment it puts them on the list (their
+  last usable address bounced); someone who opted out or complained is reduced by the next
+  sweep; a `by_you` entry 90 days after the recruiter added it. Deleting or reducing someone
+  also replaces their name, every email address and their LinkedIn URL with "someone" in the
+  recruiter's chat. Sending to someone stops the clock only while they may be contacted.
+- **Files**: a search's files go 30 days after it closes (`sweep_search_files`), Today files 30
+  days after upload (`sweep_today_files`). A Today file that becomes a search's file (its job
+  description, or sent in its thread) is moved into the search's folder (`move_today_file`).
 """
 
+import asyncio
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Literal
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import Text, cast, delete, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import decisions
-from app.activity import Actor, record
-from app.imports import person_key
-from app.shapes import FileRef, Origin, OriginKind, Profile, Rules, dump
-from app.tables import Candidate, Message, Person, Search
+from app import addresses, decisions, signals, turns
+from app.activity import record
+from app.imports import emails_in, person_key
+from app.outreach import PENDING
+from app.providers import storage
+from app.providers.people import domain_excluded
+from app.shapes import FileRef, Origin, OriginKind, Profile, ResumePayload, Rules
+from app.stage import set_stage
+from app.tables import (
+    Activity,
+    Actor,
+    Candidate,
+    Decision,
+    DoNotContact,
+    Message,
+    Person,
+    Search,
+    Turn,
+    User,
+)
 
-DoNotContact = Literal["opted_out", "bounced", "complained", "by_you"]
 UNENGAGED_DAYS = 90
 CLOSED_DAYS = 30
 PROVIDER_KINDS = ("pdl",)
-WAITING = ("draft", "approved")
+# The stages where Parley still asks about, writes to or answers someone.
+WORKING = ("new", "approved", "contacted", "replied", "interested")
+# The stages a lifted exclusion can pick someone up from: a review, their sequence, or the
+# reply it left unanswered.
+RESUMABLE = ("new", "approved", "contacted", "replied", "interested")
 
 
 @dataclass
@@ -41,7 +74,7 @@ class Incoming:
     """Someone found or imported, before they're matched to a person row."""
 
     name: str
-    email: str | None
+    emails: list[str]
     linkedin: str | None
     profile: Profile
     kind: OriginKind
@@ -57,32 +90,26 @@ class Merged:
     filled: list[str] = field(default_factory=list)
 
 
-def _clean_email(email: str | None) -> str | None:
-    return email.strip().lower() if email and email.strip() else None
-
-
 async def find(
     session: AsyncSession,
     user_id: uuid.UUID,
     *,
-    email: str | None = None,
+    emails: Sequence[str] = (),
     linkedin: str | None = None,
     provider_id: str | None = None,
     name: str = "",
     company: str = "",
 ) -> Person | None:
     """The recruiter's existing row for this human, or None."""
-    email = _clean_email(email)
+    wanted = emails_in(emails)
     if linkedin:
         found = await session.scalar(
             select(Person).where(Person.user_id == user_id, Person.linkedin == linkedin)
         )
         if found is not None:
             return found
-    if email:
-        found = await session.scalar(
-            select(Person).where(Person.user_id == user_id, Person.email == email)
-        )
+    for email in wanted:
+        found = await addresses.owner(session, user_id, email)
         if found is not None:
             return found
     if provider_id:
@@ -108,18 +135,20 @@ async def find(
     for row in rows:
         if linkedin and row.linkedin and row.linkedin != linkedin:
             continue
-        if email and row.email and row.email.lower() != email:
+        held = addresses.emails_of(row)
+        if wanted and held and not set(wanted) & set(held):
             continue
         return row
     return None
 
 
-async def _taken(
-    session: AsyncSession, user_id: uuid.UUID, column: str, value: str, besides: uuid.UUID
+async def _linkedin_taken(
+    session: AsyncSession, user_id: uuid.UUID, value: str, besides: uuid.UUID
 ) -> bool:
-    col = Person.email if column == "email" else Person.linkedin
     found = await session.scalar(
-        select(Person.id).where(Person.user_id == user_id, col == value, Person.id != besides)
+        select(Person.id).where(
+            Person.user_id == user_id, Person.linkedin == value, Person.id != besides
+        )
     )
     return found is not None
 
@@ -138,11 +167,11 @@ async def upsert(
 ) -> Merged:
     """The person row for `incoming`: the existing one (filled in) or a new one."""
     at = now or datetime.now(UTC)
-    email = _clean_email(incoming.email)
+    source = incoming.kind
     existing = await find(
         session,
         user_id,
-        email=email,
+        emails=incoming.emails,
         linkedin=incoming.linkedin,
         provider_id=incoming.provider_id,
         name=incoming.name,
@@ -153,36 +182,34 @@ async def upsert(
         if (
             incoming.linkedin
             and not existing.linkedin
-            and not await _taken(session, user_id, "linkedin", incoming.linkedin, existing.id)
+            and not await _linkedin_taken(session, user_id, incoming.linkedin, existing.id)
         ):
             existing.linkedin = incoming.linkedin
             filled.append("linkedin")
-        if (
-            email
-            and not existing.email
-            and not await _taken(session, user_id, "email", email, existing.id)
-        ):
-            existing.email = email
+        held = set(addresses.emails_of(existing))
+        added = [
+            await addresses.add(session, existing, e, source=source)
+            for e in emails_in(incoming.emails)
+            if e not in held
+        ]
+        if any(added):
             filled.append("email")
-        merged = merge_profile(Profile.model_validate(existing.profile), incoming.profile)
-        if dump(merged) != existing.profile:
-            existing.profile = dump(merged)
+        merged = merge_profile(existing.profile, incoming.profile)
+        if merged != existing.profile:
+            existing.profile = merged
         await session.flush()
         return Merged(existing, False, filled)
     person = Person(
         user_id=user_id,
         name=incoming.name.strip() or "Unnamed",
-        email=email,
         linkedin=incoming.linkedin,
-        profile=dump(incoming.profile),
-        origin=dump(
-            Origin(
-                kind=incoming.kind,
-                fetched_at=at,
-                provider_id=incoming.provider_id,
-                key_owner="parley" if incoming.kind in PROVIDER_KINDS else None,
-                file=incoming.file,
-            )
+        profile=incoming.profile,
+        origin=Origin(
+            kind=incoming.kind,
+            fetched_at=at,
+            provider_id=incoming.provider_id,
+            key_owner="parley" if incoming.kind in PROVIDER_KINDS else None,
+            file=incoming.file,
         ),
         delete_after=at + timedelta(days=UNENGAGED_DAYS)
         if incoming.kind in PROVIDER_KINDS
@@ -190,6 +217,8 @@ async def upsert(
     )
     session.add(person)
     await session.flush()
+    for email in emails_in(incoming.emails):
+        await addresses.add(session, person, email, source=source)
     return Merged(person, True)
 
 
@@ -244,29 +273,191 @@ async def add_to_search(
             actor=actor,
             verb="people.added",
             search_id=search.id,
-            data={"count": len(out.candidates), "kinds": kinds},
+            data={"count": len(out.candidates), "kinds": list(kinds)},
             run_id=run_id,
         )
     return out
 
 
-# --- never contact ---------------------------------------------------------------------------
-
-
 def excluded(rules: Rules, person: Person) -> str | None:
     """Why the account's exclusions rule this person out, or None."""
-    profile = Profile.model_validate(person.profile)
+    profile = person.profile
     company = " ".join(profile.company.lower().split())
     for name in rules.exclude.companies:
         if company and company == " ".join(name.lower().split()):
             return f"{profile.company} is on your excluded companies."
-    if person.email and "@" in person.email:
-        domain = person.email.rsplit("@", 1)[1].lower()
-        for d in rules.exclude.domains:
-            wanted = d.lower().lstrip("@").strip()
-            if domain == wanted or domain.endswith("." + wanted):
-                return f"{domain} is on your excluded domains."
+    for email in addresses.emails_of(person):
+        domain = domain_excluded(email, rules.exclude.domains)
+        if domain is not None:
+            return f"{domain} is on your excluded domains."
     return None
+
+
+async def leave_out(session: AsyncSession, user: User) -> list[uuid.UUID]:
+    """The account's exclusions changed: everyone they now rule out in an open search has their
+    open person, message and reply decisions withdrawn and their messages that haven't gone
+    cancelled, and their workflow is told to stop. A hand-off stays the recruiter's. Returns
+    the candidates that changed."""
+    rules = user.rules
+    if not rules.exclude.companies and not rules.exclude.domains:
+        return []
+    rows = (
+        await session.execute(
+            select(Candidate, Person)
+            .join(Person, Person.id == Candidate.person_id)
+            .join(Search, Search.id == Candidate.search_id)
+            .where(
+                Candidate.user_id == user.id,
+                Candidate.stage.in_(WORKING),
+                Search.status != "closed",
+                Person.do_not_contact.is_(None),
+            )
+            .order_by(Candidate.created_at, Candidate.id)
+        )
+    ).all()
+    changed: list[uuid.UUID] = []
+    for c, p in rows:
+        why = excluded(rules, p)
+        if why is None:
+            continue
+        waiting = (
+            await session.scalars(
+                select(Message)
+                .where(
+                    Message.candidate_id == c.id,
+                    Message.direction == "out",
+                    Message.status.in_(PENDING),
+                )
+                .with_for_update()
+            )
+        ).all()
+        for m in waiting:
+            m.status = "cancelled"
+        withdrawn = await decisions.withdraw_for(
+            session, user_id=user.id, candidate_id=c.id, kinds=("person", "message", "reply")
+        )
+        if not waiting and not withdrawn:
+            continue
+        changed.append(c.id)
+        if c.stage != "new":
+            c.next_step = None
+            signals.queue(session, signals.candidate_workflow(c.id), "stop", {"why": why})
+    return changed
+
+
+async def held_back(
+    session: AsyncSession,
+    user: User,
+    *,
+    before: Rules | None = None,
+    ids: Sequence[uuid.UUID] | None = None,
+) -> list[tuple[Candidate, Person, Search]]:
+    """The people the exclusions stopped who could be picked up again now: in an open search,
+    waiting for review at or above the fit line, approved or contacted, or in conversation with
+    a reply whose decision was withdrawn (`withdrawn_reply`); not on the never-contact list or
+    ruled out by the exclusions as they stand, and with nothing going on for them (no open
+    decision, nothing waiting to go, no next step). `before` keeps those the old exclusions
+    ruled out; `ids` keeps those candidates."""
+    query = (
+        select(Candidate, Person, Search)
+        .join(Person, Person.id == Candidate.person_id)
+        .join(Search, Search.id == Candidate.search_id)
+        .where(
+            Candidate.user_id == user.id,
+            Candidate.stage.in_(RESUMABLE),
+            Search.status != "closed",
+            Person.do_not_contact.is_(None),
+            ~select(Decision.id)
+            .where(Decision.candidate_id == Candidate.id, Decision.status == "open")
+            .exists(),
+            ~select(Message.id)
+            .where(
+                Message.candidate_id == Candidate.id,
+                Message.direction == "out",
+                Message.status.in_(PENDING),
+            )
+            .exists(),
+        )
+        .order_by(Candidate.created_at, Candidate.id)
+    )
+    if ids is not None:
+        query = query.where(Candidate.id.in_(ids))
+    out: list[tuple[Candidate, Person, Search]] = []
+    for c, p, s in (await session.execute(query)).all():
+        if excluded(user.rules, p) is not None:
+            continue
+        if before is not None and excluded(before, p) is None:
+            continue
+        if c.stage == "new":
+            if c.fit is None or c.fit < s.brief.line.value:
+                continue
+        elif c.next_step is not None and c.next_step.kind != "none":
+            continue
+        if c.stage in ("replied", "interested") and await withdrawn_reply(session, c) is None:
+            continue
+        out.append((c, p, s))
+    return out
+
+
+async def withdrawn_reply(session: AsyncSession, c: Candidate) -> Decision | None:
+    """The decision about the person's newest reply, when it was withdrawn (an exclusion
+    stopped it) rather than answered."""
+    latest = (
+        select(Message.id)
+        .where(Message.candidate_id == c.id, Message.direction == "in")
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    found = await session.scalar(
+        select(Decision)
+        .where(
+            Decision.candidate_id == c.id,
+            Decision.kind == "reply",
+            Decision.payload["reply_id"].astext == cast(latest, Text),
+        )
+        .order_by(Decision.created_at.desc())
+        .limit(1)
+    )
+    return found if found is not None and found.status == "withdrawn" else None
+
+
+async def ask_to_resume(session: AsyncSession, user: User, before: Rules) -> Decision | None:
+    """The exclusions changed. The people a lifted company or domain had stopped are listed on
+    one `resume` decision in Needs you, to pick up again or leave. While one is open, a later
+    change adds to it and drops anyone it now rules out again, and the decision is withdrawn
+    once nobody is left. Returns the open decision, if any."""
+    open_ = await session.scalar(
+        select(Decision)
+        .where(Decision.user_id == user.id, Decision.kind == "resume", Decision.status == "open")
+        .with_for_update()
+    )
+    listed = (
+        [uuid.UUID(i) for i in ResumePayload.model_validate(open_.payload).candidate_ids]
+        if open_ is not None
+        else []
+    )
+    kept = await held_back(session, user, ids=listed) if listed else []
+    lifted = await held_back(session, user, before=before)
+    ids = list(dict.fromkeys(str(c.id) for c, _, _ in [*kept, *lifted]))
+    if open_ is not None:
+        if not ids:
+            await decisions.withdraw(session, open_)
+            return None
+        open_.payload = decisions.payload_of("resume", {"candidate_ids": ids})
+        await session.flush()
+        return open_
+    if not ids:
+        return None
+    stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S%f")
+    return await decisions.ask(
+        session,
+        user_id=user.id,
+        kind="resume",
+        workflow_id=signals.day_workflow(user.id),
+        key=f"resume:{stamp}",
+        payload={"candidate_ids": ids},
+    )
 
 
 @dataclass
@@ -288,16 +479,14 @@ async def stop_contact(
     """Never contact this person again, and stop everything waiting for them (see the module
     docstring). Idempotent: a second call changes nothing. A `by_you` entry takes the stronger
     reason when one arrives."""
-    from app import signals
-    from app.stage import set_stage
-
     out = Stopped()
     now = datetime.now(UTC)
     if person.do_not_contact is None or (person.do_not_contact == "by_you" and reason != "by_you"):
         newly = person.do_not_contact is None
         person.do_not_contact = reason
         person.do_not_contact_at = now
-        person.delete_after = None
+        if reason != "by_you":
+            person.delete_after = now
         if newly:
             await record(
                 session,
@@ -306,6 +495,8 @@ async def stop_contact(
                 verb="person.do_not_contact",
                 data={"reason": reason, "name": person.name, "person_id": str(person.id)},
             )
+        if reason == "bounced":
+            await reduce(session, person)
     rows = (
         await session.scalars(
             select(Candidate).where(Candidate.person_id == person.id).order_by(Candidate.created_at)
@@ -318,7 +509,7 @@ async def stop_contact(
                 .where(
                     Message.candidate_id == c.id,
                     Message.direction == "out",
-                    Message.status.in_(WAITING),
+                    Message.status.in_(PENDING),
                 )
                 .with_for_update()
             )
@@ -355,24 +546,23 @@ async def allow_contact(session: AsyncSession, person: Person) -> bool:
 async def by_address(
     session: AsyncSession, user_id: uuid.UUID, *, email: str | None, linkedin: str | None
 ) -> Person | None:
-    conds = []
+    """The recruiter's person with this address (any of theirs) or LinkedIn URL, or None."""
     if email:
-        conds.append(Person.email == email.lower())
-    if linkedin:
-        conds.append(Person.linkedin == linkedin)
-    if not conds:
+        found = await addresses.owner(session, user_id, email)
+        if found is not None:
+            return found
+    if not linkedin:
         return None
     return await session.scalar(
-        select(Person).where(Person.user_id == user_id, or_(*conds)).limit(1)
+        select(Person).where(Person.user_id == user_id, Person.linkedin == linkedin).limit(1)
     )
 
 
-# --- engagement and retention ----------------------------------------------------------------
-
-
 def engaged(person: Person) -> None:
-    """The person was approved or wrote back: the retention clock stops."""
-    person.delete_after = None
+    """The person was approved or wrote back: the retention clock stops. Someone who opted out,
+    bounced or complained stays due for reducing whatever they write next."""
+    if person.do_not_contact in (None, "by_you"):
+        person.delete_after = None
 
 
 async def close_search_clock(session: AsyncSession, search: Search, now: datetime) -> int:
@@ -386,7 +576,8 @@ async def close_search_clock(session: AsyncSession, search: Search, now: datetim
                 Candidate.search_id == search.id,
                 Candidate.stage.in_(("new", "approved", "skipped")),
                 Person.last_contacted_at.is_(None),
-                Person.do_not_contact.is_(None),
+                # The others are due for reducing already.
+                or_(Person.do_not_contact.is_(None), Person.do_not_contact == "by_you"),
             )
         )
     ).all()
@@ -408,33 +599,81 @@ async def close_search_clock(session: AsyncSession, search: Search, now: datetim
     return changed
 
 
-async def sweep(session: AsyncSession, user_id: uuid.UUID, now: datetime | None = None) -> int:
-    """Delete the recruiter's people whose retention has passed (and their files). An
-    opted-out person is reduced to name, email and LinkedIn instead. Returns how many went."""
-    from app.providers import storage
+# A candidate whose verdicts still quote the person's profile.
+_QUOTES_PROFILE = func.jsonb_path_exists(
+    Candidate.verdicts, literal_column("""'$[*] ? (@.evidence != "")'::jsonpath""")
+)
 
+
+async def _blank_evidence(session: AsyncSession, person: Person) -> None:
+    """The verdicts keep their line and result (so the fit stays), not the profile they quoted."""
+    rows = (await session.scalars(select(Candidate).where(Candidate.person_id == person.id))).all()
+    for c in rows:
+        if any(v.evidence for v in c.verdicts):
+            c.verdicts = [v.model_copy(update={"evidence": ""}) for v in c.verdicts]
+
+
+async def _redact(session: AsyncSession, person: Person) -> None:
+    await turns.redact(
+        session,
+        person.user_id,
+        name=person.name,
+        emails=addresses.emails_of(person),
+        linkedin=person.linkedin,
+    )
+
+
+async def reduce(session: AsyncSession, person: Person) -> None:
+    """Cut someone on the never-contact list down to name, email addresses and LinkedIn, so
+    finding them again by any of these still matches: their profile, files and the evidence
+    their scores quoted go, and the recruiter's chat no longer names them."""
+    person.profile = Profile()
+    person.origin = person.origin.model_copy(update={"file": None})
+    person.delete_after = None
+    await _blank_evidence(session, person)
+    await _redact(session, person)
+    await asyncio.to_thread(storage.delete_person, person.user_id, person.id)
+
+
+async def sweep(session: AsyncSession, user_id: uuid.UUID, now: datetime | None = None) -> int:
+    """Delete the recruiter's people whose retention has passed (and their files), and redact
+    them from the chat. Someone on the never-contact list is reduced instead (`reduce`): one
+    who opted out, bounced or complained at once, a `by_you` entry 90 days after it was added.
+    Returns how many went."""
     at = now or datetime.now(UTC)
+    unreduced = or_(
+        Person.profile != Profile(),
+        Person.origin["file"].astext.is_not(None),
+        select(Candidate.id).where(Candidate.person_id == Person.id, _QUOTES_PROFILE).exists(),
+    )
+    to_reduce = (
+        Person.do_not_contact.in_(("opted_out", "bounced", "complained"))
+        | (
+            (Person.do_not_contact == "by_you")
+            & (Person.do_not_contact_at <= at - timedelta(days=UNENGAGED_DAYS))
+        )
+    ) & unreduced
     due = (
         await session.scalars(
             select(Person).where(
                 Person.user_id == user_id,
-                Person.delete_after.is_not(None),
-                Person.delete_after <= at,
+                or_((Person.do_not_contact.is_(None) & (Person.delete_after <= at)), to_reduce),
             )
         )
     ).all()
     gone: list[uuid.UUID] = []
     for person in due:
         if person.do_not_contact is not None:
-            person.profile = {}
-            person.delete_after = None
+            await reduce(session, person)
             continue
+        await _redact(session, person)
         gone.append(person.id)
     if gone:
         await session.execute(delete(Person).where(Person.id.in_(gone)))
         for person_id in gone:
-            storage.delete_person(user_id, person_id)
+            await asyncio.to_thread(storage.delete_person, user_id, person_id)
     await sweep_search_files(session, user_id, at)
+    await sweep_today_files(session, user_id, at)
     return len(gone)
 
 
@@ -444,9 +683,6 @@ SEARCH_FILES_REMOVED = "search.files_removed"
 async def sweep_search_files(session: AsyncSession, user_id: uuid.UUID, at: datetime) -> int:
     """Remove the files of searches closed more than 30 days ago (the job description and
     anything uploaded to the search), once per search. Returns how many searches."""
-    from app.providers import storage
-    from app.tables import Activity
-
     done = select(Activity.id).where(
         Activity.user_id == user_id,
         Activity.verb == SEARCH_FILES_REMOVED,
@@ -463,7 +699,7 @@ async def sweep_search_files(session: AsyncSession, user_id: uuid.UUID, at: date
         )
     ).all()
     for search_id in due:
-        storage.delete_search(user_id, search_id)
+        await asyncio.to_thread(storage.delete_search, user_id, search_id)
         await record(
             session,
             user_id=user_id,
@@ -471,4 +707,148 @@ async def sweep_search_files(session: AsyncSession, user_id: uuid.UUID, at: date
             verb=SEARCH_FILES_REMOVED,
             search_id=search_id,
         )
+    return len(due)
+
+
+TODAY_DAYS = 30
+_source_key = Search.brief["source"]["value"]["file"]["key"].astext
+_origin_key = Person.origin["file"]["key"].astext
+
+
+async def move_today_file(
+    session: AsyncSession, user_id: uuid.UUID, key: str, search_id: uuid.UUID
+) -> str | None:
+    """Copy a Today file into the search's folder, so it follows the search's retention, and
+    point every row that names it at the copy: briefs, the chat's attachments and file cards,
+    and people imported from it. The original is deleted by a later sweep, once nothing points
+    at it (`sweep_today_files`). Returns the new key, or None when the file is gone."""
+    if not storage.in_today(user_id, key):
+        return None
+    moved = await asyncio.to_thread(storage.copy_to_search, user_id, key, search_id)
+    if moved is None:
+        return None
+    for search in (
+        await session.scalars(select(Search).where(Search.user_id == user_id, _source_key == key))
+    ).all():
+        source = search.brief.source
+        assert source.value.file is not None
+        file = source.value.file.model_copy(update={"key": moved})
+        value = source.value.model_copy(update={"file": file})
+        search.brief = search.brief.model_copy(
+            update={"source": source.model_copy(update={"value": value})}
+        )
+    for person in (
+        await session.scalars(select(Person).where(Person.user_id == user_id, _origin_key == key))
+    ).all():
+        assert person.origin.file is not None
+        file = person.origin.file.model_copy(update={"key": moved})
+        person.origin = person.origin.model_copy(update={"file": file})
+    await turns.rekey_file(session, user_id, key, moved)
+    return moved
+
+
+async def adopt_source(session: AsyncSession, search: Search) -> None:
+    """The search's job description is a Today file: move it into the search's folder."""
+    ref = search.brief.source.value.file
+    if ref is not None:
+        await session.flush()
+        await move_today_file(session, search.user_id, ref.key, search.id)
+
+
+async def _bound_today_files(session: AsyncSession, user_id: uuid.UUID) -> dict[str, uuid.UUID]:
+    """Today files a search still uses, stored by older code before they moved, each with that
+    search: its job description, a file attached in its thread, or the file someone in it was
+    imported from. Searches whose files were already removed don't count."""
+    prefix = storage.today_prefix(user_id)
+    removed = select(Activity.id).where(
+        Activity.user_id == user_id,
+        Activity.verb == SEARCH_FILES_REMOVED,
+        Activity.search_id == Search.id,
+    )
+    live = select(Search.id).where(Search.user_id == user_id, ~removed.exists())
+    bound: dict[str, uuid.UUID] = {}
+    for key, search_id in await session.execute(
+        select(_source_key, Search.id).where(
+            Search.id.in_(live), _source_key.startswith(prefix, autoescape=True)
+        )
+    ):
+        bound.setdefault(key, search_id)
+    for turn in await session.scalars(
+        select(Turn)
+        .where(
+            Turn.user_id == user_id,
+            Turn.search_id.in_(live),
+            cast(Turn.attachments, Text).contains(prefix, autoescape=True),
+        )
+        .order_by(Turn.created_at)
+    ):
+        assert turn.search_id is not None
+        for a in turn.attachments:
+            if a.key.startswith(prefix):
+                bound.setdefault(a.key, turn.search_id)
+    for key, search_id in await session.execute(
+        select(_origin_key, Candidate.search_id)
+        .join(Candidate, Candidate.person_id == Person.id)
+        .where(
+            Person.user_id == user_id,
+            Candidate.search_id.in_(live),
+            _origin_key.startswith(prefix, autoescape=True),
+        )
+        .order_by(Candidate.created_at)
+    ):
+        bound.setdefault(key, search_id)
+    return bound
+
+
+async def _named_today_files(session: AsyncSession, user_id: uuid.UUID) -> set[str]:
+    """Every Today file a row still names."""
+    prefix = storage.today_prefix(user_id)
+    named = set(
+        (
+            await session.scalars(
+                select(_source_key).where(
+                    Search.user_id == user_id, _source_key.startswith(prefix, autoescape=True)
+                )
+            )
+        ).all()
+    )
+    named |= set(
+        (
+            await session.scalars(
+                select(_origin_key).where(
+                    Person.user_id == user_id, _origin_key.startswith(prefix, autoescape=True)
+                )
+            )
+        ).all()
+    )
+    for turn in await session.scalars(
+        select(Turn).where(
+            Turn.user_id == user_id,
+            cast(Turn.attachments, Text).contains(prefix, autoescape=True),
+        )
+    ):
+        named |= {a.key for a in turn.attachments if a.key.startswith(prefix)}
+    return named
+
+
+async def sweep_today_files(session: AsyncSession, user_id: uuid.UUID, at: datetime) -> int:
+    """Delete the Today conversation's files 30 days after upload. A Today file a search still
+    uses (stored by older code) is moved into the search instead and kept this time, since the
+    move isn't committed yet; a copy already in a search goes as soon as no row names the
+    original. Returns how many went."""
+    bound = await _bound_today_files(session, user_id)
+    named = await _named_today_files(session, user_id)
+    for key, search_id in bound.items():
+        await move_today_file(session, user_id, key, search_id)
+    listed = await asyncio.to_thread(storage.today_files, user_id)
+    in_searches = await asyncio.to_thread(storage.search_file_names, user_id)
+    old = at - timedelta(days=TODAY_DAYS)
+    due = [
+        f.key
+        for f in listed
+        if f.key not in bound
+        and (f.modified <= old or (f.key not in named and storage.name_of(f.key) in in_searches))
+    ]
+    if due:
+        await asyncio.to_thread(storage.delete_files, user_id, due)
     return len(due)

@@ -11,9 +11,10 @@ Needs you is the open rows plus the recruiter's failed connections (`needs`), ha
 """
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import ValidationError
 from sqlalchemy import case, select
@@ -22,21 +23,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import signals
 from app.shapes import ANSWERS, PAYLOADS, DecisionKind, NextStep, dump
-from app.tables import Candidate, Connection, Decision, Search
+from app.tables import Candidate, Connection, Decision, Json, Search
 
 # Needs you's order: what's most urgent first.
-URGENCY: dict[str, int] = {"handoff": 0, "reply": 1, "message": 2, "person": 3, "proposal": 4}
-GATES = ("message", "reply", "handoff")
+URGENCY: dict[DecisionKind, int] = {
+    "handoff": 0,
+    "reply": 1,
+    "message": 2,
+    "person": 3,
+    "proposal": 4,
+    "resume": 5,
+}
+GATES: tuple[DecisionKind, ...] = ("message", "reply", "handoff")
 
 
 class DecisionRefused(ValueError):
     """The decision can't take this answer (it's closed, or the answer doesn't fit)."""
 
 
-def payload_of(kind: str, payload: dict[str, Any] | None) -> dict[str, Any]:
-    shape = PAYLOADS[kind].model_validate(payload or {})
-    out: dict[str, Any] = dump(shape)
-    return out
+def payload_of(kind: DecisionKind, payload: Mapping[str, object] | None) -> Json:
+    return dump(PAYLOADS[kind].model_validate(payload or {}))
 
 
 async def ask(
@@ -49,7 +55,7 @@ async def ask(
     search_id: uuid.UUID | None = None,
     candidate_id: uuid.UUID | None = None,
     message_id: uuid.UUID | None = None,
-    payload: dict[str, Any] | None = None,
+    payload: Mapping[str, object] | None = None,
     label: str = "Waiting for you",
 ) -> Decision:
     """Open a decision, or find the one this workflow already opened under `key`. For a gate
@@ -76,26 +82,39 @@ async def ask(
     if kind in GATES and candidate_id is not None and row.status == "open":
         candidate = await session.get(Candidate, candidate_id)
         if candidate is not None:
-            candidate.next_step = dump(
-                NextStep(
-                    kind="wait_you",
-                    label=label,
-                    decision_id=str(row.id),
-                    message_id=str(message_id) if message_id else None,
-                )
+            candidate.next_step = NextStep(
+                kind="wait_you",
+                label=label,
+                decision_id=str(row.id),
+                message_id=str(message_id) if message_id else None,
             )
     await session.flush()
     return row
 
 
+ANSWERED = "This has already been answered."
+
+
+def settled(session: AsyncSession) -> set[uuid.UUID]:
+    """The decisions this session resolved or withdrew, so an answer can tell its own work
+    from someone else's (`app.resolving.answer`)."""
+    found: set[uuid.UUID] = session.info.setdefault("settled_decisions", set())
+    return found
+
+
 async def resolve(
-    session: AsyncSession, decision: Decision, answer: dict[str, Any], *, signal: bool = True
-) -> bool:
-    """Record the answer. Returns False when the decision was already resolved or withdrawn
-    (nothing changes). Raises `DecisionRefused` for an answer that doesn't fit the kind."""
+    session: AsyncSession,
+    decision: Decision,
+    answer: Mapping[str, object],
+    *,
+    signal: bool = True,
+) -> None:
+    """Record the answer, holding the row. Raises `DecisionRefused` when the decision was
+    already resolved or withdrawn (another tab or the workflow got there first) and for an
+    answer that doesn't fit the kind."""
     await session.refresh(decision, with_for_update=True)
     if decision.status != "open":
-        return False
+        raise DecisionRefused(ANSWERED)
     try:
         shape = ANSWERS[decision.kind].model_validate(answer)
     except ValidationError as e:
@@ -104,17 +123,21 @@ async def resolve(
     decision.answer = dump(shape)
     decision.resolved_at = datetime.now(UTC)
     await session.flush()
+    settled(session).add(decision.id)
     if signal:
         signals.queue(session, decision.workflow_id, "decided", {"decision_id": str(decision.id)})
-    return True
 
 
 async def withdraw(session: AsyncSession, decision: Decision) -> bool:
+    """Withdraw an open decision, holding the row so an answer given meanwhile stands.
+    Returns False when it was already closed."""
+    await session.refresh(decision, with_for_update=True)
     if decision.status != "open":
         return False
     decision.status = "withdrawn"
     decision.resolved_at = datetime.now(UTC)
     await session.flush()
+    settled(session).add(decision.id)
     return True
 
 
@@ -173,16 +196,15 @@ async def withdraw_for(
     return len(rows)
 
 
-# --- Needs you -------------------------------------------------------------------------------
-
 Group = Literal["handoffs", "replies", "drafts", "people", "proposals", "connections"]
 GROUPS: tuple[Group, ...] = ("handoffs", "replies", "drafts", "people", "proposals", "connections")
-GROUP_OF: dict[str, Group] = {
+GROUP_OF: dict[DecisionKind, Group] = {
     "handoff": "handoffs",
     "reply": "replies",
     "message": "drafts",
     "person": "people",
     "proposal": "proposals",
+    "resume": "proposals",
 }
 LABELS: dict[Group, str] = {
     "handoffs": "Handed to you",
@@ -229,8 +251,10 @@ def card_of(d: Decision) -> tuple[str, str]:
     if d.kind == "message":
         return "draft", f"message:{d.message_id}"
     if d.kind == "reply":
-        reply_id = (d.payload or {}).get("reply_id")
+        reply_id = d.payload.get("reply_id")
         return "reply", f"message:{reply_id or d.message_id}"
+    if d.kind == "resume":
+        return "resume", f"decision:{d.id}"
     return "proposal", f"decision:{d.id}"
 
 

@@ -8,28 +8,36 @@ import { navigate } from "@/lib/router";
 import { reloadSearches } from "@/lib/searches";
 import { withViewTransition } from "@/lib/transition";
 
-export type PendingMessage = { body: string; files: Upload[] };
+interface PendingMessage {
+    body: string;
+    files: Upload[];
+}
 
 const pending = new Map<string, PendingMessage>();
 
-export function setPendingMessage(searchId: string, message: PendingMessage): void {
-  pending.set(searchId, message);
+function setPendingMessage(searchId: string, message: PendingMessage): void {
+    pending.set(searchId, message);
 }
 
 /** The message waiting for this search, once: a reload doesn't send it twice. */
 export function takePendingMessage(searchId: string): PendingMessage | null {
-  const message = pending.get(searchId) ?? null;
-  pending.delete(searchId);
-  return message;
+    const message = pending.get(searchId) ?? null;
+    pending.delete(searchId);
+    return message;
 }
 
 /** Create a draft search and go to it with the message ready to send. Rejects with the API's
     error when the search can't be created. */
-export async function startSearch(message: PendingMessage, create: typeof createSearch = createSearch): Promise<string> {
-  const search = await create();
-  setPendingMessage(search.id, message);
-  reloadSearches().catch(() => undefined);
-  // The composer glides from the middle of New search to the bottom of the new thread.
-  withViewTransition(() => navigate(`/searches/${encodeURIComponent(search.id)}`));
-  return search.id;
+export async function startSearch(
+    message: PendingMessage,
+    create: typeof createSearch = createSearch,
+): Promise<string> {
+    const search = await create();
+    setPendingMessage(search.id, message);
+    reloadSearches().catch(() => undefined);
+    // The composer glides from the middle of New search to the bottom of the new thread.
+    withViewTransition(() => {
+        navigate(`/searches/${encodeURIComponent(search.id)}`);
+    });
+    return search.id;
 }

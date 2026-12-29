@@ -16,7 +16,7 @@ def test_each_workflow_starts_from_the_ids_the_domain_queued() -> None:
     assert search == SearchInput(search_id="s-1", timing=t)
     candidate = workflow_input("CandidateWorkflow", {"candidate_id": "c-1"}, t)
     assert candidate == CandidateInput(candidate_id="c-1", timing=t)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Unknown workflow type"):
         workflow_input("NoSuchWorkflow", {}, t)
 
 

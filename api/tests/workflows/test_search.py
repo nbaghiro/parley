@@ -4,16 +4,21 @@ approving and starting candidate workflows, find more, rescoring, pause and clos
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import WorkflowExecutionStatus
 
 from app import candidates, decisions, searches, signals
+from app.cards import proposal as proposal_card
+from app.cards.base import Ref
 from app.providers import fake_people
-from app.tables import Candidate, Decision, Person, Search, Turn
+from app.providers.fake_outreach import FakeGmail
+from app.shapes import CardRef
+from app.tables import Candidate, Decision, Message, Person, Search, Turn, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.workflows.conftest import GRACE, Flow, eventually, fetch, fetch_all
+from tests.helpers import eventually
+from tests.workflows.conftest import GRACE, Flow, count, fetch, fetch_all
 
 DAY = timedelta(days=1)
 
@@ -38,11 +43,6 @@ def wf(search: Search) -> str:
     return signals.search_workflow(search.id)
 
 
-async def count(query: object) -> int:
-    value = await fetch(query)
-    return int(value or 0)
-
-
 async def rounds(search: Search) -> list[Turn]:
     return await fetch_all(
         select(Turn).where(Turn.search_id == search.id, Turn.kind == "update").order_by(Turn.key)
@@ -64,9 +64,10 @@ async def test_starting_a_search_sources_a_round_and_proposes(
     await start(session, flow, setup.search)
     posted = await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     assert posted[0].key == f"round:{setup.search.id}:0"
-    assert [c["type"] for c in posted[0].cards] == ["people"]
+    assert [c.type for c in posted[0].cards] == ["people"]
     asked = await person_decisions(setup.search)
-    assert asked and all(d.workflow_id == wf(setup.search) for d in asked)
+    assert asked
+    assert all(d.workflow_id == wf(setup.search) for d in asked)
 
     # Approving one starts their candidate workflow.
     c = await session.get(Candidate, asked[0].candidate_id)
@@ -189,6 +190,33 @@ async def test_a_rubric_change_rescores_and_proposes_who_now_fits(
     await flow.keep("search-rescored", wf(setup.search))
 
 
+async def test_a_lost_rubric_change_is_picked_up_when_the_search_looks_again(
+    session: AsyncSession, flow: Flow, make_user: MakeUser
+) -> None:
+    """The line moved but `rubric_changed` never reached the workflow. Outside Autopilot the
+    next look (by the next round at the latest) still reports the people now at the line, so
+    they're proposed then."""
+    setup = await ready(session, make_user)
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+    below = await fetch_all(
+        select(Candidate).where(
+            Candidate.search_id == setup.search.id, Candidate.stage == "new", Candidate.fit < 80
+        )
+    )
+    assert below
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    await searches.edit_section(session, search, "line", min(c.fit or 0 for c in below), by="you")
+    await session.commit()
+    signals.discard(session)
+    await flow.skip(DAY + timedelta(minutes=1))
+    await eventually(
+        lambda: person_decisions(setup.search),
+        lambda asked: {d.candidate_id for d in asked} >= {c.id for c in below},
+    )
+
+
 async def test_closing_stops_candidates_and_proposes_a_closing_note(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
@@ -219,16 +247,18 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
     proposal = await fetch(
         select(Decision).where(Decision.kind == "proposal", Decision.search_id == search.id)
     )
-    assert proposal is not None and proposal.key == "closing_note"
+    assert proposal is not None
+    assert proposal.key == "closing_note"
     # The count is taken when the search closes. A send that passed its gate just before the
     # close can still land after it, so the count may be behind by the sends in flight; accepting
     # the note (below) reaches everyone in conversation at that moment, which is what matters.
-    counted = int(proposal.payload["why"].split(" ", 1)[0])
+    why = proposal.payload["why"]
+    assert isinstance(why, str)
+    counted = int(why.split(" ", 1)[0])
     assert 1 <= counted <= len(talking)
     posted = await fetch(select(Turn).where(Turn.key == f"proposal:{proposal.id}"))
-    assert posted is not None and posted.cards == [
-        {"type": "proposal", "ref": f"decision:{proposal.id}"}
-    ]
+    assert posted is not None
+    assert posted.cards == [CardRef(type="proposal", ref=f"decision:{proposal.id}")]
     for candidate_id in talking:
         await flow.finished(signals.candidate_workflow(candidate_id))
     # The closing note is still for the recruiter to answer, in Needs you.
@@ -237,10 +267,6 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
     assert datetime.now(UTC) - (search.closed_at or datetime.now(UTC)) < timedelta(minutes=5)
 
     # Accepting it sends each of them a short note from the recruiter's Gmail.
-    from app.cards import proposal as proposal_card
-    from app.cards.base import Ref
-    from app.providers.fake_outreach import FakeGmail
-    from app.tables import Message, User
 
     before = len(FakeGmail.sent)
     user = await session.get(User, setup.user.id)
@@ -265,7 +291,7 @@ async def test_autopilot_stops_at_the_target_and_tops_up_when_someone_leaves(
     await start(session, flow, setup.search)
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
 
-    def in_stage(stage: str) -> Any:
+    def in_stage(stage: str) -> Select[int]:
         return (
             select(func.count())
             .select_from(Candidate)
@@ -273,7 +299,9 @@ async def test_autopilot_stops_at_the_target_and_tops_up_when_someone_leaves(
         )
 
     assert await count(in_stage("approved")) == 2
-    line = (await fetch(select(Search).where(Search.id == setup.search.id))).brief["line"]["value"]
+    found = await fetch(select(Search).where(Search.id == setup.search.id))
+    assert found is not None
+    line = found.brief.line.value
     kept = await count(
         select(func.count())
         .select_from(Candidate)
@@ -291,10 +319,13 @@ async def test_autopilot_stops_at_the_target_and_tops_up_when_someone_leaves(
             Candidate.search_id == setup.search.id, Candidate.stage == "approved"
         )
     )
+    assert first is not None
     p = await session.get(Person, first.person_id)
     c = await session.get(Candidate, first.id)
     search = await session.get(Search, setup.search.id)
-    assert c is not None and p is not None and search is not None
+    assert c is not None
+    assert p is not None
+    assert search is not None
     await candidates.decide(session, search, [(c, p)], "skip", actor="you", why="Not now")
     await flow.send(session)
     await eventually(lambda: count(in_stage("approved")), lambda n: n == 2)

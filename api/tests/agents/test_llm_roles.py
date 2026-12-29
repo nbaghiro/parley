@@ -1,17 +1,18 @@
 """Choosing a model per role (`app.agents.llm`) and the settings behind it."""
 
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import AsyncIterator, Iterator, Sequence
 
 import pytest
 from pydantic import BaseModel
 
 from app.agents.claude import ClaudeLLM
+from app.agents.engine import Msg, Usage
 from app.agents.fake import FakeLLM
 from app.agents.gemini import GeminiLLM
 from app.agents.llm import RoutedLLM, get_llm, llm_for
-from app.agents.runtime import Effort, Msg, StreamItem, Structured, SystemBlock, Tool, Usage
+from app.agents.runtime import AnyTool, Effort, StreamItem, Structured, SystemBlock, TextDelta
 from app.settings import Settings, get_settings
+from tests.unit.test_config import production as production_settings
 
 ROLE_VARS = ("LLM", "LLM_CHAT", "LLM_SOURCE", "LLM_WRITE", "LLM_CALLS")
 
@@ -48,7 +49,8 @@ def test_roles_override_the_default(env: pytest.MonkeyPatch) -> None:
     use(env, LLM="anthropic", LLM_CALLS="gemini", LLM_SOURCE="gemini")
     chat = llm_for("chat")
     assert isinstance(chat, RoutedLLM)
-    assert isinstance(chat.turns, ClaudeLLM) and isinstance(chat.calls, GeminiLLM)
+    assert isinstance(chat.turns, ClaudeLLM)
+    assert isinstance(chat.calls, GeminiLLM)
     assert isinstance(llm_for("source"), GeminiLLM)
     assert isinstance(llm_for("calls"), GeminiLLM)
     settings = get_settings()
@@ -74,12 +76,17 @@ class Recorder:
         self.label = label
         self.calls: list[str] = []
 
-    async def _items(self) -> Any:
-        yield self.label
+    async def _items(self) -> AsyncIterator[StreamItem]:
+        yield TextDelta(self.label)
 
     def stream(
-        self, *, system: list[SystemBlock], history: list[Msg], tools: list[Tool], effort: Effort
-    ) -> Any:
+        self,
+        *,
+        system: list[SystemBlock],
+        history: list[Msg],
+        tools: Sequence[AnyTool],
+        effort: Effort,
+    ) -> AsyncIterator[StreamItem]:
         self.calls.append("stream")
         return self._items()
 
@@ -93,46 +100,25 @@ class Recorder:
 async def test_routed_streams_on_one_model_and_calls_the_other() -> None:
     turns, calls = Recorder("turns"), Recorder("calls")
     routed = RoutedLLM(turns=turns, calls=calls)
-    items: list[StreamItem | str] = [
+    items: list[StreamItem] = [
         i async for i in routed.stream(system=[], history=[], tools=[], effort="low")
     ]
-    assert items == ["turns"]
+    assert items == [TextDelta("turns")]
     answer = await routed.structured(
         name="score", system="s", user="u", schema=BaseModel, effort="low"
     )
     assert answer.data == {"from": "calls"}
-    assert turns.calls == ["stream"] and calls.calls == ["structured:score"]
+    assert turns.calls == ["stream"]
+    assert calls.calls == ["structured:score"]
 
 
 def production(**overrides: str) -> Settings:
-    values = {
-        "environment": "production",
-        "secret_key": "x" * 48,
-        "app_url": "https://parley.example",
-        "api_url": "https://api.parley.example",
-        "neon_auth_url": "https://main.neonauth.example/neondb/auth",
-        "auth_dev_issuer": "false",
-        "fake_providers": "false",
-        "millionverifier_api_key": "mv-key",
-        "pdl_api_key": "pdl-key",
-        "google_client_id": "client-id",
-        "google_client_secret": "client-secret",
-        "llm": "anthropic",
-        "anthropic_api_key": "a-key",
-        "gemini_api_key": "",
-        "llm_chat": "",
-        "llm_source": "",
-        "llm_write": "",
-        "llm_calls": "",
-        "temporal_address": "parley.a1b2c.tmprl.cloud:7233",
-        "temporal_api_key": "temporal-key",
-        "storage_url": "r2://parley-files",
-        "r2_endpoint": "https://account.r2.cloudflarestorage.com",
-        "r2_access_key_id": "r2-id",
-        "r2_secret_access_key": "r2-secret",
-    }
-    values.update(overrides)
-    return Settings.model_validate(values)
+    """Production settings (`tests.unit.test_config.production`) with no per-role override and
+    no Gemini key unless a test sets them."""
+    blank = dict.fromkeys(
+        ("gemini_api_key", "llm_chat", "llm_source", "llm_write", "llm_calls"), ""
+    )
+    return production_settings(**(blank | overrides))
 
 
 def test_production_accepts_either_provider_with_its_key() -> None:

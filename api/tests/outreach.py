@@ -2,22 +2,21 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import demo, scoring
+from app import addresses, demo, scoring
 from app.providers import gmail
-from app.shapes import Brief, Footer, QuietHours, Rules, Step, dump
-from app.tables import Candidate, Connection, Message, Person, Search, User
+from app.shapes import Footer, Origin, Profile, QuietHours, Rules, Step, Verdict
+from app.tables import Candidate, Connection, Message, Person, PersonEmail, Search, User
 from tests.conftest import MakeUser
 
-ORIGIN = {"kind": "paste", "fetched_at": "2026-11-01T00:00:00Z"}
+ORIGIN = Origin(kind="paste", fetched_at=datetime(2026, 11, 1, tzinfo=UTC))
 VERDICTS = [
-    {"line": "Payments or ledger experience", "result": "met", "evidence": "Ledger work."},
-    {"line": "Go or Java in production", "result": "met", "evidence": "Go services."},
-    {"line": "Seniority and scope", "result": "met", "evidence": "Staff engineer."},
-    {"line": "Location fit", "result": "met", "evidence": "Toronto."},
+    Verdict(line="Payments or ledger experience", result="met", evidence="Ledger work."),
+    Verdict(line="Go or Java in production", result="met", evidence="Go services."),
+    Verdict(line="Seniority and scope", result="met", evidence="Staff engineer."),
+    Verdict(line="Location fit", result="met", evidence="Toronto."),
 ]
 SEQUENCE = [
     Step(day=0, channel="email", label="Intro"),
@@ -25,7 +24,7 @@ SEQUENCE = [
 ]
 
 
-def rules(**changes: Any) -> Rules:
+def rules(**changes: object) -> Rules:
     """Rules that never hold a send back: no quiet hours, a postal address in the footer, and
     every message approved by the recruiter."""
     base = Rules(
@@ -50,16 +49,16 @@ async def ready(
     *,
     email: str = "avery@example.com",
     gmail_token: str | None = "fake-refresh-ok",
-    **rule_changes: Any,
+    **rule_changes: object,
 ) -> Setup:
     made = await make_user(email=email)
     user = await session.get(User, made.id)
     assert user is not None
-    user.rules = dump(rules(**rule_changes))
+    user.rules = rules(**rule_changes)
     search = Search(
         user_id=user.id,
         title="Senior Backend Engineer, Payments",
-        brief=demo._payments_brief(),
+        brief=demo.payments_brief(),
         status="running",
         started_at=datetime.now(UTC) - timedelta(days=1),
     )
@@ -86,7 +85,7 @@ async def candidate(
     company: str = "Lumen Pay",
     verified: str | None = "verified",
     search: Search | None = None,
-    verdicts: list[dict[str, Any]] | None = None,
+    verdicts: list[Verdict] | None = None,
 ) -> Candidate:
     if linkedin is ...:
         linkedin = "https://www.linkedin.com/in/" + name.lower().replace(" ", "-")
@@ -98,11 +97,9 @@ async def candidate(
     person = Person(
         user_id=setup.user.id,
         name=name,
-        email=email,
-        email_status=verified if email and verified else "unknown",
-        email_checked_at=datetime.now(UTC) if email and verified else None,
+        emails=[address(setup.user, email, verified)] if email else [],
         linkedin=linkedin if isinstance(linkedin, str) else None,
-        profile={"title": "Staff Engineer, Payments", "company": company, "location": "Toronto"},
+        profile=Profile(title="Staff Engineer, Payments", company=company, location="Toronto"),
         origin=ORIGIN,
     )
     session.add(person)
@@ -113,14 +110,31 @@ async def candidate(
         search_id=chosen.id,
         person_id=person.id,
         verdicts=found,
-        fit=scoring.fit(
-            scoring.verdicts_of(found), Brief.model_validate(chosen.brief).rubric.value
-        ),
+        fit=scoring.fit(found, chosen.brief.rubric.value),
         stage=stage,
     )
     session.add(c)
     await session.commit()
     return c
+
+
+def address(user: User, email: str, verified: str | None = "verified") -> PersonEmail:
+    """One address for a new person: `verified` is its status (checked a moment ago), or None
+    for one nobody has checked."""
+    return PersonEmail(
+        user_id=user.id,
+        email=email.lower(),
+        kind=addresses.kind_of(email),
+        source="paste",
+        status=verified or "unknown",
+        checked_at=datetime.now(UTC) if verified else None,
+    )
+
+
+def email_of(person: Person) -> PersonEmail:
+    """The person's only address."""
+    [row] = person.emails
+    return row
 
 
 async def person_of(session: AsyncSession, c: Candidate) -> Person:
@@ -158,6 +172,10 @@ async def message(
         thread_id=thread_id,
         external_id=f"ext-{c.id}-{sent_at.timestamp()}" if sent_at else None,
     )
+    if channel == "email" and status in ("sending", "sent"):
+        person = await person_of(session, c)
+        first = addresses.first_choice(person.emails, datetime.now(UTC))
+        m.address = first.email if first else None
     session.add(m)
     await session.commit()
     return m

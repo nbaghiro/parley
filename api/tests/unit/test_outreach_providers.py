@@ -46,22 +46,29 @@ async def test_findymail_by_profile_then_by_name() -> None:
 
 
 @respx.mock
-async def test_findymail_keeps_work_addresses_and_reports_failures() -> None:
+async def test_findymail_keeps_any_address_and_reports_failures() -> None:
     adapter = findymail.FindymailProvider("k")
     respx.post(FIND_NAME).mock(
-        return_value=Response(200, json={"contact": {"email": "maya@gmail.com"}})
+        return_value=Response(200, json={"contact": {"email": "Maya@Gmail.com"}})
     )
-    assert await adapter.find(name="Maya Okafor", company="Lumen", linkedin=None) is None
+    found = await adapter.find(name="Maya Okafor", company="Lumen", linkedin=None)
+    assert found == findymail.FoundEmail("maya@gmail.com", "findymail")
     respx.post(FIND_NAME).mock(return_value=Response(404, json={"error": "not found"}))
     assert await adapter.find(name="Maya Okafor", company="Lumen", linkedin=None) is None
     respx.post(FIND_NAME).mock(return_value=Response(401))
     with pytest.raises(ProviderError) as refused:
         await adapter.find(name="Maya Okafor", company="Lumen", linkedin=None)
-    assert refused.value.rejected and str(refused.value) == "Findymail: answered 401"
+    assert refused.value.rejected
+    assert str(refused.value) == "Findymail: answered 401"
     respx.post(FIND_NAME).mock(return_value=Response(503))
     with pytest.raises(ProviderError) as down:
         await adapter.find(name="Maya Okafor", company="Lumen", linkedin=None)
     assert not down.value.rejected
+    # An answer Findymail charged for but Parley can't read isn't "no email".
+    for unreadable in (Response(200, text="<html>"), Response(200, json=["maya@lumen.example"])):
+        respx.post(FIND_NAME).mock(return_value=unreadable)
+        with pytest.raises(ProviderError):
+            await adapter.find(name="Maya Okafor", company="Lumen", linkedin=None)
 
 
 @pytest.mark.parametrize(
@@ -82,7 +89,8 @@ async def test_millionverifier_results(answer: str, result: str) -> None:
     found = await millionverifier.MillionVerifierProvider("mv").verify("a@b.example")
     assert (found.result, found.detail) == (result, answer)
     params = route.calls[0].request.url.params
-    assert params["api"] == "mv" and params["email"] == "a@b.example"
+    assert params["api"] == "mv"
+    assert params["email"] == "a@b.example"
 
 
 @respx.mock
@@ -100,7 +108,6 @@ async def test_millionverifier_failures_never_read_as_invalid() -> None:
 
 @respx.mock
 async def test_gmail_sends_with_a_refreshed_token_and_caches_it() -> None:
-    gmail.GoogleGmail._access.clear()
     token = respx.post(gmail.TOKEN_URL).mock(
         return_value=Response(200, json={"access_token": "at", "expires_in": 3600})
     )
@@ -134,7 +141,6 @@ async def test_gmail_sends_with_a_refreshed_token_and_caches_it() -> None:
 async def test_gmail_send_errors(
     status: int, body: dict[str, object], auth: bool, transient: bool, unconfirmed: bool
 ) -> None:
-    gmail.GoogleGmail._access.clear()
     respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
     respx.post(f"{gmail.API}/messages/send").mock(return_value=Response(status, json=body))
     with pytest.raises(gmail.GmailError) as e:
@@ -210,7 +216,6 @@ DAILY = "Daily Limit Exceeded. The quota will be reset at midnight Pacific Time 
 async def test_gmail_403s_tell_a_quota_from_a_lost_permission(
     body: dict[str, object], auth: bool, limit: str | None
 ) -> None:
-    gmail.GoogleGmail._access.clear()
     respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
     respx.post(f"{gmail.API}/messages/send").mock(return_value=Response(403, json=body))
     with pytest.raises(gmail.GmailError) as e:
@@ -220,9 +225,15 @@ async def test_gmail_403s_tell_a_quota_from_a_lost_permission(
     assert not e.value.unconfirmed
 
 
+@respx.mock
 async def test_a_429_is_a_rate_limit() -> None:
-    error = gmail._classify(Response(429, json={"error": {"status": "RESOURCE_EXHAUSTED"}}))
-    assert (error.limit, error.transient, error.auth) == ("rate", True, False)
+    respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
+    respx.post(f"{gmail.API}/messages/send").mock(
+        return_value=Response(429, json={"error": {"status": "RESOURCE_EXHAUSTED"}})
+    )
+    with pytest.raises(gmail.GmailError) as e:
+        await gmail.GoogleGmail("cid", "secret").send("rt", b"x", thread_id=None)
+    assert (e.value.limit, e.value.transient, e.value.auth) == ("rate", True, False)
 
 
 @pytest.mark.parametrize(
@@ -243,7 +254,6 @@ async def test_a_429_is_a_rate_limit() -> None:
 async def test_gmail_send_network_failures(
     error: Exception, transient: bool, unconfirmed: bool
 ) -> None:
-    gmail.GoogleGmail._access.clear()
     respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
     respx.post(f"{gmail.API}/messages/send").mock(side_effect=error)
     with pytest.raises(gmail.GmailError) as e:
@@ -253,32 +263,44 @@ async def test_gmail_send_network_failures(
 
 @respx.mock
 async def test_a_send_answer_gmail_cant_read_is_unconfirmed() -> None:
-    gmail.GoogleGmail._access.clear()
     respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
     respx.post(f"{gmail.API}/messages/send").mock(return_value=Response(200, text="<html>"))
     with pytest.raises(gmail.GmailError) as e:
         await gmail.GoogleGmail("cid", "secret").send("rt", b"x", thread_id=None)
-    assert e.value.unconfirmed and not e.value.transient
+    assert e.value.unconfirmed
+    assert not e.value.transient
 
 
 @respx.mock
 async def test_a_token_endpoint_timeout_is_retried() -> None:
-    gmail.GoogleGmail._access.clear()
     respx.post(gmail.TOKEN_URL).mock(side_effect=httpx.ReadTimeout("slow"))
     send = respx.post(f"{gmail.API}/messages/send")
     with pytest.raises(gmail.GmailError) as e:
         await gmail.GoogleGmail("cid", "secret").send("rt", b"x", thread_id=None)
-    assert e.value.transient and not e.value.unconfirmed
+    assert e.value.transient
+    assert not e.value.unconfirmed
     assert send.call_count == 0
 
 
 @respx.mock
 async def test_a_revoked_refresh_token_is_an_auth_error() -> None:
-    gmail.GoogleGmail._access.clear()
     respx.post(gmail.TOKEN_URL).mock(return_value=Response(400, json={"error": "invalid_grant"}))
     with pytest.raises(gmail.GmailError) as e:
         await gmail.GoogleGmail("cid", "secret").send("rt-gone", b"x", thread_id=None)
     assert e.value.auth
+
+
+@respx.mock
+async def test_token_and_profile_answers_gmail_cant_read_are_gmail_errors() -> None:
+    respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, text="<html>"))
+    with pytest.raises(gmail.GmailError):
+        await gmail.GoogleGmail("cid", "secret").exchange("code", hint="a@b.example")
+    respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(200, json={"access_token": "at", "refresh_token": "rt"})
+    )
+    respx.get(f"{gmail.API}/profile").mock(return_value=Response(200, text="<html>"))
+    with pytest.raises(gmail.GmailError):
+        await gmail.GoogleGmail("cid", "secret").exchange("code", hint="a@b.example")
 
 
 @respx.mock
@@ -300,7 +322,8 @@ def test_a_grant_round_trips_sealed() -> None:
 async def test_the_fakes() -> None:
     finder = FakeFindymail()
     found = await finder.find(name="Tomás Álvarez", company="Harbour Bank", linkedin=None)
-    assert found is not None and found.email == "tomas.alvarez@harbourbank.example"
+    assert found is not None
+    assert found.email == "tomas.alvarez@harbourbank.example"
     assert await finder.find(name="Owen Grant", company="Stealth Startup", linkedin="x") is None
     verifier = FakeMillionVerifier()
     assert (await verifier.verify("a@b.example")).result == "verified"
@@ -310,7 +333,8 @@ async def test_the_fakes() -> None:
         await verifier.verify("unverifiable@x.example")
     fake = FakeGmail()
     grant = await fake.exchange("fake-gmail-ok", hint="Avery@Example.com")
-    assert grant.email == "avery@example.com" and grant.complete
+    assert grant.email == "avery@example.com"
+    assert grant.complete
     with pytest.raises(gmail.GmailError) as e:
         await fake.send("fake-refresh-revoked", b"To: a@b.example\r\n\r\nx", thread_id=None)
     assert e.value.auth

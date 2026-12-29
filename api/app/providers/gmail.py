@@ -41,8 +41,10 @@ status; only a 403 with a permission reason (or none) is an `auth` failure.
 
 `unconfirmed` marks a send whose request may have reached Gmail with no answer
 Parley can trust (a read or write timeout, a connection dropped mid-answer, a 5xx, an answer it
-can't read): Gmail may have taken it, so it's never retried. The send activity fails it for the
-recruiter to check their Sent folder, the same as a send that stopped mid-way.
+can't read): Gmail may have taken it, so it's never sent again. The retry looks for it with
+`find_sent`, twice a few minutes apart since Gmail's search can lag, and when both miss the
+message fails for the recruiter to check their Sent folder (`app.sending`), the same as a send
+that stopped mid-way.
 
 The grant is stored sealed (`app.crypto.seal(..., purpose="oauth")`) as JSON
 `{"refresh_token", "scopes"}`; `secret_for` and `refresh_token_of` write and read it.
@@ -57,10 +59,11 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import ClassVar, Literal, Protocol
 from urllib.parse import urlencode
 
 import httpx
+from pydantic import BaseModel, Field, ValidationError
 
 from app import crypto
 from app.settings import get_settings
@@ -87,6 +90,10 @@ NEVER_SENT = (
     httpx.PoolTimeout,
     httpx.UnsupportedProtocol,
 )
+
+
+# Gmail refused because of a sending quota ("daily") or a rate limit ("rate").
+Limit = Literal["daily", "rate"]
 
 
 @dataclass(frozen=True)
@@ -143,7 +150,7 @@ class GmailError(Exception):
         auth: bool = False,
         transient: bool = False,
         unconfirmed: bool = False,
-        limit: str | None = None,
+        limit: Limit | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -151,7 +158,6 @@ class GmailError(Exception):
         self.auth = auth
         self.transient = transient or limit is not None
         self.unconfirmed = unconfirmed
-        # "daily" or "rate" when Gmail refused because of a sending quota or rate limit.
         self.limit = limit
 
 
@@ -180,7 +186,8 @@ class Gmail(Protocol):
 
     async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
         """The sent message carrying this Message-ID header, if Gmail has one: how a send that
-        stopped half way finds out whether it went."""
+        stopped half way finds out whether it went. Gmail's search can lag behind a send, so
+        None isn't proof it didn't."""
         ...
 
 
@@ -229,22 +236,27 @@ AUTH_REASONS = frozenset(
 )
 
 
-def _reasons(error: dict[str, Any]) -> set[str]:
-    """The `reason` of each entry in `errors` (Gmail's v1 shape) and `details` (the newer
-    google.rpc shape)."""
-    found: set[str] = set()
-    for key in ("errors", "details"):
-        items = error.get(key)
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            if isinstance(item, dict) and isinstance(item.get("reason"), str):
-                found.add(item["reason"])
-    return found
+class _Reason(BaseModel):
+    reason: str | None = None
 
 
-def _limit(reasons: set[str], message: str) -> str | None:
-    """ "daily", "rate" or None: whether this refusal is a sending quota or rate limit."""
+class _Error(BaseModel):
+    status: str | None = None
+    message: str | None = None
+    # `errors` is Gmail's v1 shape, `details` the newer google.rpc one.
+    errors: list[_Reason] = Field(default_factory=list)
+    details: list[_Reason] = Field(default_factory=list)
+
+    @property
+    def reasons(self) -> set[str]:
+        return {r.reason for r in [*self.errors, *self.details] if r.reason}
+
+
+class _ErrorBody(BaseModel):
+    error: _Error | str | None = None
+
+
+def _limit(reasons: set[str], message: str) -> Limit | None:
     if reasons & DAILY_REASONS:
         return "daily"
     if reasons & RATE_REASONS:
@@ -259,18 +271,17 @@ def _limit(reasons: set[str], message: str) -> str | None:
 
 def _classify(resp: httpx.Response) -> GmailError:
     try:
-        body: Any = resp.json()
-    except ValueError:
-        body = {}
-    error = body.get("error") if isinstance(body, dict) else None
+        error = _ErrorBody.model_validate_json(resp.content).error
+    except ValidationError:
+        error = None
     status = resp.status_code
     code = error if isinstance(error, str) else ""
     reasons: set[str] = set()
     message = ""
-    if isinstance(error, dict):
-        code = str(error.get("status") or error.get("message") or "")
-        reasons = _reasons(error)
-        message = str(error.get("message") or "")
+    if isinstance(error, _Error):
+        code = error.status or error.message or ""
+        reasons = error.reasons
+        message = error.message or ""
     if code == "invalid_grant" or status == 401:
         return GmailError(
             "Google no longer accepts Parley's access to this Gmail", status=status, auth=True
@@ -293,17 +304,83 @@ def _classify(resp: httpx.Response) -> GmailError:
     return GmailError(f"Gmail refused the message ({status} {code})".strip(), status=status)
 
 
-def _listed(message: dict[str, Any]) -> Listed | None:
-    found, thread = message.get("id"), message.get("threadId")
-    if not isinstance(found, str) or not isinstance(thread, str):
-        return None
-    labels = message.get("labelIds")
-    return Listed(found, thread, tuple(str(x) for x in labels) if isinstance(labels, list) else ())
+class _Token(BaseModel):
+    access_token: str
+    refresh_token: str | None = None
+    scope: str = ""
+    expires_in: float = 3600.0
+
+
+class _Profile(BaseModel):
+    email: str | None = Field(default=None, alias="emailAddress")
+    history_id: str | int | None = Field(default=None, alias="historyId")
+
+
+class _Message(BaseModel):
+    id: str | None = None
+    thread_id: str | None = Field(default=None, alias="threadId")
+    labels: tuple[str, ...] = Field(default=(), alias="labelIds")
+
+    @property
+    def listed(self) -> Listed | None:
+        """`None` for an entry without both ids, which is skipped rather than failing the page."""
+        if self.id is None or self.thread_id is None:
+            return None
+        return Listed(self.id, self.thread_id, self.labels)
+
+
+class _Added(BaseModel):
+    message: _Message
+
+
+class _HistoryEntry(BaseModel):
+    id: str | None = None
+    added: list[_Added] = Field(default_factory=list, alias="messagesAdded")
+
+
+class _History(BaseModel):
+    history: list[_HistoryEntry] = Field(default_factory=list)
+    history_id: str | int | None = Field(default=None, alias="historyId")
+    next_page: str | None = Field(default=None, alias="nextPageToken")
+
+
+class _Messages(BaseModel):
+    messages: list[_Message] = Field(default_factory=list)
+    next_page: str | None = Field(default=None, alias="nextPageToken")
+
+
+class _Raw(BaseModel):
+    id: str | None = None
+    thread_id: str = Field(alias="threadId")
+    raw: str
+    labels: tuple[str, ...] = Field(default=(), alias="labelIds")
+    internal_date: str | int | None = Field(default=None, alias="internalDate")
+
+
+class _SentAnswer(BaseModel):
+    id: str
+    thread_id: str = Field(alias="threadId")
+
+
+def _parsed[M: BaseModel](shape: type[M], resp: httpx.Response, error: GmailError) -> M:
+    """The answer read as `shape`, or `error` when it isn't one."""
+    try:
+        return shape.model_validate_json(resp.content)
+    except ValidationError as e:
+        raise error from e
+
+
+def _unreadable() -> GmailError:
+    return GmailError("Gmail sent an answer Parley can't read", transient=True)
 
 
 class GoogleGmail:
     # Access tokens by a hash of the refresh token, shared across instances in one process.
-    _access: dict[str, tuple[str, float]] = {}  # noqa: RUF012
+    _access: ClassVar[dict[str, tuple[str, float]]] = {}
+
+    @classmethod
+    def forget_tokens(cls) -> None:
+        cls._access.clear()
 
     def __init__(self, client_id: str, client_secret: str) -> None:
         self._id = client_id
@@ -323,7 +400,7 @@ class GoogleGmail:
         }
         return f"{AUTH_URL}?{urlencode(params)}"
 
-    async def _token(self, data: dict[str, str]) -> dict[str, Any]:
+    async def _token(self, data: dict[str, str]) -> _Token:
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 resp = await client.post(
@@ -336,21 +413,17 @@ class GoogleGmail:
             ) from e
         if resp.status_code >= 400:
             raise _classify(resp)
-        body = resp.json()
-        if not isinstance(body, dict) or not isinstance(body.get("access_token"), str):
-            raise GmailError("Google sent a token answer Parley can't read")
-        return body
+        return _parsed(_Token, resp, GmailError("Google sent a token answer Parley can't read"))
 
     async def exchange(self, code: str, *, hint: str) -> Grant:
         body = await self._token(
             {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri()}
         )
-        refresh = body.get("refresh_token")
-        if not isinstance(refresh, str) or not refresh:
+        refresh = body.refresh_token
+        if not refresh:
             raise GmailError("Google didn't return a refresh token")
-        scopes = tuple(str(body.get("scope", "")).split())
-        access = str(body["access_token"])
-        self._remember(refresh, access, body.get("expires_in"))
+        access = body.access_token
+        self._remember(refresh, access, body.expires_in)
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 resp = await client.get(
@@ -362,27 +435,25 @@ class GoogleGmail:
             ) from e
         if resp.status_code >= 400:
             raise _classify(resp)
-        email = resp.json().get("emailAddress")
-        if not isinstance(email, str) or "@" not in email:
+        email = _parsed(_Profile, resp, GmailError("Gmail didn't say which address this is")).email
+        if not email or "@" not in email:
             raise GmailError("Gmail didn't say which address this is")
-        return Grant(refresh_token=refresh, scopes=scopes, email=email.lower())
+        return Grant(refresh_token=refresh, scopes=tuple(body.scope.split()), email=email.lower())
 
     @staticmethod
     def _key(refresh_token: str) -> str:
         return hashlib.sha256(refresh_token.encode()).hexdigest()
 
-    def _remember(self, refresh_token: str, access: str, expires_in: Any) -> None:
-        seconds = float(expires_in) if isinstance(expires_in, int | float) else 3600.0
-        self._access[self._key(refresh_token)] = (access, time.monotonic() + seconds)
+    def _remember(self, refresh_token: str, access: str, expires_in: float) -> None:
+        self._access[self._key(refresh_token)] = (access, time.monotonic() + expires_in)
 
     async def _access_token(self, refresh_token: str) -> str:
         cached = self._access.get(self._key(refresh_token))
         if cached and cached[1] - EXPIRY_MARGIN > time.monotonic():
             return cached[0]
         body = await self._token({"grant_type": "refresh_token", "refresh_token": refresh_token})
-        access = str(body["access_token"])
-        self._remember(refresh_token, access, body.get("expires_in"))
-        return access
+        self._remember(refresh_token, body.access_token, body.expires_in)
+        return body.access_token
 
     async def send(self, refresh_token: str, raw: bytes, *, thread_id: str | None) -> Sent:
         # A failure fetching the access token happens before the send request, so it's safe to
@@ -412,15 +483,12 @@ class GoogleGmail:
             if status == 401:
                 self._access.pop(self._key(refresh_token), None)
             raise _classify(resp)
-        try:
-            body: Any = resp.json()
-        except ValueError:
-            body = None
-        message_id = body.get("id") if isinstance(body, dict) else None
-        thread = body.get("threadId") if isinstance(body, dict) else None
-        if not isinstance(message_id, str) or not isinstance(thread, str):
-            raise GmailError("Gmail sent an answer Parley can't read", unconfirmed=True)
-        return Sent(id=message_id, thread_id=thread)
+        answer = _parsed(
+            _SentAnswer,
+            resp,
+            GmailError("Gmail sent an answer Parley can't read", unconfirmed=True),
+        )
+        return Sent(id=answer.id, thread_id=answer.thread_id)
 
     async def revoke(self, refresh_token: str) -> None:
         self._access.pop(self._key(refresh_token), None)
@@ -429,8 +497,6 @@ class GoogleGmail:
                 await client.post(REVOKE_URL, data={"token": refresh_token})
         except httpx.HTTPError:
             return
-
-    # --- reading -----------------------------------------------------------------------------
 
     async def _read(
         self, refresh_token: str, path: str, params: dict[str, str] | None = None
@@ -451,24 +517,14 @@ class GoogleGmail:
             self._access.pop(self._key(refresh_token), None)
         return resp
 
-    @staticmethod
-    def _json(resp: httpx.Response) -> dict[str, Any]:
-        try:
-            body = resp.json()
-        except ValueError:
-            body = None
-        if not isinstance(body, dict):
-            raise GmailError("Gmail sent an answer Parley can't read", transient=True)
-        return body
-
     async def address(self, refresh_token: str) -> str:
         """The mailbox's own address (`users/me/profile`), for a grant held outside a
         connection row (the live suite's Gmail step, `app.live_gmail`)."""
         resp = await self._read(refresh_token, "/profile")
         if resp.status_code >= 400:
             raise _classify(resp)
-        email = self._json(resp).get("emailAddress")
-        if not isinstance(email, str) or "@" not in email:
+        email = _parsed(_Profile, resp, _unreadable()).email
+        if not email or "@" not in email:
             raise GmailError("Gmail didn't say which address this is")
         return email.lower()
 
@@ -476,12 +532,14 @@ class GoogleGmail:
         resp = await self._read(refresh_token, "/profile")
         if resp.status_code >= 400:
             raise _classify(resp)
-        found = self._json(resp).get("historyId")
-        if not isinstance(found, str | int) or not str(found):
+        found = _parsed(_Profile, resp, _unreadable()).history_id
+        if found is None or not str(found):
             raise GmailError(f"Gmail didn't say where {mailbox}'s history stands", transient=True)
         return str(found)
 
     async def changes(self, refresh_token: str, *, mailbox: str, since: str) -> Changes:
+        """Each page's `historyId` is where the whole mailbox stands now, so when the pages run
+        out before the history does, the next read starts after the last entry read instead."""
         found: dict[str, Listed] = {}
         latest = since
         token: str | None = None
@@ -500,22 +558,18 @@ class GoogleGmail:
                 )
             if resp.status_code >= 400:
                 raise _classify(resp)
-            body = self._json(resp)
-            for entry in body.get("history") or []:
-                if not isinstance(entry, dict):
-                    continue
-                for added in entry.get("messagesAdded") or []:
-                    message = added.get("message") if isinstance(added, dict) else None
-                    if isinstance(message, dict):
-                        listed = _listed(message)
-                        if listed is not None and listed.id not in found:
-                            found[listed.id] = listed
-            if isinstance(body.get("historyId"), str | int):
-                latest = str(body["historyId"])
-            token = (
-                body.get("nextPageToken") if isinstance(body.get("nextPageToken"), str) else None
-            )
+            page = _parsed(_History, resp, _unreadable())
+            for entry in page.history:
+                for added in entry.added:
+                    listed = added.message.listed
+                    if listed is not None:
+                        found.setdefault(listed.id, listed)
+                if entry.id is not None:
+                    latest = entry.id
+            token = page.next_page
             if not token:
+                if page.history_id is not None:
+                    latest = str(page.history_id)
                 break
         return Changes(messages=tuple(found.values()), history_id=latest)
 
@@ -529,14 +583,12 @@ class GoogleGmail:
             resp = await self._read(refresh_token, "/messages", params)
             if resp.status_code >= 400:
                 raise _classify(resp)
-            body = self._json(resp)
-            for item in body.get("messages") or []:
-                listed = _listed(item) if isinstance(item, dict) else None
+            page = _parsed(_Messages, resp, _unreadable())
+            for message in page.messages:
+                listed = message.listed
                 if listed is not None and all(x.id != listed.id for x in ids):
                     ids.append(listed)
-            token = (
-                body.get("nextPageToken") if isinstance(body.get("nextPageToken"), str) else None
-            )
+            token = page.next_page
             if not token:
                 break
         # Oldest first, so replies are recorded in the order they arrived.
@@ -544,7 +596,16 @@ class GoogleGmail:
         return ids
 
     async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
-        return await _google_find_sent(self, refresh_token, rfc_id)
+        query = f"in:sent rfc822msgid:{rfc_id.strip('<>')}"
+        resp = await self._read(refresh_token, "/messages", {"q": query, "maxResults": "1"})
+        if resp.status_code >= 400:
+            raise _classify(resp)
+        page = _parsed(_Messages, resp, _unreadable())
+        for message in page.messages:
+            listed = message.listed
+            if listed is not None:
+                return Sent(id=listed.id, thread_id=listed.thread_id)
+        return None
 
     async def fetch(self, refresh_token: str, *, mailbox: str, message_id: str) -> Fetched | None:
         resp = await self._read(refresh_token, f"/messages/{message_id}", {"format": "raw"})
@@ -552,43 +613,20 @@ class GoogleGmail:
             return None
         if resp.status_code >= 400:
             raise _classify(resp)
-        body = self._json(resp)
-        raw = body.get("raw")
-        thread = body.get("threadId")
-        if not isinstance(raw, str) or not isinstance(thread, str):
-            raise GmailError("Gmail sent a message Parley can't read", transient=True)
+        unreadable = GmailError("Gmail sent a message Parley can't read", transient=True)
+        body = _parsed(_Raw, resp, unreadable)
         try:
-            data = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+            data = base64.urlsafe_b64decode(body.raw + "=" * (-len(body.raw) % 4))
         except ValueError as e:
-            raise GmailError("Gmail sent a message Parley can't read", transient=True) from e
-        labels = body.get("labelIds")
-        internal = body.get("internalDate")
+            raise unreadable from e
+        internal = str(body.internal_date) if body.internal_date is not None else ""
         return Fetched(
-            id=str(body.get("id") or message_id),
-            thread_id=thread,
-            labels=tuple(str(x) for x in labels) if isinstance(labels, list) else (),
+            id=body.id or message_id,
+            thread_id=body.thread_id,
+            labels=body.labels,
             raw=data,
-            internal_date=int(internal)
-            if isinstance(internal, str | int) and str(internal).isdigit()
-            else None,
+            internal_date=int(internal) if internal.isdigit() else None,
         )
-
-
-async def _google_find_sent(gmail: "GoogleGmail", refresh_token: str, rfc_id: str) -> Sent | None:
-    resp = await gmail._read(
-        refresh_token, "/messages", {"q": _find_sent_query(rfc_id), "maxResults": "1"}
-    )
-    if resp.status_code >= 400:
-        raise _classify(resp)
-    for item in gmail._json(resp).get("messages") or []:
-        listed = _listed(item) if isinstance(item, dict) else None
-        if listed is not None:
-            return Sent(id=listed.id, thread_id=listed.thread_id)
-    return None
-
-
-def _find_sent_query(rfc_id: str) -> str:
-    return f"in:sent rfc822msgid:{rfc_id.strip('<>')}"
 
 
 def gmail_client() -> Gmail | None:

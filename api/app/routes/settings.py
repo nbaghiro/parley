@@ -1,10 +1,15 @@
 """The recruiter's rules (`user.rules`): `GET` and `PUT /api/settings`, and pausing everything.
 
 `PUT` replaces the whole object, as `GET` returns it. Changing a default that searches inherit
-(autonomy, target, sequence, answers, hand-off triggers) tells each open search's workflow;
-the mailbox settings (daily limit, quiet hours) are read at send time, so a change to them wakes
-every candidate workflow holding an approved email, which looks again at when it may send. A new
-`brief_at` or time zone moves the recruiter's daily schedule.
+(autonomy, target, sequence, answers, hand-off triggers, credits) reaches each open search that
+doesn't override it as if the search's own rule changed (`app.searches.defaults_changed`): its
+workflow is told, stale suggestions are withdrawn, and tighter autonomy puts emails the gate
+approved alone back for review. The mailbox settings (daily limit, quiet hours) are read at
+send time, so a change to them wakes every candidate workflow holding an approved email, which
+looks again at when it may send. A new `brief_at` or time zone moves the recruiter's daily
+schedule. A change to the exclusions withdraws what's waiting for anyone they now rule out
+(`app.people.leave_out`), and lifting one lists the people it had stopped on a `resume` card
+in Needs you (`app.people.ask_to_resume`).
 
 `GET /api/settings/usage` answers what Ground rules shows beside the rules: emails sent today
 against the daily limit, and whether it's quiet hours now (and until when).
@@ -20,13 +25,14 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app import signals
+from app import people, searches, signals
 from app.activity import record
 from app.auth import CurrentUser
 from app.checks import quiet_until, sends_today
 from app.db import Session
 from app.errors import UNAUTHENTICATED
 from app.shapes import SEARCH_RULE_KEYS, Rules, dump
+from app.stage import IN_OUTREACH
 from app.tables import Candidate, Message, Search
 
 router = APIRouter(prefix="/api", tags=["settings"], responses=UNAUTHENTICATED)
@@ -49,7 +55,7 @@ class Paused(BaseModel):
 
 @router.get("/settings/usage", response_model=Usage)
 async def read_usage(user: CurrentUser, session: Session) -> Usage:
-    rules = Rules.model_validate(user.rules)
+    rules = user.rules
     now = datetime.now(UTC)
     tz = rules.quiet_hours.tz
     return Usage(
@@ -63,27 +69,28 @@ async def read_usage(user: CurrentUser, session: Session) -> Usage:
 
 @router.get("/settings", response_model=Rules)
 async def read_settings(user: CurrentUser) -> Rules:
-    return Rules.model_validate(user.rules)
+    return user.rules
 
 
 @router.put("/settings", response_model=Rules)
 async def update_settings(body: Rules, user: CurrentUser, session: Session) -> Rules:
-    before = dump(Rules.model_validate(user.rules))
+    before = dump(user.rules)
     after = dump(body)
-    user.rules = after
     changed = sorted(key for key, value in after.items() if before.get(key) != value)
+    inherited = set(changed) & set(SEARCH_RULE_KEYS)
+    open_ = await searches.lock_open(session, user) if inherited else []
+    old, user.rules = user.rules, body
     if changed:
         await record(
-            session, user_id=user.id, actor="you", verb="rules.changed", data={"fields": changed}
+            session, user_id=user.id, actor="you", verb="rules.changed", data={"fields": [*changed]}
         )
+    if "exclude" in changed:
+        await people.leave_out(session, user)
+        await people.ask_to_resume(session, user, old)
     if {"brief_at", "quiet_hours"} & set(changed):
         signals.schedule_day(session, user.id, body.brief_at, body.quiet_hours.tz)
-    if set(changed) & set(SEARCH_RULE_KEYS):
-        open_ = await session.scalars(
-            select(Search.id).where(Search.user_id == user.id, Search.status != "closed")
-        )
-        for search_id in open_.all():
-            signals.queue(session, signals.search_workflow(search_id), "rules_changed")
+    if inherited:
+        await searches.defaults_changed(session, user, open_, old, inherited)
     if {"daily_limit", "quiet_hours"} & set(changed):
         # Sends a limit held have a due_at in the future; the workflow only retries those.
         held = await session.scalars(
@@ -99,10 +106,6 @@ async def update_settings(body: Rules, user: CurrentUser, session: Session) -> R
         for candidate_id in held.all():
             signals.queue(session, signals.candidate_workflow(candidate_id), "rules_changed")
     return body
-
-
-# Stages a candidate workflow is still running in.
-WORKING = ("approved", "contacted", "replied", "interested")
 
 
 @router.post("/settings/pause", response_model=Paused)
@@ -129,7 +132,7 @@ async def resume_everything(user: CurrentUser, session: Session) -> Paused:
             select(Candidate.id).where(
                 Candidate.user_id == user.id,
                 Candidate.search_id.in_(open_),
-                Candidate.stage.in_(WORKING),
+                Candidate.stage.in_(IN_OUTREACH),
             )
         )
         for candidate_id in working.all():

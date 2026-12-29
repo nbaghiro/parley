@@ -137,7 +137,8 @@ async def test_the_session_sends_only_neons_cookie_and_reads_the_jwt(fake: FakeN
     account = fake.add("avery@example.com")
     cookie = fake.open(account)
     state = await provider().session(cookie)
-    assert state is not None and not state.renewed
+    assert state is not None
+    assert not state.renewed
     assert state.jwt.count(".") == 2
     [request] = fake.requests
     assert cookie_names(request) == [NEON_SESSION]
@@ -153,7 +154,8 @@ async def test_a_renewal_is_reported_with_the_new_expiry(fake: FakeNeon) -> None
     cookie = fake.open(account)
     fake.renew = True
     state = await provider().session(cookie)
-    assert state is not None and state.renewed
+    assert state is not None
+    assert state.renewed
     assert state.expires_at - datetime.now(UTC) > timedelta(days=6, hours=23)
 
 
@@ -169,7 +171,9 @@ async def test_without_a_jwt_header_the_token_endpoint_is_asked() -> None:
             return_value=httpx.Response(200, json={"token": "a.b.c"})
         )
         state = await provider().session("abc.def")
-    assert token.called and state is not None and state.jwt == "a.b.c"
+    assert token.called
+    assert state is not None
+    assert state.jwt == "a.b.c"
 
 
 async def test_sign_out_ends_the_session(fake: FakeNeon) -> None:
@@ -194,7 +198,8 @@ async def test_google_keeps_whichever_challenge_neon_sets(name: str) -> None:
     assert started.challenge == "the-challenge"
     assert started.url.startswith(base)
     sent = route.calls.last.request
-    assert b'"callbackURL"' in sent.content and b'"google"' in sent.content
+    assert b'"callbackURL"' in sent.content
+    assert b'"google"' in sent.content
 
 
 async def test_google_trades_the_verifier_and_challenge_for_a_session(fake: FakeNeon) -> None:
@@ -231,14 +236,12 @@ async def test_delete_user_reports_neons_refusal(fake: FakeNeon) -> None:
     assert "avery@example.com" not in fake.accounts
 
 
-# --- the stand-in -------------------------------------------------------------------------------
-
-
 async def test_the_stand_in_hashes_passwords() -> None:
     s = StandIn()
     await s.sign_up("Riley", "riley@example.com", "a fine password")
     stored = s.accounts["riley@example.com"].password
-    assert stored is not None and "a fine password" not in stored
+    assert stored is not None
+    assert "a fine password" not in stored
 
 
 async def test_the_stand_in_leaves_an_existing_account_alone_on_sign_up() -> None:
@@ -270,7 +273,9 @@ async def test_the_stand_in_renews_a_session_a_day_in() -> None:
     await s.send_code("riley@example.com", "sign-in")
     new = await s.sign_in_with_code("riley@example.com", identity.STAND_IN_CODE)
     state = await s.session(new.token)
-    assert state is not None and not state.renewed
+    assert state is not None
+    assert not state.renewed
     s.sessions[new.token].expires_at -= timedelta(days=1, minutes=1)
     state = await s.session(new.token)
-    assert state is not None and state.renewed
+    assert state is not None
+    assert state.renewed

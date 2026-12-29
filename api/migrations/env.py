@@ -7,16 +7,16 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
-import app.tables  # noqa: F401  (registers the models on Base.metadata)
-from app.db import Base
 from app.settings import get_settings
+from app.tables import User
 
 config = context.config
 if config.config_file_name is not None:
     # Keep the app's loggers working when migrations run inside another process (the tests).
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-target_metadata = Base.metadata
+# Every model in `app.tables` shares this metadata, so importing one registers them all.
+target_metadata = User.metadata
 
 
 def url() -> str:

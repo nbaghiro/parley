@@ -56,20 +56,25 @@ async def test_pdl_credits_raise_when_pdl_refuses_doesnt_say_or_bills() -> None:
 
 def test_the_guard_refuses_below_the_floor_in_either_pool() -> None:
     ok, line = pdl_credits.verdict({"search": 20, "enrich": 98}, 20)
-    assert ok and "20 search, 98 enrich" in line
+    assert ok
+    assert "20 search, 98 enrich" in line
     ok, line = pdl_credits.verdict({"search": 19, "enrich": 98}, 20)
-    assert not ok and "(search)" in line
+    assert not ok
+    assert "(search)" in line
     ok, line = pdl_credits.verdict({"search": 50, "enrich": 3}, 20)
-    assert not ok and "(enrich)" in line
+    assert not ok
+    assert "(enrich)" in line
 
 
 @respx.mock
 async def test_the_guard_refuses_without_a_key_or_an_answer() -> None:
     ok, line = await pdl_credits.check("", 20)
-    assert not ok and "PDL_API_KEY" in line
+    assert not ok
+    assert "PDL_API_KEY" in line
     respx.head(f"{pdl.BASE}/person/search").mock(return_value=Response(403))
     ok, line = await pdl_credits.check("k", 20)
-    assert not ok and "Couldn't read" in line
+    assert not ok
+    assert "Couldn't read" in line
 
 
 class RecordingGmail:
@@ -95,7 +100,8 @@ async def test_inbox_only_sends_to_the_inbox() -> None:
     gmail = RecordingGmail()
     guard = InboxOnly(gmail, "  Naib-Test@Inbox.example ")
     sent = await guard.send("token", _email(To=f"Naib <{INBOX.upper()}>"), thread_id=None)
-    assert sent.id == "m1" and len(gmail.sent) == 1
+    assert sent.id == "m1"
+    assert len(gmail.sent) == 1
 
 
 @pytest.mark.parametrize(
@@ -141,7 +147,8 @@ async def test_the_step_skips_and_says_what_is_missing() -> None:
     outcome = await live_gmail.run({"LIVE_TEST_INBOX": INBOX, "GOOGLE_CLIENT_ID": "id"})
     assert outcome.status == "skipped"
     [line] = outcome.lines
-    assert "GOOGLE_CLIENT_SECRET" in line and "LIVE_GMAIL_REFRESH_TOKEN" in line
+    assert "GOOGLE_CLIENT_SECRET" in line
+    assert "LIVE_GMAIL_REFRESH_TOKEN" in line
     assert "LIVE_TEST_INBOX" not in line
     assert (await live_gmail.run({})).status == "skipped"
 
@@ -181,7 +188,9 @@ async def test_the_reply_is_read_from_the_sent_thread_only() -> None:
     reply = await live_gmail.wait_for_reply(
         box, "token", mailbox=SENDER, inbox=INBOX, sent=sent, seconds=0
     )
-    assert reply is not None and reply.gmail_id == "reply" and reply.sender == INBOX
+    assert reply is not None
+    assert reply.gmail_id == "reply"
+    assert reply.sender == INBOX
     assert "Sounds good" in reply.text
 
     del box.messages["reply"]

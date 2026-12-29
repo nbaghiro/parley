@@ -6,9 +6,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from app.shapes import NextStep
-
-# Stages that count as "in outreach" on the status line: approved and not yet finished.
-IN_OUTREACH = ("approved", "contacted", "replied", "interested")
+from app.tables import ClosedReason, SearchStatus
 
 
 def when(at: datetime, tz: str, now: datetime | None = None) -> str:
@@ -35,6 +33,15 @@ def first_name(name: str) -> str:
     return parts[0] if parts else name
 
 
+def join_words(items: list[str], shown: int | None = None) -> str:
+    """ "A", "A and B", "A, B and C"; past `shown` items, "A, B and 4 more"."""
+    if not items:
+        return ""
+    if shown is not None and len(items) > shown:
+        return ", ".join(items[:shown]) + f" and {len(items) - shown} more"
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def step_line(step: NextStep | None, name: str, tz: str, now: datetime | None = None) -> str:
     """One candidate's next step, for the person sheet and the People list."""
     first = first_name(name)
@@ -54,8 +61,8 @@ def step_line(step: NextStep | None, name: str, tz: str, now: datetime | None = 
 
 def search_line(
     *,
-    status: str,
-    closed_reason: str | None,
+    status: SearchStatus,
+    closed_reason: ClosedReason | None,
     in_outreach: int,
     next_send: datetime | None,
     needs: int,
@@ -74,6 +81,7 @@ def search_line(
     return " · ".join(parts)
 
 
-def soonest(steps: list[NextStep], kind: str = "send") -> datetime | None:
-    times = [s.at for s in steps if s.kind == kind and s.at is not None]
+def soonest(steps: list[NextStep]) -> datetime | None:
+    """When the next send is due."""
+    times = [s.at for s in steps if s.kind == "send" and s.at is not None]
     return min(times) if times else None

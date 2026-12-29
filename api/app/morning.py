@@ -1,16 +1,14 @@
 """The morning brief (`.docs/agent-runtime.md` section 2.4): written once a day per recruiter,
 and what Today reads back.
 
-Once the recruiter's `brief_at` has passed in their time zone, the day workflow writes the brief
-into the Today conversation: two sentences on what changed and what needs them, with the
-`needs` card and, when there's anything to count, the `stats` card.
+Each recruiter's daily schedule starts the day workflow at their `brief_at` in their time zone,
+and its `day.brief` activity (`app.activities.day`) writes the brief into the Today conversation:
+two sentences on what changed and what needs them, with the `needs` card and, when there's
+anything to count, the `stats` card. It writes one only while the recruiter has a running or
+paused search, and once per local date.
 
-Who is due (`due_query`): a recruiter whose `brief_at` has passed today, with no
-`brief.requested` activity row for today's date, and with a search that's still open and
-existed before this morning's `brief_at`.
-
-1. `claim` records `brief.requested` with the local date, so the recruiter isn't due again
-   today, even if the run fails. It has no wording, so the Activity screen doesn't show it.
+1. `claim` records `brief.requested` with the local date, once per date, before the brief is
+   written. It has no wording, so the Activity screen doesn't show it.
 2. `write` gathers the facts (`gather`: what needs the recruiter, and the funnel and trends over
    their open searches) and gives them to the Planner.
 3. The brief is saved as one Parley turn in the Today conversation, and a `brief.sent` row (the
@@ -26,15 +24,17 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from datetime import time as clock
-from typing import Any
+from typing import TypedDict
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Date, DateTime, Interval, Select, Text, cast, exists, func, literal, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, stats, turns
-from app.activity import record
-from app.agents import card_text
+from app.activity import day_start, record, tokens_today
+from app.agents import card_text, context
+from app.agents.engine import UserText
+from app.agents.llm import llm_for
 from app.agents.roles import PLANNER
 from app.agents.runtime import (
     AgentLLM,
@@ -42,8 +42,6 @@ from app.agents.runtime import (
     RunContext,
     RunFinished,
     TextDelta,
-    UserText,
-    daily_tokens,
     run_agent,
 )
 from app.cards import needs as needs_card
@@ -51,13 +49,12 @@ from app.cards import stats as stats_card
 from app.db import get_sessionmaker
 from app.settings import get_settings
 from app.shapes import CardRef, Rules
-from app.tables import Activity, Search, Turn, User
+from app.status import first_name
+from app.tables import Activity, SearchStatus, Turn, User
 
 REQUESTED = "brief.requested"
 POSTED = "brief.sent"
 EFFORT: Effort = "high"
-DEFAULT_TZ = Rules().quiet_hours.tz
-DEFAULT_AT = Rules().brief_at
 
 
 def local_date(tz: str, now: datetime | None = None) -> date:
@@ -71,46 +68,14 @@ def brief_moment(rules: Rules, now: datetime | None = None) -> datetime:
     return datetime.combine(day, clock.fromisoformat(rules.brief_at), tzinfo=zone)
 
 
-# --- who is due ------------------------------------------------------------------------------
-
-
-def due_query(now: datetime) -> Select[Any]:
-    """Recruiters whose summary is due at `now` (see the module docstring)."""
-    at = literal(now, DateTime(timezone=True))
-    tz = func.coalesce(User.rules["quiet_hours"]["tz"].astext, DEFAULT_TZ)
-    brief_at = func.coalesce(User.rules["brief_at"].astext, DEFAULT_AT)
-    day = cast(func.timezone(tz, at), Date)
-    moment = func.timezone(tz, cast(day, DateTime) + cast(brief_at, Interval))
-    return (
-        select(User)
-        .where(
-            at >= moment,
-            exists().where(
-                Search.user_id == User.id,
-                Search.status != "closed",
-                Search.created_at <= moment,
-            ),
-            ~exists().where(
-                Activity.user_id == User.id,
-                Activity.verb == REQUESTED,
-                Activity.data["date"].astext == cast(day, Text),
-            ),
-        )
-        .order_by(User.id)
-    )
-
-
 async def claim(session: AsyncSession, user: User, now: datetime | None = None) -> date:
     """Record that today's summary is under way, in the claim's transaction."""
-    rules = Rules.model_validate(user.rules)
+    rules = user.rules
     day = local_date(rules.quiet_hours.tz, now)
     await record(
         session, user_id=user.id, actor="system", verb=REQUESTED, data={"date": day.isoformat()}
     )
     return day
-
-
-# --- the facts -------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -121,17 +86,28 @@ class NeedCount:
     line: str
 
 
+class SearchFacts(TypedDict):
+    title: str
+    status: SearchStatus
+    qualified: int
+    contacted: int
+    replied: int
+    reply_rate: int | None
+    replies_yesterday: int
+    sent_yesterday: int
+
+
 @dataclass
 class Facts:
     name: str
     day: date
     needs: list[NeedCount] = field(default_factory=list)
     total: stats.Numbers = field(default_factory=stats.Numbers)
-    searches: list[dict[str, Any]] = field(default_factory=list)
+    searches: list[SearchFacts] = field(default_factory=list)
 
     @property
     def first_name(self) -> str:
-        return self.name.split()[0] if self.name.split() else self.name
+        return first_name(self.name)
 
     @property
     def waiting(self) -> int:
@@ -142,7 +118,7 @@ class Facts:
         """Messages sent and replies received yesterday."""
         return self.total.sent_trend[-2], self.total.trend[-2]
 
-    def as_json(self) -> dict[str, Any]:
+    def as_json(self) -> dict[str, object]:
         sent, got = self.yesterday
         return {
             "recruiter": self.first_name,
@@ -166,7 +142,7 @@ class Facts:
 
 async def gather(session: AsyncSession, user: User, now: datetime | None = None) -> Facts:
     now = now or datetime.now(UTC)
-    rules = Rules.model_validate(user.rules)
+    rules = user.rules
     tz = rules.quiet_hours.tz
     facts = Facts(name=user.name, day=local_date(tz, now))
     found = await decisions.needs(session, user.id)
@@ -219,16 +195,10 @@ def plain_summary(facts: Facts) -> str:
 
 
 def trigger_text(facts: Facts) -> str:
-    return "\n".join(
-        [
-            f"Write this morning's summary for {facts.first_name}, as described under Morning "
-            "summary. The facts:",
-            f"<morning>{json.dumps(facts.as_json(), sort_keys=True)}</morning>",
-        ]
+    return (
+        f"Write this morning's summary for {facts.first_name}, as described under Morning "
+        f"summary. The facts:\n<morning>{json.dumps(facts.as_json(), sort_keys=True)}</morning>"
     )
-
-
-# --- writing it ------------------------------------------------------------------------------
 
 
 async def write(
@@ -238,16 +208,13 @@ async def write(
     now: datetime | None = None,
 ) -> uuid.UUID | None:
     """Write the recruiter's brief into the Today conversation. Returns its turn's id."""
-    from app.agents import context
-    from app.agents.llm import default_llm
-
-    model = llm or default_llm("chat")
+    model = llm or llm_for("chat")
     async with get_sessionmaker()() as session:
         user = await session.get(User, user_id)
         if user is None:
             return None
         when = now or datetime.now(UTC)
-        rules = Rules.model_validate(user.rules)
+        rules = user.rules
         facts = await gather(session, user, when)
         run_id = uuid.uuid4()
         ctx = RunContext(
@@ -258,12 +225,11 @@ async def write(
             role=PLANNER.name,
             llm=model,
             commit_steps=True,
-            inputs={"morning": True},
         )
         status = "over_allowance"
         body = ""
         tz = rules.quiet_hours.tz
-        if await daily_tokens(session, user, tz, when) < get_settings().daily_tokens:
+        if await tokens_today(session, user.id, tz, now=when) < get_settings().daily_tokens:
             built = await context.build(session, user, None, model, now=when, fold_history=False)
             system = built.system
             text: list[str] = []
@@ -281,15 +247,15 @@ async def write(
                     finished = event
             status = finished.status if finished else "error"
             body = card_text.strip("".join(text))
-        cards = [c for c in ctx.cards if c.get("type") in (needs_card.TYPE, stats_card.TYPE)]
+        cards = [c for c in ctx.cards if c.type in (needs_card.TYPE, stats_card.TYPE)]
         if status != "done" or not body:
             body = plain_summary(facts)
             cards = []
-        needs_entry = {"type": needs_card.TYPE, "ref": needs_card.ref_of(user)}
+        needs_entry = CardRef(type=needs_card.TYPE, ref=needs_card.ref_of(user))
         if needs_entry not in cards:
             cards.insert(0, needs_entry)
-        if facts.searches and not any(c["type"] == stats_card.TYPE for c in cards):
-            cards.append({"type": stats_card.TYPE, "ref": stats_card.ref_of_user(user)})
+        if facts.searches and not any(c.type == stats_card.TYPE for c in cards):
+            cards.append(CardRef(type=stats_card.TYPE, ref=stats_card.ref_of_user(user)))
         turn = await turns.write_turn(
             session,
             user_id=user.id,
@@ -297,7 +263,7 @@ async def write(
             speaker="parley",
             kind="update",
             body=body,
-            cards=[CardRef.model_validate(c) for c in cards],
+            cards=cards,
             key=f"brief:{facts.day.isoformat()}",
             run_id=run_id,
         )
@@ -317,14 +283,11 @@ async def write(
         return turn.id
 
 
-# --- reading it back -------------------------------------------------------------------------
-
-
 async def todays_brief(
     session: AsyncSession, user: User, now: datetime | None = None
 ) -> Turn | None:
     """Today's brief in the recruiter's time zone, if it has been written."""
-    day = local_date(Rules.model_validate(user.rules).quiet_hours.tz, now)
+    day = local_date(user.rules.quiet_hours.tz, now)
     row = await session.scalar(
         select(Activity)
         .where(
@@ -346,16 +309,14 @@ async def todays_brief(
 
 async def started_today(session: AsyncSession, user: User, now: datetime | None = None) -> bool:
     """The recruiter has written in the Today conversation since midnight, their time."""
-    from app.checks import day_start
-
-    tz = Rules.model_validate(user.rules).quiet_hours.tz
+    tz = user.rules.quiet_hours.tz
     found = await session.scalar(
         select(Turn.id)
         .where(
             Turn.user_id == user.id,
             Turn.search_id.is_(None),
             Turn.speaker == "you",
-            Turn.created_at >= day_start(tz, now or datetime.now(UTC)),
+            Turn.created_at >= day_start(tz, now),
         )
         .limit(1)
     )

@@ -1,9 +1,11 @@
 name: live
 
-# Tier 7 of .docs/testing-plan.md: the checks that reach real services on purpose, on demand and
+# Tier 7 of .docs/testing.md: the checks that reach real services on purpose, on demand and
 # nightly, never on a push. They cost money (Claude and Gemini tokens, People Data Labs credits),
-# so each job runs only when its secrets are set and skips with a notice otherwise. Naib adds the
-# secrets in the repository's Actions settings; nothing here creates or changes them.
+# so each job runs only when its secrets are set. Started by hand, a job without them skips with
+# a notice; on the nightly schedule it fails, so a missing secret is seen
+# (scripts/require_secrets.sh). Naib adds the secrets in the repository's Actions settings;
+# nothing here creates or changes them.
 #
 # Each secret is set on the steps that use it and never on a whole job, so the dependency
 # installs (npm ci, uv sync, the Playwright and neonctl installs), which run third-party code,

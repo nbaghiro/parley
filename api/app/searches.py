@@ -6,38 +6,35 @@ how Parley works" stay separate actions. Every read-modify-write of either locks
 
 The moves: `draft` or `paused` to `running` (`start`, `resume`), `running` to `paused`, and any
 open status to `closed` with a reason (`close`). Each writes an activity row and, after the
-commit, tells the search's workflow: `start` starts it, the rest signal it.
+commit, tells the search's workflow: `start` starts it, the rest signal it. `resume` and
+`close` also signal the workflows of the people in outreach.
 """
 
 import uuid
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import signals
-from app.activity import Actor, record
+from app import decisions, drafts, signals
+from app.activity import record
+from app.candidates import rescore, withdraw_below
 from app.people import close_search_clock
 from app.refusals import ActionRefused, BadArgs
 from app.shapes import (
+    EDITABLE,
     SEARCH_RULE_KEYS,
     Brief,
     By,
+    ProposalPayload,
     Rules,
     SearchRules,
-    dump,
     search_rules_dump,
 )
-from app.tables import Candidate, Message, Search, User
-
-SEARCH_WORKFLOW = "SearchWorkflow"
-# Sections the recruiter and the Planner can edit. `source` is the description itself.
-EDITABLE = ("role", "objective", "criteria", "rubric", "line", "guidance")
-Editable = Literal["role", "objective", "criteria", "rubric", "line", "guidance"]
-ClosedReason = Literal["filled", "cancelled"]
-ACTIVE_STAGES = ("approved", "contacted", "replied", "interested")
+from app.stage import IN_OUTREACH
+from app.tables import Actor, Candidate, ClosedReason, Decision, Message, Search, User
 
 
 async def owned(session: AsyncSession, user: User, search_id: uuid.UUID) -> Search | None:
@@ -47,15 +44,16 @@ async def owned(session: AsyncSession, user: User, search_id: uuid.UUID) -> Sear
 
 
 async def lock(session: AsyncSession, search: Search) -> None:
-    """Re-read the search and hold its row until the transaction ends."""
+    """Re-read the search and hold its row until the transaction ends. The lock is FOR NO KEY
+    UPDATE, so rows that only point at the search (activity, messages) can still be written."""
     await session.flush()
-    await session.refresh(search, with_for_update=True)
+    await session.refresh(search, with_for_update={"key_share": True})
 
 
 async def create(
     session: AsyncSession, user: User, title: str, *, actor: Actor, run_id: uuid.UUID | None = None
 ) -> Search:
-    search = Search(user_id=user.id, title=title.strip() or "New search", brief=dump(Brief()))
+    search = Search(user_id=user.id, title=title.strip() or "New search", brief=Brief())
     session.add(search)
     await session.flush()
     await session.refresh(search)
@@ -93,27 +91,31 @@ async def edit_section(
     session: AsyncSession,
     search: Search,
     section: str,
-    value: Any,
+    value: object,
     *,
     by: By,
     run_id: uuid.UUID | None = None,
 ) -> Brief:
     """Replace one section's value, stamped with who set it and when. Raises `BadArgs` when
-    the value doesn't fit the section. A rubric change signals `rubric_changed`."""
+    the value doesn't fit the section. A rubric or fit line change rescores everyone,
+    withdraws the open asks about people it leaves below the line and signals
+    `rubric_changed`."""
     if section not in EDITABLE:
         raise BadArgs(f"{section!r} isn't a section that can be edited.")
-    if section == "line" and (not isinstance(value, int) or not 0 <= value <= 100):
+    if section == "line" and (
+        not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 100
+    ):
         raise BadArgs("line: The fit line is a whole number from 0 to 100.")
     await lock(session, search)
     if search.status == "closed":
         raise ActionRefused("This search is closed, so its plan can't change.")
-    raw = dump(Brief.model_validate(search.brief))
+    raw = search.brief.model_dump(mode="json", by_alias=True)
     raw[section] = {"value": value, "by": by, "at": datetime.now(UTC).isoformat()}
     try:
         brief = Brief.model_validate(raw)
     except ValidationError as e:
         raise BadArgs(_errors(e, section)) from None
-    search.brief = dump(brief)
+    search.brief = brief
     if section == "role" and brief.role.value.title.strip() and search.title == "New search":
         search.title = brief.role.value.title.strip()
     await record(
@@ -125,24 +127,37 @@ async def edit_section(
         data={"section": section},
         run_id=run_id,
     )
-    if section in ("rubric", "line"):
-        from app.candidates import rescore
-
-        await rescore(session, search)
-        signals.queue(session, signals.search_workflow(search.id), "rubric_changed")
+    await withdraw_overtaken(session, search, [section])
+    if section in SCORED:
+        await rescored(session, search)
     return brief
+
+
+# The brief sections fits are scored against.
+SCORED = ("rubric", "line")
+
+
+async def rescored(session: AsyncSession, search: Search) -> None:
+    """The rubric or the fit line changed: every fit is recomputed, the open asks about people
+    now below the line are withdrawn, and the workflow is told so it proposes anyone newly at
+    the line."""
+    await rescore(session, search)
+    await withdraw_below(session, search)
+    signals.queue(session, signals.search_workflow(search.id), "rubric_changed")
 
 
 async def set_rules(
     session: AsyncSession,
     search: Search,
-    changes: dict[str, Any],
+    changes: Mapping[str, object],
     *,
     actor: Actor,
     run_id: uuid.UUID | None = None,
 ) -> SearchRules:
     """Change the search's own rules. A key set to None goes back to the recruiter's
-    default. Raises `BadArgs` for an unknown key or a value that doesn't fit."""
+    default. A change to the autonomy or `answers` puts the emails the gate approved alone
+    through it again (`drafts.regate`). Raises `BadArgs` for an unknown key or a value that
+    doesn't fit."""
     unknown = sorted(set(changes) - set(SEARCH_RULE_KEYS))
     if unknown:
         raise BadArgs(
@@ -151,15 +166,14 @@ async def set_rules(
     await lock(session, search)
     if search.status == "closed":
         raise ActionRefused("This search is closed, so its rules can't change.")
-    merged = {**search.rules, **changes}
+    merged = {**search_rules_dump(search.rules), **changes}
     try:
         rules = SearchRules.model_validate(merged)
     except ValidationError as e:
         first = e.errors()[0]
         raise BadArgs(f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}") from None
-    before = dict(search.rules)
-    search.rules = search_rules_dump(rules)
-    changed = sorted(k for k in SEARCH_RULE_KEYS if before.get(k) != search.rules.get(k))
+    before, search.rules = search.rules, rules
+    changed = sorted(k for k in SEARCH_RULE_KEYS if getattr(before, k) != getattr(rules, k))
     if changed:
         await record(
             session,
@@ -167,21 +181,85 @@ async def set_rules(
             actor=actor,
             verb="rules.changed",
             search_id=search.id,
-            data={"fields": changed},
+            data={"fields": list(changed)},
             run_id=run_id,
         )
         signals.queue(session, signals.search_workflow(search.id), "rules_changed")
+        await withdraw_overtaken(session, search, changed)
+    if {"autonomy", "answers"} & set(changed):
+        user = await session.get(User, search.user_id)
+        assert user is not None
+        await drafts.regate(session, user, [search])
     if "credits" in changed:
         await _restart_waiting_intros(session, search)
     return rules
+
+
+async def lock_open(session: AsyncSession, user: User) -> list[Search]:
+    """Hold the recruiter's open searches, in one order. A Writer step gating a draft holds
+    its search the same way, so a change to the defaults and a gate decision take turns."""
+    await session.flush()
+    found = await session.scalars(
+        select(Search)
+        .where(Search.user_id == user.id, Search.status != "closed")
+        .order_by(Search.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    return list(found.all())
+
+
+async def defaults_changed(
+    session: AsyncSession,
+    user: User,
+    open_: Sequence[Search],
+    before: Rules,
+    changed: Iterable[str],
+) -> None:
+    """The recruiter changed defaults their open searches (held by `lock_open`) inherit. Each
+    search that doesn't override a changed key hears about it like a change of its own: its
+    workflow is told, suggestions made against the old value are withdrawn, emails the gate
+    approved alone go through it again, and a higher credit allowance restarts anyone waiting
+    for their intro."""
+    keys = set(changed) & set(SEARCH_RULE_KEYS)
+    regated: list[Search] = []
+    for search in open_:
+        inherited = sorted(k for k in keys if getattr(search.rules, k) is None)
+        if not inherited:
+            continue
+        signals.queue(session, signals.search_workflow(search.id), "rules_changed")
+        await withdraw_overtaken(session, search, inherited)
+        if {"autonomy", "answers"} & set(inherited):
+            regated.append(search)
+        if "credits" in inherited and user.rules.credits > before.credits:
+            await _restart_waiting_intros(session, search)
+    await drafts.regate(session, user, regated)
+
+
+async def withdraw_overtaken(session: AsyncSession, search: Search, keys: Iterable[str]) -> None:
+    """Withdraw the open suggestions that change a section or rule that has just changed: they
+    were made against the old value, so accepting one later would undo the newer change (a
+    suggestion to raise the credit allowance after the recruiter raised it further)."""
+    changed = set(keys)
+    open_ = await session.scalars(
+        select(Decision)
+        .where(
+            Decision.search_id == search.id,
+            Decision.kind == "proposal",
+            Decision.status == "open",
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    for d in open_.all():
+        if changed & set(ProposalPayload.model_validate(d.payload).change):
+            await decisions.withdraw(session, d)
 
 
 async def _restart_waiting_intros(session: AsyncSession, search: Search) -> None:
     """Restart the sequence of everyone approved who has nothing drafted yet: a Writer that ran
     out of credits gave up on them, and a raised allowance lets it try again. A sequence still
     running is left as it is."""
-    from app.candidates import CANDIDATE_WORKFLOW
-
     waiting = await session.scalars(
         select(Candidate.id).where(
             Candidate.search_id == search.id,
@@ -190,12 +268,7 @@ async def _restart_waiting_intros(session: AsyncSession, search: Search) -> None
         )
     )
     for candidate_id in waiting.all():
-        signals.start(
-            session,
-            CANDIDATE_WORKFLOW,
-            signals.candidate_workflow(candidate_id),
-            {"candidate_id": str(candidate_id)},
-        )
+        signals.start_candidate(session, candidate_id)
 
 
 async def start(
@@ -210,7 +283,7 @@ async def start(
     if search.status == "paused":
         await resume(session, search, actor=actor, run_id=run_id)
         return
-    gaps = missing(Brief.model_validate(search.brief))
+    gaps = missing(search.brief)
     if gaps:
         raise ActionRefused("Before starting: " + " ".join(gaps))
     search.status = "running"
@@ -225,14 +298,9 @@ async def start(
     )
     user = await session.get(User, search.user_id)
     if user is not None:
-        rules = Rules.model_validate(user.rules)
+        rules = user.rules
         signals.schedule_day(session, user.id, rules.brief_at, rules.quiet_hours.tz)
-    signals.start(
-        session,
-        SEARCH_WORKFLOW,
-        signals.search_workflow(search.id),
-        {"search_id": str(search.id)},
-    )
+    signals.start_search(session, search.id)
 
 
 async def pause(
@@ -273,6 +341,14 @@ async def resume(
         run_id=run_id,
     )
     signals.queue(session, signals.search_workflow(search.id), "resume")
+    # The candidates look again now rather than at their next recheck, hours away.
+    working = await session.scalars(
+        select(Candidate.id).where(
+            Candidate.search_id == search.id, Candidate.stage.in_(IN_OUTREACH)
+        )
+    )
+    for candidate_id in working.all():
+        signals.queue(session, signals.candidate_workflow(candidate_id), "resume")
 
 
 async def close(
@@ -306,7 +382,7 @@ async def close(
     active = (
         await session.scalars(
             select(Candidate.id).where(
-                Candidate.search_id == search.id, Candidate.stage.in_(ACTIVE_STAGES)
+                Candidate.search_id == search.id, Candidate.stage.in_(IN_OUTREACH)
             )
         )
     ).all()

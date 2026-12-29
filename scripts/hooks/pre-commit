@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed by `make install` (git config core.hooksPath scripts/hooks). A commit goes through
+# only when the static checks CI runs pass here first.
+exec make --no-print-directory check

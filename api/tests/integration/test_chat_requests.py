@@ -11,20 +11,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import candidates
 from app.activity import RUN_FINISHED
 from app.agents import work
+from app.agents.engine import AssistantTurn
 from app.agents.fake import FakeLLM
 from app.agents.roles import WRITER
-from app.agents.runtime import AssistantTurn
 from app.demo import PAYMENTS_JD
 from app.shapes import Brief, SearchRules
 from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, Search, Turn
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import Event, send, sign_in, text_of
+from tests.helpers import Event, count_of, send, sign_in, string, text_of
 
 
 def cards_of(events: list[Event]) -> list[str]:
-    return [e.data["type"] for e in events if e.event == "card"]
+    return [string(e.data["type"]) for e in events if e.event == "card"]
 
 
 async def say(
@@ -32,7 +32,8 @@ async def say(
 ) -> tuple[list[Event], str]:
     r, events = await send(client, body, **({"search_id": str(search.id)} if search else {}))
     assert r.status_code == 200, r.text
-    assert events[-1].event == "done" and "error" not in [e.event for e in events], events
+    assert events[-1].event == "done", events
+    assert "error" not in [e.event for e in events], events
     return events, text_of(events)
 
 
@@ -47,7 +48,8 @@ async def test_a_job_description_gets_a_plan(
     assert ("brief", "high") in llm.structured_calls
     # Started on Today, the plan is also posted in the new search's own thread.
     [posted] = (await session.scalars(select(Turn).where(Turn.search_id == search.id))).all()
-    assert posted.kind == "update" and posted.key == f"plan:{search.id}"
+    assert posted.kind == "update"
+    assert posted.key == f"plan:{search.id}"
 
 
 async def test_weighting_the_rubric_rescores_the_search(
@@ -61,11 +63,13 @@ async def test_weighting_the_rubric_rescores_the_search(
     sign_in(client, setup.user)
     before = {r.line: r.weight for r in Brief.model_validate(setup.search.brief).rubric.value}
     events, text = await say(client, "Make the rubric weight payments more", setup.search)
-    assert "I updated the rubric section" in text and cards_of(events) == ["plan"]
+    assert "I updated the rubric section" in text
+    assert cards_of(events) == ["plan"]
     await session.refresh(setup.search)
     after = {r.line: r.weight for r in Brief.model_validate(setup.search.brief).rubric.value}
     payments = next(line for line in after if "payments" in line.lower())
-    assert after[payments] == before[payments] + 10 and sum(after.values()) == 100
+    assert after[payments] == before[payments] + 10
+    assert sum(after.values()) == 100
     assert [s.workflow_id for s in sent.named("rubric_changed")] == [f"search:{setup.search.id}"]
 
 
@@ -117,7 +121,8 @@ async def test_approving_the_top_five(
     actors = (
         await session.scalars(select(Activity.actor).where(Activity.verb == "candidate.approved"))
     ).all()
-    assert actors and set(actors) == {"you"}
+    assert actors
+    assert set(actors) == {"you"}
 
 
 async def test_rewriting_an_answer_keeps_its_decision_open(
@@ -137,10 +142,12 @@ async def test_rewriting_an_answer_keeps_its_decision_open(
     assert text == "I've rewritten the draft to Fatima. It's on the card, still waiting for you."
     assert cards_of(events) == ["reply"]
     await session.refresh(answer)
-    assert answer.body != before and len(answer.body) < len(before)
+    assert answer.body != before
+    assert len(answer.body) < len(before)
     assert answer.status == "draft"
     decision = await session.scalar(select(Decision).where(Decision.kind == "reply"))
-    assert decision is not None and decision.status == "open"
+    assert decision is not None
+    assert decision.status == "open"
     # The Writer ran as a sub-run of the Planner's turn, with its own run row.
     runs = (
         await session.scalars(
@@ -150,9 +157,10 @@ async def test_rewriting_an_answer_keeps_its_decision_open(
     planner = next(r for r in runs if r.data["role"] == "planner")
     rewrite = next(r for r in runs if r.data["role"] == "rewrite")
     assert rewrite.data["parent_run_id"] == str(planner.run_id)
-    assert rewrite.data["tokens"] > 0
+    assert count_of(rewrite.data, "tokens") > 0
     rewritten = await session.scalar(select(Activity).where(Activity.verb == "message.rewritten"))
-    assert rewritten is not None and rewritten.run_id == rewrite.run_id
+    assert rewritten is not None
+    assert rewritten.run_id == rewrite.run_id
 
 
 def outreach_sent() -> datetime:
@@ -181,13 +189,16 @@ async def test_pausing_a_search_from_today(
     assert text.startswith("Paused.")
     await session.refresh(design)
     await session.refresh(setup.search)
-    assert design.status == "paused" and setup.search.status == "running"
+    assert design.status == "paused"
+    assert setup.search.status == "running"
     assert [s.workflow_id for s in sent.named("pause")] == [f"search:{design.id}"]
     # The search's own thread says what changed, and that it was asked from Today.
     [update] = (await session.scalars(select(Turn).where(Turn.search_id == design.id))).all()
-    assert update.kind == "update" and update.body == "Asked from Today: Paused the search."
+    assert update.kind == "update"
+    assert update.body == "Asked from Today: Paused the search."
     paused = await session.scalar(select(Activity).where(Activity.verb == "search.paused"))
-    assert paused is not None and paused.actor == "parley"
+    assert paused is not None
+    assert paused.actor == "parley"
 
 
 async def test_switching_a_search_to_autopilot(
@@ -219,7 +230,8 @@ async def test_asking_what_happened_with_someone(
     events, text = await say(client, "What happened with Daniel?", setup.search)
     assert text == "Daniel is replied. 1 message has gone to them. They replied 1 time."
     [card] = [e.data for e in events if e.event == "card"]
-    assert card["type"] == "person" and card["ref"] == f"candidate:{c.id}"
+    assert card["type"] == "person"
+    assert card["ref"] == f"candidate:{c.id}"
     calls = [
         c.name for m in llm.seen_history[-1] if isinstance(m, AssistantTurn) for c in m.tool_calls
     ]
@@ -235,7 +247,8 @@ async def test_standing_guidance_reaches_the_writer(
     assert "added that to the plan's guidance" in text
     await session.refresh(setup.search)
     guidance = Brief.model_validate(setup.search.brief).guidance
-    assert guidance.value == ["Never mention the salary range."] and guidance.by == "parley"
+    assert guidance.value == ["Never mention the salary range."]
+    assert guidance.by == "parley"
     seen = await work.worker_context(session, setup.user, setup.search, WRITER)
     assert 'Guidance from the recruiter: ["Never mention the salary range."]' in seen
 

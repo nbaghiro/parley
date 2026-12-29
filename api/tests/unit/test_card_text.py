@@ -19,8 +19,10 @@ def run(chunks: list[str]) -> tuple[str, list[tuple[str, str]]]:
 def test_a_reference_is_taken_out_and_reported() -> None:
     text, found = run(
         [
-            "The top three are below.\n\n"
-            "[people card: all people in Senior Backend Engineer, Payments]"
+            (
+                "The top three are below.\n\n"
+                "[people card: all people in Senior Backend Engineer, Payments]"
+            )
         ]
     )
     assert text == "The top three are below."

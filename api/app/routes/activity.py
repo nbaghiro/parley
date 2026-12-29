@@ -13,7 +13,7 @@ wording are left out.
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -24,7 +24,7 @@ from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.routes.searches import owned_search
-from app.tables import Activity, Candidate
+from app.tables import Activity, Candidate, Json
 
 router = APIRouter(prefix="/api", tags=["activity"], responses=UNAUTHENTICATED)
 
@@ -38,13 +38,11 @@ class ActivityEntry(BaseModel):
     verb: str
     search_id: str | None
     candidate_id: str | None
-    data: dict[str, Any]
+    data: Json
     created_at: datetime
     # Who did it, for the recruiter: "You" or "Parley".
     who: str
-    # What happened in plain words.
     text: str
-    # The reason recorded with it, when there is one.
     why: str | None
 
 
@@ -53,7 +51,7 @@ class ActivityPage(BaseModel):
     before: str | None
 
 
-def _why(data: dict[str, Any]) -> str | None:
+def _why(data: Json) -> str | None:
     for key in ("why", "reason"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
@@ -93,7 +91,6 @@ async def read_activity(
         query = query.where(tuple_(Activity.created_at, Activity.id) < tuple_(cursor, before))
     entries: list[ActivityEntry] = []
     last: Activity | None = None
-    more = False
     # Rows with no wording are skipped, so read a little past the page to fill it.
     batch = query.order_by(Activity.created_at.desc(), Activity.id.desc())
     offset = 0
@@ -107,9 +104,6 @@ async def read_activity(
             text = words[r.id]
             if text is None:
                 continue
-            if len(entries) == limit:
-                more = True
-                break
             entries.append(
                 ActivityEntry(
                     id=str(r.id),
@@ -126,6 +120,13 @@ async def read_activity(
                 )
             )
             last = r
-        if more or len(rows) < limit * 2:
+            if len(entries) == limit:
+                break
+        if len(rows) < limit * 2:
             break
-    return ActivityPage(entries=entries, before=str(last.id) if more and last else None)
+    before_next = None
+    if last is not None and len(entries) == limit:
+        older = tuple_(Activity.created_at, Activity.id) < tuple_(last.created_at, last.id)
+        if await session.scalar(select(query.where(older).exists())):
+            before_next = str(last.id)
+    return ActivityPage(entries=entries, before=before_next)

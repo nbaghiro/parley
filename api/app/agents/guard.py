@@ -11,7 +11,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, Usage
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
 from app.shapes import Brief, Rules
 
 PROMPT = (Path(__file__).parent / "prompts" / "guard.md").read_text(encoding="utf-8")

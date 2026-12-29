@@ -5,6 +5,7 @@ schedule that starts it."""
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,11 +14,11 @@ from app.activities import day
 from app.providers.fake_outreach import FakeGmail
 from app.shapes import Brief
 from app.tables import Activity, Decision, Person, Search, Turn, User
-from app.temporal import day_schedule
+from app.temporal import day_schedule, orphaned, remove_orphan_schedules, sync_schedules
 from app.workflows.shared import DayIn, DayInput, Timing
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.workflows.conftest import Flow, fetch, fetch_all
+from tests.workflows.conftest import Flow, count, fetch, fetch_all
 
 
 async def run_day(flow: Flow, user: User, *, keep: str | None = None) -> list[str]:
@@ -34,10 +35,6 @@ async def run_day(flow: Flow, user: User, *, keep: str | None = None) -> list[st
     return result
 
 
-async def count(query: object) -> int:
-    return int(await fetch(query) or 0)
-
-
 async def test_the_brief_and_digest_go_once_a_day(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
@@ -52,10 +49,15 @@ async def test_the_brief_and_digest_go_once_a_day(
     assert await day.brief(again) is None
     assert await day.digest(again) is True
     assert await count(select(func.count()).where(Activity.verb == "brief.sent")) == 1
-    turn = await fetch(select(Turn).where(Turn.id == uuid.UUID(briefs[0].data["turn_id"])))
-    assert turn is not None and turn.search_id is None and turn.speaker == "parley"
+    turn_id = briefs[0].data["turn_id"]
+    assert isinstance(turn_id, str)
+    turn = await fetch(select(Turn).where(Turn.id == uuid.UUID(turn_id)))
+    assert turn is not None
+    assert turn.search_id is None
+    assert turn.speaker == "parley"
     digests = [s for s in FakeGmail.sent if "avery@example.com" in s.to]
-    assert len(digests) == 1 and "Senior Backend Engineer" in digests[0].text
+    assert len(digests) == 1
+    assert "Senior Backend Engineer" in digests[0].text
 
 
 async def test_nothing_is_written_without_an_open_search(
@@ -88,7 +90,24 @@ async def test_a_quiet_search_gets_a_proposal_in_its_thread(
     assert d.workflow_id == signals.day_workflow(setup.user.id)
     assert d.key.startswith(f"quiet:{setup.search.id}:")
     turn = await fetch(select(Turn).where(Turn.key == f"proposal:{d.id}"))
-    assert turn is not None and turn.search_id == setup.search.id and turn.kind == "update"
+    assert turn is not None
+    assert turn.search_id == setup.search.id
+    assert turn.kind == "update"
+
+
+async def test_a_search_isnt_quiet_until_a_week_after_its_first_email(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    now = datetime.now(UTC)
+    setup.search.started_at = now - timedelta(days=30)
+    c = await outreach.candidate(session, setup, stage="contacted")
+    await outreach.message(session, setup, c, status="sent", sent_at=now - timedelta(days=3))
+    day_in = DayIn(user_id=str(setup.user.id), at=now)
+    assert await day.quiet_searches(day_in) == []
+    assert await count(select(func.count()).where(Decision.kind == "proposal")) == 0
+    later = DayIn(user_id=str(setup.user.id), at=now + timedelta(days=5))
+    assert len(await day.quiet_searches(later)) == 1
 
 
 async def test_mostly_skipped_proposals_suggest_a_higher_line(
@@ -118,7 +137,9 @@ async def test_mostly_skipped_proposals_suggest_a_higher_line(
     [d] = await fetch_all(select(Decision).where(Decision.kind == "proposal"))
     line = Brief.model_validate(setup.search.brief).line.value
     assert d.payload["change"] == {"line": line + 5}
-    assert "9 of the last 10" in d.payload["why"]
+    why = d.payload["why"]
+    assert isinstance(why, str)
+    assert "9 of the last 10" in why
 
 
 async def test_the_sweep_deletes_expired_people(
@@ -144,3 +165,46 @@ def test_the_daily_schedule_runs_at_brief_at_in_the_recruiters_zone() -> None:
     action = schedule.action
     assert getattr(action, "workflow", None) == "DayWorkflow"
     assert getattr(action, "id", None) == signals.day_workflow(user_id)
+
+
+async def test_a_schedule_temporal_refuses_doesnt_stop_the_others(
+    flow: Flow, make_user: MakeUser, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The time-skipping server has no schedules, so it refuses every one: the worker logs
+    each recruiter's and carries on rather than crash as it starts."""
+    users = [await make_user(), await make_user("blake@example.com", "Blake Moss")]
+    assert await sync_schedules(flow.env.client, flow.queue, Timing()) == 0
+    refused = {r.getMessage() for r in caplog.records if r.name == "parley.temporal" and r.exc_info}
+    assert refused == {f"couldn't set the daily schedule for user {u.id}" for u in users}
+
+
+async def test_only_the_schedules_of_recruiters_who_are_gone_are_orphaned(
+    make_user: MakeUser,
+) -> None:
+    """A deleted account whose `unschedule` was lost leaves its daily schedule behind: the
+    worker's hourly sync finds it by its id and removes it. Anything else is left alone."""
+    kept = await make_user()
+    gone = uuid.uuid4()
+    ids = [
+        signals.day_workflow(kept.id),
+        signals.day_workflow(gone),
+        "something-else",
+        "user:x:day",
+    ]
+    assert await orphaned(ids) == [signals.day_workflow(gone)]
+    assert await orphaned([]) == []
+
+
+async def test_syncing_schedules_carries_on_when_temporal_cant_list_them(
+    flow: Flow, make_user: MakeUser, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The time-skipping server has no schedules to list: the sync logs that and returns."""
+    await make_user()
+    assert await remove_orphan_schedules(flow.env.client) == 0
+    assert "couldn't list the daily schedules" in caplog.text
+
+
+async def test_a_day_for_a_recruiter_who_is_gone_does_nothing(flow: Flow, db: str) -> None:
+    """A schedule left behind by a deleted account starts a day for nobody: every job finds no
+    recruiter and the day ends without a failure."""
+    assert await run_day(flow, User(id=uuid.uuid4())) == []

@@ -15,25 +15,13 @@ Pause is never a stage: it's `candidate.paused_at`, `search.status = 'paused'` o
 """
 
 import uuid
-from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.activity import Actor, record
-from app.tables import STAGES, Candidate
+from app.activity import record
+from app.tables import Actor, Candidate, Stage
 
-Stage = Literal[
-    "new",
-    "approved",
-    "skipped",
-    "contacted",
-    "replied",
-    "interested",
-    "declined",
-    "handed_off",
-]
-
-MOVES: dict[str, frozenset[str]] = {
+MOVES: dict[Stage, frozenset[Stage]] = {
     "new": frozenset({"approved", "skipped", "declined"}),
     "approved": frozenset({"new", "skipped", "contacted", "declined"}),
     "skipped": frozenset({"new", "approved", "declined"}),
@@ -43,7 +31,12 @@ MOVES: dict[str, frozenset[str]] = {
     "handed_off": frozenset({"declined"}),
     "declined": frozenset(),
 }
-assert set(MOVES) == set(STAGES)
+
+# Approved and not yet finished: Parley is writing to them or waiting on them.
+IN_OUTREACH: tuple[Stage, ...] = ("approved", "contacted", "replied", "interested")
+IN_CONVERSATION: tuple[Stage, ...] = ("contacted", "replied", "interested")
+# Everyone Parley has written to who hasn't declined: the People card's "contacted" filter.
+CONTACTED: tuple[Stage, ...] = (*IN_CONVERSATION, "handed_off")
 
 
 class StageError(ValueError):

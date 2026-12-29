@@ -9,7 +9,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -18,16 +18,12 @@ from sqlalchemy import select, tuple_
 from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
-from app.tables import Candidate, Message, Person, Search
+from app.shapes import By, Channel, Intent
+from app.tables import Candidate, Direction, Message, MessageStatus, Person, Search
 
 router = APIRouter(prefix="/api", tags=["messages"], responses=UNAUTHENTICATED)
 
 PAGE = 50
-
-Channel = Literal["email", "linkedin"]
-Direction = Literal["out", "in"]
-MessageStatus = Literal["draft", "approved", "sending", "sent", "failed", "cancelled", "received"]
-Intent = Literal["interested", "question", "not_now", "decline", "opt_out"]
 
 
 class MessageOut(BaseModel):
@@ -38,7 +34,7 @@ class MessageOut(BaseModel):
     direction: Direction
     # `step:0` is the intro, `answer:{id}` an answer to a reply; null for a reply.
     key: str | None
-    author: Literal["you", "parley"] | None
+    author: By | None
     status: MessageStatus
     intent: Intent | None
     subject: str | None

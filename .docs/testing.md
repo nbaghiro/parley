@@ -7,20 +7,22 @@ people. The plan these tiers come from, and the results of the round that built 
 
 ## The tiers
 
-Each tier has one make target and, for the free ones, one CI job. `make confirm` runs tiers 0
-to 6 in order and stops at the first failure; run it before calling something done.
+Each tier has one make target, and CI runs the free ones on every pull request and every push
+to `main`: one job each, except
+that `unit-api` runs tiers 2 and 3 together. `make confirm` runs tiers 0 to 6 in order and
+stops at the first failure; run it before calling something done.
 
 | Tier | Make target | CI | Cost | Local run, 2026-12-07 |
 |---|---|---|---|---|
 | 0. Doctor | `make doctor` | n/a | Free | A few seconds |
-| 1. Static | `make check` (lint, types, schema) | every push | Free | About 9 s |
+| 1. Static | `make check` (lint, types, schema, structure) | every push and every commit | Free | About 9 s |
 | 2. Unit and integration | `make test` with coverage | every push | Free | 88 s for pytest, then Vitest |
-| 3. Workflows | `make test-workflows`, including replay | every push | Free | 33 to 43 s |
+| 3. Workflows | `make test-workflows`, including replay | every push, in `unit-api` | Free | 33 to 43 s |
 | 4. Migrations | `make test-migrations` | every push | Free | 2 s |
 | 5. Image | `make image-check` | every push | Free | A few minutes, mostly the image build |
 | 6. End to end on fakes | `make e2e` | every push | Free | 3.5 min |
 | 7. Live | `make e2e-live`, `neon-check`, `smoke-llm`, `eval` | by hand, and nightly | Claude and Gemini tokens, up to 10 PDL credits a run | 2.4 min for the journey |
-| 8. Hosted smoke | `make hosted-check URL=...` | after each Render deploy, once the secrets are in | One throwaway sign-up and a drafted search, no outreach | Not yet run on Render |
+| 8. Hosted smoke | `make hosted-check URL=...` | by hand after a Render deploy; no workflow runs it | One throwaway sign-up and a drafted search, no outreach | Not yet run on Render |
 
 The times are from one MacBook with the compose containers already up. CI runners are slower
 and start cold, so expect more there.
@@ -30,7 +32,7 @@ and start cold, so expect more there.
 ### The local stack
 
 ```sh
-make install   # backend and frontend dependencies, and Chromium for the browser tests
+make install   # dependencies, Chromium for the browser tests, and the pre-commit hook
 make doctor    # checks the stack and says what to fix
 make dev       # Postgres and Temporal, migrations, then the API, worker and web app
 make confirm   # tiers 0 to 6, stopping at the first failure
@@ -53,13 +55,26 @@ taken.
 
 ### Each tier
 
-- **Static, `make check`**: ruff check and format check, mypy strict on `app`, `tests` and
-  `migrations`, ESLint (with `check-e2e-mocks`, which fails a spec that makes up a successful API answer),
-  `tsc --noEmit`, and `make schema-check`, which fails when `web/src/lib/api/schema.d.ts` no
-  longer matches the API. `make fmt` and `make gen-api` fix the last two.
-- **Unit and integration, `make test`**: pytest against the compose Postgres, in a database of
-  its own for each run, with FakeLLM and the fake providers, then Vitest. Both measure coverage
-  (below). The migration tests are marked `migrations` and left out.
+- **Static, `make check`**: ruff check (with `--ignore-noqa`) and format check over `api/`,
+  the root `scripts/` and `web/scripts/ridge.py`; mypy strict with `warn_unreachable` on `app`,
+  `tests`, `migrations` and the root scripts; type-aware ESLint with `--max-warnings 0`, then
+  `scripts/check-e2e-mocks.mjs`, which fails a spec that makes up a successful API answer;
+  `tsc`; shellcheck and actionlint; `make schema-check`, which fails when
+  `web/src/lib/api/schema.d.ts` no longer matches the API; and `make structure`
+  (`scripts/check_structure.py`), which fails on any loosened lint, type, pytest or coverage
+  setting and any suppression comment in the source. `make fmt` and `make gen-api` fix the
+  formatting and the schema. The pre-commit hook that `make install` sets up runs
+  `make check`, so a commit goes through only when it passes.
+- **Unit and integration, `make test`**: pytest against the compose Postgres, with FakeLLM and
+  the fake providers, then Vitest. Both measure coverage (below). Each pytest run builds a
+  database of its own from the migrations (`parley_run{pid}_test`) and drops it at the end, so
+  two runs at once don't share tables. The migration tests are marked `migrations` and left
+  out. Pytest runs with `--strict-markers`, `xfail_strict` and every warning raised as an error.
+  Tests sign in with tokens from the development issuer, so none of them call Neon, and the
+  provider and model keys are blanked in the test setup, so a local `.env` can't reach a live
+  service. `integration/test_isolation.py` covers every route outside `/api/dev/`: each one
+  that takes an id must answer 404 for another recruiter's ids, lists must leave their rows
+  out, and a new route fails `test_every_route_is_checked` until it's listed there.
 - **Workflows, `make test-workflows`**: `api/tests/workflows` on Temporal's time-skipping test
   server, which the first run downloads. `make test` runs these too; this target runs them on
   their own.
@@ -73,12 +88,133 @@ taken.
 - **Live and hosted**: see those sections below. Both reach real services, so neither is part of
   `make confirm`.
 
+## The e2e stack and the fakes
+
+`make e2e` (`scripts/e2e.sh`) rebuilds a `parley_e2e_test` database from the migrations and
+seeds the demo accounts. It starts the API on 8033 with the development issuer, the sign-in
+stand-in, FakeLLM and the fake providers, and the worker in Temporal's `e2e` namespace on its own
+`parley-e2e` task queue, so a dev worker never picks up its workflows. The worker is restarted
+whenever it exits, and its process id is in `.e2e/worker.pid`, so a spec can kill it and watch
+the restart (`e2e/restart/`). Those specs are their own Playwright project, `restart`, which
+runs after the rest and is skipped when anything before it failed; run one alone with
+`./scripts/e2e.sh --no-deps e2e/restart/worker.spec.ts`. Reconciling is off (`RECONCILE_WORKFLOWS=false`), so the seeded
+accounts stay still. Playwright then serves the web app on 8034 with `VITE_AUTH_PROVIDER=dev`,
+and a second copy on 8035 with the production sign-in screens. Those screens sign up, sign in,
+reset a password and continue with Google through the API's real `/api/auth` routes against the
+stand-in; `TRUSTED_ORIGINS` names the 8035 origin, because it isn't `APP_URL`'s. The provider
+and model keys are blanked, so nothing reaches a live service. `E2E_COVERAGE=1` runs the API and
+the worker under coverage.py and prints what the specs reached. Measure it with
+`--project=chromium --project=neon`: the `restart` specs SIGKILL the worker, and a killed
+process writes no coverage. On 2026-12-28 the specs reached 75.1% of the API's statements (71%
+with branches).
+
+`TIME_SCALE=14400` makes a sequence day last six seconds, so the default follow-ups go 18 and 42
+seconds after the intro and the grace period before a send is four seconds. Times an activity
+returns, such as the end of quiet hours or a follow-up's day, are on the real clock, so quiet
+hours and the daily limit still hold as they would in production.
+
+Specs can ask `POST /api/dev/accounts {stage}` for a fresh account at any demo stage, so specs
+running in parallel never share rows.
+
+### The demo accounts
+
+`make seed` (and the e2e seed) creates seven accounts, one per stage a recruiter passes through
+(`api/app/demo.py`):
+
+- `new`: first sign-in, nothing set up;
+- `drafting`: a search drafted, not started;
+- `started`: a search live, nothing sourced yet;
+- `active`: a few weeks in, with work waiting;
+- `outreach`: Gmail connected and drafts waiting, with no quiet hours so sends never wait on the
+  clock;
+- `replies`: replies coming in, with an answer drafted to send, a person handed over by the
+  hand-off rules, an opt-out, an answered reply, and two people still waiting on the intro;
+- `wrapped`: between roles, nothing waiting.
+
+Every account with an open search is seeded with this morning's brief, written from the facts
+without a model, so Today looks the same whatever time the seed runs.
+
+### The fakes
+
+- **FakeLLM** (`LLM=fake`, `api/app/agents/fake.py`) plays the Planner, the Sourcer and the
+  Writer for the cases the specs drive. It reads job descriptions with simple patterns and scores
+  a profile by checking each rubric line against its words, years, seniority and location.
+  `LLM=fake` makes every role fake, whatever the per-role overrides say. Four phrases in a
+  message reach states that are otherwise hard to produce: "simulate an error", "simulate a long
+  run" (over the run's token budget), "simulate the daily limit" and "simulate a slow reply".
+- **People Data Labs** (`FAKE_PROVIDERS`, `api/app/providers/fake_people.py`) answers from a
+  pool of invented people on `.example` domains. It's switched per account with
+  `PUT /api/dev/people-search {mode}`: `off` (the default, as when `PDL_API_KEY` isn't set),
+  `on`, `refused` (as if PDL revoked the key), `unreachable`, `empty` or `slow`. The demo seed
+  turns it on for the accounts that search.
+- **Gmail** (`api/app/providers/fake_outreach.py`) skips the consent screen: the start route
+  points straight at the callback with the code `fake-gmail-ok`, and the mailbox is the
+  recruiter's own address. A code containing `bad` is refused at the exchange, `noscope` lacks
+  the send permission, `revoked` connects a grant that every send then refuses (with `on-send`,
+  only sends fail), `unreachable` fails as if Gmail were down, `timeout` times out waiting for
+  Gmail's answer (nothing reaches Sent, so the send fails for the recruiter to check), and
+  `lost-answer` reaches Sent but loses the answer (the retry finds it and records it). A recipient whose address
+  contains `rejected` is refused outright. Each mailbox is a JSON file under the storage folder,
+  so the API and the worker see the same one.
+- **Findymail** finds `first.last@<company>.example`, except at a company whose name contains
+  `Stealth` (nothing found) or `Unreachable` (as if Findymail were down).
+- **MillionVerifier** calls an address containing `invalid` invalid, `catchall` risky and
+  `unverifiable` a failure, and everything else verified.
+
+`FAKE_PROVIDERS=true` fakes all four; a comma-separated list such as
+`gmail,findymail,millionverifier` fakes only those, which is how the live suite keeps mail fake.
+
+`api/tests/fixtures/job-description.pdf` is a sample description for upload tests, and
+`api/tests/fixtures/imports/` holds invented people in LinkedIn's layouts for the import tests.
+
+### The development routes
+
+Every route under `/api/dev/` answers 404 unless `AUTH_DEV_ISSUER=true`, which production
+refuses (`api/app/routes/dev.py`). Besides minting tokens and listing the demo accounts:
+
+- `POST /api/dev/accounts {stage, brief?}` creates a fresh account at a demo stage and returns a
+  token for it.
+- `GET /api/dev/gmail/sent` (with `FAKE_PROVIDERS`) lists what the fake Gmail took from the
+  recruiter's mailbox, newest first, as Gmail got it, so a spec can count sends and follow the
+  unsubscribe link.
+- `POST /api/dev/gmail/inbox {kind, candidate_id?, message_id?, body?, sender?, sync?}` (with
+  `FAKE_PROVIDERS`) delivers a candidate's `reply` or `auto_reply`, a `bounce` or `complaint`
+  about the last email sent to them, or an `unrelated` email. With `sync` (the default) it reads
+  the mailbox straight away, so the reply is recorded before the call returns, and the
+  candidate's workflow then reads and answers it.
+- `GET /api/dev/gmail/expired-state` answers an expired Gmail consent `state`, so a spec can
+  try a stale link without waiting ten minutes.
+- `POST /api/dev/brief {allowance_spent?}` writes the recruiter's morning brief now, whatever
+  the time. With `allowance_spent` the Today conversation's allowance is used up first, so the
+  brief is written from the facts without the model.
+- `POST /api/dev/day` sets the recruiter's daily schedule in Temporal and triggers it now, so
+  the worker runs their whole `DayWorkflow`.
+- `PUT /api/dev/people-search {mode}` sets the fake People Data Labs mode above.
+
 ## CI
 
-`.github/workflows/ci.yml` runs one job per free tier on every push and pull request, each
-ending in the make target above, with Postgres and Temporal from `docker-compose.yml`.
-`live.yml` runs tier 7 by hand and nightly, and `flake.yml` hunts for flaky tests nightly. The
-README's CI section describes the jobs, caches and secrets. All three files pass actionlint.
+`.github/workflows/ci.yml` runs the free tiers on every pull request and every push to `main`
+(a pull request's branch runs once, as the pull request), each job ending
+in the make target above, with Postgres and Temporal from `docker-compose.yml`: `check`,
+`unit-api` (tiers 2 and 3), `unit-web`, `migrations`, `image` and `e2e`. `live.yml` runs tier 7
+by hand and nightly, and `flake.yml` hunts for flaky tests nightly. `make check` runs
+actionlint over all three files, so CI and the pre-commit hook both check them.
+
+- **`ci.yml`.** `unit-api` runs tiers 2 and 3 together, because the coverage floor counts the
+  workflow tests. A newer push to the same pull request (or to `main`) cancels the run it
+  replaces. uv, npm, Playwright's browsers and Temporal's time-skipping test server are cached
+  (`.github/actions/setup` and the `unit-api` job). `check` installs shellcheck v0.10.0 from its
+  release, checked against a SHA-256, the same version `make lint-shell` falls back to in
+  Docker. A failed `e2e` job uploads the Playwright report, traces and server logs. No job
+  reaches a live service.
+- **`live.yml`** is tier 7: the live journey, `smoke-llm`, `eval` and `neon-check`, started by
+  hand (all of them or one) or nightly. It reads `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+  `PDL_API_KEY` and `NEON_API_KEY` from the repository's Actions secrets. A job whose secrets
+  are missing is skipped with a notice when the run was started by hand, and fails on the
+  nightly schedule so a lost secret is seen. Gmail, Findymail and MillionVerifier stay fake. The
+  live journey spends up to 10 PDL credits a run against a free plan of 100 a month, so the
+  nightly run includes it only when the repository variable `LIVE_E2E_NIGHTLY` is `true`.
+- **`flake.yml`** runs nightly (Flakiness, below).
 
 The first push ended in `startup_failure` during a GitHub Actions incident that afternoon. The
 first real run, on 2026-12-08, passed six of nine jobs. The other three found a schema whose
@@ -93,8 +229,8 @@ when the total has moved up for good; don't lower one to get a change through.
 
 | Side | When the gate went in | At the end of the round | Floor | Where it's set |
 |---|---|---|---|---|
-| API (pytest-cov, branch) | 87.7% of statements and branches, 727 tests | 87.9%, 802 tests | 86% | `api/pyproject.toml`, `[tool.coverage.report]` |
-| Web (Vitest, v8) | statements 86.6%, branches 81.9%, functions 81.4%, lines 90.3%, 475 tests | the same, 475 tests | 85, 80, 80, 89 | `web/vite.config.ts`, `test.coverage.thresholds` |
+| API (pytest-cov, branch) | 87.7% of statements and branches, 727 tests | 90.1%, 1,059 tests | 86% | `api/pyproject.toml`, `[tool.coverage.report]` |
+| Web (Vitest, v8) | statements 86.6%, branches 81.9%, functions 81.4%, lines 90.3%, 475 tests | statements 86.4%, branches 82.1%, 457 tests | 85, 80, 80, 89 | `web/vite.config.ts`, `test.coverage.thresholds` |
 
 Before the new tests in this round the API stood at 86.8% and the web at 86.2% of statements.
 
@@ -143,8 +279,10 @@ recruiter's data:
 
 - `api/tests/integration/test_sending.py`: every way Gmail can refuse a send (daily and rate
   limits, an outage, a revoked grant, no answer, a rejected message), a grant that can't be
-  unsealed, a retry that can't look in Sent, a retry the recruiter paused or the person opted out
-  of while it was in flight, production refusing to send unverified, and an answer that names
+  unsealed, a retry that can't look in Sent, a lost answer looked for twice and failed for the
+  recruiter (or found on the second look), a retry after Gmail was reconnected as another
+  address, a retry the recruiter paused or the person opted out of while it was in flight, final
+  notes that never wait on credits, production refusing to send unverified, and an answer that names
   another recruiter's reply never threading under it. `app/sending.py` went from 76% to 97%.
 - `api/tests/agents/test_sourcer.py`: what People Data Labs searches and enrichments charge, how
   the allowance caps a search after the outreach reserve, that failures and empty lookups charge
@@ -158,14 +296,14 @@ recruiter's data:
 ## Workflows
 
 `make test-workflows` runs `api/tests/workflows` on Temporal's time-skipping test server with
-the real activities, against Postgres, FakeLLM and the fake providers: 103 tests on
-2026-12-07 (47 workflow tests, 22 resilience tests and 34 replay checks), green in six runs in a
-row that day.
+the real activities, against Postgres, FakeLLM and the fake providers: 187 tests on
+2026-12-28 (70 workflow tests, 29 resilience tests and 88 replay checks).
 
 - **The workflows** (`test_search.py`, `test_candidate.py`, `test_day.py`, `test_mailbox.py`):
   the journeys, timers and signals of each.
-- **Replay** (`test_replay.py`): 16 histories in `histories/`, recorded from those journeys and
-  from the continue-as-new tests, are replayed against the current code. A second check fails
+- **Replay** (`test_replay.py`): 22 histories in `histories/`, recorded from those journeys and
+  from the continue-as-new tests, and 21 in `histories/kept/`, recorded from earlier code, are
+  replayed against the current code. `make record-histories` rewrites only the first folder. A second check fails
   when a recorded input has a field the input model no longer has. Refreshing them, and when a
   change needs `workflow.patched`, are covered below.
 - **Resilience** (`test_resilience.py`): a worker stopped mid-round and a new one started; a
@@ -326,7 +464,7 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
 | Postal address in the footer, and the send gate without one | `journey.spec.ts` "a new recruiter goes from a pasted description to a sent intro and a hand-off" (the intro can't be approved and says to add the address in Settings; adding it there lets it go, with the address in the email); `settings.spec.ts` "the footer and the summary time save, and Ground rules' fields are left as they were" | `integration/test_outreach.py` test_an_email_waits_for_a_postal_address_in_the_footer | 6 |
-| Gmail: connect, disconnect, reconnect | `gmail.spec.ts` (13 tests, including "a new recruiter connects Gmail and comes back to Settings with it connected"); `rules.spec.ts` "Gmail that stops working shows in Needs you with Reconnect, which connects it again"; `journey.spec.ts` | `integration/test_gmail.py`, `test_connections.py`; `workflows/test_mailbox.py` | 6 (fake Gmail) |
+| Gmail: connect, disconnect, reconnect | `gmail.spec.ts` (13 tests, including "a new recruiter connects Gmail and comes back to Settings with it connected"); `rules.spec.ts` "Gmail that stops working shows in Needs you with Reconnect, which connects it again"; `journey.spec.ts` | `integration/test_gmail.py`; `workflows/test_mailbox.py` | 6 (fake Gmail) |
 
 ### A search, from the brief to sending
 
@@ -335,7 +473,7 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Plan from a pasted or attached description, edited in chat and on the card | `plan.spec.ts` (three tests); `conversation.spec.ts` "Find more people like someone adds their title to the criteria and runs another round" | agents and chat tests | 6 |
 | Start, sourcing and scoring, under Approve intros | `journey.spec.ts` (Start on the plan card, then the round's update in the thread lists each proposed person with their fit and the reason) | `workflows/test_search.py` test_starting_a_search_sources_a_round_and_proposes | 6 |
 | Review: approve, skip, approve a batch, the keyboard | `needs.spec.ts` "a sourcing round asks about people; one is approved, one skipped, and the rest approved together", "Needs you works from the keyboard: J and K move, A approves and S skips"; `responsive.spec.ts` | `integration/test_needs.py`, `test_decisions_api.py` | 6 |
-| Drafting, editing, approving, the grace period, sending, discarding | `outreach.spec.ts` "an intro is edited, approved, cancelled in its grace period, approved again and sent; the follow-up goes on schedule", "a discarded intro sends nothing and the person stops there"; `needs.spec.ts` "E edits the message in focus in Needs you, and Ctrl+Enter saves it"; `conversation.spec.ts` "Make the intro shorter rewrites the waiting draft, which still waits for approval" | `integration/test_outreach.py`, `test_sending.py`; `workflows/test_candidate.py` | 6 |
+| Drafting, editing, approving, the grace period, sending, discarding | `outreach.spec.ts` "an intro is edited, approved, cancelled in its grace period, approved again and sent; the follow-up goes on schedule", "a discarded intro sends nothing and skips the person"; `needs.spec.ts` "E edits the message in focus in Needs you, and Ctrl+Enter saves it"; `conversation.spec.ts` "Make the intro shorter rewrites the waiting draft, which still waits for approval" | `integration/test_outreach.py`, `test_sending.py`; `workflows/test_candidate.py` | 6 |
 | The Guard holding a draft | `conversation.spec.ts` "a guidance line from chat is kept, and the Guard holds an Autopilot intro that breaks it" | `workflows/test_candidate.py` test_the_guard_holds_a_message_that_breaks_the_guidance, test_an_answer_sent_alone_is_checked_by_the_guard (an answer held is workflow only) | 6 |
 | Follow-ups on their timers, and Send now | `outreach.spec.ts` first test, "Send now brings a follow-up days away forward and sends it straight away" | `workflows/test_candidate.py` test_send_now_skips_the_wait_for_the_follow_up; `test_outreach.py` test_a_follow_up_waits_for_its_day | 6 |
 | Leave out: excluded companies and email domains | `exclusions.spec.ts` "companies and email domains left out in Ground rules are never proposed, and a drafted intro to one can't be sent" | `agents/test_sourcer.py` test_a_search_leaves_out_the_companies_and_domains_in_ground_rules; `test_outreach.py` test_checks_that_wait_and_checks_that_cancel | 6 |
@@ -363,7 +501,7 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Limits: quiet hours, the daily limit | `limits.spec.ts` (two tests) | `workflows/test_candidate.py`; `test_settings.py` | 6 |
 | Pause and resume (a person, a search, everything), and closing a search | `pause.spec.ts` (four tests); `chat.spec.ts` "from Today, pausing the design search pauses it and says so in its own thread" | `workflows/test_candidate.py`, `test_search.py`, `test_resilience.py` | 6 |
 | Imports: CSV, PDF, pasted profiles and URLs | `imports.spec.ts` (14 tests) | `unit/test_imports.py`, `test_extract.py`; `integration/test_files.py` | 6 |
-| People, the person sheet, Activity | `people.spec.ts` (three tests); `rules.spec.ts` "recent decisions list what the recruiter approved and skipped" | `integration/test_people_api.py`, `test_decisions_api.py` | 6 |
+| People, the person sheet, Activity | `people.spec.ts` (three tests); `rules.spec.ts` "recent decisions list what the recruiter approved and skipped" | `integration/test_people.py`, `test_decisions_api.py` | 6 |
 | Chat with the agent | `chat.spec.ts`, `conversation.spec.ts`; `responsive.spec.ts` "Today on a phone: the question fits, and the composer sends" | `integration/test_chat*.py`, `test_turns.py`; `api/tests/agents` | 6 |
 
 ### Settings and rules
@@ -375,7 +513,7 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Approve intros | `outreach.spec.ts`, `needs.spec.ts`, `journey.spec.ts` | `test_outreach.py` test_the_gate_by_autonomy | 6 |
 | Review everything | `autonomy.spec.ts` "under Review everything the intro, the follow-up and the answer to a reply each wait for the recruiter; an edited answer is what goes" | `workflows/test_candidate.py` test_review_everything_asks_before_each_step, test_an_opt_out_isnt_confirmed_when_you_review_everything | 6 |
 | Autopilot | `autopilot.spec.ts` "Autopilot sources, approves and writes on its own, and asks only about the hand-off" | `test_outreach.py` test_the_gate_by_autonomy | 6 |
-| Never contact: add by hand and lift | `rules.spec.ts` "the never-contact list takes an address, shows opt-outs, and gives an address back" | `integration/test_people_api.py` | 6 |
+| Never contact: add by hand and lift | `rules.spec.ts` "the never-contact list takes an address, shows opt-outs, and gives an address back" | `integration/test_people.py` | 6 |
 
 ### Across the app
 
@@ -403,7 +541,18 @@ Tier 7 reaches real services on purpose, so it runs by hand and from `.github/wo
 (on demand, and nightly once its secrets are in), never on a push.
 
 - **`make e2e-live`**: one recruiter's first search (`web/e2e/live/journey.spec.ts`) on the real
-  model and People Data Labs, with Gmail, Findymail and MillionVerifier fake.
+  model and People Data Labs, with Gmail, Findymail and MillionVerifier fake. It reads
+  `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `PDL_API_KEY` from `.env` and uses `LLM=anthropic`
+  unless `LLM` names another provider. Waits are scaled by 60 rather than 14400, so a running
+  search doesn't start a new sourcing round every few seconds. The spec walks one new recruiter
+  through their first search in order: connecting Gmail and setting the footer, pasting a job
+  description, changing the plan in chat, a sourcing round on PDL with the scores and evidence
+  on the person sheet, approving someone, the Writer's intro and a rewrite from chat, sending
+  it, a question and then interest in reply, the morning brief, People, Activity and Ground
+  rules, and pausing, resuming and closing the search from chat. The model words things
+  differently on every run, so the checks are on what it did (the plan's fields, the rules it
+  set, the drafts, decisions and stages), not on its sentences. `ARGS="--headed"` shows the
+  browser.
   - **The credit guard.** Before the stack starts, `api/app/pdl_credits.py` asks PDL what the key
     has left this month in the search and enrichment pools (a bare `HEAD` on each endpoint, which
     PDL answers with `x-call-credits-spent: 0`) and refuses to run below 20 in either. It also
@@ -412,13 +561,45 @@ Tier 7 reaches real services on purpose, so it runs by hand and from `.github/wo
     sends the intro the journey approved through real Gmail to `LIVE_TEST_INBOX` and reads the
     reply back with Parley's own mail reader. Every send goes through `InboxOnly`, which parses
     the finished message's To, Cc, Bcc and Resent- headers and refuses anything but that one
-    address before Gmail is called. It needs `LIVE_TEST_INBOX`, the Google OAuth client and
-    `LIVE_GMAIL_REFRESH_TOKEN`; without them it prints that it's skipped and which are missing.
-    `api/tests/unit/test_live_tier.py` covers both guards without reaching anyone.
-- **`make neon-check`**: the API's Neon Auth provider against Neon's `dev` branch.
-- **`make smoke-llm`**: the model adapters against Claude and Gemini.
-- **`make eval`**: the eval set against Claude; `ARGS="--limit 1"` is the smallest real run
-  (every brief, one profile per job, one reply).
+    address before Gmail is called. It needs four values in `.env` (or the Actions secrets):
+    `LIVE_TEST_INBOX`, an address you own other than the sending mailbox; `GOOGLE_CLIENT_ID` and
+    `GOOGLE_CLIENT_SECRET`, the Google OAuth client; and `LIVE_GMAIL_REFRESH_TOKEN`, a refresh
+    token from that client for the sending mailbox with the `gmail.send` and `gmail.readonly`
+    scopes. It waits up to ten minutes (`LIVE_GMAIL_REPLY_SECONDS`) for the reply: answer the
+    email by hand, or turn on a vacation responder on the inbox (an automatic reply counts, and
+    the step says it was one). Without the four values it prints that it's skipped and which are
+    missing, and the run still passes. `api/tests/unit/test_live_tier.py` covers both guards
+    without reaching anyone.
+- **`make neon-check`**: the API's Neon Auth provider against Neon's `dev` branch, on a
+  throwaway address it removes. It needs the neon CLI signed in and network access.
+- **`make smoke-llm`**: the model adapters against the real Claude and Gemini with the keys in
+  `.env`: one streamed tool turn, one structured score, one reply classification and one Guard
+  check per provider, with latency and tokens. It prints pass or fail and never the keys.
+  `ARGS="--providers gemini"` runs one provider, and `--gemini-model` or `--anthropic-model`
+  tries another model.
+- **`make eval`**: the eval set (below); `ARGS="--limit 1"` is the smallest real run (every
+  brief, one profile per job, one reply).
+
+### The eval set
+
+`make eval` runs the set in `api/evals/` against Claude, by hand, before any change to a prompt,
+the model or an effort level; `ARGS="--llm gemini"` runs it against Gemini, so the two compare
+on the same set. It has ten job descriptions, fifty profiles with a recruiter's yes, no or
+maybe, and twenty replies with the intent and hand-off rule they should get. It reports four
+things through the same code the app runs:
+
+- whether each parsed brief has the title, location, terms, rubric, bar and salary it should;
+- how often proposed (fit at or above the bar) agrees with the recruiter, with Cohen's kappa;
+- whether the Writer's intros are short, name the person, mention something specific, stay off
+  pay when the brief has no salary, avoid em dashes and ask a question;
+- how many replies get the right intent and hand-off.
+
+Drafting runs in a throwaway `parley_eval_test` database with the email providers faked. The
+summary is printed and the full results go to `api/evals/results/`, which isn't committed.
+`ARGS="--llm fake"` runs the harness without calling a model, which is what the backend tests
+do. The profiles, replies and judgements are invented stand-ins, so scoring agreement and kappa
+measure the model against our guess for now (`plan.md` section 15, "Deferred during the
+build").
 
 ### Keeping the live tier away from real people
 

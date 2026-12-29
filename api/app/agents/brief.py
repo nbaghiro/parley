@@ -13,7 +13,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, Usage
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
 from app.shapes import Brief, Criteria, Role, RubricLine, Source, dump
 
 PROMPT = (Path(__file__).parent / "prompts" / "brief.md").read_text(encoding="utf-8")
@@ -65,7 +66,7 @@ def apply_draft(current: Brief, draft: BriefDraft, source: Source) -> Applied:
     written: list[str] = []
     kept: list[str] = []
     for section in DRAFTED:
-        if raw[section].get("by") == "you":
+        if getattr(current, section).by == "you":
             kept.append(section)
             continue
         raw[section] = {"value": drafted[section], "by": "parley", "at": at}
