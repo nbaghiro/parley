@@ -28,7 +28,6 @@ type SidebarProps = {
   /** Called after any link is followed, so the phone drawer can close. */
   onNavigate?: () => void;
   /** The top button opens the command panel. */
-  onCommand: () => void;
 };
 
 function Item({
@@ -127,7 +126,6 @@ export function Sidebar({
   needs,
   user,
   onNavigate,
-  onCommand,
 }: SidebarProps) {
   const at = (name: RouteName) => current.name === name;
   // As in the product videos: Today, Needs you and People up top, the searches with a status
@@ -175,19 +173,20 @@ export function Sidebar({
         </IconButton>
       </div>
 
-      <button
-          type="button"
-          onClick={onCommand}
-          title={collapsed ? "Search (⌘K)" : undefined}
-          className={cx(
-            "app-nav mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-line2 bg-card px-2 py-[7px] text-left text-[13.5px] whitespace-nowrap text-ink hover:border-faint",
-            collapsed && "justify-center px-2 py-2",
-          )}
-        >
-          <Icon name="search" />
-          {collapsed ? <span className="sr-only">Search</span> : <span className="flex-1">Search</span>}
-          {collapsed ? null : <Kbd>⌘K</Kbd>}
-        </button>
+      <Link
+        to="/new"
+        onClick={onNavigate}
+        aria-current={at("new") ? "page" : undefined}
+        title={collapsed ? "New search (N)" : undefined}
+        className={cx(
+          "app-nav mb-2 flex w-full items-center gap-2.5 rounded-lg border border-line2 bg-card px-2 py-[7px] text-[13.5px] whitespace-nowrap text-ink no-underline hover:border-faint",
+          collapsed && "justify-center px-2 py-2",
+        )}
+      >
+        <Icon name="plus" />
+        {collapsed ? <span className="sr-only">New search</span> : <span className="flex-1">New search</span>}
+        {collapsed ? null : <Kbd>N</Kbd>}
+      </Link>
       <Item to="/" icon={<Icon name="home" />} label="Today" on={at("today")} collapsed={collapsed} onNavigate={onNavigate} />
       <Item
         to="/needs"
@@ -222,7 +221,7 @@ export function Sidebar({
             ))}
             {searchesStatus === "ready" && searches.length === 0 ? (
               <p className="m-0 px-2 py-1.5 text-[12.5px] leading-[1.45] text-faint">
-                No searches yet. Press N to start one.
+                No searches yet. Start one with New search.
               </p>
             ) : null}
             {searchesStatus === "failed" ? (

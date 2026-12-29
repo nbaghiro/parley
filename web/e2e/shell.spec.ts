@@ -18,7 +18,7 @@ test("Today greets a new recruiter with nothing waiting", async ({ page, request
   await expect(needs.getByText("Nothing waiting", { exact: true })).toBeVisible();
   await expect(needs.getByText(/^Nothing needs you right now\./)).toBeVisible();
   await expect(page.getByText("You approve each person and their intro. Follow-ups send on schedule")).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Searches" })).toHaveText("No searches yet. Press N to start one.");
+  await expect(page.getByRole("navigation", { name: "Searches" })).toHaveText("No searches yet. Start one with New search.");
 });
 
 test("Today and the sidebar show an active recruiter's searches and what needs them", async ({ page, request }) => {
@@ -110,9 +110,7 @@ test("the sidebar links open each screen", async ({ page, request }) => {
   await sidebar.getByRole("link", { name: /Settings/ }).click();
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
 
-  // New search has no sidebar link: N starts one from anywhere in the app.
-  await blurFocus(page);
-  await page.keyboard.press("n");
+  await sidebar.getByRole("link", { name: /New search/ }).click();
   await expect(page).toHaveURL(/\/new$/);
 
   await sidebar.getByRole("navigation", { name: "Searches" }).getByRole("link").first().click();
@@ -245,8 +243,7 @@ test("collapsed, the sidebar still opens each screen and says when something nee
 
   await side.getByRole("link", { name: "Ground rules" }).click();
   await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
-  await blurFocus(page);
-  await page.keyboard.press("n");
+  await side.getByRole("link", { name: "New search" }).click();
   await expect(page).toHaveURL(/\/new$/);
   await side.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();

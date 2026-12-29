@@ -67,10 +67,6 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       needs={needsOf(searches)}
       user={{ name: me.user.name, email: me.user.email, image: me.user.image }}
       onNavigate={mobile ? () => setDrawer(false) : undefined}
-      onCommand={() => {
-        setDrawer(false);
-        setCommand(true);
-      }}
     />
   );
 

@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parley app studio</title>
+<!-- Fonts come from the web app's own packages, so this page works offline from the repo. -->
+<link rel="stylesheet" href="../../web/node_modules/@fontsource-variable/inter-tight/index.css">
+<link rel="stylesheet" href="../../web/node_modules/@fontsource/newsreader/400.css">
+<link rel="stylesheet" href="../../web/node_modules/@fontsource/newsreader/500.css">
+<link rel="stylesheet" href="../../web/node_modules/@fontsource/geist/400.css">
+<link rel="stylesheet" href="../../web/node_modules/@fontsource/geist/500.css">
+<link rel="stylesheet" href="../../web/node_modules/@fontsource/geist/600.css">
+<link rel="stylesheet" href="../../web/node_modules/@fontsource/geist-mono/400.css">
+<script src="data.js"></script>
+<!--
+  A scratchpad for the signed-in app's look. Nothing here is wired to the real app. The tokens
+  start from web/src/screens/marketing/site.css (the .mx-skin the app wears today), and the demo
+  content follows the demo.outreach account from api/app/demo.py. The options bar switches the
+  screen, the frame around it, how each page is arranged and the finer style choices; a recipe
+  sets several at once. [ and ] cycle frames, 1 to 6 pick a screen, \ hides the bar.
+-->
+<style>
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --bg:#ffffff; --canvas:#f4f4f5; --side:#f7f7f8; --card:#ffffff; --soft:#f6f6f7; --soft2:#ecedf0;
+  --ink:#111317; --mute:#4b5059; --faint:#8a8f97; --line:#ecedf0; --line2:#dfe0e3;
+  --pri:#111317; --pri-ink:#ffffff; --acc:#4b5059; --acc-soft:#f3f4f6;
+  --good:#2f7d4f; --warn:#a5660a; --bad:#b64330; --hl:#f1f2f4;
+  --glass:rgba(255,255,255,.74); --shadow:0 1px 2px rgba(16,18,23,.04), 0 8px 28px rgba(16,18,23,.07);
+  --av-l:90%; --av-t:32%;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg:#0f1012; --canvas:#0a0b0c; --side:#16171a; --card:#16171a; --soft:#17181b; --soft2:#24262a;
+  --ink:#ececee; --mute:#a8acb3; --faint:#7a7f87; --line:#26282c; --line2:#33363b;
+  --pri:#ececee; --pri-ink:#0f1012; --acc:#a8acb3; --acc-soft:#1d1f23;
+  --good:#6fcf97; --warn:#e9b45c; --bad:#f08a75; --hl:#222428;
+  --glass:rgba(18,19,22,.72); --shadow:0 1px 2px rgba(0,0,0,.4), 0 12px 32px rgba(0,0,0,.45);
+  --av-l:30%; --av-t:86%;
+}
+:root { --r:10px; --font:"Inter Tight Variable","Inter Tight",-apple-system,sans-serif; --msg:var(--font); --ls:-.005em; --pad:16px; --gap:14px; --row:44px; --fs:14px; }
+[data-corners="tight"] { --r:6px; } [data-corners="round"] { --r:16px; }
+[data-type="serif"] { --msg:"Newsreader",Georgia,serif; }
+[data-type="geist"] { --font:"Geist",-apple-system,sans-serif; --msg:var(--font); --ls:0; }
+[data-density="compact"] { --pad:11px; --gap:9px; --row:36px; --fs:13px; }
+[data-accent="ridge"] { --acc:#3d6a9e; --acc-soft:#edf2f8; } [data-theme="dark"][data-accent="ridge"] { --acc:#8fb3dd; --acc-soft:#1b2430; }
+[data-accent="moss"] { --acc:#4f6b4a; --acc-soft:#eef3ec; } [data-theme="dark"][data-accent="moss"] { --acc:#9cc095; --acc-soft:#1c241b; }
+[data-accent="clay"] { --acc:#9a5b3c; --acc-soft:#f7efe9; } [data-theme="dark"][data-accent="clay"] { --acc:#e0a988; --acc-soft:#2a201b; }
+[data-buttons="accent"] { --pri:var(--acc); }
+
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; }
+body { font-family:var(--font); letter-spacing:var(--ls); font-size:var(--fs); line-height:1.5; color:var(--ink); background:var(--canvas); -webkit-font-smoothing:antialiased; overflow:hidden; }
+button { font:inherit; color:inherit; cursor:pointer; letter-spacing:inherit; }
+h1, h2, h3, h4, p, ul, ol { margin:0; padding:0; } ul, ol { list-style:none; }
+.grow { flex:1; min-width:0; } .row { display:flex; align-items:center; gap:8px; } .col { display:flex; flex-direction:column; }
+.mute { color:var(--mute); } .faint { color:var(--faint); } .ell { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mono { font-family:"Geist Mono",ui-monospace,monospace; font-size:.86em; letter-spacing:0; }
+svg { flex:none; }
+
+/* ---------- Explorer chrome ---------- */
+#bar { position:fixed; inset:0 0 auto 0; height:44px; z-index:100; display:flex; align-items:center; gap:14px; padding:0 12px; background:#161616; color:#ddd; font:12px/1 "Geist",sans-serif; letter-spacing:0; overflow-x:auto; scrollbar-width:none; }
+#bar .lbl { color:#8c8c8c; margin-right:5px; white-space:nowrap; }
+#bar .grp { display:flex; align-items:center; flex:none; }
+#bar select { appearance:none; border:0; background:#262626 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 7px center; color:#f0f0f0; height:26px; padding:0 22px 0 9px; border-radius:7px; font-size:12px; cursor:pointer; }
+#bar .pg { display:flex; gap:2px; background:#232323; padding:2px; border-radius:7px; }
+#bar .pg button { border:0; background:none; color:#bbb; height:24px; padding:0 9px; border-radius:5px; font-size:12px; white-space:nowrap; }
+#bar .pg button[aria-pressed="true"] { background:#f2f2f2; color:#111; }
+#bar .title { font-weight:600; color:#fff; white-space:nowrap; }
+#bar .hide { margin-left:auto; border:0; background:#232323; color:#ccc; height:26px; padding:0 10px; border-radius:7px; white-space:nowrap; flex:none; }
+#show { position:fixed; right:12px; bottom:12px; z-index:100; border:0; background:#161616; color:#eee; height:30px; padding:0 12px; border-radius:9px; font:12px "Geist",sans-serif; display:none; }
+#note { position:fixed; left:12px; bottom:12px; z-index:95; max-width:420px; background:#161616; color:#d6d6d6; font:12px/1.45 "Geist",sans-serif; letter-spacing:0; padding:9px 12px; border-radius:9px; box-shadow:0 6px 18px rgba(0,0,0,.25); }
+#note b { color:#fff; }
+body.bare #bar, body.bare #note { display:none; } body.bare #show { display:block; } body.bare #stage { top:0; }
+#stage { position:fixed; inset:44px 0 0 0; }
+#toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); z-index:90; background:var(--ink); color:var(--bg); border-radius:999px; padding:9px 10px 9px 16px; font-size:13px; display:none; align-items:center; gap:12px; box-shadow:var(--shadow); }
+#toast button { border:0; background:color-mix(in srgb, var(--bg) 16%, transparent); color:inherit; border-radius:999px; height:26px; padding:0 11px; }
+
+/* ---------- Shared parts ---------- */
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:32px; padding:0 12px; border-radius:calc(var(--r) - 3px); border:1px solid var(--line2); background:var(--card); font-size:13px; font-weight:500; white-space:nowrap; }
+.btn:hover { border-color:var(--faint); }
+.btn.pri { background:var(--pri); border-color:var(--pri); color:var(--pri-ink); }
+.btn.ghost { border-color:transparent; background:transparent; color:var(--mute); } .btn.ghost:hover { background:var(--soft2); color:var(--ink); }
+.btn.sm { height:27px; padding:0 9px; font-size:12px; }
+[data-pills="on"] .btn { border-radius:999px; }
+.kbd { display:inline-grid; place-items:center; min-width:18px; height:18px; padding:0 4px; border:1px solid var(--line2); border-radius:5px; font:10.5px "Geist Mono",monospace; color:var(--faint); background:var(--bg); }
+.av { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; font-size:10.5px; font-weight:600; flex:none; background:hsl(var(--h) 40% var(--av-l)); color:hsl(var(--h) 45% var(--av-t)); letter-spacing:0; }
+.av.sm { width:22px; height:22px; font-size:9px; } .av.lg { width:44px; height:44px; font-size:14px; }
+.fit { display:inline-flex; align-items:center; gap:8px; font-weight:600; font-size:12.5px; font-variant-numeric:tabular-nums; flex:none; }
+.fit i { display:block; width:48px; height:4px; border-radius:2px; background:var(--soft2); overflow:hidden; } .fit i b { display:block; height:100%; background:var(--acc); }
+.chip { display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 8px; border-radius:999px; background:var(--soft2); color:var(--mute); font-size:11.5px; font-weight:500; white-space:nowrap; }
+.chip.acc { background:var(--acc-soft); color:var(--acc); }
+.chip.out { background:transparent; border:1px solid var(--line2); }
+.stage { font-size:12px; color:var(--mute); white-space:nowrap; display:inline-flex; align-items:center; gap:5px; }
+.stage svg { color:var(--acc); }
+.eyebrow { font-size:11.5px; color:var(--faint); font-weight:500; }
+[data-heads="label"] .eyebrow { text-transform:uppercase; letter-spacing:.07em; font-size:10.5px; }
+
+/* Cards: three surfaces and three header treatments */
+.cd { background:var(--card); border:1px solid var(--line2); border-radius:var(--r); overflow:hidden; }
+[data-surf="soft"] .cd { background:var(--soft); border-color:transparent; }
+[data-surf="raised"] .cd { border-color:var(--line); box-shadow:var(--shadow); }
+.cd-h { display:flex; align-items:center; gap:8px; padding:10px var(--pad); font-size:13px; color:var(--mute); border-bottom:1px solid var(--line); }
+.cd-h b { color:var(--ink); font-weight:600; }
+[data-heads="bar"] .cd-h { background:var(--soft); }
+[data-surf="soft"][data-heads="bar"] .cd-h { background:var(--soft2); }
+[data-heads="plain"] .cd-h { border-bottom-color:transparent; padding-bottom:2px; }
+[data-heads="label"] .cd-h { border-bottom-color:transparent; padding-bottom:0; font-size:12px; }
+[data-heads="label"] .cd-h b { font-weight:600; color:var(--mute); text-transform:uppercase; letter-spacing:.07em; font-size:10.5px; }
+.cd-b { padding:12px var(--pad); }
+.cd-f { display:flex; align-items:center; gap:6px; padding:10px var(--pad); border-top:1px solid var(--line); }
+[data-heads="plain"] .cd-f, [data-heads="label"] .cd-f { border-top-color:transparent; padding-top:2px; }
+.cd-f .note { font-size:12px; color:var(--faint); margin-right:auto; }
+.done-line { display:flex; align-items:center; gap:10px; padding:10px var(--pad); border:1px dashed var(--line2); border-radius:var(--r); font-size:13px; color:var(--mute); }
+.done-line svg { color:var(--good); }
+.done-line button { margin-left:auto; border:0; background:none; color:var(--ink); text-decoration:underline; text-underline-offset:3px; }
+
+.msgbody { font-family:var(--msg); font-size:calc(var(--fs) + 1px); line-height:1.6; }
+[data-type="serif"] .msgbody { font-size:calc(var(--fs) + 2.5px); }
+.msgbody p + p { margin-top:.6em; }
+.meta { font-size:12px; color:var(--faint); }
+.lst > * { display:flex; align-items:center; gap:12px; min-height:var(--row); padding:8px var(--pad); border-top:1px solid var(--line); }
+.lst > *:first-child { border-top:0; }
+.lst .t { font-weight:500; } .lst .s { font-size:12.5px; color:var(--mute); }
+.lst .clk { cursor:pointer; } .lst .clk:hover, .lst .on { background:var(--soft); }
+.lst .on { box-shadow:inset 2px 0 0 var(--acc); }
+.bars > div { display:grid; grid-template-columns:96px 1fr 34px; gap:10px; align-items:center; font-size:12.5px; padding:4px 0; }
+.bars i { display:block; height:6px; border-radius:3px; background:var(--soft2); overflow:hidden; } .bars i b { display:block; height:100%; background:var(--acc); border-radius:3px; }
+.bars span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+.tick { display:flex; gap:8px; align-items:flex-start; padding:3px 0; } .tick svg { color:var(--good); margin-top:3px; }
+.kv { display:grid; grid-template-columns:120px 1fr; gap:6px 14px; font-size:13px; } .kv dt { color:var(--faint); } .kv dd { margin:0; }
+.tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:var(--gap); }
+.tabs button { border:0; background:none; padding:9px 10px; font-size:13px; color:var(--mute); border-bottom:2px solid transparent; margin-bottom:-1px; }
+.tabs button.on { color:var(--ink); font-weight:500; border-bottom-color:var(--ink); }
+.tabs .n { color:var(--faint); margin-left:4px; font-size:12px; }
+[data-tabs="seg"] .tabs { border:0; background:var(--soft2); padding:3px; border-radius:calc(var(--r) - 2px); display:inline-flex; }
+[data-tabs="seg"] .tabs button { border:0; margin:0; padding:5px 11px; border-radius:calc(var(--r) - 4px); }
+[data-tabs="seg"] .tabs button.on { background:var(--bg); box-shadow:0 1px 2px rgba(0,0,0,.08); }
+
+/* ---------- Frames ---------- */
+#app { height:100%; display:grid; grid-template-columns:232px minmax(0,1fr); background:var(--canvas); }
+.side { display:flex; flex-direction:column; gap:2px; padding:12px 10px; background:var(--side); border-right:1px solid var(--line); min-height:0; overflow:auto; }
+.brand { display:flex; align-items:center; gap:9px; padding:4px 6px 12px; font-weight:600; font-size:16px; letter-spacing:-.02em; }
+.mark { display:grid; place-items:center; width:26px; height:26px; border-radius:8px; background:var(--ink); flex:none; }
+.side .new { display:flex; align-items:center; gap:8px; height:34px; padding:0 10px; border:1px solid var(--line2); border-radius:calc(var(--r) - 2px); background:var(--bg); margin-bottom:10px; color:var(--ink); font-size:13px; }
+.side .new .kbd { margin-left:auto; }
+.nav { display:flex; align-items:center; gap:10px; height:32px; padding:0 9px; border-radius:calc(var(--r) - 3px); color:var(--mute); cursor:pointer; white-space:nowrap; font-size:13.5px; border:0; background:none; width:100%; text-align:left; }
+.nav:hover { background:var(--soft2); color:var(--ink); }
+.nav.on { background:var(--soft2); color:var(--ink); font-weight:500; }
+.nav .n { margin-left:auto; font-size:11.5px; color:var(--faint); font-variant-numeric:tabular-nums; }
+.nav .n.hot { color:var(--ink); font-weight:600; }
+.nav .st { width:12px; display:grid; place-items:center; color:var(--faint); }
+.side .lab { font-size:11.5px; color:var(--faint); padding:14px 9px 4px; }
+.side .foot { margin-top:auto; padding-top:10px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:2px; }
+.me { display:flex; align-items:center; gap:9px; padding:8px 6px 2px; font-size:13px; } .me small { display:block; color:var(--faint); font-size:11.5px; }
+.main { display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--bg); }
+.top { height:52px; flex:none; display:flex; align-items:center; gap:10px; padding:0 24px; border-bottom:1px solid transparent; font-size:13.5px; }
+.top b { font-weight:600; } .top .sep { color:var(--line2); }
+.top .act { margin-left:auto; display:flex; gap:6px; align-items:center; }
+[data-topline="on"] .top { border-bottom-color:var(--line); }
+.scroll { flex:1; overflow:auto; min-height:0; position:relative; }
+.page { padding:28px 32px 120px; }
+
+/* Side tone */
+[data-sidetone="tinted"] .side, [data-sidetone="tinted"] .rail, [data-sidetone="tinted"] .tnav { background:var(--acc-soft); }
+[data-sidetone="ink"] .side, [data-sidetone="ink"] .rail, [data-sidetone="ink"] .tnav { --side:#111317; --soft2:#24262b; --ink:#f1f2f4; --mute:#b1b5bc; --faint:#7d828a; --line:#24262b; --line2:#2f3237; --bg:#1a1c20; background:#111317; color:#f1f2f4; }
+[data-sidetone="ink"] .mark { background:#f1f2f4; } [data-sidetone="ink"] .mark path { fill:#111317; }
+
+/* inset: the page sits on a card inside a soft canvas */
+[data-frame="inset"] .side { background:transparent; border:0; }
+[data-frame="inset"] .main { margin:8px 8px 8px 0; border:1px solid var(--line); border-radius:calc(var(--r) + 2px); box-shadow:0 1px 3px rgba(16,18,23,.04); overflow:hidden; }
+[data-frame="inset"][data-sidetone="ink"] #app { background:#111317; }
+[data-frame="inset"][data-sidetone="ink"] .main { border-color:#24262b; }
+
+/* landscape: glass sidebar and the page floating on one of the site's ridges */
+[data-frame="landscape"] #app { background:var(--ridge) center 30% / cover no-repeat; padding:12px; gap:12px; }
+[data-frame="landscape"] .side { background:var(--glass); backdrop-filter:blur(18px) saturate(1.2); border:1px solid color-mix(in srgb, var(--line2) 60%, transparent); border-radius:calc(var(--r) + 4px); }
+[data-frame="landscape"][data-sidetone="ink"] .side { background:rgba(17,19,23,.82); }
+[data-frame="landscape"] .main { border-radius:calc(var(--r) + 4px); overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.18); }
+[data-frame="landscape"] #app { grid-template-columns:232px minmax(0,1fr); }
+
+/* rail: icons, a list pane for the section, then the page */
+[data-frame="rail"] #app { grid-template-columns:60px 290px minmax(0,1fr); }
+.rail { display:flex; flex-direction:column; align-items:center; gap:4px; padding:12px 0; background:var(--side); border-right:1px solid var(--line); }
+.rail .mark { margin-bottom:12px; }
+.rail button { width:40px; height:40px; border:0; border-radius:calc(var(--r) - 2px); background:none; color:var(--mute); display:grid; place-items:center; position:relative; }
+.rail button:hover { background:var(--soft2); color:var(--ink); }
+.rail button.on { background:var(--soft2); color:var(--ink); }
+.rail button .d { position:absolute; top:5px; right:5px; min-width:15px; height:15px; border-radius:999px; background:var(--ink); color:var(--bg); font-size:9.5px; font-weight:600; display:grid; place-items:center; padding:0 3px; }
+.rail .sp { margin-top:auto; }
+.pane { background:var(--bg); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+.pane-h { height:52px; flex:none; display:flex; align-items:center; gap:8px; padding:0 16px; font-weight:600; font-size:14px; border-bottom:1px solid var(--line); }
+.pane .scroll .lst > * { padding:10px 16px; }
+
+/* topnav: one bar across the top, page below at full width */
+[data-frame="topnav"] #app { grid-template-columns:1fr; grid-template-rows:56px minmax(0,1fr); }
+.tnav { display:flex; align-items:center; gap:4px; padding:0 20px; background:var(--bg); border-bottom:1px solid var(--line); }
+.tnav .brand { padding:0 14px 0 0; }
+.tnav .nav { width:auto; height:32px; }
+.tnav .nav .n { margin-left:6px; }
+.tnav .srch { margin-left:auto; display:flex; align-items:center; gap:8px; height:32px; width:240px; padding:0 10px; border:1px solid var(--line2); border-radius:calc(var(--r) - 2px); color:var(--faint); font-size:13px; }
+.tnav .srch .kbd { margin-left:auto; }
+.tnav .new { height:32px; }
+
+/* ---------- Page arrangements ---------- */
+.col1 { max-width:var(--measure, 720px); margin:0 auto; display:flex; flex-direction:column; gap:var(--gap); }
+.two { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:28px; max-width:1180px; margin:0 auto; align-items:start; }
+.two > aside { position:sticky; top:0; display:flex; flex-direction:column; gap:var(--gap); }
+.two > div { display:flex; flex-direction:column; gap:var(--gap); min-width:0; }
+.split { display:grid; grid-template-columns:minmax(300px, 380px) minmax(0,1fr); height:100%; }
+.split > .l { border-right:1px solid var(--line); overflow:auto; }
+.split > .r { overflow:auto; padding:24px 32px 80px; }
+.split > .r > .col1 { --measure:760px; }
+.board { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(220px, 1fr); gap:14px; align-items:start; padding-bottom:20px; }
+.lane { background:var(--soft); border-radius:calc(var(--r) + 2px); padding:10px; display:flex; flex-direction:column; gap:8px; min-height:200px; }
+[data-surf="soft"] .lane { background:transparent; border:1px dashed var(--line2); }
+.lane-h { display:flex; align-items:center; gap:8px; padding:2px 4px 4px; font-size:12.5px; font-weight:600; }
+.lane-h .n { color:var(--faint); font-weight:400; }
+.lane .cd { font-size:13px; }
+.mini { padding:11px 12px; display:flex; flex-direction:column; gap:6px; cursor:pointer; }
+.mini .s { font-size:12px; color:var(--mute); }
+
+/* Headings: display (large, centred on Today) or compact (page titles in the top bar) */
+.ph { margin-bottom:6px; }
+.ph h1 { font-weight:500; font-size:40px; letter-spacing:-.04em; line-height:1.05; }
+.ph p { color:var(--mute); margin-top:8px; font-size:15px; max-width:56ch; }
+[data-type="serif"] .ph h1 { font-family:"Newsreader",serif; font-weight:400; letter-spacing:-.02em; font-size:44px; }
+[data-headsize="compact"] .ph h1 { font-size:24px; letter-spacing:-.025em; font-weight:600; }
+[data-headsize="compact"][data-type="serif"] .ph h1 { font-family:var(--font); }
+[data-headsize="compact"] .ph p { font-size:13.5px; margin-top:4px; }
+.hello { text-align:center; padding:24px 0 8px; }
+.hello h1 { font-size:46px; }
+[data-headsize="compact"] .hello { text-align:left; padding-top:0; }
+[data-headsize="compact"] .hello h1 { font-size:24px; }
+
+/* Composer */
+.composer { border:1px solid var(--line2); border-radius:calc(var(--r) + 4px); background:var(--bg); box-shadow:var(--shadow); padding:12px 12px 10px 16px; }
+.composer .ph2 { color:var(--faint); font-size:14.5px; padding:2px 0 18px; }
+.composer .ft { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--mute); }
+.composer .ft .go { margin-left:auto; width:30px; height:30px; border-radius:999px; background:var(--soft2); display:grid; place-items:center; color:var(--faint); border:0; }
+.composer .ft .rule { display:inline-flex; align-items:center; gap:6px; } .composer .ft .rule svg { color:var(--good); }
+.dock { position:sticky; bottom:0; padding:28px 0 20px; background:linear-gradient(to bottom, transparent, var(--bg) 28px); }
+.sugg { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+.sugg button { border:1px solid var(--line2); background:var(--bg); border-radius:999px; height:28px; padding:0 11px; font-size:12px; color:var(--mute); }
+
+/* Conversation turns */
+.turn { display:flex; flex-direction:column; gap:10px; }
+.turn .who { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; }
+.turn .who .mark { width:20px; height:20px; border-radius:6px; }
+.turn .who time { margin-left:auto; font-weight:400; }
+.turn .say { font-size:calc(var(--fs) + 2px); line-height:1.55; }
+[data-type="serif"] .turn .say { font-family:"Newsreader",serif; font-size:calc(var(--fs) + 4px); }
+.you { align-self:flex-end; max-width:82%; background:var(--soft); border-radius:16px 16px 4px 16px; padding:10px 14px; font-size:calc(var(--fs) + 1px); }
+[data-bubbles="off"] .you { align-self:stretch; max-width:none; background:none; border-left:2px solid var(--line2); border-radius:0; padding:2px 0 2px 14px; color:var(--mute); }
+.day { text-align:center; font-size:12px; color:var(--faint); padding:6px 0; }
+
+/* Stats */
+.stats { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; }
+.stat { padding:12px 14px; }
+.stat .l { font-size:12px; color:var(--mute); display:flex; align-items:center; gap:6px; }
+.stat .v { font-size:24px; font-weight:600; letter-spacing:-.03em; margin-top:4px; font-variant-numeric:tabular-nums; }
+.stat .d { font-size:11.5px; color:var(--faint); }
+
+/* Hero band on Today, with the site's ridge */
+.band { border-radius:calc(var(--r) + 4px); background:var(--ridge) center 35% / cover; padding:28px 28px 24px; color:#fff; min-height:170px; display:flex; flex-direction:column; justify-content:flex-end; position:relative; overflow:hidden; }
+.band::before { content:""; position:absolute; inset:0; background:linear-gradient(to top, rgba(10,12,16,.55), rgba(10,12,16,.05) 70%); }
+.band > * { position:relative; }
+.band h1 { font-size:30px; font-weight:500; letter-spacing:-.035em; line-height:1.1; }
+.band p { opacity:.85; margin-top:6px; font-size:14px; }
+
+/* Settings */
+.opt { display:flex; gap:12px; padding:12px var(--pad); border-top:1px solid var(--line); cursor:pointer; }
+.opt:first-child { border-top:0; }
+.opt .rd { width:16px; height:16px; border-radius:50%; border:1.5px solid var(--line2); margin-top:2px; flex:none; }
+.opt.on .rd { border:5px solid var(--pri); }
+.opt b { font-weight:500; display:block; } .opt span { font-size:12.5px; color:var(--mute); }
+.lim { display:grid; grid-template-columns:1fr 160px 44px; gap:14px; align-items:center; padding:10px var(--pad); border-top:1px solid var(--line); font-size:13px; }
+.lim:first-child { border-top:0; }
+.lim i { height:5px; border-radius:3px; background:var(--soft2); display:block; position:relative; } .lim i b { position:absolute; inset:0 auto 0 0; background:var(--acc); border-radius:3px; } .lim i u { position:absolute; top:50%; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; background:var(--bg); border:1.5px solid var(--ink); }
+.lim .v { text-align:right; font-variant-numeric:tabular-nums; font-weight:500; }
+.toc { position:sticky; top:0; display:flex; flex-direction:column; gap:2px; }
+.toc .nav { height:30px; }
+</style>
+</head>
+<body>
+<div id="bar"></div>
+<button id="show">Show options <span style="opacity:.6">\</span></button>
+<div id="note"></div>
+<div id="stage"><div id="app"></div></div>
+<div id="toast"><span id="toast-t"></span><button id="undo">Undo</button></div>
+<script>
+const ic = (n, s = 16) => window.SW_ICON(n, s, 1.75);
+const MARK = (s = 16, fg = "#fff") => `<svg width="${s}" height="${s}" viewBox="0 0 32 32" aria-hidden="true"><path d="M4 6.5A4.5 4.5 0 0 1 8.5 2h9A4.5 4.5 0 0 1 22 6.5v7a4.5 4.5 0 0 1-4.5 4.5H10l-5 4v-4.4A4.5 4.5 0 0 1 4 13.5z" fill="${fg}"/><path d="M28 16.5a4.5 4.5 0 0 0-4.5-4.5h-9a4.5 4.5 0 0 0-4.5 4.5v7a4.5 4.5 0 0 0 4.5 4.5H22l5 4v-4.4a4.5 4.5 0 0 0 1-2.6z" fill="${fg}" opacity=".55"/></svg>`;
+const mark = (s = 26) => `<span class="mark" style="width:${s}px;height:${s}px">${MARK(Math.round(s * 0.62), "var(--bg)")}</span>`;
+const paras = (t) => t.split("\n\n").map((p) => `<p>${p}</p>`).join("");
+
+/* ---------- Demo content, after the demo.outreach account ---------- */
+const ME = { name: "Casey Brooks", first: "Casey", email: "casey@northwind.example", initials: "CB", hue: 25 };
+const SEARCHES = [
+    { id: "pay", title: "Senior Backend Engineer, Payments", status: "Live", needs: 8, funnel: [64, 21, 9, 3, 1, 1] },
+    { id: "sre", title: "Site Reliability Engineer", status: "Live", needs: 2, funnel: [38, 12, 6, 2, 1, 0] },
+    { id: "des", title: "Staff Product Designer", status: "Paused", needs: 0, funnel: [22, 7, 4, 1, 0, 0] },
+    { id: "led", title: "Backend Engineer, Ledger", status: "Closed", needs: 0, funnel: [51, 16, 12, 4, 2, 1] },
+];
+const FUNNEL = ["Sourced", "Qualified", "Contacted", "Replied", "Interested", "Handed off"];
+const P = [
+    { id: "ines", name: "Ines Moreau", hue: 10, title: "Senior Backend Engineer", co: "Coastline", fit: 83, stage: "Approved", next: "Intro waiting for you", loc: "Toronto",
+      why: ["Built Coastline's double-entry ledger on Go and Postgres", "6 years on payments services", "You wrote to her from the Ledger search last month"] },
+    { id: "elena", name: "Elena Petrova", hue: 300, title: "Senior Software Engineer, Payments", co: "Tallypay", fit: 83, stage: "New", next: "Waiting for your review", loc: "Remote, Canada",
+      why: ["Owns Tallypay's payouts service", "Go in production for 4 years", "Remote in Canada"] },
+    { id: "ravi", name: "Ravi Shah", hue: 140, title: "Senior Backend Engineer", co: "Quarry Pay", fit: 85, stage: "New", next: "Waiting for your review", loc: "Toronto",
+      why: ["Settlement and reconciliation at Quarry Pay", "Kafka and Postgres at scale", "Toronto"] },
+    { id: "nina", name: "Nina Volkova", hue: 200, title: "Senior Backend Engineer", co: "Fernpay", fit: 85, stage: "New", next: "Waiting for your review", loc: "Montreal",
+      why: ["Card issuing backend at Fernpay", "7 years backend, 3 in payments", "Montreal, open to remote"] },
+    { id: "owen", name: "Owen Grant", hue: 40, title: "Senior Backend Engineer", co: "Stealth startup", fit: 88, stage: "New", next: "Waiting for your review", loc: "Toronto",
+      why: ["Led a ledger rewrite at a payments startup", "Go and Postgres, exact stack", "Toronto"] },
+    { id: "maya", name: "Maya Okafor", hue: 170, title: "Staff Engineer, Payments", co: "Lumen Pay", fit: 93, stage: "New", next: "Waiting for your review", loc: "Toronto",
+      why: ["Staff engineer on Lumen Pay's money movement", "Ran the move to real-time settlement", "Toronto"] },
+    { id: "tomas", name: "Tomás Alvarez", hue: 230, title: "Senior Software Engineer", co: "Harbour Bank", fit: 85, stage: "Contacted", next: "Follow-up sends Sat 9:30 unless he replies", loc: "Toronto",
+      why: ["Core banking integrations at Harbour Bank", "Regulated industry, 8 years", "Toronto"] },
+    { id: "leah", name: "Leah Park", hue: 330, title: "Staff Engineer, Payments", co: "Northbeam", fit: 85, stage: "Approved", next: "LinkedIn intro waiting for you", loc: "Vancouver",
+      why: ["Payments platform lead at Northbeam", "Strong on idempotency and retries", "Vancouver, open to remote"] },
+    { id: "daniel", name: "Daniel Kim", hue: 90, title: "Backend Engineer", co: "Brightledger", fit: 81, stage: "Approved", next: "Intro waiting for you", loc: "Toronto",
+      why: ["Ledger services at Brightledger", "5 years backend", "Toronto"] },
+    { id: "sofia", name: "Sofia Rossi", hue: 260, title: "Senior Engineer", co: "Mintline", fit: 87, stage: "Replied", next: "Asked about pay, handed to you", loc: "Toronto",
+      why: ["Payments risk engine at Mintline", "Go and Postgres", "Toronto"] },
+];
+const pp = (id) => P.find((x) => x.id === id);
+const NEEDS = [
+    { id: "n-ines", kind: "email", who: "ines", title: "Intro email to Ines Moreau", sub: "Senior Backend Engineer, Payments at Northwind",
+      body: "Hi Ines,\n\nI'm hiring a senior backend engineer for Northwind's payments team. Your ledger work at Coastline stood out to me.\n\nWould you be open to a short call next week?\n\nCasey" },
+    { id: "n-leah", kind: "linkedin", who: "leah", title: "LinkedIn intro to Leah Park", sub: "You send this one on LinkedIn",
+      body: "Hi Leah, I'm hiring a senior backend engineer for Northwind's payments team and your payments work at Northbeam stood out. Open to a short chat?" },
+    { id: "n-daniel", kind: "email", who: "daniel", title: "Intro email to Daniel Kim", sub: "Senior Backend Engineer, Payments at Northwind",
+      body: "Hi Daniel,\n\nI'm hiring a senior backend engineer for Northwind's payments team. Your work on Brightledger's ledger services stood out to me.\n\nWould you be open to a short call next week?\n\nCasey" },
+    { id: "n-sofia", kind: "reply", who: "sofia", title: "Sofia Rossi asked about pay", sub: "Handed to you: pay is yours to answer",
+      body: "Hi Casey,\n\nThanks for reaching out. Before we talk, can you share the salary range for the role?\n\nSofia" },
+    { id: "n-people", kind: "people", who: null, title: "5 people to review", sub: "Found overnight for Senior Backend Engineer, Payments", people: ["maya", "owen", "ravi", "nina", "elena"] },
+];
+const FEED = [
+    ["sofia", "Sofia Rossi replied and asked about pay. Handed to you.", "9:42"],
+    ["tomas", "Follow-up to Tomás Alvarez scheduled for Saturday 9:30.", "9:10"],
+    [null, "Scored 21 new people. Five cleared your bar of 80.", "7:58"],
+    [null, "Searched with four queries: exact title, adjacent titles, skills and competitors.", "7:40"],
+];
+const PLAN = {
+    must: ["5+ years backend engineering", "Payments, ledger or settlement systems", "Go or a JVM language in production"],
+    nice: ["Postgres at scale", "A regulated industry", "Event streaming"],
+    where: "Toronto, or remote in Canada",
+    rubric: [["Payments domain", 30], ["Language and stack", 20], ["Seniority", 20], ["Regulated industry", 15], ["Location", 15]],
+    steps: [["Intro email", "Day 0"], ["LinkedIn note", "Day 3"], ["Follow-up", "Day 6"]],
+};
+
+/* ---------- Options ---------- */
+const RIDGES = { ridge: "ridge.webp", dawn: "ridge-dawn.webp", dusk: "ridge-dusk.webp", frost: "ridge-frost.webp", gold: "ridge-gold.webp" };
+const FRAMES = [
+    ["sidebar", "Sidebar (current)", "<b>Sidebar.</b> What ships: a flat sidebar and the page beside it."],
+    ["inset", "Inset panel", "<b>Inset.</b> The sidebar sits on a soft canvas and the page is a rounded panel inside it."],
+    ["landscape", "Landscape", "<b>Landscape.</b> The site's ridge behind a glass sidebar, with the page floating on it like the demo window."],
+    ["rail", "Rail and list", "<b>Rail and list.</b> Icons on the left, a list pane for the section, and the page beside it."],
+    ["topnav", "Top bar", "<b>Top bar.</b> No sidebar: one bar across the top and the page at full width."],
+];
+const ARRS = [["column", "One column (current)"], ["panel", "Column and side panel"], ["split", "List and detail"], ["board", "Board"]];
+const RECIPES = {
+    current: { name: "Current app", frame: "sidebar", arr: "column", surf: "hairline", heads: "bar", headsize: "display", sidetone: "light", accent: "ink", corners: "default", density: "comfy", type: "inter", bubbles: "on", tabs: "line", pills: "off", buttons: "ink", topline: "off", today: "question" },
+    calm: { name: "Calm inset", frame: "inset", arr: "panel", surf: "hairline", heads: "plain", headsize: "compact", sidetone: "light", accent: "ink", corners: "default", density: "comfy", type: "inter", bubbles: "on", tabs: "seg", pills: "off", buttons: "ink", topline: "on", today: "brief" },
+    outdoors: { name: "Outdoors (like the site)", frame: "landscape", arr: "column", surf: "raised", heads: "plain", headsize: "display", sidetone: "light", accent: "ridge", corners: "round", density: "comfy", type: "inter", bubbles: "on", tabs: "seg", pills: "on", buttons: "ink", topline: "off", today: "band" },
+    workbench: { name: "Workbench", frame: "rail", arr: "split", surf: "hairline", heads: "label", headsize: "compact", sidetone: "light", accent: "ink", corners: "tight", density: "compact", type: "inter", bubbles: "off", tabs: "line", pills: "off", buttons: "ink", topline: "on", today: "brief" },
+    letters: { name: "Letters (serif messages)", frame: "inset", arr: "column", surf: "soft", heads: "plain", headsize: "display", sidetone: "tinted", accent: "clay", corners: "round", density: "comfy", type: "serif", bubbles: "off", tabs: "line", pills: "on", buttons: "ink", topline: "off", today: "question" },
+    pipeline: { name: "Pipeline board", frame: "topnav", arr: "board", surf: "soft", heads: "label", headsize: "compact", sidetone: "light", accent: "moss", corners: "default", density: "compact", type: "inter", bubbles: "on", tabs: "seg", pills: "off", buttons: "ink", topline: "on", today: "brief" },
+    night: { name: "Night ink", frame: "inset", arr: "panel", surf: "raised", heads: "plain", headsize: "compact", sidetone: "ink", accent: "ridge", corners: "default", density: "comfy", type: "inter", bubbles: "on", tabs: "seg", pills: "on", buttons: "ink", topline: "on", today: "brief" },
+};
+const OPTS = [
+    ["recipe", "Recipe", [["", "Pick a recipe…"], ...Object.entries(RECIPES).map(([k, v]) => [k, v.name])]],
+    ["frame", "Frame", FRAMES.map(([k, l]) => [k, l])],
+    ["arr", "Arrangement", ARRS],
+    ["today", "Today", [["question", "Question and composer (current)"], ["brief", "Morning brief"], ["band", "Brief on a ridge band"]]],
+    ["surf", "Cards", [["hairline", "Hairline (current)"], ["soft", "Soft fill"], ["raised", "Raised"]]],
+    ["heads", "Card headers", [["bar", "Grey bar (current)"], ["plain", "Plain"], ["label", "Small caps label"]]],
+    ["headsize", "Titles", [["display", "Large (current)"], ["compact", "Compact"]]],
+    ["sidetone", "Sidebar", [["light", "Light (current)"], ["tinted", "Tinted"], ["ink", "Ink"]]],
+    ["ridge", "Ridge", Object.keys(RIDGES).map((k) => [k, k[0].toUpperCase() + k.slice(1)])],
+    ["accent", "Accent", [["ink", "Ink (current)"], ["ridge", "Ridge blue"], ["moss", "Moss"], ["clay", "Clay"]]],
+    ["buttons", "Buttons", [["ink", "Ink (current)"], ["accent", "Accent"]]],
+    ["pills", "Button shape", [["off", "Rounded (current)"], ["on", "Pills"]]],
+    ["type", "Type", [["inter", "Inter Tight (current)"], ["serif", "Serif messages"], ["geist", "Geist"]]],
+    ["bubbles", "Your messages", [["on", "Bubbles (current)"], ["off", "Quoted"]]],
+    ["tabs", "Tabs", [["line", "Underline (current)"], ["seg", "Segmented"]]],
+    ["topline", "Top bar line", [["off", "None (current)"], ["on", "Hairline"]]],
+    ["corners", "Corners", [["tight", "6px"], ["default", "10px (current)"], ["round", "16px"]]],
+    ["density", "Density", [["comfy", "Comfortable (current)"], ["compact", "Compact"]]],
+    ["mode", "Mode", [["light", "Light"], ["dark", "Dark"]]],
+];
+const SCREENS = [["today", "Today"], ["needs", "Needs you"], ["search", "A search"], ["people", "People"], ["person", "A person"], ["rules", "Ground rules"]];
+const KEY = "parley-app-studio";
+const DEF = { screen: "today", recipe: "", ridge: "ridge", mode: "light", person: "maya", need: "n-ines", tab: "all", ...RECIPES.current };
+let st = { ...DEF };
+try { st = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch { st = { ...DEF }; }
+const done = new Map();
+let last = null;
+
+/* ---------- Pieces ---------- */
+const av = (p, cls = "") => p ? `<span class="av ${cls}" style="--h:${p.hue}">${p.name.split(" ").map((w) => w[0]).join("").slice(0, 2)}</span>` : `<span class="mark" style="width:22px;height:22px;border-radius:7px">${MARK(13, "var(--bg)")}</span>`;
+const fit = (n) => `<span class="fit"><i><b style="width:${n}%"></b></i>${n}</span>`;
+const stageIcon = { New: "sparkle", Approved: "check", Contacted: "send", Replied: "message", Interested: "zap" };
+const stage = (s) => `<span class="stage">${ic(stageIcon[s] || "clock", 12)}${s}</span>`;
+const go = (screen, extra = "") => `data-go="${screen}" ${extra}`;
+const needsLeft = () => NEEDS.filter((n) => !done.has(n.id)).reduce((a, n) => a + (n.people ? n.people.filter((x) => !done.has(`${n.id}:${x}`)).length : 1), 0);
+const composer = (ph = "Ask Parley, or paste a LinkedIn profile to add someone", rule = "You approve every person, message and answer") =>
+    `<div class="composer"><div class="ph2">${ph}</div><div class="ft"><button class="btn ghost sm" style="padding:0 6px">${ic("plus", 14)}</button><span class="rule">${ic("shield", 13)}${rule}</span><button class="go">${ic("arrowUp", 14)}</button></div></div>`;
+
+function needCard(n, { compact = false } = {}) {
+    if (done.has(n.id)) return `<div class="done-line">${ic("check", 15)}${done.get(n.id)}<button data-undo="${n.id}">Undo</button></div>`;
+    const p = pp(n.who);
+    if (n.kind === "people") {
+        const left = n.people.filter((x) => !done.has(`${n.id}:${x}`));
+        return `<div class="cd"><div class="cd-h">${ic("users", 14)}<b>${left.length} people to review</b><span>${n.sub}</span></div>
+            <div class="lst">${left.map((id) => { const q = pp(id); return `<div>${av(q)}<div class="grow"><div class="t clk" ${go("person", `data-p="${id}"`)}>${q.name}</div><div class="s ell">${q.title} at ${q.co} · ${q.why[0]}</div></div>${fit(q.fit)}<button class="btn sm" data-skip="${n.id}:${id}">Skip</button><button class="btn sm pri" data-ok="${n.id}:${id}">Approve</button></div>`; }).join("")}</div>
+            <div class="cd-f"><span class="note">Approving adds them to the search and drafts an intro for each.</span><button class="btn pri" data-ok="${n.id}">${ic("check", 14)}Approve all ${left.length}</button></div></div>`;
+    }
+    const icon = n.kind === "linkedin" ? "linkedin" : n.kind === "reply" ? "message" : "mail";
+    const foot = n.kind === "reply"
+        ? `<span class="note">Pay is yours to answer, so Parley left this one to you.</span><button class="btn ghost" data-ok="${n.id}">Mark handled</button><button class="btn pri" data-ok="${n.id}">${ic("edit", 14)}Reply</button>`
+        : n.kind === "linkedin"
+            ? `<span class="note">You send this one on LinkedIn.</span><button class="btn ghost" data-skip="${n.id}">Discard</button><button class="btn">${ic("edit", 14)}Edit</button><button class="btn pri" data-ok="${n.id}">${ic("check", 14)}I sent it</button>`
+            : `<span class="note">Waiting for your approval</span><button class="btn ghost" data-skip="${n.id}">Discard</button><button class="btn">${ic("edit", 14)}Edit</button><button class="btn pri" data-ok="${n.id}">${ic("check", 14)}Approve and send</button>`;
+    const body = compact ? n.body.split("\n\n").slice(0, 2).join("\n\n") : n.body;
+    return `<div class="cd"><div class="cd-h">${ic(icon, 14)}<b>${n.title}</b><span class="grow ell">${n.kind === "email" ? "from " + ME.email : ""}</span>${p ? fit(p.fit) : ""}</div>
+        <div class="cd-b">${n.kind === "email" ? `<div class="meta" style="margin-bottom:8px">To ${p.name.split(" ")[0].toLowerCase()}@${p.co.toLowerCase().replace(/\s/g, "")}.example, verified · <b style="color:var(--ink);font-weight:500">${n.sub}</b></div>` : ""}${n.kind === "reply" ? `<div class="meta" style="margin-bottom:8px">${p.name} · ${p.title} at ${p.co}</div>` : ""}<div class="msgbody">${paras(body)}</div></div>
+        <div class="cd-f">${foot}</div></div>`;
+}
+const planCard = () => `<div class="cd"><div class="cd-h">${ic("layers", 14)}<b>Plan</b><span>Senior Backend Engineer, Payments</span><span class="grow"></span><span class="chip acc">${ic("play", 10)}Running</span></div>
+    <div class="cd-b" style="display:grid;grid-template-columns:1fr 1fr;gap:18px">
+        <div><div class="eyebrow" style="margin-bottom:6px">Must have</div>${PLAN.must.map((m) => `<div class="tick">${ic("check", 13)}<span>${m}</span></div>`).join("")}
+        <div class="eyebrow" style="margin:12px 0 6px">Where</div><div>${PLAN.where}</div></div>
+        <div><div class="eyebrow" style="margin-bottom:6px">How I score people</div><div class="bars">${PLAN.rubric.map(([l, w]) => `<div><span>${l}</span><i><b style="width:${w * 3}%"></b></i><span>${w}%</span></div>`).join("")}</div>
+        <div class="eyebrow" style="margin:12px 0 6px">Outreach</div><div class="row" style="flex-wrap:wrap;gap:6px">${PLAN.steps.map(([s, d]) => `<span class="chip out">${s} · ${d}</span>`).join("")}</div></div>
+    </div><div class="cd-f"><span class="note">Fit line 80 · up to 40 emails a day</span><button class="btn">${ic("edit", 14)}Edit plan</button></div></div>`;
+const pipeCard = (s = SEARCHES[0]) => `<div class="cd"><div class="cd-h">${ic("chart", 14)}<b>Pipeline</b><span class="grow ell">${s.title}</span></div><div class="cd-b bars">${FUNNEL.map((f, i) => `<div><span>${f}</span><i><b style="width:${Math.max(3, (s.funnel[i] / s.funnel[0]) * 100)}%"></b></i><span>${s.funnel[i]}</span></div>`).join("")}</div></div>`;
+const feedCard = () => `<div class="cd"><div class="cd-h">${ic("clock", 14)}<b>Overnight</b><span>What Parley did while you were away</span></div><div class="lst">${FEED.map(([id, t, at]) => `<div>${av(pp(id), "sm")}<span class="grow">${t}</span><span class="meta">${at}</span></div>`).join("")}</div></div>`;
+const needsSummary = () => {
+    const live = NEEDS.filter((n) => !done.has(n.id));
+    const msgs = live.filter((n) => n.kind === "email" || n.kind === "linkedin");
+    const ppl = live.find((n) => n.kind === "people");
+    const rep = live.filter((n) => n.kind === "reply");
+    const row = (n, t, s) => n ? `<div class="clk" ${go("needs")}><span style="font-size:20px;font-weight:600;width:26px;font-variant-numeric:tabular-nums">${n}</span><div class="grow"><div class="t">${t}</div><div class="s">${s}</div></div><span class="mute row" style="gap:4px;font-size:12.5px">Open ${ic("chevronRight", 13)}</span></div>` : "";
+    return `<div class="cd"><div class="cd-h">${ic("inbox", 14)}<b>Needs you</b><span>${needsLeft()} items</span><span class="grow"></span><button class="btn pri sm" ${go("needs")}>Start review</button></div><div class="lst">
+        ${row(msgs.length, "messages to approve", "For " + msgs.map((n) => pp(n.who).name.split(" ")[0]).join(", "))}
+        ${row(ppl ? ppl.people.filter((x) => !done.has(`${ppl.id}:${x}`)).length : 0, "people to review", "Maya Okafor, Owen Grant, Ravi Shah and 2 more")}
+        ${row(rep.length, "reply handed to you", "Sofia Rossi asked about pay")}
+    </div></div>`;
+};
+const statsRow = () => `<div class="stats">${[["send", "Sent this week", 31, "Within your limits"], ["check", "Approved by you", 14, "9 messages, 5 people"], ["message", "Replies", 3, "1 interested"], ["clock", "Held for quiet hours", 6, "Send after 8 am"]].map(([i, l, v, d]) => `<div class="cd stat"><div class="l">${ic(i, 13)}${l}</div><div class="v">${v}</div><div class="d">${d}</div></div>`).join("")}</div>`;
+const searchList = (sel) => `<div class="lst">${SEARCHES.map((s) => `<div class="clk ${sel === s.id ? "on" : ""}" ${go("search")}><span class="st" style="color:${s.status === "Live" ? "var(--good)" : "var(--faint)"}">${ic(s.status === "Live" ? "play" : s.status === "Paused" ? "pause" : "check", 12)}</span><div class="grow"><div class="t ell">${s.title}</div><div class="s">${s.status} · ${s.funnel[0]} sourced · ${s.funnel[2]} contacted</div></div>${s.needs ? `<span class="chip">${s.needs}</span>` : ""}</div>`).join("")}</div>`;
+
+/* ---------- Screens ---------- */
+function today(arr) {
+    const hello = `<div class="hello ph"><div class="meta" style="margin-bottom:6px">Thursday, December 10</div><h1>What should we work on, ${ME.first}?</h1><p style="margin-left:auto;margin-right:auto">${needsLeft()} things need you this morning.</p></div>`;
+    const brief = `<div class="ph"><div class="meta" style="margin-bottom:4px">Thursday, December 10 · Morning brief</div><h1>Morning, ${ME.first}</h1><p>${needsLeft()} things need you. Parley scored 21 people overnight and five cleared your bar.</p></div>`;
+    const band = `<div class="band"><div class="meta" style="color:#fff;opacity:.8;margin-bottom:4px">Thursday, December 10</div><h1>Morning, ${ME.first}. ${needsLeft()} things need you.</h1><p>Parley scored 21 people overnight. Five cleared your bar, and Sofia Rossi replied.</p></div>`;
+    const head = st.today === "brief" ? brief : st.today === "band" ? band : hello;
+    const comp = st.today === "question" ? composer("Describe a role, ask about a search, or give an instruction") : "";
+    if (arr === "panel") return `<div class="two"><div>${head}${comp}${needsSummary()}${statsRow()}${feedCard()}</div><aside>${pipeCard()}<div class="cd"><div class="cd-h">${ic("layers", 14)}<b>Searches</b></div>${searchList()}</div><div class="cd"><div class="cd-h">${ic("calendar", 14)}<b>Your brief</b></div><div class="cd-b mute" style="font-size:13px">Daily at 7:00 AM, in the app and by email.</div></div></aside></div>`;
+    if (arr === "split") return `<div class="split"><div class="l"><div style="padding:16px 16px 6px" class="eyebrow">Searches</div>${searchList("pay")}</div><div class="r"><div class="col1">${head}${needsSummary()}${pipeCard()}${feedCard()}</div></div></div>`;
+    if (arr === "board") {
+        const lane = (t, n, cards) => `<div class="lane"><div class="lane-h">${t}<span class="n">${n}</span></div>${cards}</div>`;
+        const live = NEEDS.filter((x) => !done.has(x.id));
+        return `<div style="max-width:1400px;margin:0 auto">${head}<div style="height:18px"></div><div class="board">
+            ${lane("Needs you", needsLeft(), live.map((x) => `<div class="cd mini" ${go("needs", `data-n="${x.id}"`)}><div class="row">${av(pp(x.who), "sm")}<b class="ell" style="font-weight:500">${x.title}</b></div><div class="s">${x.sub}</div></div>`).join(""))}
+            ${lane("Running", 2, SEARCHES.filter((s) => s.status === "Live").map((s) => `<div class="cd mini" ${go("search")}><b style="font-weight:500">${s.title}</b><div class="s">${s.funnel[0]} sourced · ${s.funnel[2]} contacted · ${s.funnel[3]} replied</div></div>`).join(""))}
+            ${lane("Overnight", FEED.length, FEED.map(([id, t, at]) => `<div class="cd mini"><div class="s"><span class="faint">${at}</span> · ${t}</div></div>`).join(""))}
+            ${lane("Paused and closed", 2, SEARCHES.filter((s) => s.status !== "Live").map((s) => `<div class="cd mini"><b style="font-weight:500">${s.title}</b><div class="s">${s.status}</div></div>`).join(""))}
+        </div></div>`;
+    }
+    return `<div class="col1">${head}${comp}${needsSummary()}${st.today !== "question" ? statsRow() : ""}${pipeCard()}${feedCard()}</div>`;
+}
+
+function needsTabs() {
+    const c = { all: NEEDS.length, messages: 3, people: 1, replies: 1 };
+    return `<div class="tabs">${[["all", "All"], ["messages", "Messages"], ["people", "People"], ["replies", "Replies"]].map(([k, l]) => `<button class="${st.tab === k ? "on" : ""}" data-tab="${k}">${l}<span class="n">${c[k]}</span></button>`).join("")}</div>`;
+}
+const needsFiltered = () => NEEDS.filter((n) => st.tab === "all" || (st.tab === "messages" && (n.kind === "email" || n.kind === "linkedin")) || (st.tab === "people" && n.kind === "people") || (st.tab === "replies" && n.kind === "reply"));
+function needs(arr) {
+    const total = 9, left = needsLeft();
+    const head = `<div class="ph"><h1>Needs you</h1><p>Everything waiting on a decision, across your searches. What you approve applies right away, and Parley carries on from there.</p></div>`;
+    const prog = `<div><div style="height:4px;background:var(--soft2);border-radius:2px;overflow:hidden"><div style="height:100%;width:${((total - left) / total) * 100}%;background:var(--acc)"></div></div><div class="row meta" style="margin-top:6px"><span>${total - left} of ${total} cleared</span><span class="grow"></span><span>Updated 9:42</span></div></div>`;
+    const keys = `<div class="row meta" style="gap:12px;flex-wrap:wrap">${[["J", "K", "Move"], ["A", "", "Approve"], ["E", "", "Edit"], ["S", "", "Skip"]].map(([a, b, l]) => `<span class="row" style="gap:4px"><span class="kbd">${a}</span>${b ? `<span class="kbd">${b}</span>` : ""}${l}</span>`).join("")}</div>`;
+    const items = needsFiltered();
+    if (arr === "split") {
+        const sel = NEEDS.find((n) => n.id === st.need) || NEEDS[0];
+        const detail = `<div class="col1"><div class="row meta"><span>${NEEDS.indexOf(sel) + 1} of ${NEEDS.length}</span><span class="grow"></span>${keys}</div>${needCard(sel)}${sel.who ? personMini(pp(sel.who)) : ""}</div>`;
+        if (st.frame === "rail") return `<div class="page">${detail}</div>`;
+        return `<div class="split"><div class="l"><div style="padding:16px">${needsTabs()}${prog}</div><div class="lst">${items.map((n) => `<div class="clk ${n.id === sel.id ? "on" : ""}" data-n="${n.id}">${av(pp(n.who), "sm")}<div class="grow"><div class="t ell" style="${done.has(n.id) ? "text-decoration:line-through;color:var(--faint)" : ""}">${n.title}</div><div class="s ell">${n.sub}</div></div></div>`).join("")}</div></div>
+            <div class="r"><div class="col1"><div class="row meta"><span>${NEEDS.indexOf(sel) + 1} of ${NEEDS.length}</span><span class="grow"></span>${keys}</div>${needCard(sel)}${sel.who ? personMini(pp(sel.who)) : ""}</div></div></div>`;
+    }
+    if (arr === "board") {
+        const lane = (t, list) => `<div class="lane"><div class="lane-h">${t}<span class="n">${list.length}</span></div>${list.map((n) => needCard(n, { compact: true })).join("")}</div>`;
+        return `<div style="max-width:1500px;margin:0 auto">${head}<div style="margin:14px 0 18px">${prog}</div><div class="board" style="grid-auto-columns:minmax(340px,1fr)">${lane("Messages to approve", NEEDS.filter((n) => n.kind === "email" || n.kind === "linkedin"))}${lane("People to review", NEEDS.filter((n) => n.kind === "people"))}${lane("Replies for you", NEEDS.filter((n) => n.kind === "reply"))}</div></div>`;
+    }
+    const list = items.map((n) => `<div class="col" style="gap:6px"><div class="eyebrow">Senior Backend Engineer, Payments</div>${needCard(n)}</div>`).join("");
+    if (arr === "panel") return `<div class="two"><div>${head}${needsTabs()}${list}</div><aside><div class="cd"><div class="cd-h">${ic("inbox", 14)}<b>Progress</b></div><div class="cd-b col" style="gap:12px">${prog}${keys}</div></div><div class="cd"><div class="cd-h">${ic("users", 14)}<b>Batch</b></div><div class="cd-b col" style="gap:10px"><span class="mute" style="font-size:13px">Five people are waiting for review. Approve them together, or one by one.</span><button class="btn pri" data-ok="n-people">${ic("check", 14)}Approve all 5</button></div></div><div class="cd"><div class="cd-h">${ic("layers", 14)}<b>By search</b></div>${searchList("pay")}</div></aside></div>`;
+    return `<div class="col1">${head}${prog}${needsTabs()}${keys}${list}</div>`;
+}
+
+function conversation() {
+    return `<div class="day">Monday, December 7</div>
+        <div class="you">I'm hiring a senior backend engineer for our payments team. Toronto or remote in Canada, six or more years, ideally someone who has worked on ledgers.</div>
+        <div class="turn"><div class="who">${mark(20)}Parley<time class="meta mono">9:41</time></div><div class="say">Here's the plan. Change anything before I start.</div>${planCard()}</div>
+        <div class="day">Today</div>
+        <div class="turn"><div class="who">${mark(20)}Parley<time class="meta mono">7:58</time></div><div class="say">I scored 21 new people overnight. Five cleared your bar, and Maya Okafor is the strongest.</div>${needCard(NEEDS[4])}</div>
+        <div class="turn"><div class="who">${mark(20)}Parley<time class="meta mono">8:10</time></div><div class="say">Here's an intro for Ines. You wrote to her from your ledger search last month.</div>${needCard(NEEDS[0])}</div>`;
+}
+const dock = () => `<div class="dock"><div class="sugg">${["What happened overnight?", "Find more people like the ones I approved", "Lower the fit line to 75"].map((t) => `<button>${t}</button>`).join("")}</div>${composer()}</div>`;
+function search(arr) {
+    const s = SEARCHES[0];
+    if (arr === "board") {
+        const lanes = ["New", "Approved", "Contacted", "Replied"];
+        return `<div style="max-width:1500px;margin:0 auto"><div class="row" style="margin-bottom:16px">${statsRow().replace('class="stats"', 'class="stats grow"')}</div><div class="board">${lanes.map((l) => { const ps = P.filter((p) => p.stage === l); return `<div class="lane"><div class="lane-h">${ic(stageIcon[l], 13)}${l}<span class="n">${ps.length}</span></div>${ps.map((p) => `<div class="cd mini" ${go("person", `data-p="${p.id}"`)}><div class="row">${av(p, "sm")}<b class="grow ell" style="font-weight:500">${p.name}</b>${fit(p.fit)}</div><div class="s ell">${p.title} at ${p.co}</div><div class="s faint">${p.next}</div></div>`).join("")}</div>`; }).join("")}</div><div style="max-width:760px;margin:0 auto">${dock()}</div></div>`;
+    }
+    if (arr === "split") {
+        return `<div class="split" style="grid-template-columns:minmax(0,1fr) 420px"><div class="l" style="border-right:1px solid var(--line);padding:24px 32px 0"><div class="col1" style="--measure:680px">${conversation()}${dock()}</div></div>
+            <div class="r" style="padding:20px"><div class="tabs">${["People", "Plan", "Activity"].map((t, i) => `<button class="${i === 0 ? "on" : ""}">${t}${i === 0 ? `<span class="n">${P.length}</span>` : ""}</button>`).join("")}</div><div class="lst" style="margin:0 -16px">${P.map((p) => `<div class="clk" ${go("person", `data-p="${p.id}"`)}>${av(p, "sm")}<div class="grow"><div class="t ell">${p.name}</div><div class="s ell">${p.next}</div></div>${stage(p.stage)}${fit(p.fit)}</div>`).join("")}</div></div></div>`;
+    }
+    if (arr === "panel") {
+        return `<div class="two" style="max-width:1220px"><div>${conversation()}${dock()}</div><aside>${pipeCard(s)}<div class="cd"><div class="cd-h">${ic("users", 14)}<b>People</b><span>${P.length}</span></div><div class="lst">${P.slice(0, 6).map((p) => `<div class="clk" ${go("person", `data-p="${p.id}"`)}>${av(p, "sm")}<span class="grow ell">${p.name}</span>${stage(p.stage)}</div>`).join("")}</div></div><div class="cd"><div class="cd-h">${ic("shield", 14)}<b>Rules for this search</b></div><div class="cd-b col" style="gap:6px;font-size:13px"><span>You approve every person, message and answer.</span><span class="mute">Quiet from 8 pm to 8 am · up to 40 emails a day</span></div></div></aside></div>`;
+    }
+    return `<div class="col1">${conversation()}${dock()}</div>`;
+}
+
+function personMini(p) {
+    return `<div class="cd"><div class="cd-h">${ic("user", 14)}<b>${p.name}</b><span class="grow ell">${p.title} at ${p.co}</span>${fit(p.fit)}</div><div class="cd-b">${p.why.map((w) => `<div class="tick">${ic("check", 13)}<span>${w}</span></div>`).join("")}</div></div>`;
+}
+function peopleRow(p, on) {
+    return `<div class="clk ${on ? "on" : ""}" ${st.arr === "split" ? `data-p="${p.id}"` : go("person", `data-p="${p.id}"`)}>${av(p)}<div class="grow"><div class="t">${p.name}</div><div class="s ell">${p.title} at ${p.co} · Senior Backend Engineer, Payments</div>${st.arr === "split" ? "" : `<div class="s faint">${p.next}</div>`}</div>${stage(p.stage)}${fit(p.fit)}</div>`;
+}
+function people(arr) {
+    const head = `<div class="ph"><h1>People</h1><p>Everyone across your searches. Open a person to see their fit, what happens next and everything sent and received.</p></div>`;
+    const tabs = `<div class="row" style="align-items:flex-end"><div class="tabs grow" style="margin-bottom:0">${[["Everyone", 10], ["New", 5], ["Approved", 3], ["Contacted", 1], ["Replied", 1]].map(([l, n], i) => `<button class="${i === 0 ? "on" : ""}">${l}<span class="n">${n}</span></button>`).join("")}</div><div class="row" style="height:34px;border:1px solid var(--line2);border-radius:calc(var(--r) - 2px);padding:0 10px;color:var(--faint);width:200px;font-size:13px">${ic("search", 13)}Find by name</div></div>`;
+    if (arr === "split") {
+        const sel = pp(st.person) || P[0];
+        if (st.frame === "rail") return `<div class="page">${personBody(sel)}</div>`;
+        return `<div class="split"><div class="l"><div style="padding:16px 16px 10px"><div class="row" style="height:34px;border:1px solid var(--line2);border-radius:calc(var(--r) - 2px);padding:0 10px;color:var(--faint);font-size:13px">${ic("search", 13)}Find by name</div></div><div class="lst">${P.map((p) => peopleRow(p, p.id === sel.id)).join("")}</div></div><div class="r">${personBody(sel)}</div></div>`;
+    }
+    if (arr === "board") {
+        return `<div style="max-width:1500px;margin:0 auto">${head}<div style="height:16px"></div><div class="board">${["New", "Approved", "Contacted", "Replied"].map((l) => { const ps = P.filter((p) => p.stage === l); return `<div class="lane"><div class="lane-h">${ic(stageIcon[l], 13)}${l}<span class="n">${ps.length}</span></div>${ps.map((p) => `<div class="cd mini" ${go("person", `data-p="${p.id}"`)}><div class="row">${av(p, "sm")}<b class="grow ell" style="font-weight:500">${p.name}</b>${fit(p.fit)}</div><div class="s ell">${p.title} at ${p.co}</div></div>`).join("")}</div>`; }).join("")}</div></div>`;
+    }
+    if (arr === "panel") {
+        return `<div style="max-width:1240px;margin:0 auto" class="col" ><div class="row" style="align-items:flex-end;gap:24px;margin-bottom:var(--gap)">${head}</div>${tabs}<div class="cd" style="margin-top:var(--gap)"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-align:left;color:var(--faint);font-size:12px">${["Name", "Now at", "Search", "Stage", "Next", "Fit"].map((h) => `<th style="padding:10px var(--pad);font-weight:500;border-bottom:1px solid var(--line)">${h}</th>`).join("")}</tr></thead><tbody>${P.map((p) => `<tr style="cursor:pointer" ${go("person", `data-p="${p.id}"`)}><td style="padding:9px var(--pad);border-bottom:1px solid var(--line)"><span class="row">${av(p, "sm")}<b style="font-weight:500">${p.name}</b></span></td><td style="border-bottom:1px solid var(--line)" class="mute">${p.co}</td><td style="border-bottom:1px solid var(--line)" class="mute">Payments</td><td style="border-bottom:1px solid var(--line)">${stage(p.stage)}</td><td style="border-bottom:1px solid var(--line);max-width:260px" class="mute ell">${p.next}</td><td style="border-bottom:1px solid var(--line);padding-right:var(--pad)">${fit(p.fit)}</td></tr>`).join("")}</tbody></table></div></div>`;
+    }
+    return `<div class="col1">${head}${tabs}<div class="lst" style="margin:0 calc(var(--pad) * -1)">${P.map((p) => peopleRow(p)).join("")}</div></div>`;
+}
+
+function personBody(p) {
+    const msg = NEEDS.find((n) => n.who === p.id);
+    const tl = [["Found in round 2, fit " + p.fit, "Today 7:58"], ...(p.stage !== "New" ? [["Approved by you", "Today 8:04"]] : []), ...(p.stage === "Contacted" || p.stage === "Replied" ? [["Intro sent from your Gmail", "Tue 9:05"]] : []), ...(p.stage === "Replied" ? [["Replied: asked about pay", "Today 9:42"]] : [])];
+    return `<div class="col1"><div class="row" style="gap:14px;align-items:center">${av(p, "lg")}<div class="grow"><h1 style="font-size:26px;font-weight:600;letter-spacing:-.03em">${p.name}</h1><div class="mute">${p.title} at ${p.co} · ${p.loc}</div></div>${fit(p.fit)}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">${stage(p.stage)}<span class="faint">·</span><span class="mute" style="font-size:13px">${p.next}</span><span class="grow"></span><button class="btn">${ic("linkedin", 14)}LinkedIn</button><button class="btn">${ic("pause", 14)}Pause</button></div>
+        <div class="cd"><div class="cd-h">${ic("target", 14)}<b>Why Parley picked ${p.name.split(" ")[0]}</b></div><div class="cd-b">${p.why.map((w) => `<div class="tick">${ic("check", 13)}<span>${w}</span></div>`).join("")}</div></div>
+        ${msg ? needCard(msg) : ""}
+        <div class="cd"><div class="cd-h">${ic("clock", 14)}<b>Timeline</b></div><div class="lst">${tl.map(([t, at]) => `<div><span class="grow">${t}</span><span class="meta">${at}</span></div>`).join("")}</div></div></div>`;
+}
+function person(arr) {
+    const p = pp(st.person) || P[0];
+    if (arr === "panel" || arr === "board") {
+        const msg = NEEDS.find((n) => n.who === p.id);
+        return `<div class="two"><div><div class="row" style="gap:14px">${av(p, "lg")}<div class="grow"><h1 style="font-size:26px;font-weight:600;letter-spacing:-.03em">${p.name}</h1><div class="mute">${p.title} at ${p.co} · ${p.loc}</div></div></div>${msg ? needCard(msg) : `<div class="cd"><div class="cd-b mute">Nothing sent yet. Approve ${p.name.split(" ")[0]} and Parley drafts an intro for you to check.</div><div class="cd-f"><span class="note"></span><button class="btn">Skip</button><button class="btn pri">${ic("check", 14)}Approve</button></div></div>`}</div>
+            <aside><div class="cd"><div class="cd-h">${ic("target", 14)}<b>Fit</b><span class="grow"></span>${fit(p.fit)}</div><div class="cd-b">${p.why.map((w) => `<div class="tick">${ic("check", 13)}<span>${w}</span></div>`).join("")}</div></div><div class="cd"><div class="cd-h">${ic("user", 14)}<b>Details</b></div><div class="cd-b"><dl class="kv" style="margin:0"><dt>Stage</dt><dd>${p.stage}</dd><dt>Next</dt><dd>${p.next}</dd><dt>Search</dt><dd>Payments</dd><dt>Found</dt><dd>People Data Labs</dd></dl></div></div></aside></div>`;
+    }
+    if (arr === "split") return people("split");
+    return personBody(p);
+}
+
+function rules(arr) {
+    const head = `<div class="ph"><h1>Ground rules</h1><p>These apply to every search unless a search changes them. Parley follows them when it sources, writes and sends.</p></div>`;
+    const sec = (id, icon, t, sub, body) => `<div class="cd" id="r-${id}"><div class="cd-h">${ic(icon, 14)}<b>${t}</b><span class="grow ell">${sub}</span></div>${body}</div>`;
+    const auto = sec("approval", "check", "Approval", "What waits for you", `<div>${[["You approve everything", "Every person, message and answer waits for you.", true], ["Approve people, intros send on schedule", "Follow-ups from approved templates send on their own.", false], ["Run on its own", "Within your limits. You get a daily summary and every hand-off.", false]].map(([b, s, on]) => `<div class="opt ${on ? "on" : ""}"><span class="rd"></span><div><b>${b}</b><span>${s}</span></div></div>`).join("")}</div>`);
+    const lim = sec("limits", "send", "Sending limits", "Per day, per account", `<div>${[["Emails a day", 40, 150], ["LinkedIn actions a day", 20, 100], ["Fit line to contact", 80, 100], ["Follow-ups per person", 2, 5]].map(([l, v, m]) => `<div class="lim"><span>${l}</span><i><b style="width:${(v / m) * 100}%"></b><u style="left:${(v / m) * 100}%"></u></i><span class="v">${v}</span></div>`).join("")}</div>`);
+    const quiet = sec("quiet", "clock", "Quiet hours", "In each person's time zone", `<div class="cd-b row" style="gap:8px;flex-wrap:wrap"><span class="chip out">8 pm to 8 am</span><span class="chip out">Weekends</span><span class="chip out">Canadian holidays</span><span class="grow"></span><button class="btn sm">Change</button></div>`);
+    const hand = sec("handoffs", "handoff", "Hand-offs", "When Parley stops and asks you", `<div class="cd-b">${["Anyone who asks about pay", "A question the role brief doesn't answer", "Someone who wants to talk to a person"].map((t) => `<div class="tick">${ic("check", 13)}<span>${t}</span></div>`).join("")}</div>`);
+    const never = sec("never", "shield", "Never contact", "412 people and 3 companies", `<div class="cd-b row" style="gap:6px;flex-wrap:wrap">${["Current Northwind staff", "Anyone who opted out", "Contacted in the last 90 days"].map((t) => `<span class="chip">${t}</span>`).join("")}</div>`);
+    const save = `<div class="row" style="justify-content:flex-end;gap:8px"><span class="meta">No unsaved changes</span><button class="btn pri">Save</button></div>`;
+    const all = auto + lim + quiet + hand + never;
+    if (arr === "panel" || arr === "split") return `<div style="display:grid;grid-template-columns:200px minmax(0,720px);gap:40px;justify-content:center"><div class="toc">${[["approval", "check", "Approval"], ["limits", "send", "Sending limits"], ["quiet", "clock", "Quiet hours"], ["handoffs", "handoff", "Hand-offs"], ["never", "shield", "Never contact"]].map(([id, i, l], k) => `<button class="nav ${k === 0 ? "on" : ""}">${ic(i, 14)}${l}</button>`).join("")}</div><div class="col" style="gap:var(--gap)">${head}${all}${save}</div></div>`;
+    if (arr === "board") return `<div style="max-width:1200px;margin:0 auto" class="col"><div>${head}</div><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap);margin-top:var(--gap)">${auto}${lim}${quiet}${hand}${never}</div><div style="margin-top:var(--gap)">${save}</div></div>`;
+    return `<div class="col1">${head}${all}${save}</div>`;
+}
+
+const RENDER = { today, needs, search, people, person, rules };
+const TITLES = {
+    today: () => `<b>Today</b><span class="sep">·</span><span class="mute">Morning brief</span><span class="chip">${needsLeft()} need you</span>`,
+    needs: () => `<b>Needs you</b><span class="chip">${needsLeft()} left</span>`,
+    search: () => `<b>Senior Backend Engineer, Payments</b><span class="sep">·</span><span class="mute row" style="gap:4px">${ic("play", 11)}Live ${ic("chevronDown", 12)}</span>`,
+    people: () => `<b>People</b><span class="chip">10</span>`,
+    person: () => `<span class="mute" data-go="people" style="cursor:pointer">People</span><span class="sep">/</span><b>${(pp(st.person) || P[0]).name}</b>`,
+    rules: () => `<b>Ground rules</b>`,
+};
+const ACTIONS = {
+    today: () => `<button class="btn ghost sm">${ic("chart", 13)}This week</button><button class="btn ghost sm">${ic("calendar", 13)}Daily at 7:00 AM</button>`,
+    search: () => `<button class="btn ghost sm">${ic("users", 13)}10 people</button><button class="btn sm">${ic("pause", 13)}Pause</button>`,
+    people: () => `<button class="btn sm">${ic("upload", 13)}Import</button>`,
+    needs: () => `<button class="btn sm pri" data-ok="n-people">${ic("check", 13)}Approve all 5</button>`,
+};
+
+/* ---------- Frame ---------- */
+const NAV = [["today", "home", "Today"], ["needs", "inbox", "Needs you"], ["people", "users", "People"]];
+const NAV2 = [["activity", "clock", "Activity"], ["rules", "shield", "Ground rules"], ["settings", "settings", "Settings"]];
+function sidebar() {
+    const cur = st.screen === "person" ? "people" : st.screen;
+    return `<aside class="side"><div class="brand">${mark()}Parley</div><button class="new">${ic("plus", 14)}New search<span class="kbd">N</span></button>
+        ${NAV.map(([k, i, l]) => `<button class="nav ${cur === k ? "on" : ""}" ${go(k)}>${ic(i, 15)}${l}${k === "needs" ? `<span class="n hot">${needsLeft()}</span>` : ""}</button>`).join("")}
+        <div class="lab">Searches</div>
+        ${SEARCHES.map((s, i) => `<button class="nav ${cur === "search" && i === 0 ? "on" : ""}" ${go("search")}><span class="st" style="color:${s.status === "Live" ? "var(--good)" : "var(--faint)"}">${ic(s.status === "Live" ? "play" : s.status === "Paused" ? "pause" : "check", 10)}</span><span class="ell">${s.title}</span>${s.needs ? `<span class="n">${s.needs}</span>` : ""}</button>`).join("")}
+        <div class="foot">${NAV2.map(([k, i, l]) => `<button class="nav ${cur === k ? "on" : ""}" ${k === "rules" ? go("rules") : ""}>${ic(i, 15)}${l}</button>`).join("")}
+        <div class="me">${av({ ...ME }, "sm")}<div class="grow"><div class="ell">${ME.name}</div><small class="ell">${ME.email}</small></div></div></div></aside>`;
+}
+function rail() {
+    const cur = st.screen === "person" ? "people" : st.screen;
+    const btn = (k, i, l, badge = "") => `<button class="${cur === k ? "on" : ""}" title="${l}" ${go(k)}>${ic(i, 18)}${badge}</button>`;
+    const paneTitle = { today: "Searches", search: "Searches", needs: "Needs you", people: "People", person: "People", rules: "Settings" }[st.screen];
+    let list = searchList(st.screen === "search" ? "pay" : "");
+    if (st.screen === "needs") list = `<div class="lst">${NEEDS.map((n) => `<div class="clk ${n.id === st.need ? "on" : ""}" data-n="${n.id}">${av(pp(n.who), "sm")}<div class="grow"><div class="t ell">${n.title}</div><div class="s ell">${n.sub}</div></div></div>`).join("")}</div>`;
+    if (st.screen === "people" || st.screen === "person") list = `<div class="lst">${P.map((p) => `<div class="clk ${p.id === st.person && (st.screen === "person" || st.arr === "split") ? "on" : ""}" ${st.arr === "split" ? `data-p="${p.id}"` : go("person", `data-p="${p.id}"`)}>${av(p, "sm")}<div class="grow"><div class="t ell">${p.name}</div><div class="s ell">${p.stage} · ${p.co}</div></div>${fit(p.fit)}</div>`).join("")}</div>`;
+    if (st.screen === "rules") list = `<div class="lst">${["Ground rules", "Accounts", "Never contact", "Notifications", "Billing"].map((t, i) => `<div class="clk ${i === 0 ? "on" : ""}"><span class="t">${t}</span></div>`).join("")}</div>`;
+    return `<nav class="rail">${mark(30)}${btn("today", "home", "Today")}${btn("needs", "inbox", "Needs you", `<span class="d">${needsLeft()}</span>`)}${btn("search", "message", "Searches")}${btn("people", "users", "People")}<span class="sp"></span>${btn("rules", "shield", "Ground rules")}${btn("x", "settings", "Settings")}${av({ ...ME }, "sm")}</nav>
+        <section class="pane"><div class="pane-h">${paneTitle}<span class="grow"></span><button class="btn ghost sm">${ic(st.screen === "people" ? "search" : "plus", 14)}</button></div><div class="scroll">${list}</div></section>`;
+}
+function topnav() {
+    const cur = st.screen === "person" ? "people" : st.screen;
+    return `<header class="tnav"><div class="brand">${mark()}Parley</div>${[...NAV, ["search", "message", "Searches"], ["rules", "shield", "Ground rules"]].map(([k, i, l]) => `<button class="nav ${cur === k ? "on" : ""}" ${go(k)}>${ic(i, 15)}${l}${k === "needs" ? `<span class="n hot">${needsLeft()}</span>` : ""}</button>`).join("")}<div class="srch">${ic("search", 14)}Search<span class="kbd">⌘K</span></div><button class="btn pri new">${ic("plus", 14)}New search</button>${av({ ...ME }, "sm")}</header>`;
+}
+
+/* ---------- Render ---------- */
+function applyAttrs() {
+    const r = document.documentElement;
+    r.dataset.theme = st.mode;
+    for (const k of ["frame", "surf", "heads", "headsize", "sidetone", "accent", "corners", "density", "type", "bubbles", "tabs", "pills", "buttons", "topline"]) r.dataset[k] = st[k];
+    r.style.setProperty("--ridge", `url("../../web/src/screens/marketing/${RIDGES[st.ridge] || RIDGES.ridge}")`);
+}
+function render(keep = false) {
+    applyAttrs();
+    const old = document.querySelector("#app .main .scroll");
+    const top = old ? old.scrollTop : 0;
+    const arr = st.arr;
+    const nav = st.frame === "rail" ? rail() : st.frame === "topnav" ? topnav() : sidebar();
+    const fullBleed = arr === "split" && st.screen !== "rules";
+    const body = RENDER[st.screen](arr);
+    document.getElementById("app").innerHTML = `${nav}<main class="main"><div class="top">${TITLES[st.screen]()}<div class="act">${(ACTIONS[st.screen] || (() => ""))()}</div></div><div class="scroll">${fullBleed ? body : `<div class="page">${body}</div>`}</div></main>`;
+    const sc = document.querySelector("#app .main .scroll");
+    if (keep) sc.scrollTop = top;
+    const pg = `<div class="grp"><div class="pg">${SCREENS.map(([k, l], i) => `<button data-screen="${k}" aria-pressed="${st.screen === k}" title="${i + 1}">${l}</button>`).join("")}</div></div>`;
+    document.getElementById("bar").innerHTML = `<span class="title">Parley app studio</span>${pg}${OPTS.map(([key, label, opts]) => `<div class="grp"><span class="lbl">${label}</span><select data-opt="${key}">${opts.map(([v, l]) => `<option value="${v}" ${st[key] === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>`).join("")}<button class="hide" id="hide">Hide <span style="opacity:.6">\\</span></button>`;
+    document.getElementById("note").innerHTML = `${FRAMES.find((f) => f[0] === st.frame)[2]} <span style="opacity:.6">Arrangement: ${ARRS.find((a) => a[0] === arr)[1]}. [ and ] switch frames, 1 to 6 screens, \\ hides this.</span>`;
+    localStorage.setItem(KEY, JSON.stringify({ ...st, recipe: "" }));
+}
+function toast(t, undo) {
+    last = undo;
+    const el = document.getElementById("toast");
+    document.getElementById("toast-t").textContent = t;
+    el.style.display = "flex";
+    clearTimeout(toast.h);
+    toast.h = setTimeout(() => { el.style.display = "none"; }, 3600);
+}
+function act(id, label) {
+    const [nid, pid] = id.split(":");
+    const key = pid ? id : nid;
+    const n = NEEDS.find((x) => x.id === nid);
+    const msg = pid ? `${label} ${pp(pid).name}` : n.kind === "people" ? `${label} ${n.people.length} people` : n.kind === "reply" ? "Marked as handled" : n.kind === "linkedin" ? "Marked as sent on LinkedIn" : `${label}: ${n.title.replace("Intro email to", "intro to")}`;
+    done.set(key, msg);
+    toast(msg, key);
+    render(true);
+}
+document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-screen],[data-go],[data-ok],[data-skip],[data-undo],[data-n],[data-p],[data-tab],#hide,#show,#undo");
+    if (!el) return;
+    if (el.id === "hide" || el.id === "show") { document.body.classList.toggle("bare"); return; }
+    if (el.id === "undo") { if (last) done.delete(last); document.getElementById("toast").style.display = "none"; render(true); return; }
+    if (el.dataset.ok) { act(el.dataset.ok, el.dataset.ok.includes(":") ? "Approved" : "Approved"); return; }
+    if (el.dataset.skip) { act(el.dataset.skip, "Skipped"); return; }
+    if (el.dataset.undo) { done.delete(el.dataset.undo); render(true); return; }
+    if (el.dataset.tab) { st.tab = el.dataset.tab; render(true); return; }
+    if (el.dataset.p) st.person = el.dataset.p;
+    if (el.dataset.n) { st.need = el.dataset.n; if (!el.dataset.go && st.screen !== "needs") st.screen = "needs"; }
+    if (el.dataset.screen) st.screen = el.dataset.screen;
+    if (el.dataset.go && RENDER[el.dataset.go]) st.screen = el.dataset.go;
+    render(!el.dataset.go && !el.dataset.screen);
+});
+document.addEventListener("change", (e) => {
+    const k = e.target.dataset.opt;
+    if (!k) return;
+    if (k === "recipe") { if (RECIPES[e.target.value]) { const { name, ...r } = RECIPES[e.target.value]; Object.assign(st, r); } }
+    else st[k] = e.target.value;
+    render(true);
+});
+document.addEventListener("keydown", (e) => {
+    if (e.target.matches("select, input, textarea")) return;
+    if (e.key === "\\") document.body.classList.toggle("bare");
+    if (e.key === "[" || e.key === "]") {
+        const i = FRAMES.findIndex((f) => f[0] === st.frame);
+        st.frame = FRAMES[(i + (e.key === "]" ? 1 : FRAMES.length - 1)) % FRAMES.length][0];
+        render(true);
+    }
+    const n = Number(e.key);
+    if (n >= 1 && n <= SCREENS.length) { st.screen = SCREENS[n - 1][0]; render(); }
+    if (st.screen === "needs" && (e.key === "j" || e.key === "k")) {
+        const i = NEEDS.findIndex((x) => x.id === st.need);
+        st.need = NEEDS[Math.min(NEEDS.length - 1, Math.max(0, i + (e.key === "j" ? 1 : -1)))].id;
+        render(true);
+    }
+});
+render();
+</script>
+</body>
+</html>

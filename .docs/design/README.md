@@ -19,6 +19,13 @@ Later references:
 - `app-explorer.html` (2026-12-02): a standalone page for comparing layout options on the
   app's tokens: navigation (sidebar, rail or top bar), column width, how a person opens, the
   search and Needs you views, density, and light or dark.
+- `app-studio.html` (2026-12-10): the signed-in app's main screens (Today, Needs you, a search,
+  People, a person, Ground rules) with demo content after the demo.outreach account, to try
+  looks before changing the app. Five frames (sidebar as built, inset panel, landscape, rail and
+  list, top bar), four page arrangements (one column, column and side panel, list and detail,
+  board) and finer choices: card surface and headers, title size, sidebar tone, accent, button
+  shape, serif messages, tabs, corners, density and dark mode. Recipes set several at once.
+  Approve and skip work with undo, `[` and `]` cycle frames, 1 to 6 pick a screen, `\` hides the bar.
 - `marlo-explorer.html` (2026-12-08): the marketing site and app screens in Marlo's design
   language (Inter Tight, ink and greys, hairline cards, the painted hero band). The options bar
   switches the screen, hero band and showcase, sidebar or rail, accent, corners, density and

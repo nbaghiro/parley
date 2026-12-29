@@ -1193,6 +1193,11 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
         days_ago=40,
         closed_reason="cancelled",
     )
+    seed.plan_turns(
+        earlier,
+        ago=timedelta(days=40),
+        jd="Backend Engineer at Northwind in Toronto. Ledger systems and Python.",
+    )
     ines_person = await session.get(Person, ines.person_id)
     assert ines_person is not None
     ines_before = await seed.candidate(earlier, ines_person, stage="contacted", days_ago=35)
@@ -1567,6 +1572,16 @@ async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
             await seed.message(
                 c, body, days_ago=36 - i, direction="in", channel="linkedin", intent=intent
             )
+    seed.plan_turns(
+        data,
+        ago=timedelta(days=45),
+        jd="Data Engineer at Coastline, remote in Canada. Needs dbt, Airflow and Snowflake.",
+    )
+    seed.plan_turns(
+        designer,
+        ago=timedelta(days=20),
+        jd="Staff Product Designer at Northwind in Toronto. Design systems and B2B SaaS.",
+    )
     seed.activity("search.created", search=data, ago=timedelta(days=45))
     seed.activity("search.closed", search=data, data={"reason": "filled"}, ago=timedelta(days=4))
     seed.activity("search.paused", search=designer, ago=timedelta(days=6))
