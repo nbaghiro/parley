@@ -228,23 +228,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/candidates/{candidate_id}/{action}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Candidate Action */
-        post: operations["candidate_action"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/cards": {
         parameters: {
             query?: never;
@@ -375,40 +358,6 @@ export interface paths {
         put?: never;
         /** Resolve Many */
         post: operations["resolve_many"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/decisions/{decision_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Decision */
-        get: operations["get_decision"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/decisions/{decision_id}/resolve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Resolve Decision */
-        post: operations["resolve_decision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -557,6 +506,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/temporal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Dev Temporal
+         * @description Make Temporal unreachable from the API for the signed-in recruiter's workflows, or
+         *     reachable again, answering what was refused meanwhile. Only the API's starts and signals
+         *     fail; the worker is untouched.
+         */
+        put: operations["dev_temporal"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dev/token": {
         parameters: {
             query?: never;
@@ -608,23 +579,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/files/url": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** File Url */
-        get: operations["file_url"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -661,23 +615,6 @@ export interface paths {
          *     cleared.
          */
         delete: operations["delete_account"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/messages": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Messages */
-        get: operations["list_messages"];
-        put?: never;
-        post?: never;
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -786,26 +723,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/people/{person_id}/never-contact": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Never Contact
-         * @description Never contact this person again, in any search: everything waiting for them stops.
-         */
-        post: operations["never_contact"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/people/{person_id}/timeline": {
         parameters: {
             query?: never;
@@ -862,23 +779,6 @@ export interface paths {
         patch: operations["patch_search"];
         trace?: never;
     };
-    "/api/searches/{search_id}/brief/{section}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Edit Section */
-        put: operations["edit_section"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/searches/{search_id}/close": {
         parameters: {
             query?: never;
@@ -928,26 +828,6 @@ export interface paths {
         put?: never;
         /** Resume Search */
         post: operations["resume_search"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/searches/{search_id}/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Start Search
-         * @description Start a draft search, or resume a paused one: its workflow starts sourcing.
-         */
-        post: operations["start_search"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1322,56 +1202,6 @@ export interface components {
             /** Schedule Id */
             schedule_id: string;
         };
-        /** DecisionDetail */
-        DecisionDetail: {
-            /** Answer */
-            answer: {
-                [key: string]: components["schemas"]["JsonValue"];
-            } | null;
-            /** Answers */
-            answers: string[];
-            /** Candidate Id */
-            candidate_id: string | null;
-            /** Card */
-            card: components["schemas"]["PlanCard"] | components["schemas"]["FileCard"] | components["schemas"]["ProposalCard"] | components["schemas"]["ResumeCard"] | components["schemas"]["ConnectionCard"] | components["schemas"]["PeopleCard"] | components["schemas"]["PersonCard"] | components["schemas"]["DraftCard"] | components["schemas"]["ReplyCard"] | components["schemas"]["NeedsCard"] | components["schemas"]["StatsCard"] | components["schemas"]["UnavailableCard"];
-            /** Card Key */
-            card_key: string;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /** Id */
-            id: string;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "person" | "message" | "reply" | "handoff" | "proposal" | "resume";
-            /** Message Id */
-            message_id: string | null;
-            /** Payload */
-            payload: {
-                [key: string]: components["schemas"]["JsonValue"];
-            };
-            /** Person Id */
-            person_id: string | null;
-            /** Person Name */
-            person_name: string;
-            /** Resolved At */
-            resolved_at: string | null;
-            /** Search Id */
-            search_id: string | null;
-            /** Search Title */
-            search_title: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "open" | "resolved" | "withdrawn";
-            /** Text */
-            text: string;
-        };
         /** DecisionOut */
         DecisionOut: {
             /** Answer */
@@ -1624,11 +1454,6 @@ export interface components {
             key: string;
             /** Name */
             name: string;
-        };
-        /** FileUrl */
-        FileUrl: {
-            /** Url */
-            url: string;
         };
         /**
          * Footer
@@ -1883,13 +1708,6 @@ export interface components {
             status: "draft" | "approved" | "sending" | "sent" | "failed" | "cancelled" | "received";
             /** Subject */
             subject: string | null;
-        };
-        /** MessagePage */
-        MessagePage: {
-            /** Before */
-            before: string | null;
-            /** Messages */
-            messages: components["schemas"]["MessageOut"][];
         };
         /** NeedGroup */
         NeedGroup: {
@@ -2662,18 +2480,6 @@ export interface components {
             next: "code" | "signed-in" | "verify";
             user?: components["schemas"]["SessionUser"] | null;
         };
-        /** Resolve */
-        Resolve: {
-            /**
-             * Answer
-             * @enum {string}
-             */
-            answer: "approve" | "skip" | "discard" | "mark_sent" | "send" | "take_over" | "not_now" | "handled" | "accept" | "dismiss" | "resume";
-            /** Args */
-            args?: {
-                [key: string]: components["schemas"]["JsonValue"];
-            };
-        };
         /** ResolveMany */
         ResolveMany: {
             /**
@@ -2961,10 +2767,6 @@ export interface components {
             status_line: string;
             /** Title */
             title: string;
-        };
-        /** Section */
-        Section: {
-            value: components["schemas"]["JsonValue"];
         };
         /** Section[Criteria] */
         Section_Criteria_: {
@@ -3279,6 +3081,18 @@ export interface components {
         StreamTextData: {
             /** Delta */
             delta: string;
+        };
+        /** TemporalOutage */
+        TemporalOutage: {
+            /** Reachable */
+            reachable: boolean;
+            /** Refused */
+            refused: string[];
+        };
+        /** TemporalReach */
+        TemporalReach: {
+            /** Reachable */
+            reachable: boolean;
         };
         /** TimelineItem */
         TimelineItem: {
@@ -4206,65 +4020,6 @@ export interface operations {
             };
         };
     };
-    candidate_action: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                candidate_id: string;
-                action: "pause" | "resume" | "send_now" | "cancel" | "take_over";
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PersonCard"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Unprocessable Content */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     get_cards: {
         parameters: {
             query: {
@@ -4636,117 +4391,6 @@ export interface operations {
             };
         };
     };
-    get_decision: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                decision_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DecisionDetail"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    resolve_decision: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                decision_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Resolve"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DecisionDetail"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Unprocessable Content */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     dev_accounts: {
         parameters: {
             query?: never;
@@ -5078,6 +4722,48 @@ export interface operations {
             };
         };
     };
+    dev_temporal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemporalReach"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemporalOutage"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     dev_token: {
         parameters: {
             query?: never;
@@ -5209,55 +4895,6 @@ export interface operations {
             };
         };
     };
-    file_url: {
-        parameters: {
-            query: {
-                key: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FileUrl"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     health: {
         parameters: {
             query?: never;
@@ -5325,57 +4962,6 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    list_messages: {
-        parameters: {
-            query: {
-                candidate: string;
-                before?: string | null;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MessagePage"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Unprocessable Content */
-            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5692,55 +5278,6 @@ export interface operations {
             };
         };
     };
-    never_contact: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                person_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PersonDetail"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     person_timeline: {
         parameters: {
             query?: never;
@@ -5972,69 +5509,6 @@ export interface operations {
             };
         };
     };
-    edit_section: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                search_id: string;
-                section: "role" | "objective" | "criteria" | "rubric" | "line" | "guidance";
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Section"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SearchOut"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Unprocessable Content */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     close_search: {
         parameters: {
             query?: never;
@@ -6156,64 +5630,6 @@ export interface operations {
         };
     };
     resume_search: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                search_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SearchOut"];
-                };
-            };
-            /** @description Not signed in */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_search: {
         parameters: {
             query?: never;
             header?: never;

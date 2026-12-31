@@ -1,9 +1,8 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     apiAs,
     ok,
-    succeeds,
     parleyTurns,
     closeSearchMenu,
     newAccount,
@@ -15,6 +14,7 @@ import {
     replied,
     searchOf,
     send,
+    sidebar,
     sourced,
     turnsOf,
     expectStatus,
@@ -38,7 +38,11 @@ test("in a search's thread Parley answers from earlier turns and the pipeline, a
     });
     await sourced(request, account, search.id, 5);
 
-    await openAs(page, account, `/searches/${search.id}`);
+    await openAs(page, account);
+    await sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: search.title })
+        .click();
     const latest = () => parleyTurns(page).last();
 
     // An earlier turn: the description the recruiter pasted when the search was drafted.
@@ -89,13 +93,19 @@ test("from Today, pausing the design search pauses it and says so in its own thr
     const account = await newAccount(request, "active");
     const searches = await ok(apiAs(request, account).GET("/api/searches"));
     const design = must(searches.find((s) => s.title === "Staff Product Designer"));
-    await succeeds(
-        apiAs(request, account).POST("/api/searches/{search_id}/resume", {
-            params: { path: { search_id: design.id } },
-        }),
-    );
+    const designLink = sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: design.title });
 
-    await openAs(page, account, "/");
+    // The design search starts paused; the recruiter resumes it from its menu first.
+    await openAs(page, account);
+    await designLink.click();
+    await expectStatus(page, /^Paused/);
+    await (await openSearchMenu(page)).getByRole("button", { name: "Resume" }).click();
+    await expectStatus(page, /^Running/);
+    expect((await searchOf(request, account, design.id)).status).toBe("running");
+
+    await sidebar(page).getByRole("link", { name: "Today", exact: true }).click();
     await send(page, "Pause the design search");
     await replied(page);
     await expect
@@ -106,7 +116,7 @@ test("from Today, pausing the design search pauses it and says so in its own thr
     // The search's thread stays a full history: one update says it was asked from Today.
     const updates = (await turnsOf(request, account, design.id)).filter((t) => t.kind === "update");
     expect(updates.some((t) => t.body.startsWith("Asked from Today"))).toBe(true);
-    await page.goto(`/searches/${design.id}`);
+    await designLink.click();
     await expect(parleyTurns(page, "update").filter({ hasText: "Asked from Today" })).toBeVisible();
     await expectStatus(page, /^Paused/);
 });

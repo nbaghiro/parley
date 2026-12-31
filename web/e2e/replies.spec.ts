@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     INTRO_AND_FOLLOW_UP,
     activityOf,
     apiAs,
@@ -23,6 +23,7 @@ import {
     waitForDecisions,
     waitForSent,
     finished,
+    firstName,
     holds,
 } from "./helpers";
 import { must } from "../src/test/must";
@@ -391,4 +392,84 @@ test("an out-of-office answer isn't a reply: the stage stays, nothing waits on t
     await expect(timeline.getByRole("button", { name: /Replied/ })).toHaveCount(0);
     await page.goto("/needs?tab=replies");
     await expect(page.getByRole("main")).not.toContainText("out of the office");
+});
+
+test("a reply Parley couldn't read waits with no answer; Open timeline, Keep Parley on it and Cancel change nothing, and the answer written is what goes", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request);
+    // FakeLLM fails to read a reply with this phrase, so Parley asks with no answer drafted.
+    await deliver(request, account, candidateId, "Could we talk about the team? simulate an error");
+    await waitForDecisions(request, account, "reply", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=replies");
+    const card = replyCard(page, name);
+    await expect(card).toContainText("Could we talk about the team?");
+    await expect(card.getByRole("group", { name: "Parley's answer" })).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Open timeline" }).click();
+    const sheet = personSheet(page);
+    await expect(sheet.getByRole("heading", { name, level: 2 })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Take over", exact: true }).click();
+    await expect(card).toContainText("Take over from Parley?");
+    await card.getByRole("button", { name: "Keep Parley on it" }).click();
+    await expect(card).not.toContainText("Take over from Parley?");
+
+    await card.getByRole("button", { name: "Write answer" }).click();
+    const form = card.getByRole("form", { name: "Edit answer" });
+    await form.getByLabel("Answer").fill("Not this one.");
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await expect(form).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Write answer" })).toBeVisible();
+    expect((await candidateRow(request, account, search.id, candidateId)).stage).toBe("replied");
+    expect(await openDecisions(request, account, { kind: "reply" })).toHaveLength(1);
+
+    await card.getByRole("button", { name: "Write answer" }).click();
+    await form
+        .getByLabel("Answer")
+        .fill("Of course. The team is six engineers in Toronto. Does Thursday work for a call?");
+    await card.getByRole("button", { name: "Save" }).click();
+    await expect(card.getByRole("status")).toHaveText("Your changes are saved.");
+    await expect(card.getByTestId("reply-answer")).toContainText("six engineers in Toronto");
+    await card.getByRole("button", { name: "Send answer" }).click();
+    const [answer] = await waitForSent(request, account, candidateId, 2);
+    expect(must(answer).text).toContain("six engineers in Toronto");
+});
+
+test("Not now closes a reply without an answer, and nothing more goes to them", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, candidateId, name } = await contactedCandidate(request);
+    await deliver(request, account, candidateId, "What does on-call look like for this team?");
+    await waitForDecisions(request, account, "reply", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=replies");
+    const card = replyCard(page, name);
+    await expect(card.getByRole("group", { name: "Parley's answer" })).toBeVisible();
+    await card.getByRole("button", { name: "Not now" }).click();
+    await expect(card.getByRole("status")).toHaveText(
+        `Marked not now. Parley won't follow up with ${firstName(name)}.`,
+    );
+    await expect
+        .poll(async () => (await openDecisions(request, account, { kind: "reply" })).length)
+        .toBe(0);
+    const answers = (await messagesOf(request, account, candidateId)).filter(
+        (m) => m.direction === "out" && m.key !== "step:0",
+    );
+    expect(answers.map((m) => m.status)).toEqual(["cancelled"]);
+    await holds(
+        () => sentTo(request, account, candidateId),
+        (rows) => rows.length === 1,
+        Date.now() + 6_000,
+        "only the intro sent",
+    );
+    await page.reload();
+    await expect(replyCard(page, name)).toHaveCount(0);
 });

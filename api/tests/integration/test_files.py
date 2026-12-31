@@ -108,8 +108,6 @@ async def test_files_are_private(client: AsyncClient, make_user: MakeUser) -> No
     assert r.status_code == 404
     r = await client.post("/api/chat", json={"body": "hi", "files": [key]})
     assert r.status_code == 404
-    r = await client.get("/api/files/url", params={"key": key})
-    assert r.status_code == 404
 
 
 async def test_extraction_runs_off_the_event_loop(

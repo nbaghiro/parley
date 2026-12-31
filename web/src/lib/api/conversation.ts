@@ -46,10 +46,6 @@ export function createSearch(title?: string): Promise<Search> {
     return unwrap(api.POST("/api/searches", { body: { title: title ?? null } }));
 }
 
-export function startSearch(id: string): Promise<Search> {
-    return unwrap(api.POST("/api/searches/{search_id}/start", searchPath(id)));
-}
-
 export function pauseSearch(id: string): Promise<Search> {
     return unwrap(api.POST("/api/searches/{search_id}/pause", searchPath(id)));
 }

@@ -1,8 +1,22 @@
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 
 import {
+    expect,
+    test,
+    eventually,
+    messagesOf,
+    openAs,
+    openDecisions,
+    personSheet,
+    proposalCards,
+    readyRecruiter,
+    resolve,
+    waitForCandidate,
+    waitForDecisions,
+    waitForSent,
+    type PeopleRow,
     parleyTurns,
     closeSearchMenu,
     thread,
@@ -105,6 +119,18 @@ test("an attached PDF is read and Parley plans from its text", async ({ page, re
     await expect(
         page.getByRole("navigation", { name: "Searches" }).getByRole("link", { name: JOB_TITLE }),
     ).toBeVisible();
+
+    // The file card shows the first lines; Open shows the whole text, the second page too.
+    const file = mine.getByRole("region", { name: "File: job-description.pdf" });
+    await expect(file).not.toContainText("Mentor two engineers on the data team.");
+    await file.getByRole("button", { name: "Open" }).click();
+    await expect(file).toContainText("Mentor two engineers on the data team.");
+    await file.getByRole("button", { name: "Show less" }).click();
+    await expect(file.getByRole("button", { name: "Open" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+    );
+    await expect(file).not.toContainText("Mentor two engineers on the data team.");
 });
 
 test("the plan view shows the brief and the search's rules, and a rule change saves", async ({
@@ -128,4 +154,311 @@ test("the plan view shows the brief and the search's rules, and a rule change sa
     await expect
         .poll(async () => (await searchOf(request, account, must(search).id)).rules.target ?? null)
         .toBeNull();
+});
+
+/** One part of the plan card, by its title. */
+function part(card: Locator, name: string): Locator {
+    return card.getByRole("region", { name, exact: true });
+}
+
+test("every part of the plan is edited on the card, and a reload shows what was saved", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "drafting", "/");
+    const [summary] = await searchesOf(request, account);
+    const id = must(summary).id;
+    const before = await searchOf(request, account, id);
+    await page.goto(`/searches/${id}?view=plan`);
+    const card = planCard(page, before.title);
+    await expect(card).toBeVisible();
+
+    const role = part(card, "Role");
+    await role.getByRole("button", { name: "Edit role" }).click();
+    await role.getByLabel("Company", { exact: true }).fill("Harbourline");
+    await role.getByRole("button", { name: "Save" }).click();
+    await expect(role).toContainText("Harbourline");
+
+    const objective = part(card, "Objective");
+    await objective.getByRole("button", { name: "Edit objective" }).click();
+    await objective
+        .getByLabel("What this search should achieve")
+        .fill("Hire one engineer to own payouts reconciliation.");
+    await objective.getByRole("button", { name: "Save" }).click();
+    await expect(objective).toContainText("Hire one engineer to own payouts reconciliation.");
+
+    const criteria = part(card, "Who to look for");
+    await criteria.getByRole("button", { name: "Edit who to look for" }).click();
+    await criteria.getByLabel("Must have").fill("Go\nPostgres\nPayments");
+    await criteria.getByRole("button", { name: "Save" }).click();
+    await expect(criteria).toContainText("Postgres");
+
+    // The rubric: a line added with its weight, the first line's weight changed, the second removed.
+    const lines = before.brief.rubric.value;
+    const rubric = part(card, "How I'll score");
+    await rubric.getByRole("button", { name: "Edit how i'll score" }).click();
+    await rubric.getByRole("button", { name: "Add line" }).click();
+    const added = String(lines.length + 1);
+    await rubric.getByLabel(`Rubric line ${added}`).fill("Ledger design");
+    await rubric.getByLabel(`Weight for line ${added}`).fill("25");
+    await rubric.getByLabel("Weight for line 1").fill("40");
+    await rubric.getByRole("button", { name: "Remove line 2" }).click();
+    await rubric.getByRole("button", { name: "Save" }).click();
+    await expect(rubric).toContainText("Ledger design");
+    const rubricAfter = [
+        { ...must(lines[0]), weight: 40 },
+        ...lines.slice(2),
+        { line: "Ledger design", detail: "", weight: 25 },
+    ];
+
+    const guidance = part(card, "Guidance");
+    await guidance.getByRole("button", { name: "Edit guidance" }).click();
+    await guidance
+        .getByLabel("Standing instructions for Parley's writing")
+        .fill("Keep intros under 120 words.\nName the payouts team.");
+    await guidance.getByRole("button", { name: "Save" }).click();
+    await expect(guidance).toContainText("Name the payouts team.");
+
+    const autonomy = part(card, "Autonomy");
+    await autonomy.getByRole("button", { name: "Edit autonomy" }).click();
+    await autonomy
+        .getByRole("radiogroup", { name: "Autonomy for this search" })
+        .getByRole("radio", { name: /Review everything/ })
+        .click();
+    await autonomy.getByRole("button", { name: "Save" }).click();
+    await expect(autonomy).toContainText("Review everything");
+    await expect(autonomy).toContainText("This search");
+
+    // The sequence: the last step removed, the second moved to day 2 on LinkedIn, one added.
+    const sequence = part(card, "Sequence");
+    await sequence.getByRole("button", { name: "Edit sequence" }).click();
+    const steps = before.effective.sequence;
+    await sequence.getByRole("button", { name: `Remove step ${String(steps.length)}` }).click();
+    await sequence.getByLabel("Day for step 2").fill("2");
+    await sequence.getByLabel("Channel for step 2").selectOption("linkedin");
+    await sequence.getByRole("button", { name: "Add step" }).click();
+    const last = String(steps.length);
+    await sequence.getByLabel(`Day for step ${last}`).fill("9");
+    await sequence.getByLabel(`Label for step ${last}`).fill("Last note");
+    await sequence.getByRole("button", { name: "Save" }).click();
+    await expect(sequence).toContainText("Last note");
+    const sequenceAfter = [
+        must(steps[0]),
+        { ...must(steps[1]), day: 2, channel: "linkedin" },
+        ...steps.slice(2, -1),
+        { day: 9, channel: "email", label: "Last note" },
+    ];
+
+    const answers = part(card, "Answers alone");
+    await answers.getByRole("button", { name: "Edit answers alone" }).click();
+    await answers.getByRole("checkbox", { name: /Not now/ }).uncheck();
+    await answers.getByRole("button", { name: "Save" }).click();
+    await expect(answers).not.toContainText("Not now");
+
+    const handoff = part(card, "Hand off when");
+    await handoff.getByRole("button", { name: "Edit hand off when" }).click();
+    await handoff
+        .getByLabel("Hand off when the person")
+        .fill("asks about equity\nmentions a competing offer");
+    await handoff.getByRole("button", { name: "Save" }).click();
+    await expect(handoff).toContainText("mentions a competing offer");
+
+    const credits = part(card, "Credits");
+    await credits.getByRole("button", { name: "Edit credits" }).click();
+    await credits.getByLabel("Provider credits this search may spend").fill("250");
+    await credits.getByRole("button", { name: "Save" }).click();
+    await expect(credits).toContainText("Up to 250 provider credits");
+
+    const saved = await searchOf(request, account, id);
+    expect(saved.brief.role.value.company).toBe("Harbourline");
+    expect(saved.brief.objective.value).toBe("Hire one engineer to own payouts reconciliation.");
+    expect(saved.brief.criteria.value.must).toEqual(["Go", "Postgres", "Payments"]);
+    expect(saved.brief.rubric.value).toEqual(rubricAfter);
+    expect(saved.brief.guidance.value).toEqual([
+        "Keep intros under 120 words.",
+        "Name the payouts team.",
+    ]);
+    expect(saved.rules).toMatchObject({
+        autonomy: "everything",
+        sequence: sequenceAfter,
+        handoff: ["asks about equity", "mentions a competing offer"],
+        credits: 250,
+    });
+    expect(saved.rules.answers).not.toContain("not_now");
+
+    await page.reload();
+    const again = planCard(page, before.title);
+    await expect(part(again, "Role")).toContainText("Harbourline");
+    await expect(part(again, "Objective")).toContainText("payouts reconciliation");
+    await expect(part(again, "Who to look for")).toContainText("Postgres");
+    await expect(part(again, "How I'll score")).toContainText("Ledger design");
+    await expect(part(again, "How I'll score")).toContainText("25%");
+    await expect(part(again, "Guidance")).toContainText("Keep intros under 120 words.");
+    await expect(part(again, "Autonomy")).toContainText("Review everything");
+    await expect(part(again, "Sequence")).toContainText("Day 2");
+    await expect(part(again, "Sequence")).toContainText("Last note");
+    await expect(part(again, "Answers alone")).not.toContainText("Not now");
+    await expect(part(again, "Hand off when")).toContainText("asks about equity");
+    await expect(part(again, "Credits")).toContainText("Up to 250 provider credits");
+    await expect(
+        part(again, "Credits").getByRole("button", { name: "Use my default" }),
+    ).toBeVisible();
+});
+
+test("a follow-up added to the sequence on the plan card is scheduled for its day and goes", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    await openAs(page, account, `/searches/${search.id}?view=plan`);
+    const card = planCard(page, search.title);
+    const sequence = part(card, "Sequence");
+    await sequence.getByRole("button", { name: "Edit sequence" }).click();
+    await sequence.getByRole("button", { name: "Add step" }).click();
+    await expect(sequence.getByLabel("Day for step 2")).toHaveValue("3");
+    await sequence.getByLabel("Day for step 2").fill("1");
+    await sequence.getByRole("button", { name: "Save" }).click();
+    await expect(sequence).toContainText("Day 1");
+    expect((await searchOf(request, account, search.id)).rules.sequence).toEqual([
+        { day: 0, channel: "email", label: "Intro" },
+        { day: 1, channel: "email", label: "Follow-up" },
+    ]);
+    await card.getByRole("button", { name: "Start search" }).click();
+    await expectStatus(page, /^Running/);
+
+    const [person] = await waitForDecisions(
+        request,
+        account,
+        "person",
+        1,
+        { search: search.id },
+        120_000,
+    );
+    const candidate = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    const [intro] = await waitForDecisions(request, account, "message", 1, { candidate });
+    await resolve(request, account, must(intro).id, "approve");
+    await waitForSent(request, account, candidate);
+
+    // Day 1 is six seconds after the intro under TIME_SCALE; day 3 would have been eighteen.
+    const sentAt = Date.parse(
+        must((await messagesOf(request, account, candidate)).find((m) => m.key === "step:0"))
+            .sent_at ?? "",
+    );
+    const dueIn = (r: PeopleRow) =>
+        r.next_step?.kind === "send" && r.next_step.at ? Date.parse(r.next_step.at) - sentAt : 0;
+    const row = await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidate,
+        (r) => dueIn(r) > 1_000,
+        30_000,
+        "the follow-up scheduled",
+    );
+    const due = dueIn(row);
+    expect(due).toBeGreaterThanOrEqual(5_000);
+    expect(due).toBeLessThan(12_000);
+
+    await waitForSent(request, account, candidate, 2, 45_000);
+    await openAs(page, account, `/people?candidate=${candidate}`);
+    const timeline = personSheet(page).getByRole("list", { name: "Sent, received and scheduled" });
+    await expect(timeline.getByRole("button", { name: /Sent/ })).toHaveCount(2);
+});
+
+test("credits set on the plan card are kept, and a round that reaches them stops and asks", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request);
+    await openAs(page, account, `/searches/${search.id}?view=plan`);
+    const credits = part(planCard(page, search.title), "Credits");
+    await expect(credits).toContainText("Your default");
+    await credits.getByRole("button", { name: "Edit credits" }).click();
+    await credits.getByLabel("Provider credits this search may spend").fill("100001");
+    await credits.getByRole("button", { name: "Save" }).click();
+    await expect(credits.getByRole("alert")).toHaveText("Use a whole number from 0 to 100,000.");
+    await credits.getByLabel("Provider credits this search may spend").fill("0");
+    await credits.getByRole("button", { name: "Save" }).click();
+    await expect(credits).toContainText("Up to 0 provider credits");
+
+    await page.reload();
+    const card = planCard(page, search.title);
+    await expect(part(card, "Credits")).toContainText("Up to 0 provider credits");
+    await expect(part(card, "Credits")).toContainText("This search");
+    expect((await searchOf(request, account, search.id)).rules.credits).toBe(0);
+
+    await card.getByRole("button", { name: "Start search" }).click();
+    await expectStatus(page, /^Running/);
+    await eventually(
+        () => openDecisions(request, account, { kind: "proposal", search: search.id }),
+        (open) => open.some((d) => d.text.includes("provider credits")),
+        45_000,
+        "the credits suggestion",
+    );
+    expect(
+        await openDecisions(request, account, { kind: "person", search: search.id }),
+    ).toHaveLength(0);
+    await page.goto(`/searches/${search.id}`);
+    await expect(proposalCards(page).last()).toContainText("has used its 0 provider credits");
+});
+
+test("the composer refuses files it can't take, lets one be removed, and a suggestion sends with Send", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "new", "/new");
+    const input = page.getByTestId("attach-input");
+    await input.setInputFiles({
+        name: "photo.png",
+        mimeType: "image/png",
+        buffer: Buffer.from("not a job description"),
+    });
+    await input.setInputFiles({
+        name: "huge.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.alloc(10 * 1024 * 1024 + 1, "a"),
+    });
+    await expect(
+        page.getByText(
+            "photo.png isn't a PDF, CSV or text file. Attach a PDF, a .csv, a .txt or a .md file.",
+        ),
+    ).toBeVisible();
+    await expect(
+        page.getByText("huge.txt is larger than 10 MB. Attach a smaller file or paste the text."),
+    ).toBeVisible();
+
+    await input.setInputFiles(PDF_FIXTURE);
+    const attached = page.getByRole("list", { name: "Attached files" });
+    await expect(attached.getByText("2 pages")).toBeVisible();
+    for (const name of ["photo.png", "huge.txt", "job-description.pdf"])
+        await attached.getByRole("button", { name: `Remove ${name}` }).click();
+    await expect(attached).toHaveCount(0);
+    await expect(page.getByText("photo.png isn't a PDF")).toHaveCount(0);
+
+    // Sent with the button, not Enter, and with no file on it.
+    await page.getByLabel("Job description").fill(JOB_DESCRIPTION);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page).toHaveURL(/\/searches\/[^/?]+$/);
+    const card = planCard(page, JOB_TITLE).first();
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await replied(page);
+    await expect(
+        thread(page)
+            .getByRole("article", { name: /, you$/ })
+            .getByRole("region", {
+                name: /^File: /,
+            }),
+    ).toHaveCount(0);
+
+    // A suggestion fills the composer; Send sends it, and Parley changes the plan.
+    await page.getByRole("button", { name: "Raise the fit line to 85" }).click();
+    await expect(page.getByLabel("Message Parley")).toHaveValue("Raise the fit line to 85");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await replied(page);
+    await expect(part(card, "Fit line")).toContainText("85");
+    const [search] = await searchesOf(request, account);
+    expect((await searchOf(request, account, must(search).id)).brief.line.value).toBe(85);
 });

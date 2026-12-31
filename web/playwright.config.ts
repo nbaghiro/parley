@@ -59,7 +59,8 @@ export default defineConfig({
     // The specs share one API, worker and Temporal server, and many wait on real workflows.
     workers: hosted ? 1 : live ? 2 : 4,
     forbidOnly: !!process.env.CI,
-    retries: process.env.CI && !patient ? 1 : 0,
+    // No retries: a spec that passes only on a second try fails the run (flake.yml repeats them).
+    retries: 0,
     // In CI the HTML report is kept too, and uploaded with the traces when a run fails.
     reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
     // Specs wait on workflows: a sourcing round, a sequence of sends, a reply being read.

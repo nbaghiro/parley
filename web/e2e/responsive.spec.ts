@@ -1,6 +1,8 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import {
+    expect,
+    test,
     apiAs,
     ok,
     thread,
@@ -13,6 +15,7 @@ import {
     reviewItems,
     personSheet,
     send,
+    sidebar,
     signedInAt,
     uniqueEmail,
     expectStatus,
@@ -185,7 +188,15 @@ test("the person sheet covers the page on a phone, and Close returns to People",
 }) => {
     const account = await newAccount(request, "active");
     const [person] = await peopleIn(request, account);
-    await openAs(page, account, `/people?candidate=${must(person).candidate_id}`);
+    await openAs(page, account);
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+    await page
+        .getByRole("list", { name: "People" })
+        .getByRole("button", { name: new RegExp(`^${must(person).name}`) })
+        .first()
+        .click();
+    await expect(page).toHaveURL(new RegExp(`candidate=${must(person).candidate_id}`));
     const sheet = personSheet(page);
     await expect(sheet.getByRole("heading", { name: must(person).name, level: 2 })).toBeVisible();
     const box = await sheet.boundingBox();

@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     candidateRow,
     draftCard,
     eventually,
@@ -123,4 +123,58 @@ test("the daily limit holds the next intro once today's sends are used, and rais
     await page.getByLabel("Send at most").fill("5");
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await waitForSent(request, account, held, 1, 20_000);
+});
+
+test("an intro held by quiet hours is cancelled from the person sheet, and ending quiet hours sends nothing", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { quiet: quietAroundNow() });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidate = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    const [intro] = await waitForDecisions(request, account, "message", 1, { candidate });
+    await resolve(request, account, must(intro).id, "approve");
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidate,
+        heldForLater,
+        30_000,
+        "the send held until quiet hours end",
+    );
+
+    await openAs(page, account, `/people?candidate=${candidate}`);
+    const sheet = personSheet(page);
+    const next = sheet.getByTestId("next-step");
+    await expect(next).toContainText(/^Intro to \S+ sends /);
+    await next.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(sheet.getByRole("status")).toHaveText(
+        "Cancelled. The message is back to a draft for you to approve or discard.",
+    );
+    await expect(next.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
+    expect(
+        (await messagesOf(request, account, candidate)).find((m) => m.key === "step:0")?.status,
+    ).toBe("draft");
+    await waitForDecisions(request, account, "message", 1, { candidate });
+
+    // Quiet hours end; the intro is a draft again, so nothing goes.
+    await page.goto("/rules");
+    await page.getByLabel("Don't send between").fill("00:00");
+    await page.getByLabel("and", { exact: true }).fill("00:00");
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
+    await holds(
+        () => sentTo(request, account, candidate),
+        (rows) => rows.length === 0,
+        Date.now() + 8_000,
+        "nothing sent",
+    );
+    await page.goto("/needs?tab=drafts");
+    await expect(draftCard(page, name).getByTestId("draft-status")).toHaveText(
+        "Waiting for your approval",
+    );
 });

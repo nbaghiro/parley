@@ -1,6 +1,8 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import type { APIRequestContext } from "@playwright/test";
 
 import {
+    expect,
+    test,
     INTRO_AND_FOLLOW_UP,
     NO_QUIET,
     apiAs,

@@ -6,7 +6,6 @@ storage (`app.providers.storage`) under the recruiter's prefix (the search's fol
 `search_id` is given, the Today folder otherwise), and returns `{key, name, pages, text}`. The
 key goes in `POST /api/chat {files}`, and the turn shows it as a `file` card.
 
-`GET /api/files/url?key=` answers a short-lived signed URL to read the original.
 `GET /api/files/raw/{token}` serves a file for the local backend's signed URLs (R2 serves its
 own); the token names the key and expires.
 """
@@ -16,7 +15,7 @@ import uuid
 from pathlib import PurePath
 from typing import Annotated
 
-from fastapi import APIRouter, Form, Query, Response, UploadFile
+from fastapi import APIRouter, Form, Response, UploadFile
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -38,10 +37,6 @@ class FileOut(BaseModel):
     size: int
     pages: int | None
     text: str
-
-
-class FileUrl(BaseModel):
-    url: str
 
 
 def _name(raw: str | None) -> str:
@@ -98,14 +93,6 @@ async def upload_file(
         pages=stored.pages,
         text=stored.text,
     )
-
-
-@router.get("/files/url", response_model=FileUrl, responses={**UNAUTHENTICATED, **errors(404)})
-async def file_url(user: CurrentUser, key: Annotated[str, Query(max_length=600)]) -> FileUrl:
-    url = await run_in_threadpool(storage.signed_url, user.id, key)
-    if url is None:
-        raise not_found("That file")
-    return FileUrl(url=url)
 
 
 @router.get("/files/raw/{token}", response_class=Response, responses=errors(404))

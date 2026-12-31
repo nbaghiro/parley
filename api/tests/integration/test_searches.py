@@ -123,11 +123,11 @@ async def test_needs_counts_open_decisions_per_search(
     assert one["next_step"] is None  # waiting on the recruiter has no time
 
 
-async def test_start_runs_the_checks_and_starts_the_workflow(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+async def test_start_runs_the_checks(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     """Going to running through PATCH is the same as Start on the plan card: an empty brief is
-    refused with what's missing, a ready one starts and its workflow is started."""
+    refused with what's missing, and a ready one starts."""
     user = await make_user()
     sign_in(client, user)
     empty = (await client.post("/api/searches", json={})).json()
@@ -147,8 +147,6 @@ async def test_start_runs_the_checks_and_starts_the_workflow(
     )
     assert started is not None
     assert started.actor == "you"
-    [start] = sent.named("SearchWorkflow")
-    assert (start.kind, start.workflow_id) == ("start", f"search:{ready.id}")
 
     # Already running: nothing changes.
     status, body = await _status(client, ready.id, "running")
@@ -156,12 +154,12 @@ async def test_start_runs_the_checks_and_starts_the_workflow(
     assert body["status"] == "running"
 
 
-async def test_pause_resume_and_close_signal_the_workflow(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+async def test_pause_resume_and_close_through_patch(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
-    talking = await outreach.candidate(session, setup, stage="contacted")
+    await outreach.candidate(session, setup, stage="contacted")
     waiting = await outreach.candidate(session, setup, name="Leah Park", stage="new")
     search_id = setup.search.id
     status, body = await _status(client, search_id, "paused")
@@ -170,15 +168,6 @@ async def test_pause_resume_and_close_signal_the_workflow(
     assert (status, body["status"]) == (200, "running")
     status, body = await _status(client, search_id, "closed")
     assert (status, body["status"], body["closed_reason"]) == (200, "closed", "cancelled")
-    names = [(s.workflow_id, s.name) for s in sent.sent]
-    assert names == [
-        (f"search:{search_id}", "pause"),
-        (f"search:{search_id}", "resume"),
-        # Resuming wakes everyone in outreach rather than leaving them to their next recheck.
-        (f"candidate:{talking.id}", "resume"),
-        (f"search:{search_id}", "close"),
-        (f"candidate:{talking.id}", "stop"),
-    ]
     verbs = (
         await session.scalars(
             select(Activity.verb).where(Activity.search_id == search_id).order_by(Activity.id)
@@ -281,8 +270,8 @@ async def test_tightening_a_searchs_rules_puts_what_went_alone_back_for_review(
     ]
 
 
-async def test_start_pause_resume_and_close_routes(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+async def test_starting_from_the_plan_then_pausing_resuming_and_closing(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     user = await make_user()
     sign_in(client, user)
@@ -294,9 +283,10 @@ async def test_start_pause_resume_and_close_routes(
     refused = await client.post(f"{url}/resume")
     assert refused.status_code == 409
     assert refused.json()["detail"]["message"] == "Only a paused search can be resumed."
-    r = await client.post(f"{url}/start")
+    start = {"verb": "start", "ref": f"plan:search:{search.id}"}
+    r = await client.post("/api/act", json=start)
     assert r.status_code == 200, r.text
-    assert r.json()["status_line"] == "Running · 0 in outreach"
+    assert (await client.get(url)).json()["status_line"] == "Running · 0 in outreach"
     r = await client.post(f"{url}/pause")
     assert r.json()["status"] == "paused"
     assert r.json()["status_line"] == "Paused · 0 in outreach"
@@ -304,13 +294,7 @@ async def test_start_pause_resume_and_close_routes(
     r = await client.post(f"{url}/close", json={"reason": "filled"})
     assert r.status_code == 200
     assert (r.json()["status"], r.json()["status_line"]) == ("closed", "Closed, filled")
-    assert (await client.post(f"{url}/start")).status_code == 409
-    assert [(s.name, s.kind) for s in sent.sent if s.workflow_id == f"search:{search.id}"] == [
-        ("SearchWorkflow", "start"),
-        ("pause", "signal"),
-        ("resume", "signal"),
-        ("close", "signal"),
-    ]
+    assert (await client.post("/api/act", json=start)).status_code == 409
 
 
 async def test_the_status_line_names_the_next_send(
@@ -327,23 +311,3 @@ async def test_the_status_line_names_the_next_send(
     assert one["status_line"].startswith("Running · 1 in outreach · next send tomorrow ")
     [row] = (await client.get("/api/searches")).json()
     assert row["status_line"] == one["status_line"]
-
-
-async def test_editing_a_brief_section(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
-) -> None:
-    setup = await outreach.ready(session, make_user)
-    sign_in(client, setup.user)
-    url = f"/api/searches/{setup.search.id}/brief"
-    rubric = [{"line": "Payments domain", "detail": "", "weight": 100}]
-    r = await client.put(f"{url}/rubric", json={"value": rubric})
-    assert r.status_code == 200, r.text
-    assert r.json()["brief"]["rubric"]["value"][0]["line"] == "Payments domain"
-    assert r.json()["brief"]["rubric"]["by"] == "you"
-    assert sent.named("rubric_changed")
-    r = await client.put(f"{url}/guidance", json={"value": ["Never mention the salary range."]})
-    assert r.json()["brief"]["guidance"]["value"] == ["Never mention the salary range."]
-    bad = await client.put(f"{url}/line", json={"value": 140})
-    assert bad.status_code == 422
-    assert bad.json()["detail"]["code"] == "bad_section"
-    assert (await client.put(f"{url}/source", json={"value": {}})).status_code == 422

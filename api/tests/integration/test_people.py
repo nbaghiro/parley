@@ -4,11 +4,12 @@ one person in a search (pause, resume, send now, cancel in the grace period, tak
 
 import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +27,8 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, Person, PersonEmail, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import at_once, run_tool, sign_in
+from tests.helpers import at_once, queued_for_rows, resolve, run_tool, sign_in
+from tests.helpers import card as card_of
 
 
 def incoming(
@@ -235,7 +237,7 @@ async def test_an_opt_out_who_writes_again_is_still_reduced(
 
 
 async def test_proposals_ask_or_approve_by_autonomy(
-    session: AsyncSession, make_user: MakeUser, sent: RecordingClient
+    session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user, autonomy="intros")
     strong = await outreach.candidate(session, setup, stage="new")
@@ -281,15 +283,10 @@ async def test_proposals_ask_or_approve_by_autonomy(
     )
     assert approved is not None
     assert approved.run_id == run_id
-    await session.commit()
-    await signals.deliver(session)
-    [start] = sent.named("CandidateWorkflow")
-    assert start.kind == "start"
-    assert start.workflow_id == f"candidate:{other.id}"
 
 
-async def test_approving_on_the_card_resolves_the_decision_and_starts_the_workflow(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+async def test_approving_on_the_card_resolves_the_decision(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
@@ -311,11 +308,6 @@ async def test_approving_on_the_card_resolves_the_decision_and_starts_the_workfl
     assert d is not None
     await session.refresh(d)
     assert (d.status, d.answer) == ("resolved", {"approve": True})
-    assert [(s.kind, s.name) for s in sent.sent] == [
-        ("signal", "decided"),
-        ("start", "CandidateWorkflow"),
-        ("signal", "pipeline_changed"),
-    ]
     row = await session.scalar(select(Activity).where(Activity.verb == "candidate.approved"))
     assert row is not None
     assert row.actor == "you"
@@ -385,7 +377,7 @@ async def test_a_hand_off_answered_twice_at_once_is_answered_once(
     d = await _handed_off(session, setup, c)
     key = f"person:candidate:{c.id}"
     other = (
-        client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "handled"})
+        resolve(client, d.id, "handled")
         if second == "handled"
         else client.post("/api/act", json={"verb": second, "ref": key})
     )
@@ -689,8 +681,7 @@ async def test_the_person_sheet_shows_every_search_and_the_timeline(
     timeline = (await client.get(f"/api/people/{p.id}/timeline")).json()
     assert [t["message"]["status"] for t in timeline] == ["sent"]
 
-    # The timeline spans their searches, a closed one included, while each candidate's
-    # messages stay their own.
+    # The timeline spans their searches, a closed one included.
     earlier = Search(
         user_id=setup.user.id, title="Earlier", status="closed", closed_reason="filled"
     )
@@ -709,55 +700,58 @@ async def test_the_person_sheet_shows_every_search_and_the_timeline(
         ("Earlier", "sent"),
         ("Staff Engineer, Ledger", "draft"),
     ]
-    history = (await client.get("/api/messages", params={"candidate": str(again.id)})).json()
-    assert [m["status"] for m in history["messages"]] == ["draft"]
 
-    r = await client.post(f"/api/people/{p.id}/never-contact")
-    assert r.status_code == 200, r.text
-    assert r.json()["do_not_contact"] == "by_you"
-    assert {c["stage"] for c in r.json()["candidates"]} == {"declined"}
+    # Never contact from Ground rules takes them out of every search they're in.
+    r = await client.post("/api/never-contact", json={"value": "maya@lumenpay.example"})
+    assert r.status_code == 201, r.text
+    sheet = (await client.get(f"/api/people/{p.id}")).json()
+    assert sheet["do_not_contact"] == "by_you"
+    assert {c["stage"] for c in sheet["candidates"]} == {"declined"}
+
+
+def _person_action(client: AsyncClient, c: Candidate) -> Callable[[str], Awaitable[Response]]:
+    """Press one of the person card's buttons, the way the card does."""
+
+    async def act(verb: str) -> Response:
+        return await client.post("/api/act", json={"verb": verb, "ref": f"person:candidate:{c.id}"})
+
+    return act
 
 
 async def test_pause_resume_and_send_now_on_one_person(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     maya = await outreach.candidate(session, setup, stage="contacted")
-    url = f"/api/candidates/{maya.id}"
+    act = _person_action(client, maya)
 
-    r = await client.post(f"{url}/pause")
+    r = await act("pause")
     assert r.status_code == 200, r.text
     assert r.json()["paused"] is True
     assert r.json()["can_resume"] is True
-    refused = await client.post(f"{url}/send_now")
+    refused = await act("send_now")
     assert refused.status_code == 409
     assert refused.json()["detail"]["message"] == "Maya Okafor is paused. Resume them first."
-    r = await client.post(f"{url}/resume")
+    r = await act("resume")
     assert r.json()["paused"] is False
     assert r.json()["can_send_now"] is True
-    assert (await client.post(f"{url}/send_now")).status_code == 200
-    workflow = signals.candidate_workflow(maya.id)
-    assert [(s.workflow_id, s.name) for s in sent.sent] == [
-        (workflow, "pause"),
-        (workflow, "resume"),
-        (workflow, "send_now"),
-    ]
-    assert (await client.post(f"{url}/archive")).status_code == 422
+    assert (await act("send_now")).status_code == 200
+    assert (await act("archive")).status_code == 422
 
 
 async def test_cancel_in_the_grace_period_puts_the_email_back_to_approve(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     maya = await outreach.candidate(session, setup)
     m = await outreach.message(session, setup, maya, status="approved")
-    url = f"/api/candidates/{maya.id}"
+    act = _person_action(client, maya)
 
     card = (await client.get("/api/cards", params={"ref": f"draft:message:{m.id}"})).json()[0]
     assert card["can_cancel"] is True
-    r = await client.post(f"{url}/cancel")
+    r = await act("cancel")
     assert r.status_code == 200, r.text
     assert r.json()["waiting_message_id"] is None
     assert r.json()["can_cancel"] is False
@@ -767,30 +761,28 @@ async def test_cancel_in_the_grace_period_puts_the_email_back_to_approve(
         session, user_id=setup.user.id, kind="message", message_id=m.id
     )
     assert asked is not None
-    assert sent.named("cancel")[0].args == {"message_id": str(m.id)}
-    again = await client.post(f"{url}/cancel")
+    again = await act("cancel")
     assert again.status_code == 409
     assert again.json()["detail"]["message"] == "Nothing is waiting to go to Maya Okafor."
 
 
 async def test_take_over_hands_the_person_over_and_stops_what_was_waiting(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     maya = await outreach.candidate(session, setup, stage="contacted")
     follow_up = await outreach.message(session, setup, maya, key="step:1")
 
-    r = await client.post(f"/api/candidates/{maya.id}/take_over")
+    r = await _person_action(client, maya)("take_over")
     assert r.status_code == 200, r.text
     assert r.json()["stage"] == "handed_off"
     assert r.json()["can_take_over"] is False
     await session.refresh(follow_up)
     assert follow_up.status == "cancelled"
-    assert sent.named("stop")
 
     dan = await outreach.candidate(session, setup, name="Dan Ray")
-    refused = await client.post(f"/api/candidates/{dan.id}/take_over")
+    refused = await _person_action(client, dan)("take_over")
     assert refused.status_code == 409
     assert "hasn't been written to yet" in refused.json()["detail"]["message"]
 
@@ -809,7 +801,7 @@ async def test_take_over_answers_an_open_reply(
     await replies.apply_reading(session, user, t, Reading("question", "Asks about on-call.", None))
     await session.commit()
 
-    r = await client.post(f"/api/candidates/{maya.id}/take_over")
+    r = await _person_action(client, maya)("take_over")
     assert r.status_code == 200, r.text
     assert r.json()["stage"] == "handed_off"
     done = (await client.get("/api/decisions", params={"status": "resolved"})).json()
@@ -817,7 +809,7 @@ async def test_take_over_answers_an_open_reply(
 
 
 async def test_excluded_people_are_not_proposed_approved_or_drafted(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     """The account's exclusions hold where decisions are made, not only at send time: nobody at
     an excluded company is asked about, approved by Autopilot, approved by hand or drafted."""
@@ -988,7 +980,7 @@ async def test_two_decisions_on_one_person_at_once_take_turns(
         skip = asyncio.create_task(
             candidates.decide(second, b, skipping, "skip", actor="you", why="B")
         )
-        await asyncio.sleep(0.2)
+        await queued_for_rows(1)
         assert not skip.done()
         await first.commit()
         assert await skip == 1
@@ -1111,10 +1103,11 @@ async def test_lifting_an_exclusion_offers_the_people_it_stopped_back(
     assert [p["name"] for p in card["people"]] == ["Maya Okafor", "Leah Park", "Sam Wu"]
 
     sent.sent.clear()
-    r = await client.post(f"/api/decisions/{d['id']}/resolve", json={"answer": "resume"})
+    r = await resolve(client, d["id"], "resume")
     assert r.status_code == 200, r.text
-    assert (r.json()["card"]["status"], r.json()["card"]["resumed"]) == ("resolved", True)
-    assert r.json()["text"] == "Picked up 3 people again"
+    resumed = await card_of(client, d["card_key"])
+    assert (resumed["status"], resumed["resumed"]) == ("resolved", True)
+    assert r.json()["decisions"][0]["text"] == "Picked up 3 people again"
     started = {s.workflow_id for s in sent.named("CandidateWorkflow")}
     assert started == {signals.candidate_workflow(leah.id), signals.candidate_workflow(sam.id)}
     asked = await decisions.open_for(session, user_id=setup.user.id, kind="person")
@@ -1126,7 +1119,7 @@ async def test_lifting_an_exclusion_offers_the_people_it_stopped_back(
     ).all()
     assert set(restarted) == {maya.id, leah.id, sam.id}
 
-    again = await client.post(f"/api/decisions/{d['id']}/resolve", json={"answer": "resume"})
+    again = await resolve(client, d["id"], "resume")
     assert again.status_code == 409
 
 
@@ -1197,9 +1190,7 @@ async def test_resuming_someone_who_had_replied_reopens_their_reply(
     assert [(p["name"], p["stage"]) for p in card["people"]] == [("Sam Wu", "replied")]
 
     sent.sent.clear()
-    r = await client.post(
-        f"/api/decisions/{card['decision_id']}/resolve", json={"answer": "resume"}
-    )
+    r = await resolve(client, card["decision_id"], "resume")
     assert r.status_code == 200, r.text
     [reopened] = await decisions.open_for(session, user_id=setup.user.id, kind="reply")
     assert reopened.payload["reply_id"] == str(reply.id)
@@ -1258,9 +1249,7 @@ async def test_someone_resumed_while_autopilot_is_full_is_picked_up_when_a_place
     await session.commit()
     await _exclude(client, [], [])
     [card] = await _resume_cards(client)
-    r = await client.post(
-        f"/api/decisions/{card['decision_id']}/resolve", json={"answer": "resume"}
-    )
+    r = await resolve(client, card["decision_id"], "resume")
     assert r.status_code == 200, r.text
     stage = select(Candidate.stage).where(Candidate.id == maya.id)
     assert await session.scalar(stage) == "new"

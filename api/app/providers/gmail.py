@@ -301,7 +301,8 @@ def _classify(resp: httpx.Response) -> GmailError:
             status=status,
             auth=True,
         )
-    return GmailError(f"Gmail refused the message ({status} {code})".strip(), status=status)
+    detail = f"{status} {code}".strip()
+    return GmailError(f"Gmail refused the message ({detail})", status=status)
 
 
 class _Token(BaseModel):

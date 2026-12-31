@@ -8,12 +8,9 @@
 - On both, `before` (a decision id) pages on, and the answer's `before` is the cursor to pass
   next, or null at the end.
 - Both take `search` and `kind` filters.
-- `GET /api/decisions/{id}` answers one decision with its card's current data.
-- `POST /api/decisions/{id}/resolve {answer, args?}` answers one, the same as its card's button
-  (`app.resolving`). `args` carries an edit made with the answer, such as `{body}` when sending
-  an answer.
-- `POST /api/decisions/resolve {decision_ids, answer}` answers several at once, all or none: if
-  one can't take the answer, nothing changes and the message names who it was.
+- `POST /api/decisions/resolve {decision_ids, answer}` answers one or several at once, the same
+  as each card's button (`app.resolving`), all or none: if one can't take the answer, nothing
+  changes and the message names who it was.
 
 Each answer resolves the row, applies the change and writes the activity row in one
 transaction; the waiting workflow gets its `decided` signal after the commit. Two answers to
@@ -28,9 +25,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, and_, case, or_, select, tuple_
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import cards, decisions, resolving
+from app import decisions, resolving
 from app.auth import CurrentUser
 from app.cards.base import key_of
 from app.db import Session
@@ -71,18 +67,9 @@ class DecisionOut(BaseModel):
     resolved_at: datetime | None
 
 
-class DecisionDetail(DecisionOut):
-    card: cards.Card
-
-
 class DecisionPage(BaseModel):
     decisions: list[DecisionOut]
     before: str | None
-
-
-class Resolve(BaseModel):
-    answer: resolving.Answer
-    args: Json = Field(default_factory=dict)
 
 
 class ResolveMany(BaseModel):
@@ -93,9 +80,6 @@ class ResolveMany(BaseModel):
 class Resolved(BaseModel):
     resolved: int
     decisions: list[DecisionOut]
-
-
-Row = tuple[Decision, str | None, Person | None, Channel | None]
 
 
 def _people(d: Decision) -> str:
@@ -188,13 +172,6 @@ def _with_names(user: User) -> Select[Decision, str | None, Person | None, Chann
     )
 
 
-async def _owned(session: AsyncSession, user: User, decision_id: uuid.UUID) -> Row:
-    found = (await session.execute(_with_names(user).where(Decision.id == decision_id))).first()
-    if found is None:
-        raise not_found("That decision")
-    return found[0], found[1], found[2], found[3]
-
-
 @router.get("/decisions", response_model=DecisionPage, responses=errors(404, 422))
 async def list_decisions(
     user: CurrentUser,
@@ -239,32 +216,6 @@ async def list_decisions(
     return DecisionPage(decisions=page, before=page[-1].id if len(rows) > limit else None)
 
 
-@router.get("/decisions/{decision_id}", response_model=DecisionDetail, responses=errors(404))
-async def get_decision(
-    decision_id: uuid.UUID, user: CurrentUser, session: Session
-) -> DecisionDetail:
-    row = await _owned(session, user, decision_id)
-    out = decision_out(*row)
-    return DecisionDetail(**out.model_dump(), card=await cards.load(session, user, out.card_key))
-
-
-@router.post(
-    "/decisions/{decision_id}/resolve",
-    response_model=DecisionDetail,
-    responses=errors(404, 409, 422),
-)
-async def resolve_decision(
-    decision_id: uuid.UUID, body: Resolve, user: CurrentUser, session: Session
-) -> DecisionDetail:
-    d, title, person, channel = await _owned(session, user, decision_id)
-    try:
-        card = await resolving.answer(session, user, d, body.answer, body.args)
-    except CardNotFound:
-        raise not_found("That decision") from None
-    await session.refresh(d)
-    return DecisionDetail(**decision_out(d, title, person, channel).model_dump(), card=card)
-
-
 @router.post("/decisions/resolve", response_model=Resolved, responses=errors(404, 409, 422))
 async def resolve_many(body: ResolveMany, user: CurrentUser, session: Session) -> Resolved:
     ids = list(dict.fromkeys(body.decision_ids))
@@ -277,7 +228,7 @@ async def resolve_many(body: ResolveMany, user: CurrentUser, session: Session) -
     for decision_id in ids:
         d, title, person, channel = by_id[decision_id]
         try:
-            await resolving.answer(session, user, d, body.answer, {})
+            await resolving.answer(session, user, d, body.answer)
         except (ActionRefused, BadArgs, CardNotFound, DecisionRefused) as e:
             who = person.name if person else (title or "A suggestion")
             raise problem(409, "action_refused", f"{who}: {e} Nothing was changed.") from None

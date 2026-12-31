@@ -50,15 +50,17 @@ export default defineConfig(({ mode }) => ({
         setupFiles: ["src/test/setup.ts"],
         restoreMocks: true,
         unstubGlobals: true,
+        // Room for a few findBy waits (3 s each, src/test/setup.ts) on a busy machine.
+        testTimeout: 15_000,
         // `npm run coverage` (make test-web). Every source file counts, loaded by a test or not, so
         // a module no test touches shows as 0% rather than dropping out of the total. The floors
-        // sit a point below the totals measured when the gate went in (.docs/testing.md).
+        // count the e2e specs too, so they're held after an e2e run, on this report with the
+        // browser's added (scripts/coverage.mjs, make coverage-web), not here.
         coverage: {
             provider: "v8",
             include: ["src/**/*.{ts,tsx}"],
             exclude: ["src/**/*.test.{ts,tsx}", "src/**/*.d.ts", "src/test/**"],
-            reporter: ["text-summary", "json-summary"],
-            thresholds: { statements: 85, branches: 80, functions: 80, lines: 89 },
+            reporter: ["text-summary", "json"],
         },
     },
 }));

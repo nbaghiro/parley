@@ -1,12 +1,16 @@
 import { fileURLToPath } from "node:url";
 
-import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
 
 import {
+    expect,
+    test,
     apiAs,
     ok,
-    succeeds,
     candidateRow,
+    expectStatus,
+    openSearchMenu,
+    searchOf,
     newAccount,
     openAs,
     peopleIn,
@@ -428,16 +432,16 @@ test("a CSV with no columns Parley knows adds no one, and Parley says which colu
     expect(await waiting(request, account, search.id)).toHaveLength(0);
 });
 
-test("a closed search refuses an import", async ({ page, request }) => {
+test("a search closed as cancelled from its menu refuses an import", async ({ page, request }) => {
     const { account, search } = await onStartedSearch(page, request);
-    await succeeds(
-        apiAs(request, account).POST("/api/searches/{search_id}/close", {
-            params: { path: { search_id: search.id } },
-            body: { reason: "cancelled" },
-        }),
-    );
-    await page.reload();
-    await expect(page.getByLabel("Message Parley")).toBeVisible();
+    await (await openSearchMenu(page)).getByRole("button", { name: "Close" }).click();
+    await page
+        .getByRole("dialog", { name: "Close this search" })
+        .getByRole("button", { name: "The search is cancelled" })
+        .click();
+    await expectStatus(page, /^Closed/);
+    const closed = await searchOf(request, account, search.id);
+    expect(closed).toMatchObject({ status: "closed", closed_reason: "cancelled" });
     await send(page, PROFILE);
     await expect(lastReply(page)).toContainText(
         "This search is closed, so people can't be added or scored.",
@@ -445,4 +449,91 @@ test("a closed search refuses an import", async ({ page, request }) => {
     );
     await expect(peopleCard(page)).toHaveCount(0);
     expect(await peopleIn(request, account, search.id)).toHaveLength(0);
+});
+
+test("the people card selects all or some, approves and skips them, undoes it, and works from the keyboard", async ({
+    page,
+    request,
+}) => {
+    const { account, search } = await onStartedSearch(page, request);
+    await attachAndSend(page, "sales-navigator.csv", "Here's my Sales Navigator lead list.");
+    await expect(peopleCard(page, "3 new people")).toBeVisible(REPLY_WAIT);
+    const card = peopleCard(page).last();
+    const stageOfName = async (name: string) =>
+        must((await peopleIn(request, account, search.id)).find((r) => r.name === name)).stage;
+    await expect(card).toContainText("0 selected");
+
+    await card.getByRole("button", { name: "Select all" }).click();
+    await expect(card).toContainText("3 selected");
+    await expect(card.getByRole("checkbox", { checked: true })).toHaveCount(3);
+    await card.getByRole("button", { name: "Clear selection" }).click();
+    await expect(card).toContainText("0 selected");
+    await expect(card.getByRole("checkbox", { checked: true })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Approve selected" })).toBeDisabled();
+
+    // One row picked and approved, then Undo puts them back.
+    await card.getByRole("checkbox", { name: "Select Amira Haddad" }).click();
+    await expect(card).toContainText("1 selected");
+    await card.getByRole("button", { name: "Approve selected" }).click();
+    await expect(card.getByRole("status")).toHaveText("Approved 1 person.");
+    await expect.poll(() => stageOfName("Amira Haddad")).toBe("approved");
+    await card.getByRole("button", { name: "Undo" }).click();
+    await expect(card.getByRole("status")).toHaveText("Moved 1 person back to waiting.");
+    await expect.poll(() => stageOfName("Amira Haddad")).toBe("new");
+    await expect(row(card, "Amira Haddad")).toBeVisible();
+
+    // From the keyboard: J and K move between rows, X selects, S skips what's selected.
+    const rows = card.locator("li[data-row]");
+    await expect(rows).toHaveCount(3);
+    const first = must(await rows.nth(0).getAttribute("aria-label")).split(",")[0] ?? "";
+    await rows.nth(0).click({ position: { x: 4, y: 4 } });
+    await expect(rows.nth(0)).toBeFocused();
+    await page.keyboard.press("j");
+    await expect(rows.nth(1)).toBeFocused();
+    await page.keyboard.press("k");
+    await expect(rows.nth(0)).toBeFocused();
+    await page.keyboard.press("x");
+    await expect(card.getByRole("checkbox", { name: `Select ${first}` })).toHaveAttribute(
+        "aria-checked",
+        "true",
+    );
+    await page.keyboard.press("s");
+    await expect(card.getByRole("status")).toHaveText("Skipped 1 person.");
+    await expect.poll(() => stageOfName(first)).toBe("skipped");
+
+    // The rest, picked and skipped with the button.
+    const left = ["Amira Haddad", "Lukas Brandt", "Yara Silva"].filter((n) => n !== first);
+    for (const name of left) await card.getByRole("checkbox", { name: `Select ${name}` }).click();
+    await expect(card).toContainText("2 selected");
+    await card.getByRole("button", { name: "Skip selected" }).click();
+    await expect(card.getByRole("status")).toHaveText("Skipped 2 people.");
+    for (const name of left) await expect.poll(() => stageOfName(name)).toBe("skipped");
+});
+
+test("what the recruiter picks on a card as the reply streams in stays picked once the stored reply takes its place", async ({
+    page,
+    request,
+}) => {
+    await onStartedSearch(page, request);
+    // Every thread read waits until the selection is made, so the stored reply comes after it.
+    const gate: { release?: () => void } = {};
+    const released = new Promise<void>((resolve) => {
+        gate.release = resolve;
+    });
+    await page.route("**/api/turns**", async (route) => {
+        await released;
+        await route.continue();
+    });
+    await attachAndSend(page, "sales-navigator.csv", "Here's my Sales Navigator lead list.");
+    const card = peopleCard(page, "3 new people");
+    await expect(card).toContainText("0 selected", REPLY_WAIT);
+    await expect(lastReply(page).locator("time")).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Select all" }).click();
+    await expect(card).toContainText("3 selected");
+    gate.release?.();
+
+    await expect(lastReply(page).locator("time")).toBeVisible(REPLY_WAIT);
+    await expect(card).toContainText("3 selected");
+    await expect(card.getByRole("checkbox", { checked: true })).toHaveCount(3);
 });

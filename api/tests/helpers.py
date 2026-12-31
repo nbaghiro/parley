@@ -57,6 +57,20 @@ async def send(client: AsyncClient, body: str, **extra: JsonValue) -> tuple[Resp
     return r, parse_sse(r.text) if r.status_code == 200 else []
 
 
+async def resolve(client: AsyncClient, decision_id: uuid.UUID | str, word: str) -> Response:
+    """Answer one decision the way Needs you does, through POST /api/decisions/resolve."""
+    body = {"decision_ids": [str(decision_id)], "answer": word}
+    return await client.post("/api/decisions/resolve", json=body)
+
+
+async def card(client: AsyncClient, key: str) -> Json:
+    """The card with this key, as GET /api/cards answers it."""
+    r = await client.get("/api/cards", params={"ref": key})
+    assert r.status_code == 200, r.text
+    [found] = items(r.json())
+    return obj(found)
+
+
 def text_of(events: list[Event]) -> str:
     return "".join(string(e.data["delta"]) for e in events if e.event == "text")
 

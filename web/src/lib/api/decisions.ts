@@ -8,7 +8,7 @@ import { unwrap } from "./http";
 
 export type DecisionRow = Schema<"DecisionOut">;
 type DecisionKind = DecisionRow["kind"];
-type DecisionAnswer = Schema<"Resolve">["answer"];
+type DecisionAnswer = Schema<"ResolveMany">["answer"];
 
 type DecisionPage = Schema<"DecisionPage">;
 

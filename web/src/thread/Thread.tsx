@@ -47,7 +47,8 @@ function ParleyMessage({
     /** The stored turn of a reply that just streamed in: it's already on screen, so it doesn't
       fade in again. */
     settled?: boolean;
-    /** The reply streaming in: each card fades up as the reveal reaches it. */
+    /** The reply streaming in: each card fades up as the reveal reaches it. It has the stored
+      turn's key and place, so its cards and what the recruiter did in them carry over. */
     streaming?: boolean;
 }) {
     const rise = settled ? "" : " animate-rise";
@@ -74,15 +75,11 @@ function ParleyMessage({
                     <Prose text={text} />
                 )
             ) : null}
-            {cards.map((c) =>
-                streaming ? (
-                    <div key={`${c.type}:${c.ref}`} className="animate-rise">
-                        <ThreadCard type={c.type} cardRef={c.ref} />
-                    </div>
-                ) : (
-                    <ThreadCard key={`${c.type}:${c.ref}`} type={c.type} cardRef={c.ref} />
-                ),
-            )}
+            {cards.map((c) => (
+                <div key={`${c.type}:${c.ref}`} className={streaming ? "animate-rise" : undefined}>
+                    <ThreadCard type={c.type} cardRef={c.ref} />
+                </div>
+            ))}
             {children}
         </article>
     );
@@ -157,6 +154,12 @@ function Typing({ label }: { label: string | null }) {
     );
 }
 
+type Item = { created_at: string } & (
+    | { kind: "turn"; turn: Turn }
+    | { kind: "outgoing"; outgoing: Outgoing }
+    | { kind: "reply"; reply: StreamingReply }
+);
+
 interface ThreadProps {
     turns: Turn[];
     recruiterName: string;
@@ -182,7 +185,19 @@ export function Thread({
     onLoadEarlier,
     now = new Date(),
 }: ThreadProps) {
-    const groups = groupByDay(turns, now);
+    const items: Item[] = turns.map((turn) => ({
+        kind: "turn",
+        turn,
+        created_at: turn.created_at,
+    }));
+    if (outgoing) items.push({ kind: "outgoing", outgoing, created_at: outgoing.at });
+    if (reply && !turns.some((t) => t.id === reply.id)) {
+        const at = outgoing?.at ?? turns[turns.length - 1]?.created_at ?? now.toISOString();
+        items.push({ kind: "reply", reply, created_at: at });
+    }
+    // The message being sent and the reply streaming in sit in the day they belong to, and the
+    // reply is keyed by its turn's id, so the stored turn takes over the same element.
+    const groups = groupByDay(items, now);
     // The message being sent and the reply streaming in are replaced by their stored turns once
     // the thread is read again. Those turns are already on screen, so they don't fade in twice.
     const [live, setLive] = useState<{ reply: string | null; sent: string | null }>({
@@ -199,7 +214,6 @@ export function Thread({
     }
     const lastSent = [...turns].reverse().find((t) => t.speaker === "you")?.id;
     const first = firstName(recruiterName) || "You";
-    const lastDay = groups[groups.length - 1]?.label;
 
     return (
         <div role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions">
@@ -218,7 +232,43 @@ export function Thread({
             {groups.map((group) => (
                 <section key={group.key} aria-label={group.label}>
                     <DayDivider label={group.label} />
-                    {group.items.map((m) => {
+                    {group.items.map((item) => {
+                        if (item.kind === "outgoing")
+                            return (
+                                <RecruiterBubble
+                                    key="outgoing"
+                                    name={first}
+                                    time={timeLabel(new Date(item.outgoing.at))}
+                                    text={item.outgoing.body}
+                                    files={item.outgoing.files}
+                                    pending={sending}
+                                />
+                            );
+                        if (item.kind === "reply") {
+                            const r = item.reply;
+                            return (
+                                <ParleyMessage
+                                    key={r.id ?? "reply"}
+                                    text={r.text}
+                                    cards={r.cards}
+                                    busy={sending}
+                                    streaming
+                                >
+                                    {sending && !r.error && (r.status || !r.text) ? (
+                                        <Typing label={r.status} />
+                                    ) : null}
+                                    {r.error ? (
+                                        <p
+                                            role="alert"
+                                            className="mt-2 mb-0 rounded-[10px] border border-line bg-soft px-3 py-2.5 text-[13.5px] text-mute"
+                                        >
+                                            {r.error}
+                                        </p>
+                                    ) : null}
+                                </ParleyMessage>
+                            );
+                        }
+                        const m = item.turn;
                         const time = timeLabel(new Date(m.created_at));
                         if (m.speaker === "you") {
                             const fileCards = m.cards.filter((c) => c.type === "file");
@@ -247,33 +297,6 @@ export function Thread({
                     })}
                 </section>
             ))}
-            {outgoing ? (
-                <>
-                    {lastDay !== "Today" ? <DayDivider label="Today" /> : null}
-                    <RecruiterBubble
-                        name={first}
-                        time={timeLabel(new Date(outgoing.at))}
-                        text={outgoing.body}
-                        files={outgoing.files}
-                        pending={sending}
-                    />
-                </>
-            ) : null}
-            {reply ? (
-                <ParleyMessage text={reply.text} cards={reply.cards} busy={sending} streaming>
-                    {sending && !reply.error && (reply.status || !reply.text) ? (
-                        <Typing label={reply.status} />
-                    ) : null}
-                    {reply.error ? (
-                        <p
-                            role="alert"
-                            className="mt-2 mb-0 rounded-[10px] border border-line bg-soft px-3 py-2.5 text-[13.5px] text-mute"
-                        >
-                            {reply.error}
-                        </p>
-                    ) : null}
-                </ParleyMessage>
-            ) : null}
         </div>
     );
 }

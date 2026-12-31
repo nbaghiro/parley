@@ -222,9 +222,8 @@ class PDLProvider:
     key: Final = "pdl"
     name: Final = "People Data Labs"
 
-    def __init__(self, api_key: str, *, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(self, api_key: str) -> None:
         self._key = api_key
-        self._client = client
 
     async def _request(
         self,
@@ -236,10 +235,6 @@ class PDLProvider:
     ) -> httpx.Response:
         headers = {"X-Api-Key": self._key, "Accept": "application/json"}
         try:
-            if self._client is not None:
-                return await self._client.request(
-                    method, BASE + path, headers=headers, json=json, params=params
-                )
             async with httpx.AsyncClient(timeout=TIMEOUT) as client:
                 return await client.request(
                     method, BASE + path, headers=headers, json=json, params=params

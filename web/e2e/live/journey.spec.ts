@@ -2,8 +2,6 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 
 import {
     activityOf,
-    apiAs,
-    succeeds,
     deliver,
     draftCard,
     messagesOf,
@@ -144,13 +142,11 @@ test("the plan changes from chat", async ({ page, request }) => {
     const card = page.locator('[data-card="plan"]').first();
     await expect(card.getByRole("region", { name: "Fit line", exact: true })).toContainText("55");
 
-    // A cap on what the run may spend at People Data Labs, set the way the plan card's rules do.
-    await succeeds(
-        apiAs(request, account).PATCH("/api/searches/{search_id}", {
-            params: { path: { search_id: searchId } },
-            body: { rules: { credits: CREDITS } },
-        }),
-    );
+    const credits = card.getByRole("region", { name: "Credits", exact: true });
+    await credits.getByRole("button", { name: "Edit credits" }).click();
+    await credits.getByLabel("Provider credits this search may spend").fill(String(CREDITS));
+    await credits.getByRole("button", { name: "Save" }).click();
+    await expect(credits).toContainText(`Up to ${String(CREDITS)} provider credits`);
     expect((await searchOf(request, account, searchId)).rules.credits).toBe(CREDITS);
 });
 

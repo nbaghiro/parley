@@ -136,6 +136,7 @@ async def test_every_dev_route_is_404_when_the_issuer_is_off(
         ("POST", "/api/dev/brief", None),
         ("POST", "/api/dev/day", None),
         ("PUT", "/api/dev/people-search", {"mode": "on"}),
+        ("PUT", "/api/dev/temporal", {"reachable": False}),
     ]
     paths = {p for p in app.openapi()["paths"] if p.startswith("/api/dev/")}
     assert paths == {path for _, path, _ in calls}

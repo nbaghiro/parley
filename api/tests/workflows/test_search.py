@@ -4,6 +4,7 @@ approving and starting candidate workflows, find more, rescoring, pause and clos
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from httpx import AsyncClient
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import WorkflowExecutionStatus
@@ -17,7 +18,7 @@ from app.shapes import CardRef
 from app.tables import Candidate, Decision, Message, Person, Search, Turn, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import eventually
+from tests.helpers import eventually, sign_in
 from tests.workflows.conftest import GRACE, Flow, count, fetch, fetch_all
 
 DAY = timedelta(days=1)
@@ -58,10 +59,14 @@ async def person_decisions(search: Search, status: str = "open") -> list[Decisio
 
 
 async def test_starting_a_search_sources_a_round_and_proposes(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
+    """Start on the plan card sources a round; approving someone in Needs you starts them."""
     setup = await ready(session, make_user)
-    await start(session, flow, setup.search)
+    sign_in(client, setup.user)
+    ref = f"plan:search:{setup.search.id}"
+    r = await client.post("/api/act", json={"verb": "start", "ref": ref})
+    assert r.status_code == 200, r.text
     posted = await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     assert posted[0].key == f"round:{setup.search.id}:0"
     assert [c.type for c in posted[0].cards] == ["people"]
@@ -70,16 +75,14 @@ async def test_starting_a_search_sources_a_round_and_proposes(
     assert all(d.workflow_id == wf(setup.search) for d in asked)
 
     # Approving one starts their candidate workflow.
-    c = await session.get(Candidate, asked[0].candidate_id)
-    assert c is not None
-    p = await session.get(Person, c.person_id)
-    assert p is not None
-    search = await session.get(Search, setup.search.id)
-    assert search is not None
-    await candidates.decide(session, search, [(c, p)], "approve", actor="you", why="Looks good")
-    await flow.send(session)
+    r = await client.post(
+        "/api/decisions/resolve", json={"decision_ids": [str(asked[0].id)], "answer": "approve"}
+    )
+    assert r.status_code == 200, r.text
+    candidate_id = asked[0].candidate_id
+    assert candidate_id is not None
     await eventually(
-        lambda: flow.status(signals.candidate_workflow(c.id)),
+        lambda: flow.status(signals.candidate_workflow(candidate_id)),
         lambda s: s == WorkflowExecutionStatus.RUNNING,
     )
 
@@ -147,29 +150,28 @@ async def test_a_full_pipeline_isnt_topped_up(
 
 
 async def test_a_paused_search_doesnt_source_until_resumed(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     setup = await ready(session, make_user)
+    sign_in(client, setup.user)
     await start(session, flow, setup.search)
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
-    search = await session.get(Search, setup.search.id)
-    assert search is not None
-    await searches.pause(session, search, actor="you")
-    await flow.send(session)
+    url = f"/api/searches/{setup.search.id}"
+    assert (await client.post(f"{url}/pause")).status_code == 200
     before = await count(select(func.count()).select_from(Candidate))
     await flow.skip(3 * DAY)
     assert await count(select(func.count()).select_from(Candidate)) == before
 
-    await session.refresh(search)
-    await searches.resume(session, search, actor="you")
-    await flow.send(session)
+    assert (await client.post(f"{url}/resume")).status_code == 200
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 2)
 
 
 async def test_a_rubric_change_rescores_and_proposes_who_now_fits(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
+    """Lowering the fit line on the plan card proposes the people now above it."""
     setup = await ready(session, make_user)
+    sign_in(client, setup.user)
     await start(session, flow, setup.search)
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     below = await fetch_all(
@@ -179,10 +181,13 @@ async def test_a_rubric_change_rescores_and_proposes_who_now_fits(
     )
     assert below
     lowest = min(c.fit or 0 for c in below)
-    search = await session.get(Search, setup.search.id)
-    assert search is not None
-    await searches.edit_section(session, search, "line", lowest, by="you")
-    await flow.send(session)
+    edit = {
+        "verb": "edit_section",
+        "ref": f"plan:search:{setup.search.id}",
+        "args": {"section": "line", "value": lowest},
+    }
+    r = await client.post("/api/act", json=edit)
+    assert r.status_code == 200, r.text
     await eventually(
         lambda: person_decisions(setup.search),
         lambda asked: {d.candidate_id for d in asked} >= {c.id for c in below},

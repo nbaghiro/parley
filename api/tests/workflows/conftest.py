@@ -31,11 +31,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowExecutionStatus, WorkflowHandle, WorkflowHistory
 from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from app import signals
 from app.db import get_sessionmaker
+from app.signals import Signal
 from app.tables import Candidate
 from app.temporal import TemporalClient, build_worker
 from app.workflows.shared import Timing
@@ -64,15 +66,31 @@ def recording() -> bool:
     return os.environ.get("RECORD_HISTORIES") == "1"
 
 
+class TrackedClient(TemporalClient):
+    """The real client, noting every workflow it starts or signals, so a skip can wait for
+    them all to settle first."""
+
+    touched: set[str]
+
+    async def send(self, signal: Signal) -> None:
+        if signal.kind not in ("schedule", "unschedule"):
+            self.touched.add(signal.workflow_id)
+        await super().send(signal)
+
+
 @dataclass
 class Flow:
     env: WorkflowEnvironment
-    client: TemporalClient
+    client: TrackedClient
     queue: str
     worker: Worker
     running: asyncio.Task[None]
 
     async def skip(self, duration: timedelta) -> None:
+        # A skip that lands while a workflow task is open can hang the time-skipping server.
+        # Activities may stay pending (held, or waiting out a retry), since time has to pass.
+        for workflow_id in sorted(self.client.touched):
+            await self.settle(workflow_id, activities=False)
         await self.env.sleep(duration)
 
     async def restart(self, activities: Sequence[Callable[..., object]] | None = None) -> None:
@@ -130,7 +148,7 @@ class Flow:
     async def status(self, workflow_id: str) -> WorkflowExecutionStatus | None:
         return (await self.handle(workflow_id).describe()).status
 
-    async def settle(self, workflow_id: str) -> None:
+    async def settle(self, workflow_id: str, *, activities: bool = True) -> None:
         """Wait until the workflow has handled what it was sent: its history ends in a
         completed workflow task (or the run ended) and no activity is running. Skipping time
         while a signal's workflow task is still open can trip the time-skipping server
@@ -138,8 +156,13 @@ class Flow:
 
         async def quiet() -> bool:
             handle = self.handle(workflow_id)
-            described = await handle.describe()
-            if described.raw_description.pending_activities:
+            try:
+                described = await handle.describe()
+            except RPCError as e:
+                if e.status == RPCStatusCode.NOT_FOUND:
+                    return True
+                raise
+            if activities and described.raw_description.pending_activities:
                 return False
             history = await handle.fetch_history()
             return history.events[-1].event_type not in OPEN_TASK
@@ -180,15 +203,32 @@ async def flow(db: str) -> AsyncIterator[Flow]:
     env = await WorkflowEnvironment.start_time_skipping(
         data_converter=pydantic_data_converter, identity="parley-tests"
     )
+    server_up = True
     try:
         queue = f"test-{uuid.uuid4()}"
-        client = TemporalClient(env.client, task_queue=queue, times=Timing(), schedules=False)
+        client = TrackedClient(env.client, task_queue=queue, times=Timing(), schedules=False)
+        client.touched = set()
         signals.use_client(client)
         worker = build_worker(env.client, queue, shutdown_grace=CRASH)
         flow = Flow(env, client, queue, worker, asyncio.create_task(worker.run()))
         try:
             yield flow
         finally:
-            await flow.stop()
+            # Under load the test server can leave a worker poll unanswered, so shutdown never
+            # finishes. Stopping the server usually ends the poll; if even that doesn't, the
+            # worker is cancelled, so a stuck teardown costs a minute rather than the whole run.
+            stopping = asyncio.ensure_future(flow.stop())
+            done, _ = await asyncio.wait({stopping}, timeout=30)
+            if not done:
+                server_up = False
+                await asyncio.wait({asyncio.ensure_future(env.shutdown())}, timeout=15)
+                done, _ = await asyncio.wait({stopping}, timeout=15)
+            if not done:
+                flow.running.cancel()
+                stopping.cancel()
+                await asyncio.gather(flow.running, stopping, return_exceptions=True)
+            else:
+                await stopping
     finally:
-        await env.shutdown()
+        if server_up:
+            await env.shutdown()

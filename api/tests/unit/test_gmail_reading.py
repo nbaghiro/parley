@@ -213,3 +213,186 @@ async def test_what_the_fake_sends_lands_in_the_senders_mailbox_as_sent() -> Non
     sent = await fake.send("rt", raw, thread_id=None)
     [found] = fake_outreach.mailbox_messages("avery@example.com")
     assert (found.id, found.thread_id, found.labels) == (sent.id, sent.thread_id, ("SENT",))
+
+
+@respx.mock
+async def test_recent_follows_every_page_and_keeps_each_message_once() -> None:
+    route = respx.get(f"{gmail.API}/messages").mock(
+        side_effect=[
+            Response(
+                200,
+                json={
+                    "messages": [{"id": "m3", "threadId": "t3"}, {"id": "m2", "threadId": "t2"}],
+                    "nextPageToken": "p2",
+                },
+            ),
+            Response(
+                200,
+                json={"messages": [{"id": "m2", "threadId": "t2"}, {"id": "m1", "threadId": "t1"}]},
+            ),
+        ]
+    )
+    found = await client().recent("rt", mailbox="a@example.com", days=3)
+    assert [m.id for m in found] == ["m1", "m2", "m3"]
+    first, second = (c.request.url.params for c in route.calls)
+    assert first["q"] == "newer_than:3d"
+    assert "pageToken" not in first
+    assert second["pageToken"] == "p2"
+
+
+@respx.mock
+async def test_recent_stops_after_the_most_pages_one_read_follows() -> None:
+    route = respx.get(f"{gmail.API}/messages").mock(
+        side_effect=[
+            Response(
+                200,
+                json={
+                    "messages": [{"id": f"m{n}", "threadId": f"t{n}"}],
+                    "nextPageToken": f"p{n + 1}",
+                },
+            )
+            for n in range(gmail.MAX_PAGES)
+        ]
+    )
+    found = await client().recent("rt", mailbox="a@example.com", days=7)
+    assert len(found) == gmail.MAX_PAGES
+    assert route.call_count == gmail.MAX_PAGES
+
+
+@respx.mock
+async def test_a_refused_listing_is_classified() -> None:
+    respx.get(f"{gmail.API}/messages").mock(
+        return_value=Response(429, json={"error": {"status": "RESOURCE_EXHAUSTED"}})
+    )
+    with pytest.raises(gmail.GmailError) as e:
+        await client().recent("rt", mailbox="a@example.com", days=7)
+    assert (e.value.limit, e.value.transient) == ("rate", True)
+    respx.get(f"{gmail.API}/history").mock(return_value=Response(403, json={}))
+    with pytest.raises(gmail.GmailError) as gone:
+        await client().changes("rt", mailbox="a@example.com", since="1")
+    assert gone.value.auth
+
+
+@respx.mock
+async def test_find_sent_looks_up_the_message_id_in_the_sent_folder() -> None:
+    route = respx.get(f"{gmail.API}/messages").mock(
+        return_value=Response(
+            200,
+            json={
+                "messages": [{"id": "m0"}, {"id": "m9", "threadId": "t9"}],
+                "resultSizeEstimate": 1,
+            },
+        )
+    )
+    found = await client().find_sent("rt", mailbox="a@example.com", rfc_id="<abc@parley.example>")
+    assert found == gmail.Sent("m9", "t9")
+    params = route.calls.last.request.url.params
+    assert params["q"] == "in:sent rfc822msgid:abc@parley.example"
+    assert params["maxResults"] == "1"
+
+
+@respx.mock
+async def test_find_sent_with_no_match_is_none_and_a_refusal_raises() -> None:
+    respx.get(f"{gmail.API}/messages").mock(
+        return_value=Response(200, json={"resultSizeEstimate": 0})
+    )
+    assert await client().find_sent("rt", mailbox="a@example.com", rfc_id="<x@y>") is None
+    respx.get(f"{gmail.API}/messages").mock(return_value=Response(401, json={}))
+    with pytest.raises(gmail.GmailError) as e:
+        await client().find_sent("rt", mailbox="a@example.com", rfc_id="<x@y>")
+    assert e.value.auth
+    respx.get(f"{gmail.API}/messages").mock(return_value=Response(200, text="<html>"))
+    with pytest.raises(gmail.GmailError) as unread:
+        await client().find_sent("rt", mailbox="a@example.com", rfc_id="<x@y>")
+    assert unread.value.transient
+
+
+@respx.mock
+async def test_a_message_gmail_cant_fetch_or_decode_is_retried_later() -> None:
+    route = respx.get(f"{gmail.API}/messages/m1")
+    for answer in (
+        Response(503, json={}),
+        Response(200, text="<html>"),
+        Response(200, json={"id": "m1", "threadId": "t1", "raw": "abcde"}),
+    ):
+        route.mock(return_value=answer)
+        with pytest.raises(gmail.GmailError) as e:
+            await client().fetch("rt", mailbox="a@example.com", message_id="m1")
+        assert e.value.transient
+        assert not e.value.auth
+
+
+@respx.mock
+async def test_a_fetched_message_without_its_id_or_date_keeps_the_asked_id() -> None:
+    raw = b"Subject: Hi\r\n\r\nHello"
+    respx.get(f"{gmail.API}/messages/m1").mock(
+        return_value=Response(
+            200, json={"threadId": "t1", "raw": base64.urlsafe_b64encode(raw).decode()}
+        )
+    )
+    found = await client().fetch("rt", mailbox="a@example.com", message_id="m1")
+    assert found == gmail.Fetched("m1", "t1", (), raw, None)
+
+
+@respx.mock
+async def test_a_profile_without_a_history_id_is_retried_later() -> None:
+    respx.get(f"{gmail.API}/profile").mock(
+        return_value=Response(200, json={"emailAddress": "a@example.com"})
+    )
+    with pytest.raises(gmail.GmailError) as e:
+        await client().history_id("rt", mailbox="a@example.com")
+    assert e.value.transient
+    assert e.value.message == "Gmail didn't say where a@example.com's history stands"
+
+
+@respx.mock
+async def test_a_5xx_while_reading_is_retried_later() -> None:
+    respx.get(f"{gmail.API}/profile").mock(return_value=Response(502, json={}))
+    with pytest.raises(gmail.GmailError) as e:
+        await client().history_id("rt", mailbox="a@example.com")
+    assert (e.value.transient, e.value.auth, e.value.unconfirmed) == (True, False, False)
+    assert e.value.status == 502
+
+
+@respx.mock
+async def test_a_401_while_reading_fetches_a_new_access_token_next_time() -> None:
+    token = respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(200, json={"access_token": "at", "expires_in": 3600})
+    )
+    respx.get(f"{gmail.API}/profile").mock(
+        side_effect=[Response(401, json={}), Response(200, json={"historyId": 77})]
+    )
+    reader = gmail.GoogleGmail("cid", "secret")
+    with pytest.raises(gmail.GmailError):
+        await reader.history_id("rt", mailbox="a@example.com")
+    assert await reader.history_id("rt", mailbox="a@example.com") == "77"
+    assert token.call_count == 2
+
+
+@respx.mock
+async def test_the_address_is_the_profiles_lowercased() -> None:
+    respx.get(f"{gmail.API}/profile").mock(
+        return_value=Response(200, json={"emailAddress": "Avery@Example.com", "historyId": "1"})
+    )
+    assert await client().address("rt") == "avery@example.com"
+    for answer, auth in (
+        (Response(200, json={"historyId": "1"}), False),
+        (Response(200, json={"emailAddress": "avery"}), False),
+        (Response(403, json={"error": {"status": "PERMISSION_DENIED"}}), True),
+    ):
+        respx.get(f"{gmail.API}/profile").mock(return_value=answer)
+        with pytest.raises(gmail.GmailError) as e:
+            await client().address("rt")
+        assert e.value.auth is auth
+
+
+@respx.mock
+async def test_a_last_page_without_a_history_id_reads_on_from_its_last_entry() -> None:
+    respx.get(f"{gmail.API}/history").mock(
+        return_value=Response(
+            200,
+            json={"history": [{"id": "140", "messagesAdded": []}, {"messagesAdded": []}]},
+        )
+    )
+    changes = await client().changes("rt", mailbox="a@example.com", since="100")
+    assert changes == gmail.Changes(messages=(), history_id="140")

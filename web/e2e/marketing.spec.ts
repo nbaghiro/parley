@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
-import { followSystemTheme, MARKETING_HEADING } from "./helpers";
+import { expect, test, followSystemTheme, MARKETING_HEADING } from "./helpers";
 
 /* The marketing page at "/" for signed-out visitors, on the real stack. */
 

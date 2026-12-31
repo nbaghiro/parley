@@ -7,7 +7,7 @@ from datetime import date
 
 import pytest
 import respx
-from httpx import Response
+from httpx import ConnectError, ReadTimeout, Response
 
 from app.providers import fake_people, pdl
 from app.providers.fake_people import POOL, FakePeople
@@ -326,6 +326,97 @@ def test_locations_match_the_city_on_pdl() -> None:
             "should": [
                 {"match": {"location_locality": "Toronto"}},
                 {"match": {"location_locality": "Waterloo"}},
+            ]
+        }
+    }
+
+
+@respx.mock
+async def test_pdl_enrich_asks_by_every_identifier_it_was_given() -> None:
+    route = respx.get(PDL_ENRICH).mock(return_value=Response(200, json={"data": PDL_RECORD}))
+    hit = await pdl.PDLProvider("k").enrich(
+        provider_id="pdl-1", email="jane@lumenpay.example", name="Jane Doe", company="Lumen Pay"
+    )
+    assert hit is not None
+    assert hit.provider_id == "pdl-1"
+    assert dict(route.calls.last.request.url.params) == {
+        "pdl_id": "pdl-1",
+        "email": "jane@lumenpay.example",
+        "name": "Jane Doe",
+        "company": "Lumen Pay",
+    }
+    # A name alone doesn't identify anyone, so nothing is asked.
+    assert await pdl.PDLProvider("k").enrich(name="Jane Doe") is None
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_pdl_enrich_with_no_record_is_no_one() -> None:
+    answers: list[dict[str, object]] = [{"data": None}, {"data": {}}, {"status": 200}]
+    for answer in answers:
+        respx.get(PDL_ENRICH).mock(return_value=Response(200, json=answer))
+        assert await pdl.PDLProvider("k").enrich(email="x@y.example") is None
+
+
+@respx.mock
+async def test_pdl_enrich_failures_raise_rather_than_look_like_no_one() -> None:
+    respx.get(PDL_ENRICH).mock(return_value=Response(403))
+    with pytest.raises(ProviderError) as refused:
+        await pdl.PDLProvider("k").enrich(email="x@y.example")
+    assert refused.value.rejected
+    respx.get(PDL_ENRICH).mock(return_value=Response(429))
+    with pytest.raises(ProviderError) as limited:
+        await pdl.PDLProvider("k").enrich(email="x@y.example")
+    assert not limited.value.rejected
+    assert str(limited.value) == "People Data Labs: answered 429"
+
+
+@respx.mock
+async def test_pdl_down_raises_rather_than_look_like_no_one() -> None:
+    respx.post(PDL_SEARCH).mock(side_effect=ConnectError("refused"))
+    with pytest.raises(ProviderError) as down:
+        await pdl.PDLProvider("k").search(QUERY, limit=5)
+    assert str(down.value) == "People Data Labs: couldn't be reached (ConnectError)"
+    assert not down.value.rejected
+    respx.get(PDL_ENRICH).mock(side_effect=ReadTimeout("slow"))
+    with pytest.raises(ProviderError):
+        await pdl.PDLProvider("k").enrich(email="x@y.example")
+
+
+@respx.mock
+async def test_a_record_with_no_usable_career_has_no_career_or_years() -> None:
+    bare = {**PDL_RECORD, "inferred_years_experience": True, "experience": "withheld"}
+    respx.post(PDL_SEARCH).mock(return_value=Response(200, json={"data": [bare]}))
+    [hit] = (await pdl.PDLProvider("k").search(QUERY, limit=1)).hits
+    assert hit.career == []
+    assert hit.years is None
+
+
+def test_career_years_skip_start_dates_that_arent_dates() -> None:
+    def started(when: str) -> CareerItem:
+        return CareerItem(**{"from": when, "to": None, "title": "", "company": "", "detail": ""})
+
+    today = date(2026, 9, 1)
+    assert pdl.career_years([started("2020-13"), started("soon"), started("2022-03")], today) == 4.5
+    assert pdl.career_years([started("2020-00"), started("  ")], today) is None
+    # A start PDL dates in the future counts as no experience yet, not a negative amount.
+    assert pdl.career_years([started("2027-01")], today) == 0.0
+
+
+def test_the_query_only_has_the_groups_the_brief_gives() -> None:
+    query = pdl.es_query(Query(companies=["Lumen Pay", "Northwind"]))
+    assert query == {
+        "bool": {
+            "must": [
+                {"terms": {"location_country": ["canada", "united states"]}},
+                {
+                    "bool": {
+                        "should": [
+                            {"match": {"job_company_name": "Lumen Pay"}},
+                            {"match": {"job_company_name": "Northwind"}},
+                        ]
+                    }
+                },
             ]
         }
     }

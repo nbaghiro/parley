@@ -38,21 +38,20 @@ async def test_a_note_gmail_took_unconfirmed_isnt_sent_again(
 
 
 async def test_a_failed_lookup_raises_instead_of_sending(
-    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, make_user: MakeUser
 ) -> None:
-    setup = await outreach.ready(session, make_user, gmail_token="fake-refresh-timeout")
+    setup = await outreach.ready(
+        session, make_user, gmail_token="fake-refresh-timeout-lookup-fails"
+    )
     await session.commit()
-
-    async def unreachable(self: FakeGmail, *args: object, **kwargs: object) -> None:
-        raise GmailError("Gmail couldn't be reached (ConnectError)", transient=True)
-
     user = await session.get(User, setup.user.id)
     assert user is not None
     note = {"key": "digest:2026-12-02", "subject": "Parley", "body": "Today."}
     with pytest.raises(GmailError):
         await email_recruiter(session, user, **note)
     await session.rollback()
-    monkeypatch.setattr(FakeGmail, "find_sent", unreachable)
     with pytest.raises(GmailError):
         await email_recruiter(session, user, **note)
     assert to_recruiter() == 0
+    # Only the first try reached Gmail; the retry stopped when it couldn't look in Sent.
+    assert FakeGmail.attempts == ["avery@example.com"]

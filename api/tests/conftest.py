@@ -95,14 +95,21 @@ def fresh_mailboxes() -> None:
     """Every test starts with empty fake Gmail mailboxes (they live in the storage folder), no
     record of what the fake sent or revoked, and no cached Google access token."""
     shutil.rmtree(storage.local_root() / "fake-gmail", ignore_errors=True)
-    FakeGmail.sent.clear()
-    FakeGmail.revoked.clear()
+    FakeGmail.forget()
     GoogleGmail.forget_tokens()
 
 
 @pytest.fixture(autouse=True)
+def no_workflows() -> None:
+    """Signals go nowhere unless a test asks for `sent` to read them, or for `flow`
+    (`tests/workflows/conftest.py`) to run them on Temporal."""
+    signals.use_client(RecordingClient())
+
+
+@pytest.fixture
 def sent() -> RecordingClient:
-    """The signals to workflows each test sends, kept by a fresh recording client."""
+    """The signals the test sends, kept in order. For a test whose point is what was or wasn't
+    signalled; a test of what a workflow then does uses `flow`."""
     client = RecordingClient()
     signals.use_client(client)
     return client

@@ -105,6 +105,10 @@ describe("section editing", () => {
         expect(sectionProblem({ key: "target", value: 0 })).toBe(
             "Use a whole number from 1 to 200.",
         );
+        expect(sectionProblem({ key: "credits", value: 100_001 })).toBe(
+            "Use a whole number from 0 to 100,000.",
+        );
+        expect(sectionProblem({ key: "credits", value: 0 })).toBeNull();
         expect(sectionProblem({ key: "guidance", value: ["x".repeat(501)] })).toBe(
             "Keep each instruction under 500 characters.",
         );

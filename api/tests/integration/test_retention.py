@@ -19,7 +19,6 @@ from app.providers import fake_outreach, storage
 from app.routes.dev import inbox_mail
 from app.sending import send_now
 from app.shapes import Attachment, CardRef, FileRef, Profile, Source
-from app.signals import RecordingClient
 from app.tables import Activity, Person, PersonEmail, Search, Turn
 from tests import outreach
 from tests.conftest import MakeUser, UseLLM
@@ -259,7 +258,7 @@ async def test_deleting_or_reducing_someone_redacts_them_from_the_chat(
 
 
 async def test_a_bounce_reduces_the_person_at_once(
-    session: AsyncSession, make_user: MakeUser, sent: RecordingClient
+    session: AsyncSession, make_user: MakeUser
 ) -> None:
     """Recording the bounce reduces them in the same transaction: the profile, their files and
     the evidence their scores quoted go, and so does their name in the chat. The never-contact

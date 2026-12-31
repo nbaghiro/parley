@@ -8,9 +8,10 @@ people. The plan these tiers come from, and the results of the round that built 
 ## The tiers
 
 Each tier has one make target, and CI runs the free ones on every pull request and every push
-to `main`: one job each, except
-that `unit-api` runs tiers 2 and 3 together. `make confirm` runs tiers 0 to 6 in order and
-stops at the first failure; run it before calling something done.
+to `main`: one job each, except that `unit-api` runs tiers 2 and 3 together, and `e2e` runs
+Vitest before the specs and the web's coverage gate after them (Coverage, below). `make confirm`
+runs tiers 0 to 6 in order, then that gate, and stops at the first failure; run it before
+calling something done.
 
 | Tier | Make target | CI | Cost | Local run, 2026-12-07 |
 |---|---|---|---|---|
@@ -20,7 +21,7 @@ stops at the first failure; run it before calling something done.
 | 3. Workflows | `make test-workflows`, including replay | every push, in `unit-api` | Free | 33 to 43 s |
 | 4. Migrations | `make test-migrations` | every push | Free | 2 s |
 | 5. Image | `make image-check` | every push | Free | A few minutes, mostly the image build |
-| 6. End to end on fakes | `make e2e` | every push | Free | 3.5 min |
+| 6. End to end on fakes | `make e2e`, then `make coverage-web` | every push, in `e2e` with Vitest | Free | 3.5 min |
 | 7. Live | `make e2e-live`, `neon-check`, `smoke-llm`, `eval` | by hand, and nightly | Claude and Gemini tokens, up to 10 PDL credits a run | 2.4 min for the journey |
 | 8. Hosted smoke | `make hosted-check URL=...` | by hand after a Render deploy; no workflow runs it | One throwaway sign-up and a drafted search, no outreach | Not yet run on Render |
 
@@ -35,7 +36,7 @@ and start cold, so expect more there.
 make install   # dependencies, Chromium for the browser tests, and the pre-commit hook
 make doctor    # checks the stack and says what to fix
 make dev       # Postgres and Temporal, migrations, then the API, worker and web app
-make confirm   # tiers 0 to 6, stopping at the first failure
+make confirm   # tiers 0 to 6 and the web coverage gate, stopping at the first failure
 ```
 
 `make doctor` (`scripts/doctor.sh`) prints ok, warn or fail for each check, and each failure
@@ -85,6 +86,8 @@ taken.
   servers on 8033 to 8035, so stop anything else on those ports first. `make doctor` says if
   one is taken. `make e2e ARGS="e2e/shell.spec.ts"` runs one spec, and `make e2e-stack` starts
   only the API and worker for `npx playwright test --ui`. Server logs go to `.e2e/`.
+  `E2E_COVERAGE=web make e2e` also records the web app's coverage in Chromium for
+  `make coverage-web` (Coverage, below).
 - **Live and hosted**: see those sections below. Both reach real services, so neither is part of
   `make confirm`.
 
@@ -97,13 +100,17 @@ stand-in, FakeLLM and the fake providers, and the worker in Temporal's `e2e` nam
 whenever it exits, and its process id is in `.e2e/worker.pid`, so a spec can kill it and watch
 the restart (`e2e/restart/`). Those specs are their own Playwright project, `restart`, which
 runs after the rest and is skipped when anything before it failed; run one alone with
-`./scripts/e2e.sh --no-deps e2e/restart/worker.spec.ts`. Reconciling is off (`RECONCILE_WORKFLOWS=false`), so the seeded
-accounts stay still. Playwright then serves the web app on 8034 with `VITE_AUTH_PROVIDER=dev`,
+`./scripts/e2e.sh --no-deps e2e/restart/worker.spec.ts`. Reconciling is on, as in production:
+the worker reconciles as it starts and then every minute (the hourly pass shrinks with
+`TIME_SCALE`, to no less than a minute). The demo seed marks each account it gives an open
+search with a `demo.seeded` activity, and reconcile leaves those accounts out, so their made-up
+history stays still while accounts built through real flows are recovered like anyone's. Playwright then serves the web app on 8034 with `VITE_AUTH_PROVIDER=dev`,
 and a second copy on 8035 with the production sign-in screens. Those screens sign up, sign in,
 reset a password and continue with Google through the API's real `/api/auth` routes against the
 stand-in; `TRUSTED_ORIGINS` names the 8035 origin, because it isn't `APP_URL`'s. The provider
 and model keys are blanked, so nothing reaches a live service. `E2E_COVERAGE=1` runs the API and
-the worker under coverage.py and prints what the specs reached. Measure it with
+the worker under coverage.py and prints what the specs reached, and records the web app's
+coverage in the browser as `E2E_COVERAGE=web` does (Coverage, below). Measure it with
 `--project=chromium --project=neon`: the `restart` specs SIGKILL the worker, and a killed
 process writes no coverage. On 2026-12-28 the specs reached 75.1% of the API's statements (71%
 with branches).
@@ -153,8 +160,10 @@ without a model, so Today looks the same whatever time the seed runs.
   the send permission, `revoked` connects a grant that every send then refuses (with `on-send`,
   only sends fail), `unreachable` fails as if Gmail were down, `timeout` times out waiting for
   Gmail's answer (nothing reaches Sent, so the send fails for the recruiter to check), and
-  `lost-answer` reaches Sent but loses the answer (the retry finds it and records it). A recipient whose address
-  contains `rejected` is refused outright. Each mailbox is a JSON file under the storage folder,
+  `lost-answer` reaches Sent but loses the answer (the retry finds it and records it). With
+  either of those two, `sent-lags` makes the look in Sent miss each message the first time,
+  `lookup-fails` makes every look in Sent fail as if Gmail were down, and `lookup-fails-once`
+  only the first. A recipient whose address contains `rejected` is refused outright. Each mailbox is a JSON file under the storage folder,
   so the API and the worker see the same one.
 - **Findymail** finds `first.last@<company>.example`, except at a company whose name contains
   `Stealth` (nothing found) or `Unreachable` (as if Findymail were down).
@@ -190,18 +199,25 @@ refuses (`api/app/routes/dev.py`). Besides minting tokens and listing the demo a
 - `POST /api/dev/day` sets the recruiter's daily schedule in Temporal and triggers it now, so
   the worker runs their whole `DayWorkflow`.
 - `PUT /api/dev/people-search {mode}` sets the fake People Data Labs mode above.
+- `PUT /api/dev/temporal {reachable}` makes every start and signal the API sends to the
+  recruiter's workflows fail as if Temporal couldn't be reached, until it's set back, and then
+  answers what it refused. The API logs and drops them, as it does in a real outage, and the
+  worker's reconcile is what starts a workflow whose start was lost
+  (`e2e/restart/worker.spec.ts`). The worker itself is untouched.
 
 ## CI
 
 `.github/workflows/ci.yml` runs the free tiers on every pull request and every push to `main`
 (a pull request's branch runs once, as the pull request), each job ending
 in the make target above, with Postgres and Temporal from `docker-compose.yml`: `check`,
-`unit-api` (tiers 2 and 3), `unit-web`, `migrations`, `image` and `e2e`. `live.yml` runs tier 7
+`unit-api` (tiers 2 and 3), `migrations`, `image` and `e2e` (Vitest, tier 6 and the web
+coverage gate). `live.yml` runs tier 7
 by hand and nightly, and `flake.yml` hunts for flaky tests nightly. `make check` runs
 actionlint over all three files, so CI and the pre-commit hook both check them.
 
-- **`ci.yml`.** `unit-api` runs tiers 2 and 3 together, because the coverage floor counts the
-  workflow tests. A newer push to the same pull request (or to `main`) cancels the run it
+- **`ci.yml`.** `unit-api` runs tiers 2 and 3 together, because the API's coverage floor counts
+  the workflow tests. `e2e` runs `make test-web`, then `make e2e` with `E2E_COVERAGE=web`, then
+  `make coverage-web`, because the web's floors count Vitest and the specs together. A newer push to the same pull request (or to `main`) cancels the run it
   replaces. uv, npm, Playwright's browsers and Temporal's time-skipping test server are cached
   (`.github/actions/setup` and the `unit-api` job). `check` installs shellcheck v0.10.0 from its
   release, checked against a SHA-256, the same version `make lint-shell` falls back to in
@@ -223,16 +239,52 @@ flight, and an e2e wait too short for CI's runners. All three are fixed.
 
 ## Coverage
 
-`make test` measures branch coverage on both sides and fails below a floor set one point under
-the totals measured when the gate went in, so the suite can't quietly lose ground. Raise a floor
-when the total has moved up for good; don't lower one to get a change through.
+Both sides measure branch coverage and fail below a floor, so the suite can't quietly lose
+ground. Raise a floor when the total has moved up for good; don't lower one to get a change
+through. `scripts/check_structure.py` refuses a floor below the ones here.
 
-| Side | When the gate went in | At the end of the round | Floor | Where it's set |
+| Side | When the gate went in | Now | Floor | Where it's set |
 |---|---|---|---|---|
 | API (pytest-cov, branch) | 87.7% of statements and branches, 727 tests | 90.1%, 1,059 tests | 86% | `api/pyproject.toml`, `[tool.coverage.report]` |
-| Web (Vitest, v8) | statements 86.6%, branches 81.9%, functions 81.4%, lines 90.3%, 475 tests | statements 86.4%, branches 82.1%, 457 tests | 85, 80, 80, 89 | `web/vite.config.ts`, `test.coverage.thresholds` |
+| Web (Vitest and the e2e specs in Chromium, v8) | statements 86.6%, branches 81.9%, functions 81.4%, lines 90.3%, 475 tests | statements 91.8%, branches 89.3%, functions 87.3%, lines 95.1%: 411 Vitest tests and 210 e2e tests that opened a page (Vitest alone 82.6%, 79.1%, 75.8%, 85.8%) | 85, 80, 80, 89 | `web/scripts/coverage.mjs`, `FLOORS` |
 
-Before the new tests in this round the API stood at 86.8% and the web at 86.2% of statements.
+The API's floor holds in `make test`. The web's floors count what the e2e specs run in the
+browser as well as Vitest, because a screen a recruiter goes through end to end shouldn't also
+need a component test that repeats the same path to keep the total up. `make test-web` reports
+Vitest's coverage without a gate and writes `web/coverage/coverage-final.json`;
+`E2E_COVERAGE=web make e2e` has each spec record Chromium's coverage of the app's modules under
+`/src` in `.e2e/cov/web/` (the fixture in `web/e2e/helpers.ts`, which every spec takes `test`
+from); and `make coverage-web` (`web/scripts/coverage.mjs`) adds the two together and fails
+below the floors. CI's `e2e` job and `make confirm` run all three in that order.
+
+The browser's counts are taken from Chromium's precise coverage as each navigation starts and
+when a test ends, summed per module across tests, and mapped through Vite's inline source maps with
+the converter Vitest's v8 provider uses, so a statement means the same on both sides. Vitest's
+map lists every file under `src/` and decides what counts: a browser hit adds to a statement,
+function or branch that starts where one of Vitest's does, and anything only the browser sees
+(Vite's import rewriting, for one) is left out, so the browser can't add to the totals. Only the
+`chromium` and `neon` projects record: the `restart` specs kill the worker mid-test. Three
+things go uncounted, which can only lower the totals: a page a test closes itself, a new tab from
+`browser.newPage()`, and a document replaced before its counts are taken (a reload the page
+starts itself, as the offline page's Reload does).
+
+To reproduce it locally:
+
+```sh
+make test-web                                                # Vitest, unit-only report
+E2E_COVERAGE=web make e2e ARGS="--project=chromium --project=neon"
+make coverage-web                                            # the merged totals and the gate
+```
+
+On 2026-12-29, on one heavily loaded MacBook, the merged totals were statements 91.8%, branches
+89.3%, functions 87.3% and lines 95.1%, from Vitest's 411 tests and the 232 tests of the
+`chromium` and `neon` projects (210 of them opened a page). 31 of those e2e tests timed out on
+that run, with the machine's load average above 60, so a clean run counts more. Recording costs
+time: `people.spec.ts` and `links.spec.ts` took 1.6 minutes with it and 42 seconds without, both
+passing, on the same machine an hour later. Vitest alone
+stood at 82.6%, 79.1%, 75.8% and 85.8%, after 24 component tests that repeated an e2e spec's
+path were deleted; before that it was 85.8%, 81.5%, 80.3% and 89.1% with 435 tests. Merging
+costs about 15 seconds.
 
 The API measures everything under `app/` except three entry points the unit tier can't reach:
 `app/smoke_llm.py` (live only, `make smoke-llm`), and `app/worker.py` and `app/openapi_export.py`,
@@ -259,18 +311,18 @@ API:
 | `app/workflows/mailbox.py` | 78% | the mailbox workflow's error paths |
 | `app/evals.py` | 79% | the eval runner, run by hand |
 
-Web:
+Web, Vitest and the e2e specs together, at the 2026-12-29 measurement:
 
 | File | Statements | Note |
 |---|---|---|
-| `src/main.tsx` | 0% | the bootstrap |
-| `src/screens/videos/` (four files) | 0% | the unlinked /videos page |
-| `src/screens/marketing/HowItWorks.tsx` | 12% | public site |
-| `src/screens/marketing/Contact.tsx` | 33% | public site |
-| `src/screens/marketing/ProductDemo.tsx` | 67% | public site |
+| `src/screens/Offline.tsx` | 40% | the offline page; its specs end with its Reload, which drops the page's counts |
+| `src/screens/People.tsx` | 40% | the stage filter, whose spec failed on that run |
+| `src/lib/storage.ts` | 67% | the fallback when the browser withholds localStorage |
 | `src/thread/Prose.tsx` | 70% | message text rendering |
-| `src/screens/Activity.tsx` | 70% | the activity log |
-| `src/thread/useConversation.ts` | 70% | chat with the agent; about half its branches |
+| `src/cards/PersonCard.tsx` | 72% | the person card's less common actions |
+| `src/screens/marketing/ControlArt.tsx` | 73% | public site |
+| `src/ui/Link.tsx` and `src/ui/Sheet.tsx` | 75% | modifier clicks and the sheet's close paths |
+| `src/cards/RuleFields.tsx` | 78% | the per-search rule fields |
 
 ### What this round added
 
@@ -296,8 +348,8 @@ recruiter's data:
 ## Workflows
 
 `make test-workflows` runs `api/tests/workflows` on Temporal's time-skipping test server with
-the real activities, against Postgres, FakeLLM and the fake providers: 187 tests on
-2026-12-28 (70 workflow tests, 29 resilience tests and 88 replay checks).
+the real activities, against Postgres, FakeLLM and the fake providers: 188 tests on
+2026-12-28 (71 workflow tests, 29 resilience tests and 88 replay checks).
 
 - **The workflows** (`test_search.py`, `test_candidate.py`, `test_day.py`, `test_mailbox.py`):
   the journeys, timers and signals of each.
@@ -376,7 +428,7 @@ and the workflow tests three times. `scripts/flake_report.py` reads Playwright's
 the three JUnit files, lists any test that failed in one run and passed in another (or failed
 every time) in the job summary, and fails the job. It also fails when Playwright stopped before
 running a test, such as a web server that didn't start or a spec that didn't load. Playwright
-retries once in CI and never locally, so a flake in a local run shows as a failure.
+never retries, in CI or locally, so a test that passes only on a second try fails the run.
 
 On 2026-12-07 the e2e suite ran three times over (543 passed, 0 failed) and the workflow tests
 three times (103 passed each time), with no flaky test. Earlier that day one full workflow run in
@@ -384,6 +436,14 @@ about eight failed: when a signal and a time skip overlapped, Temporal's time-sk
 logged "invalid history builder state" and the skip timed out. The tests now wait until the
 workflow has handled what it was sent (`Flow.settle` in `api/tests/workflows/conftest.py`)
 before skipping time.
+
+On 2026-12-28, with the machine's load average between 40 and 140 on 12 cores, a full API run
+hung twice. A skip still landed while a workflow task was open, because only the workflow being
+waited on had settled, and a worker's shutdown waited forever on a poll the test server never
+answered. `Flow.skip` now settles every workflow the test started or signalled first (the
+client notes each one), and the fixture's teardown stops the test server when the worker hasn't
+stopped within 30 s, which ends the poll. `faulthandler_timeout` in `api/pyproject.toml` prints
+every thread's stack for a test still running after five minutes, so a hang in CI says where.
 
 ## Migrations
 
@@ -532,8 +592,6 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
   check-in going out are proven at the integration or workflow tier only.
 - A rejected People Data Labs key isn't shown to the recruiter, by design: it's Parley's key, so
   it's logged (`sourcing.spec.ts` says so).
-- `POST /api/people/{person_id}/never-contact` has no caller in `web/src`: the person sheet has
-  no never-contact action. The list is managed from Ground rules.
 
 ## Live
 

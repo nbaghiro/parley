@@ -5,7 +5,10 @@
    product data the API never returned, so it fails `npm run lint`.
 
    A deliberate exception carries `e2e-mocks: allow` and the reason in a comment on one of the
-   three lines above the call. */
+   three lines above the call.
+
+   The app suite's specs take `test` and `expect` from e2e/helpers.ts, whose fixture records the
+   web app's coverage in Chromium, so a spec that imports them from @playwright/test fails too. */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -41,6 +44,13 @@ const problems = [];
 for (const path of files(e2e)) {
     const source = readFileSync(path, "utf8");
     const lines = source.split("\n");
+    const name = relative(root, path).split(sep).join("/");
+    const ownSuite = !/^e2e\/(live|hosted)\//.test(name) && name !== "e2e/helpers.ts";
+    if (
+        ownSuite &&
+        /^import \{[^}]*\b(?<!type )(test|expect)\b[^}]*\} from "@playwright\/test"/m.test(source)
+    )
+        problems.push(`${name}: takes test or expect from @playwright/test, not from ./helpers`);
     for (const match of source.matchAll(/\bfulfill\(/g)) {
         const args = argumentsAt(source, match.index + match[0].length - 1);
         if (/(^|[{,\s])response\s*[,}]/.test(args)) continue;
@@ -51,7 +61,7 @@ for (const path of files(e2e)) {
         const above = lines.slice(Math.max(0, line - 4), line).join("\n");
         if (above.includes(ALLOW)) continue;
         problems.push(
-            `${relative(root, path).split(sep).join("/")}:${String(line)}: route.fulfill answers ${String(status)} with a JSON body made up in the spec`,
+            `${name}:${String(line)}: route.fulfill answers ${String(status)} with a JSON body made up in the spec`,
         );
     }
 }

@@ -117,26 +117,6 @@ describe("DraftCard, email", () => {
         expect(act).not.toHaveBeenCalled();
     });
 
-    it("asks before discarding, and Keep it backs out", async () => {
-        const { act } = renderCard(fixture("Draft, intro email"));
-        fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-        expect(
-            screen.getByText(
-                "Discard this intro? Nothing will be sent, and Maya Okafor moves to Skipped.",
-            ),
-        ).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
-        expect(act).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-        fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-        await waitFor(() => {
-            expect(screen.getByTestId("draft-status").textContent).toBe(
-                "Discarded. Nothing was sent.",
-            );
-        });
-        expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-    });
-
     it("shows the API's reason when approval is refused", async () => {
         renderCard(fixture("Draft, intro email"), () =>
             Promise.reject(

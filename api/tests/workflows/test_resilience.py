@@ -43,9 +43,9 @@ from app.activity import RUN_FINISHED
 from app.agents import scorer, work
 from app.cards import person as person_card
 from app.cards.base import Ref
+from app.checks import PAUSE_RETRY
 from app.providers.fake_outreach import FakeGmail
 from app.providers.fake_people import FakePeople
-from app.providers.gmail import GmailError
 from app.reconcile import reconcile
 from app.routes import settings as settings_routes
 from app.shapes import QuietHours
@@ -64,7 +64,6 @@ from tests.workflows.test_candidate import (
     approve_draft,
     approved,
     contacted,
-    history_length,
     message,
     next_step,
     one_open,
@@ -234,7 +233,9 @@ async def test_a_worker_asked_to_stop_lets_the_running_round_finish(
     await asyncio.wait_for(gate.reached.wait(), 15)
 
     stopping = asyncio.create_task(flow.worker.shutdown())
-    await asyncio.sleep(0.5)
+    # The shutdown has begun, and it waits for the held round however long that takes.
+    await asyncio.sleep(0)
+    assert flow.worker.is_running
     assert not stopping.done()
     gate.opened.set()
     await asyncio.wait_for(stopping, 30)
@@ -307,20 +308,11 @@ async def test_a_draft_retried_after_it_committed_is_written_once(
 
 
 async def test_a_send_gmail_never_confirmed_is_settled_first_after_the_activity_gives_up(
-    session: AsyncSession,
-    flow: Flow,
-    make_user: MakeUser,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+    session: AsyncSession, flow: Flow, make_user: MakeUser, caplog: pytest.LogCaptureFixture
 ) -> None:
-    calls = {"n": 0}
-
-    async def never_answers(self: FakeGmail, *args: Any, **kwargs: Any) -> Any:
-        calls["n"] += 1
-        raise GmailError("Gmail didn't answer (ReadTimeout)", unconfirmed=True)
-
-    monkeypatch.setattr(FakeGmail, "send", never_answers)
-    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    setup = await outreach.ready(
+        session, make_user, gmail_token="fake-refresh-timeout", autonomy="autopilot"
+    )
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
     await flow.skip(GRACE)
@@ -328,7 +320,7 @@ async def test_a_send_gmail_never_confirmed_is_settled_first_after_the_activity_
         await flow.skip(timedelta(minutes=2))
     await eventually(lambda: asyncio.sleep(0, gave_up_at_error(caplog, "candidate")), bool)
     # The first attempt sent; every retry only looked in Sent.
-    assert calls["n"] == 1
+    assert FakeGmail.attempts == ["maya@lumenpay.example"]
     assert await status_of(c, "step:0") == "sending"
 
     # After the wait that follows a failure, the workflow settles the unconfirmed send before
@@ -339,7 +331,7 @@ async def test_a_send_gmail_never_confirmed_is_settled_first_after_the_activity_
     intro = await fetch(select(Message).where(Message.candidate_id == c.id))
     assert intro is not None
     assert asked.message_id == intro.id
-    assert calls["n"] == 1
+    assert FakeGmail.attempts == ["maya@lumenpay.example"]
     failed = await fetch(select(Activity.data).where(Activity.verb == "message.failed"))
     assert failed is not None
     assert failed["reason"] == sending.NOT_FOUND
@@ -361,7 +353,7 @@ async def test_a_round_that_keeps_failing_is_tried_again_after_a_wait(
     monkeypatch.setattr(
         work,
         "source_round",
-        fails_first(work.source_round, ATTEMPTS, "People Data Labs is down.", calls),
+        fails_first(work.source_round, ATTEMPTS, "The sourcing round crashed.", calls),
     )
     setup = await ready(session, make_user)
     await start(session, flow, setup.search)
@@ -386,7 +378,7 @@ async def test_find_more_whose_round_gave_up_is_asked_again_after_a_wait(
     monkeypatch.setattr(
         work,
         "source_round",
-        fails_first(work.source_round, ATTEMPTS, "People Data Labs is down.", calls),
+        fails_first(work.source_round, ATTEMPTS, "The sourcing round crashed.", calls),
     )
     signals.queue(session, wf(setup.search), "find_more")
     await flow.send(session)
@@ -499,7 +491,9 @@ async def test_a_mailbox_sync_that_keeps_failing_is_tried_again_after_a_wait(
 ) -> None:
     setup, c = await mailbox_contacted(session, flow, make_user)
     calls: list[int] = []
-    monkeypatch.setattr(mail, "sync", fails_first(mail.sync, ATTEMPTS, "Gmail is down.", calls))
+    monkeypatch.setattr(
+        mail, "sync", fails_first(mail.sync, ATTEMPTS, "The mailbox sync crashed.", calls)
+    )
     await arrive(session, setup, c, "reply", "Thanks, but I'm not interested.")
     await flow.skip(POLL)
     for _ in range(ATTEMPTS):
@@ -614,9 +608,7 @@ async def test_an_ask_that_finds_nothing_to_ask_waits_instead_of_looping(
     await waiting_on(c, "send")
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "failed")
-    events = await resting(flow, c)
-    await asyncio.sleep(1)
-    assert await history_length(flow, c) == events
+    assert await resting(flow, c) == Timing().recheck
 
     intro = await message(c, "step:0")
     assert intro is not None
@@ -703,28 +695,54 @@ async def test_pausing_everything_holds_a_send_until_resumed(
     """Pausing the whole account sends the workflows no signal. The send activity finds the
     pause when the grace period ends and holds the message for a while (`PAUSE_RETRY`,
     which becomes the message's due time). After a resume the message goes once that hold
-    is over, after a grace period, and once only."""
+    is over, after a grace period, and once only.
+
+    Each skip goes exactly as far as the timer the workflow has settled on, so it never lands
+    while a workflow task is open or before the timer it's meant to end."""
+
+    def ahead(step: dict[str, Any] | None, now: datetime) -> timedelta:
+        return datetime.fromisoformat(step["at"]) - now if step and step["at"] else timedelta(0)
 
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
     c = await approved(session, flow, setup)
-    held = await waiting_on(c, "send")
+    workflow_id = signals.candidate_workflow(c.id)
+    # The intro is due as it's approved; the step to wait for is the grace period after that.
+    grace = await eventually(
+        lambda: next_step(c),
+        lambda s: s is not None and s["kind"] == "send" and ahead(s, datetime.now(UTC)) > GRACE / 2,
+    )
+    assert grace is not None
     user = await session.get(User, setup.user.id)
     assert user is not None
     await settings_routes.pause_everything(user, session)
     await flow.send(session)
     # The grace period ends and the send is held.
-    await skip_until(
-        flow, lambda: next_step(c), lambda s: s is not None and s["at"] != held["at"], GRACE
+    await flow.settle(workflow_id)
+    await flow.skip(ahead(grace, await flow.env.get_current_time()))
+    held = await eventually(
+        lambda: next_step(c),
+        lambda s: s is not None and s["kind"] == "send" and s["at"] != grace["at"],
     )
+    assert held is not None
     assert sent_to("maya@") == 0
     assert await status_of(c, "step:0") == "approved"
 
     await session.refresh(user)
     await settings_routes.resume_everything(user, session)
     await flow.send(session)
-    await flow.settle(signals.candidate_workflow(c.id))
-    # Within the hold and one grace period: ten skips of two minutes at most.
-    await skip_until(flow, lambda: status_of(c, "step:0"), lambda s: s == "sent", GRACE)
+    # The hold ends, and the send waits one more grace period.
+    await flow.settle(workflow_id)
+    hold = ahead(held, await flow.env.get_current_time())
+    assert timedelta(0) < hold <= PAUSE_RETRY
+    await flow.skip(hold)
+    last = await eventually(
+        lambda: next_step(c),
+        lambda s: s is not None and s["kind"] == "send" and s["at"] != held["at"],
+    )
+    await flow.settle(workflow_id)
+    assert sent_to("maya@") == 0
+    await flow.skip(ahead(last, await flow.env.get_current_time()))
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
     assert sent_to("maya@") == 1
 
 

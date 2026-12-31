@@ -217,59 +217,6 @@ describe("Needs you", () => {
         }
     });
 
-    it("stacks what's waiting with tabs, progress and the search each belongs to", async () => {
-        start({ body: GROUPS });
-        expect(await screen.findByRole("heading", { name: "Needs you", level: 1 })).toBeTruthy();
-        await screen.findByRole("region", { name: "Fatima Haddad replied" });
-        const tabs = screen.getByRole("tablist", { name: "Kinds" });
-        expect(
-            within(tabs)
-                .getAllByRole("tab")
-                .map((t) => t.textContent),
-        ).toEqual(["All4", "Replies1", "Messages1", "People2"]);
-        expect(screen.getByTestId("needs-progress").textContent).toBe("0 of 4 cleared");
-        // Replies come first.
-        const items = document.querySelectorAll<HTMLElement>("[data-review-item]");
-        expect(must(items[0]).getAttribute("data-review-item")).toBe("reply:message:r1");
-        expect(within(must(items[0])).getByRole("link", { name: TITLE })).toBeTruthy();
-
-        fireEvent.click(within(tabs).getByRole("tab", { name: /Messages/ }));
-        await waitFor(() => {
-            expect(document.querySelectorAll("[data-review-item]")).toHaveLength(1);
-        });
-        expect(screen.getByRole("region", { name: "Intro email to Maya Okafor" })).toBeTruthy();
-    });
-
-    it("approves the focused person on a people card with A", async () => {
-        const calls = start(
-            {
-                body: {
-                    total: 1,
-                    groups: [
-                        {
-                            key: "people",
-                            label: "People to review",
-                            count: 1,
-                            items: [item(PEOPLE, null)],
-                        },
-                    ],
-                },
-            },
-            () => ({ body: PEOPLE }),
-        );
-        await screen.findByRole("region", { name: "6 proposed people" });
-        fireEvent.keyDown(document.body, { key: "j" });
-        expect(document.activeElement?.getAttribute("data-row")).toBe("fixture-maya");
-        fireEvent.keyDown(must(document.activeElement), { key: "a" });
-        await waitFor(() => {
-            expect(calls.find((c) => c.path === "/api/act")?.body).toEqual({
-                verb: "approve",
-                ref: "people:search:s1:proposed",
-                args: { candidate_ids: ["fixture-maya"] },
-            });
-        });
-    });
-
     it("hands A to the first card when nothing has focus", async () => {
         const calls = start({ body: GROUPS }, () => ({ body: REPLY }));
         await screen.findByRole("region", { name: "Fatima Haddad replied" });

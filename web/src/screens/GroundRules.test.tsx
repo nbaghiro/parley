@@ -88,37 +88,6 @@ function saveButtons() {
 }
 
 describe("Ground rules", () => {
-    it("starts clean, saves a changed rule and confirms it", async () => {
-        start({ ...AVERY.rules, daily_limit: 40 });
-        await screen.findByRole("heading", { name: "Ground rules" });
-        expect(must(saveButtons()[0]).hasAttribute("disabled")).toBe(true);
-
-        fireEvent.click(screen.getByRole("radio", { name: /Autopilot/ }));
-        fireEvent.change(screen.getByLabelText("Send at most"), { target: { value: "25" } });
-        fireEvent.change(screen.getByLabelText("Keep about"), { target: { value: "30" } });
-        fireEvent.click(screen.getByRole("checkbox", { name: /Opt-outs/ }));
-        fireEvent.change(screen.getByLabelText("Email domains"), {
-            target: { value: "Acme.com\nrival.example" },
-        });
-        expect(screen.getByText("You have unsaved changes.")).toBeTruthy();
-        fireEvent.click(must(saveButtons()[0]));
-
-        expect(
-            await screen.findByText("Your rules are saved. They apply from the next action."),
-        ).toBeTruthy();
-        const put = calls.find((c) => c.method === "PUT");
-        expect(put?.body).toMatchObject({
-            autonomy: "autopilot",
-            daily_limit: 25,
-            target: 30,
-            answers: ["not_now", "question"],
-            exclude: { companies: [], domains: ["acme.com", "rival.example"] },
-            // Fields Settings owns go back as they were.
-            footer: AVERY.rules.footer,
-            brief_at: AVERY.rules.brief_at,
-        });
-    });
-
     it("blocks saving a broken rule and says why", async () => {
         start();
         await screen.findByRole("heading", { name: "Ground rules" });
@@ -149,45 +118,6 @@ describe("Ground rules", () => {
                 { day: 7, channel: "linkedin" },
                 { day: 12, channel: "linkedin" },
             ],
-        });
-    });
-
-    it("pauses everything and resumes", async () => {
-        start(
-            AVERY.rules,
-            undefined,
-            routes({
-                "POST /api/settings/pause": { body: { paused_at: "2026-11-28T10:00:00Z" } },
-                "POST /api/settings/resume": { body: { paused_at: null } },
-            }),
-        );
-        await screen.findByRole("heading", { name: "Ground rules" });
-        fireEvent.click(screen.getByRole("button", { name: "Pause everything" }));
-        await screen.findByRole("button", { name: "Resume everything" });
-        expect(screen.getByTestId("pause-state").textContent).toMatch(/^Everything is paused\./);
-        fireEvent.click(screen.getByRole("button", { name: "Resume everything" }));
-        await screen.findByRole("button", { name: "Pause everything" });
-        expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([
-            "/api/settings/pause",
-            "/api/settings/resume",
-        ]);
-    });
-
-    it("adds and removes hand-off rules", async () => {
-        start();
-        await screen.findByRole("heading", { name: "Ground rules" });
-        fireEvent.change(screen.getByLabelText("New hand-off rule"), {
-            target: { value: "asks about visas" },
-        });
-        fireEvent.click(screen.getByRole("button", { name: "Add" }));
-        expect(screen.getByLabelText<HTMLInputElement>("Hand-off rule 4").value).toBe(
-            "asks about visas",
-        );
-        fireEvent.click(must(screen.getAllByRole("button", { name: "Remove" })[0]));
-        fireEvent.click(must(saveButtons()[0]));
-        await screen.findByText(/Your rules are saved/);
-        expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({
-            handoff: ["asks about visas or terms", "asks to speak to a person", "asks about visas"],
         });
     });
 
@@ -427,35 +357,6 @@ describe("Ground rules", () => {
         expect((await screen.findByTestId("quiet-now")).textContent).toBe(
             "It's quiet hours now, so approved emails wait until 8:00 AM. Today's limit is reached, so more emails go out tomorrow.",
         );
-    });
-
-    it("says when today's sends can't be loaded, and Try again reads them", async () => {
-        let fail = true;
-        start(
-            AVERY.rules,
-            undefined,
-            routes({
-                "GET /api/settings/usage": () =>
-                    fail
-                        ? failure(500, { detail: "boom" })
-                        : {
-                              body: {
-                                  sends_today: 2,
-                                  daily_limit: 40,
-                                  quiet_until: null,
-                                  tz: "America/Toronto",
-                                  paused: false,
-                              },
-                          },
-            }),
-        );
-        expect(
-            (await screen.findByText("Today's sends couldn't be loaded.")).getAttribute("role"),
-        ).toBe("alert");
-        fail = false;
-        fireEvent.click(must(screen.getAllByRole("button", { name: "Try again" })[0]));
-        expect((await screen.findByTestId("sends-today")).textContent).toBe("2 of 40 sent today");
-        expect(screen.getByTestId("quiet-now").textContent).toBe("It isn't quiet hours now.");
     });
 
     it("says when there are no decisions yet, and when they can't be loaded", async () => {

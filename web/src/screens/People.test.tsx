@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
@@ -81,57 +81,6 @@ function start(people: FakeHandler<"GET /api/people">, path = "/people") {
 }
 
 describe("People", () => {
-    it("lists everyone across searches with what happens next, filtered by stage", async () => {
-        const calls = start((_body, url) => {
-            const stage = url.searchParams.get("stage");
-            const all = [
-                row("c1", "Maya Okafor", "new"),
-                row("c2", "Priya Raman", "contacted", {
-                    next_step_line: "Follow-up sends Thu 9:00 unless Priya replies",
-                    search_title: "Platform",
-                }),
-            ];
-            return {
-                body: {
-                    people: stage ? all.filter((r) => r.stage === stage) : all,
-                    counts: COUNTS,
-                    total: 2,
-                    before: null,
-                },
-            };
-        });
-        expect(await screen.findByRole("heading", { name: "People", level: 1 })).toBeTruthy();
-        const list = await screen.findByRole("list", { name: "People" });
-        expect(within(list).getAllByRole("listitem")).toHaveLength(2);
-        expect(
-            within(list).getByText("Follow-up sends Thu 9:00 unless Priya replies"),
-        ).toBeTruthy();
-        expect(within(list).getByText("Staff Engineer at Lumen Pay · Platform")).toBeTruthy();
-        const tabs = screen.getByRole("tablist", { name: "Stages" });
-        expect(
-            within(tabs)
-                .getAllByRole("tab")
-                .map((t) => t.textContent),
-        ).toEqual(["Everyone2", "New1", "Contacted1"]);
-
-        fireEvent.click(within(tabs).getByRole("tab", { name: /Contacted/ }));
-        await waitFor(() => {
-            expect(window.location.search).toBe("?stage=contacted");
-        });
-        await waitFor(() => {
-            expect(
-                within(screen.getByRole("list", { name: "People" })).getAllByRole("listitem"),
-            ).toHaveLength(1);
-        });
-        expect(calls.at(-1)?.url).toContain("stage=contacted");
-
-        fireEvent.click(screen.getByRole("button", { name: /Priya Raman/ }));
-        await waitFor(() => {
-            expect(window.location.search).toBe("?stage=contacted&candidate=c2");
-        });
-        expect(await screen.findByRole("dialog", { name: "Person" })).toBeTruthy();
-    });
-
     it("finds people by name and says when no one matches", async () => {
         const calls = start((_body, url) => ({
             body: {
@@ -147,27 +96,6 @@ describe("People", () => {
         });
         expect(await screen.findByText('No one matches "Zed".')).toBeTruthy();
         expect(calls.some((c) => c.url.includes("q=Zed"))).toBe(true);
-    });
-
-    it("pages in older people with Show more", async () => {
-        start((_body, url) => ({
-            body: url.searchParams.get("before")
-                ? {
-                      people: [row("c3", "Daniel Reyes", "new")],
-                      counts: COUNTS,
-                      total: 3,
-                      before: null,
-                  }
-                : {
-                      people: [row("c1", "Maya Okafor", "new")],
-                      counts: COUNTS,
-                      total: 3,
-                      before: "c1",
-                  },
-        }));
-        fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
-        expect(await screen.findByText("Daniel Reyes")).toBeTruthy();
-        expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     });
 
     it("keeps the older people it paged in when the list is read again", async () => {
@@ -198,10 +126,5 @@ describe("People", () => {
         } finally {
             vi.useRealTimers();
         }
-    });
-
-    it("says when people can't be loaded", async () => {
-        start(() => ({ status: 500, body: { detail: "boom" } }));
-        expect((await screen.findByRole("alert")).textContent).toBe("People couldn't be loaded.");
     });
 });

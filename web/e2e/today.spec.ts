@@ -1,27 +1,124 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 
 import {
+    expect,
+    test,
     activityOf,
     contactedCandidate,
     eventually,
+    newAccount,
     openAs,
     openDecisions,
+    openSearchMenu,
     planCard,
     proposalCards,
     readyRecruiter,
     resolve,
     runDay,
     searchOf,
+    sidebar,
+    signedInAt,
     sourced,
     todayHeading,
     turnsOf,
 } from "./helpers";
 import { must } from "../src/test/must";
 
-/* The recruiter's day, run by DayWorkflow from its Temporal schedule (triggered here through
-   POST /api/dev/day rather than waiting for `brief_at`): the morning brief on Today, the daily
-   digest email, and a rubric suggestion when the recruiter has skipped most of the people a
-   search proposed. A suggestion changes nothing until it's accepted. */
+/* Today, and the recruiter's day run by DayWorkflow from its Temporal schedule (triggered here
+   through POST /api/dev/day rather than waiting for `brief_at`): where Today's cards and
+   shortcut lead, the morning brief, the daily digest email, and a rubric suggestion when the
+   recruiter has skipped most of the people a search proposed. A suggestion changes nothing
+   until it's accepted. */
+
+/** The Needs you tab each line of Today's needs card opens (cards/needs.ts, lib/needs.ts). */
+const NEED_TABS: Record<string, string> = {
+    handoffs: "Handed to you",
+    replies: "Replies",
+    drafts: "Messages",
+    people: "People",
+    proposals: "Suggestions",
+    connections: "Connections",
+};
+
+async function backToToday(page: Page, name: string): Promise<void> {
+    await sidebar(page).getByRole("link", { name: "Today", exact: true }).click();
+    await expect(todayHeading(page, name)).toBeVisible();
+}
+
+test("/ puts the cursor in Today's composer from anywhere outside a field", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "active");
+    const composer = page.getByLabel("Message Parley");
+    await todayHeading(page, account.name).click();
+    await expect(composer).not.toBeFocused();
+    await page.keyboard.press("/");
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue("");
+    // In the composer, "/" is just typed.
+    await page.keyboard.press("/");
+    await expect(composer).toHaveValue("/");
+});
+
+test("Today's needs card: Start review opens Needs you, and each line opens its own tab", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "active");
+    await expect(todayHeading(page, account.name)).toBeVisible();
+    const card = page.locator('[data-card="needs"]');
+    await card.getByRole("button", { name: "Start review" }).click();
+    await expect(page).toHaveURL(/\/needs$/);
+    await expect(page.getByRole("heading", { name: "Needs you", level: 1 })).toBeVisible();
+    await expect(
+        page.getByRole("tablist", { name: "Kinds" }).getByRole("tab", { selected: true }),
+    ).toHaveText(/^All/);
+
+    await backToToday(page, account.name);
+    const lines = card.locator("li[data-need-line]");
+    await expect(lines.first()).toBeVisible();
+    const keys = await lines.evaluateAll((els) =>
+        els.map((el) => el.getAttribute("data-need-line") ?? ""),
+    );
+    expect(keys.length, "the active demo stage has more than one kind waiting").toBeGreaterThan(1);
+    for (const key of keys) {
+        const line = card.locator(`li[data-need-line="${key}"]`);
+        const label = (await line.getByRole("button").getAttribute("aria-label")) ?? "";
+        expect(label).toMatch(/^Open /);
+        await line.getByRole("button", { name: label }).click();
+        await expect(page).toHaveURL(new RegExp(`/needs\\?tab=${key}$`));
+        await expect(
+            page.getByRole("tablist", { name: "Kinds" }).getByRole("tab", { selected: true }),
+        ).toHaveText(new RegExp(`^${must(NEED_TABS[key])}`));
+        await backToToday(page, account.name);
+    }
+});
+
+test("This week lists each search, and a search's row opens it", async ({ page, request }) => {
+    const account = await newAccount(request, "active");
+    await openAs(page, account);
+    await expect(todayHeading(page, account.name)).toBeVisible();
+    await page.getByRole("button", { name: "This week" }).click();
+    const week = page.getByRole("dialog", { name: "This week" });
+    const pipeline = week.locator('[data-card="stats"]');
+    await expect(pipeline).toBeVisible();
+    const rows = pipeline.getByRole("row").filter({ has: page.getByRole("link") });
+    await expect(rows.first()).toBeVisible();
+    const title = must(await rows.first().getByRole("link").textContent());
+
+    // The row itself takes the click, not only the title's link.
+    await rows.first().getByRole("cell").nth(1).click();
+    await expect(page).toHaveURL(/\/searches\/[^/?]+$/);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+
+    await backToToday(page, account.name);
+    await page.getByRole("button", { name: "This week" }).click();
+    const second = rows.nth(1);
+    const other = must(await second.getByRole("link").textContent());
+    await second.getByRole("link").click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(other);
+});
 
 test("the day's run writes the morning brief on Today and emails the digest", async ({
     page,
@@ -53,7 +150,7 @@ test("the day's run writes the morning brief on Today and emails the digest", as
         20_000,
         "the digest",
     );
-    await page.goto("/activity");
+    await sidebar(page).getByRole("link", { name: "Activity", exact: true }).click();
     await expect(page.getByRole("main")).toContainText("Emailed you the daily digest");
     await expect(page.getByRole("main")).toContainText("Wrote the morning brief");
 });
@@ -81,7 +178,14 @@ test("skipping most proposed people brings a suggestion to raise the fit line; A
     test.slow();
     const { account, search } = await skippedMost(request);
 
-    await openAs(page, account, "/needs?tab=proposals");
+    await openAs(page, account);
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: /^Suggestions/ })
+        .click();
     const card = proposalCards(page).first();
     await expect(card).toContainText(
         /You skipped 9 of the last 9 people Parley proposed\. A fit line of 55/,
@@ -92,7 +196,13 @@ test("skipping most proposed people brings a suggestion to raise the fit line; A
         .toBe(55);
 
     // The plan shows the new line, and the suggestion is in the search's thread too.
-    await page.goto(`/searches/${search.id}?view=plan`);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
+    await (
+        await openSearchMenu(page)
+    )
+        .getByRole("tablist", { name: "View" })
+        .getByRole("tab", { name: "Plan" })
+        .click();
     await expect(
         planCard(page, search.title).getByRole("region", { name: "Fit line", exact: true }),
     ).toContainText("55");
@@ -106,7 +216,8 @@ test("skipping most proposed people brings a suggestion to raise the fit line; A
 test("Dismiss leaves the fit line as it was", async ({ page, request }) => {
     test.slow();
     const { account, search } = await skippedMost(request);
-    await openAs(page, account, `/searches/${search.id}`);
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
     const card = proposalCards(page).last();
     await expect(card).toBeVisible({ timeout: 15_000 });
     await card.getByRole("button", { name: "Dismiss" }).click();
@@ -134,7 +245,14 @@ test("a search with no replies for a week brings a suggestion to lower the fit l
     );
     expect(must(proposal).text).toContain("No replies in 7 days after 1 email.");
 
-    await openAs(page, account, "/needs?tab=proposals");
+    await openAs(page, account);
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: /^Suggestions/ })
+        .click();
     const card = proposalCards(page).first();
     await expect(card).toContainText("No replies in 7 days after 1 email.");
     await card.getByRole("button", { name: "Accept" }).click();

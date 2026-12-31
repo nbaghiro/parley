@@ -1,6 +1,8 @@
-import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import {
+    expect,
+    test,
     parleyTurns,
     candidateRow,
     deliver,
@@ -17,7 +19,9 @@ import {
     searchesOf,
     send,
     sentTo,
+    sidebar,
     turnOnPeopleSearch,
+    waitForCandidate,
     waitForDecisions,
     waitForSent,
     expectStatus,
@@ -25,11 +29,12 @@ import {
 import { must } from "../src/test/must";
 
 /* One recruiter's first search on the fake tier, each step built on the one before it and driven
-   through the page: a new account connects Gmail and turns off quiet hours, pastes a job
-   description, lowers the fit line on the plan Parley drafts and starts it, reads the people the first round proposes with
-   their scores and reasons, approves one, finds the intro can't go until the email footer has a
-   postal address (the CAN-SPAM and CASL gate in api/app/checks.py), adds it in Settings,
-   approves the intro, and hands the conversation over once the person says they're interested.
+   through the page, moving between screens from the sidebar: a new account connects Gmail and
+   turns off quiet hours, pastes a job description, lowers the fit line on the plan Parley drafts
+   and starts it, reads the people the first round proposes with their scores and reasons,
+   approves one, finds the intro can't go until the email footer has a postal address (the
+   CAN-SPAM and CASL gate in api/app/checks.py), adds it in Settings, approves the intro, and
+   hands the conversation over once the person says they're interested.
 
    The only steps taken through the API are the ones a recruiter can't take: switching the fake
    People Data Labs on (Parley's key, not the recruiter's) and the person's reply arriving in
@@ -37,6 +42,13 @@ import { must } from "../src/test/must";
    The live journey (e2e/live/journey.spec.ts) does the same against the real model and PDL. */
 
 const ADDRESS = "350 Bay St, Toronto ON";
+
+async function needsTab(page: Page, label: string): Promise<void> {
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: new RegExp(`^${label}`) })
+        .click();
+}
 
 test("a new recruiter goes from a pasted description to a sent intro and a hand-off", async ({
     page,
@@ -47,7 +59,8 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
     await turnOnPeopleSearch(request, account);
 
     // Gmail, from Settings.
-    await openAs(page, account, "/settings");
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: "Settings" }).click();
     const gmail = page.getByRole("region", { name: "Gmail" });
     await gmail.getByRole("button", { name: "Connect Gmail" }).click();
     await expect(
@@ -55,14 +68,14 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
     ).toHaveText(/^Connected/, { timeout: 15_000 });
 
     // No quiet hours, so the intro goes whatever the time of day the suite runs.
-    await page.goto("/rules");
+    await sidebar(page).getByRole("link", { name: "Ground rules" }).click();
     await page.getByLabel("Don't send between").fill("00:00");
     await page.getByLabel("and", { exact: true }).fill("00:00");
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
 
     // The description becomes a plan, and Start runs the first sourcing round.
-    await page.goto("/new");
+    await sidebar(page).getByRole("link", { name: "New search" }).click();
     await send(page, JOB_DESCRIPTION, "Job description");
     await expect(page).toHaveURL(/\/searches\/[^/?]+$/);
     const plan = planCard(page, JOB_TITLE).first();
@@ -99,13 +112,16 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
     await expect(item).toContainText(/as a skill|evidence/);
 
     // Approved from Needs you, which starts their sequence; the intro is drafted.
-    await page.goto("/needs?tab=people");
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await needsTab(page, "People");
     await personCard(page, name).getByRole("button", { name: "Approve", exact: true }).click();
     await expect(personCard(page, name).getByRole("status")).toHaveText(`Approved ${name}.`);
     await waitForDecisions(request, account, "message", 1, { candidate });
 
     // The footer has no postal address yet, so the intro can't be approved, and says where to add it.
-    await page.goto("/needs?tab=drafts");
+    await needsTab(page, "Messages");
     const intro = draftCard(page, name);
     await expect(intro).toContainText(`Intro email to ${name}`);
     await expect(intro.getByTestId("draft-status")).toHaveText(
@@ -113,7 +129,7 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
     );
     await expect(intro.getByRole("button", { name: "Approve and send" })).toBeDisabled();
 
-    await page.goto("/settings");
+    await sidebar(page).getByRole("link", { name: "Settings" }).click();
     await page.getByLabel("Postal address").fill(ADDRESS);
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await expect(
@@ -121,12 +137,25 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
     ).toBeVisible();
 
     // Now it can go, with the address and an unsubscribe link in its footer.
-    await page.goto("/needs?tab=drafts");
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await needsTab(page, "Messages");
     await expect(intro.getByTestId("draft-status")).toHaveText("Waiting for your approval");
     await intro.getByRole("button", { name: "Approve and send" }).click();
     const [email] = await waitForSent(request, account, candidate);
     expect(must(email).text).toContain(ADDRESS);
     expect(must(email).text).toContain(must(email).unsubscribe_url);
+    // The fake Gmail lists the email a moment before the send is recorded as done.
+    await waitForCandidate(
+        request,
+        account,
+        must(search).id,
+        candidate,
+        (r) => r.stage === "contacted",
+        30_000,
+        "stage contacted",
+    );
 
     // They're interested: the conversation is handed to the recruiter, who marks it handled.
     await deliver(
@@ -136,8 +165,10 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
         "Sounds good, I'd be happy to talk. I'm interested.",
     );
     await waitForDecisions(request, account, "handoff", 1, { candidate });
-    await page.goto("/needs");
-    await page.getByRole("tab", { name: /^Handed to you/ }).click();
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await needsTab(page, "Handed to you");
     const handoff = personCard(page, name);
     await expect(handoff).toContainText("Handed to you");
     await handoff.getByRole("button", { name: "Mark handled" }).click();
@@ -149,7 +180,12 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
         .toBe("handed_off");
 
     // The person sheet has the whole conversation, and nothing more goes to them.
-    await page.goto(`/people?candidate=${candidate}`);
+    await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+    await page
+        .getByRole("list", { name: "People" })
+        .getByRole("button", { name: new RegExp(`^${name}`) })
+        .click();
+    await expect(page).toHaveURL(new RegExp(`candidate=${candidate}`));
     const timeline = personSheet(page).getByRole("list", { name: "Sent, received and scheduled" });
     await timeline.getByRole("button", { name: /Replied/ }).click();
     await expect(timeline).toContainText("happy to talk");

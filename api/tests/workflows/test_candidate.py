@@ -2,12 +2,12 @@
 period, sending within the daily limit and quiet hours, replies of every intent, pause, close,
 duplicate signals and a send retried after Gmail took it."""
 
-import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.api.enums.v1 import EventType
@@ -25,7 +25,6 @@ from app.cards.base import Ref, key_of
 from app.db import get_sessionmaker
 from app.providers import gmail
 from app.providers.fake_outreach import FakeGmail
-from app.providers.gmail import GmailError, Sent
 from app.refusals import ActionRefused
 from app.routes.connections import connect_gmail
 from app.shapes import CardRef, NextStep, QuietHours
@@ -40,9 +39,10 @@ from app.tables import (
     Turn,
     User,
 )
+from app.workflows.shared import Timing
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import eventually, run_tool
+from tests.helpers import eventually, run_tool, sign_in
 from tests.workflows.conftest import GRACE, Flow, fetch, fetch_all, stage_of
 
 DAY = timedelta(days=1)
@@ -102,6 +102,20 @@ async def one_open(c: Candidate, kind: str) -> Decision:
 async def approve_draft(session: AsyncSession, user: User, m: Message) -> None:
     await draft_card.approve(session, user, Ref("message", str(m.id)), {})
     await flow_send(session)
+
+
+async def press(client: AsyncClient, verb: str, key: str) -> None:
+    """Press a card's button, as the web app does."""
+    r = await client.post("/api/act", json={"verb": verb, "ref": key})
+    assert r.status_code == 200, r.text
+
+
+def draft_key(m: Message) -> str:
+    return f"draft:message:{m.id}"
+
+
+def person_key(c: Candidate) -> str:
+    return f"person:candidate:{c.id}"
 
 
 async def flow_send(session: AsyncSession) -> None:
@@ -195,14 +209,28 @@ async def test_review_everything_asks_before_each_step(
 
 
 async def test_approve_intros_asks_for_the_intro_only(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
+    """From Needs you: approving the person starts their workflow, which drafts the intro and
+    asks for it; approving the intro sends it, and the follow-up goes unasked."""
     setup = await outreach.ready(session, make_user, autonomy="intros")
-    c = await approved(session, flow, setup)
-    await one_open(c, "message")
-    intro = await message(c, "step:0")
-    assert intro is not None
-    await approve_draft(session, setup.user, intro)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup, stage="new")
+    await candidates.propose(
+        session, setup.user, setup.search, c, await outreach.person_of(session, c)
+    )
+    await session.commit()
+    asked = await one_open(c, "person")
+    r = await client.post(
+        "/api/decisions/resolve", json={"decision_ids": [str(asked.id)], "answer": "approve"}
+    )
+    assert r.status_code == 200, r.text
+    intro_asked = await one_open(c, "message")
+    r = await client.post(
+        "/api/decisions/resolve",
+        json={"decision_ids": [str(intro_asked.id)], "answer": "approve"},
+    )
+    assert r.status_code == 200, r.text
     await waiting_on(c, "send")
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
@@ -219,16 +247,16 @@ async def test_approve_intros_asks_for_the_intro_only(
 
 
 async def test_discarding_an_approved_follow_up_ends_the_wait_at_once(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     setup, c = await contacted(session, flow, make_user)
+    sign_in(client, setup.user)
     await waiting_on(c, "wait_reply")
     await flow.skip(4 * DAY)
     await eventually(lambda: status_of(c, "step:1"), lambda s: s == "approved")
     follow_up = await message(c, "step:1")
     assert follow_up is not None
-    await draft_card.discard(session, setup.user, Ref("message", str(follow_up.id)), {})
-    await flow_send(session)
+    await press(client, "discard", draft_key(follow_up))
     # Woken by the discard, the workflow finishes without waiting out the grace period.
     await flow.finished(wf(c))
     assert await next_step(c) == NextStep(kind="none").model_dump(mode="json")
@@ -275,22 +303,22 @@ async def test_a_linkedin_step_always_waits_for_the_recruiter(
 
 
 async def test_cancel_during_the_grace_period_holds_the_send(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    sign_in(client, setup.user)
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
     intro = await message(c, "step:0")
     assert intro is not None
-    await draft_card.cancel(session, setup.user, Ref("message", str(intro.id)), {})
-    await flow_send(session)
+    await press(client, "cancel", person_key(c))
     asked = await one_open(c, "message")
     await waiting_on(c, "wait_you")
     await flow.skip(GRACE * 3)
     assert sent_to("maya@") == 0
     assert await status_of(c, "step:0") == "draft"
 
-    await approve_draft(session, setup.user, intro)
+    await press(client, "approve", draft_key(intro))
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
     assert (await fetch(select(Decision.status).where(Decision.id == asked.id))) == "resolved"
@@ -337,55 +365,65 @@ async def test_a_rewrite_after_you_approved_waits_for_you_again(
 
 
 async def test_send_now_skips_the_wait_for_the_follow_up(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
-    _, c = await contacted(session, flow, make_user)
+    setup, c = await contacted(session, flow, make_user)
+    sign_in(client, setup.user)
     await waiting_on(c, "wait_reply")
-    user = await fetch(select(User).where(User.id == c.user_id))
-    assert user is not None
-    await person_card.send_now(session, user, Ref("candidate", str(c.id)), {})
-    await flow_send(session)
+    await press(client, "send_now", person_key(c))
     # Drafted and sent straight away, four days early, with no grace period.
     await eventually(lambda: status_of(c, "step:1"), lambda s: s == "sent")
     assert sent_to("maya@") == 2
 
 
+async def test_taking_over_ends_the_sequence(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    setup, c = await contacted(session, flow, make_user)
+    sign_in(client, setup.user)
+    await waiting_on(c, "wait_reply")
+    await press(client, "take_over", person_key(c))
+    await flow.finished(wf(c))
+    await flow.skip(5 * DAY)
+    assert await message(c, "step:1") is None
+    assert sent_to("maya@") == 1
+    assert await stage_of(c) == "handed_off"
+
+
 async def test_pausing_a_person_holds_the_send_until_resumed(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    sign_in(client, setup.user)
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
-    ref = Ref("candidate", str(c.id))
-    await person_card.pause(session, setup.user, ref, {})
-    await flow_send(session)
+    await press(client, "pause", person_key(c))
     await eventually(lambda: next_step(c), lambda s: s is not None and s["label"] == "Paused")
     await flow.skip(2 * DAY)
     assert sent_to("maya@") == 0
 
-    await person_card.resume(session, setup.user, ref, {})
-    await flow_send(session)
+    await press(client, "resume", person_key(c))
     await waiting_on(c, "send")
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
 
 
 async def test_pausing_the_search_holds_every_send(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    sign_in(client, setup.user)
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
-    await searches.pause(session, setup.search, actor="you")
-    await flow_send(session)
+    url = f"/api/searches/{setup.search.id}"
+    assert (await client.post(f"{url}/pause")).status_code == 200
     # Pausing a search doesn't signal its candidates: the send's own checks hold it, and the
     # workflow looks again shortly after.
     await flow.skip(GRACE)
     await flow.skip(timedelta(minutes=15))
     await eventually(lambda: next_step(c), lambda s: s is not None and s["label"] == "Paused")
     assert sent_to("maya@") == 0
-    await searches.resume(session, setup.search, actor="you")
-    await flow_send(session)
+    assert (await client.post(f"{url}/resume")).status_code == 200
     # Resuming wakes the candidates, so the send goes after its grace period, not the recheck.
     await waiting_on(c, "send")
     await flow.skip(GRACE)
@@ -393,15 +431,13 @@ async def test_pausing_the_search_holds_every_send(
 
 
 async def test_closing_the_search_stops_the_sequence(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     setup, c = await contacted(session, flow, make_user)
+    sign_in(client, setup.user)
     await waiting_on(c, "wait_reply")
-    search = await session.get(type(setup.search), setup.search.id)
-    assert search is not None
-    await session.refresh(search)
-    await searches.close(session, search, "filled", actor="you")
-    await flow_send(session)
+    r = await client.post(f"/api/searches/{setup.search.id}/close", json={"reason": "filled"})
+    assert r.status_code == 200, r.text
     await flow.finished(wf(c))
     await flow.skip(5 * DAY)
     assert await message(c, "step:1") is None
@@ -465,7 +501,7 @@ async def test_quiet_hours_hold_a_send_until_they_end(
 
 
 async def test_ending_quiet_hours_sends_what_they_held(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     tz = "America/Toronto"
     now = datetime.now(UTC).astimezone(ZoneInfo(tz))
@@ -484,16 +520,12 @@ async def test_ending_quiet_hours_sends_what_they_held(
             and datetime.fromisoformat(s["at"]) > datetime.now(UTC) + timedelta(hours=2)
         ),
     )
-    # The recruiter turns quiet hours off; the settings route wakes the held send.
-    user = await session.get(User, setup.user.id)
-    assert user is not None
-    user.rules = user.rules.model_copy(
-        update={
-            "quiet_hours": QuietHours.model_validate({"from": "00:00", "to": "00:00", "tz": tz})
-        }
-    )
-    signals.queue(session, wf(c), "rules_changed")
-    await flow.send(session)
+    # The recruiter turns quiet hours off in Settings, which wakes the held send.
+    sign_in(client, setup.user)
+    rules = (await client.get("/api/settings")).json()
+    rules["quiet_hours"] = {"from": "00:00", "to": "00:00", "tz": tz}
+    r = await client.put("/api/settings", json=rules)
+    assert r.status_code == 200, r.text
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
 
 
@@ -682,55 +714,40 @@ async def test_a_send_retried_after_gmail_took_it_isnt_sent_twice(
 
 
 async def test_an_opt_out_between_send_attempts_stops_the_email(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
-    real = FakeGmail.send
-    calls = {"n": 0}
-
-    async def opts_out_then_times_out(self: FakeGmail, *args: Any, **kwargs: Any) -> Any:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            async with get_sessionmaker()() as s:
-                p = await s.scalar(
-                    select(Person)
-                    .join(PersonEmail, PersonEmail.person_id == Person.id)
-                    .where(PersonEmail.email.like("maya@%"))
-                )
-                assert p is not None
-                await people.stop_contact(s, p, "opted_out", actor="system", why="Test")
-                await s.commit()
-            raise GmailError("Gmail didn't answer (ReadTimeout)", unconfirmed=True)
-        return await real(self, *args, **kwargs)
-
-    monkeypatch.setattr(FakeGmail, "send", opts_out_then_times_out)
-    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    setup = await outreach.ready(
+        session, make_user, gmail_token="fake-refresh-timeout", autonomy="autopilot"
+    )
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
     await flow.skip(GRACE)
+    # Gmail didn't answer the first try, and Maya opts out before the retry.
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sending")
+    async with get_sessionmaker()() as s:
+        p = await s.scalar(
+            select(Person)
+            .join(PersonEmail, PersonEmail.person_id == Person.id)
+            .where(PersonEmail.email.like("maya@%"))
+        )
+        assert p is not None
+        await people.stop_contact(s, p, "opted_out", actor="system", why="Test")
+        await s.commit()
     await flow.skip(timedelta(seconds=10))
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "cancelled")
-    assert calls["n"] == 1
+    assert FakeGmail.attempts == ["maya@lumenpay.example"]
     assert sent_to("maya@") == 0
     await flow.finished(wf(c))
 
 
 async def test_a_failed_lookup_in_sent_never_sends_again(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
-    real_find = FakeGmail.find_sent
-    calls = {"find": 0}
-
-    async def unreachable_once(
-        self: FakeGmail, refresh_token: str, *, mailbox: str, rfc_id: str
-    ) -> Sent | None:
-        calls["find"] += 1
-        if calls["find"] == 1:
-            raise GmailError("Gmail couldn't be reached (ConnectError)", transient=True)
-        return await real_find(self, refresh_token, mailbox=mailbox, rfc_id=rfc_id)
-
-    monkeypatch.setattr(FakeGmail, "find_sent", unreachable_once)
     setup = await outreach.ready(
-        session, make_user, gmail_token="fake-refresh-lost-answer", autonomy="autopilot"
+        session,
+        make_user,
+        gmail_token="fake-refresh-lost-answer-lookup-fails-once",
+        autonomy="autopilot",
     )
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
@@ -738,7 +755,7 @@ async def test_a_failed_lookup_in_sent_never_sends_again(
     for _ in range(4):
         await flow.skip(timedelta(seconds=30))
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
-    assert calls["find"] == 2
+    assert FakeGmail.attempts == ["maya@lumenpay.example"]
     assert sent_to("maya@") == 1
 
 
@@ -758,15 +775,16 @@ async def test_changing_the_limits_keeps_the_grace_period(
 
 
 async def test_tightening_the_autonomy_puts_an_approved_email_back_for_review(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    sign_in(client, setup.user)
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
-    search = await session.get(Search, setup.search.id)
-    assert search is not None
-    await searches.set_rules(session, search, {"autonomy": "everything"}, actor="you")
-    await flow.send(session)
+    r = await client.patch(
+        f"/api/searches/{setup.search.id}", json={"rules": {"autonomy": "everything"}}
+    )
+    assert r.status_code == 200, r.text
     d = await one_open(c, "message")
     await flow.skip(GRACE * 2)
     assert sent_to("maya@") == 0
@@ -774,7 +792,7 @@ async def test_tightening_the_autonomy_puts_an_approved_email_back_for_review(
     intro = await message(c, "step:0")
     assert intro is not None
     assert d.message_id == intro.id
-    await approve_draft(session, setup.user, intro)
+    await press(client, "approve", draft_key(intro))
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
 
@@ -927,8 +945,8 @@ async def test_an_opt_out_after_the_hand_off_is_still_recorded(
     assert await open_decisions(c, "reply") == []
 
 
-async def resting(flow: Flow, c: Candidate) -> int:
-    """Wait until the workflow sits on a timer, and return its history's length: a workflow
+async def resting(flow: Flow, c: Candidate) -> timedelta:
+    """Wait until the workflow sits on a timer, and return how long it set it for: a workflow
     that keeps looking again without waiting never gets there."""
 
     async def events() -> list[HistoryEvent]:
@@ -937,11 +955,7 @@ async def resting(flow: Flow, c: Candidate) -> int:
     found = await eventually(
         events, lambda e: e[-1].event_type == EventType.EVENT_TYPE_TIMER_STARTED
     )
-    return len(found)
-
-
-async def history_length(flow: Flow, c: Candidate) -> int:
-    return len((await flow.handle(wf(c)).fetch_history()).events)
+    return found[-1].timer_started_event_attributes.start_to_fire_timeout.ToTimedelta()
 
 
 async def test_a_linkedin_not_now_waits_for_the_recruiter(
@@ -966,9 +980,7 @@ async def test_a_linkedin_not_now_waits_for_the_recruiter(
     assert (answer.channel, answer.status) == ("linkedin", "draft")
     assert d.message_id == answer.id
     await waiting_on(c, "wait_you")
-    events = await resting(flow, c)
-    await asyncio.sleep(1)
-    assert await history_length(flow, c) == events
+    assert await resting(flow, c) == Timing().recheck
     assert sent_to("maya@") == 1
 
     # Older code approved such an answer alone. The workflow puts it back as a draft and asks.
@@ -1176,23 +1188,11 @@ async def test_a_terminate_signal_ends_the_workflow(
 
 
 async def test_a_lagging_search_in_sent_isnt_trusted(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
     # Gmail took the intro but its answer was lost, and its search hasn't caught up yet.
-    real_find = FakeGmail.find_sent
-    looks = {"n": 0}
-
-    async def lagging(
-        self: FakeGmail, refresh_token: str, *, mailbox: str, rfc_id: str
-    ) -> Sent | None:
-        looks["n"] += 1
-        if looks["n"] == 1:
-            return None
-        return await real_find(self, refresh_token, mailbox=mailbox, rfc_id=rfc_id)
-
-    monkeypatch.setattr(FakeGmail, "find_sent", lagging)
     setup = await outreach.ready(
-        session, make_user, gmail_token="fake-refresh-lost-answer", autonomy="autopilot"
+        session, make_user, gmail_token="fake-refresh-lost-answer-sent-lags", autonomy="autopilot"
     )
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
@@ -1200,41 +1200,30 @@ async def test_a_lagging_search_in_sent_isnt_trusted(
     for _ in range(4):
         await flow.skip(timedelta(seconds=30))
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
-    assert looks["n"] == 2
+    assert FakeGmail.attempts == ["maya@lumenpay.example"]
     assert sent_to("maya@") == 1
 
 
 async def test_gmail_reconnected_as_someone_else_between_attempts_sends_nothing_more(
-    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
-    real_send = FakeGmail.send
-    user_id: list[Any] = []
-
-    async def lost_then_reconnected(
-        self: FakeGmail, refresh_token: str, raw: bytes, **kw: Any
-    ) -> Sent:
-        try:
-            return await real_send(self, refresh_token, raw, **kw)
-        finally:
-            async with get_sessionmaker()() as s:
-                u = await s.get(User, user_id[0])
-                assert u is not None
-                grant = gmail.Grant(
-                    refresh_token="fake-refresh-ok",
-                    scopes=gmail.SCOPES,
-                    email="avery.chen@other.example",
-                )
-                await connect_gmail(s, u, grant)
-                await s.commit()
-
-    monkeypatch.setattr(FakeGmail, "send", lost_then_reconnected)
     setup = await outreach.ready(
         session, make_user, gmail_token="fake-refresh-lost-answer", autonomy="autopilot"
     )
-    user_id.append(setup.user.id)
     c = await approved(session, flow, setup)
     await waiting_on(c, "send")
     await flow.skip(GRACE)
+    # Gmail took the intro but its answer was lost; the recruiter reconnects as another
+    # address before the retry.
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sending")
+    async with get_sessionmaker()() as s:
+        u = await s.get(User, setup.user.id)
+        assert u is not None
+        grant = gmail.Grant(
+            refresh_token="fake-refresh-ok", scopes=gmail.SCOPES, email="avery.chen@other.example"
+        )
+        await connect_gmail(s, u, grant)
+        await s.commit()
     for _ in range(4):
         await flow.skip(timedelta(seconds=30))
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "failed")

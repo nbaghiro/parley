@@ -14,7 +14,6 @@ import {
     pauseSearch,
     resumeSearch,
     setSearchRules,
-    startSearch,
     uploadFile,
     uploadProblem,
     UPLOAD_MAX_BYTES,
@@ -142,7 +141,6 @@ describe("turns and searches", () => {
         const api = fakeApi({
             "POST /api/searches": { status: 201, body: search },
             "GET /api/searches/s1": { body: search },
-            "POST /api/searches/s1/start": { body: { ...search, status: "running" } },
             "POST /api/searches/s1/pause": { body: { ...search, status: "paused" } },
             "POST /api/searches/s1/resume": { body: { ...search, status: "running" } },
             "POST /api/searches/s1/close": (body) => ({
@@ -156,7 +154,6 @@ describe("turns and searches", () => {
         expect((await createSearch()).id).toBe("s1");
         expect(api.calls[0]?.body).toEqual({ title: null });
         expect((await getSearch("s1")).title).toBe("New search");
-        expect((await startSearch("s1")).status).toBe("running");
         expect((await pauseSearch("s1")).status).toBe("paused");
         expect((await resumeSearch("s1")).status).toBe("running");
         expect((await closeSearch("s1", "filled")).closed_reason).toBe("filled");

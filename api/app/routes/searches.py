@@ -14,10 +14,8 @@ Every query is scoped to the signed-in recruiter. A search that belongs to someo
 `PATCH {rules}` changes the search's own rules (autonomy, target, sequence, answers, hand-off
 triggers); a key set to null goes back to the recruiter's default.
 
-The same moves have their own routes: `POST /api/searches/{id}/start`, `/pause`, `/resume` and
-`/close {reason}`. `PUT /api/searches/{id}/brief/{section} {value}` edits one section of the
-plan (role, objective, criteria, rubric, line, guidance); a rubric or fit-line change rescores
-the search and tells its workflow.
+Pausing, resuming and closing also have their own routes: `POST /api/searches/{id}/pause`,
+`/resume` and `/close {reason}`.
 
 Each search carries its status line ("Running · 18 in outreach · next send tomorrow 9:00"),
 worked out in the recruiter's time zone, and its pipeline counts by stage.
@@ -29,7 +27,7 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,7 +36,7 @@ from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.refusals import ActionRefused, BadArgs
-from app.shapes import Brief, Editable, NextStep, Rules, SearchRules, effective_rules
+from app.shapes import Brief, NextStep, Rules, SearchRules, effective_rules
 from app.stage import IN_OUTREACH
 from app.tables import Candidate, ClosedReason, Json, Search, SearchStatus, Stage, User
 
@@ -94,11 +92,6 @@ class NewSearch(BaseModel):
 
 class Close(BaseModel):
     reason: ClosedReason = "cancelled"
-
-
-class Section(BaseModel):
-    # The section's new value, shaped like `brief.{section}.value`.
-    value: JsonValue
 
 
 class SearchPatch(BaseModel):
@@ -253,27 +246,11 @@ async def patch_search(
     return await search_out(session, user, search)
 
 
-async def _move(
-    session: AsyncSession,
-    user: User,
-    search_id: uuid.UUID,
-    to: SearchStatus,
-    reason: ClosedReason | None = None,
-) -> SearchOut:
-    search = await owned_search(session, user, search_id)
-    await change_status(session, search, to, reason)
-    return await search_out(session, user, search)
-
-
-@router.post("/searches/{search_id}/start", response_model=SearchOut, responses=errors(404, 409))
-async def start_search(search_id: uuid.UUID, user: CurrentUser, session: Session) -> SearchOut:
-    """Start a draft search, or resume a paused one: its workflow starts sourcing."""
-    return await _move(session, user, search_id, "running")
-
-
 @router.post("/searches/{search_id}/pause", response_model=SearchOut, responses=errors(404, 409))
 async def pause_search(search_id: uuid.UUID, user: CurrentUser, session: Session) -> SearchOut:
-    return await _move(session, user, search_id, "paused")
+    search = await owned_search(session, user, search_id)
+    await change_status(session, search, "paused")
+    return await search_out(session, user, search)
 
 
 @router.post("/searches/{search_id}/resume", response_model=SearchOut, responses=errors(404, 409))
@@ -291,22 +268,6 @@ async def close_search(
     for people still in conversation."""
     search = await owned_search(session, user, search_id)
     await searches.close(session, search, body.reason, actor="you")
-    return await search_out(session, user, search)
-
-
-@router.put(
-    "/searches/{search_id}/brief/{section}",
-    response_model=SearchOut,
-    responses=errors(404, 409, 422),
-)
-async def edit_section(
-    search_id: uuid.UUID, section: Editable, body: Section, user: CurrentUser, session: Session
-) -> SearchOut:
-    search = await owned_search(session, user, search_id)
-    try:
-        await searches.edit_section(session, search, section, body.value, by="you")
-    except BadArgs as e:
-        raise problem(422, "bad_section", str(e)) from None
     return await search_out(session, user, search)
 
 

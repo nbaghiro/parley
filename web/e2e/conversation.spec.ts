@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     activityOf,
     contactedCandidate,
     draftCard,
@@ -8,6 +8,7 @@ import {
     firstName,
     messagesOf,
     openAs,
+    sidebar,
     parleyTurns,
     personCard,
     readyRecruiter,
@@ -44,7 +45,8 @@ test("Find more people like someone adds their title to the criteria and runs an
         (t) => t.kind === "update",
     ).length;
 
-    await openAs(page, account, `/searches/${search.id}`);
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
     await send(page, `Find more people like ${must(first).person_name}`);
     await replied(page);
     await expect(parleyTurns(page).last()).toContainText(
@@ -78,7 +80,8 @@ test("Make the intro shorter rewrites the waiting draft, which still waits for a
         );
     const before = await intro();
 
-    await openAs(page, account, `/searches/${search.id}`);
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
     await send(page, `Make the intro to ${person.person_name} shorter`);
     await replied(page);
     await expect(parleyTurns(page).last()).toContainText(
@@ -97,7 +100,8 @@ test("What happened with someone answers from their timeline, with their card", 
 }) => {
     test.slow();
     const { account, search, name } = await contactedCandidate(request);
-    await openAs(page, account, `/searches/${search.id}`);
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
     await send(page, `What happened with ${name}?`);
     await replied(page);
     const answer = parleyTurns(page).last();
@@ -113,7 +117,8 @@ test("a guidance line from chat is kept, and the Guard holds an Autopilot intro 
 }) => {
     test.slow();
     const { account, search } = await readyRecruiter(request, { autonomy: "autopilot" });
-    await openAs(page, account, `/searches/${search.id}`);
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
     await send(page, "Never mention hiring.");
     await replied(page);
     await expect(parleyTurns(page).last()).toContainText("I've added that to the plan's guidance");
@@ -138,7 +143,13 @@ test("a guidance line from chat is kept, and the Guard holds an Autopilot intro 
     );
     expect(await sentTo(request, account, must(must(held).candidate_id))).toHaveLength(0);
 
-    await openAs(page, account, "/needs?tab=drafts");
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: /^Messages/ })
+        .click();
     await expect(draftCard(page, must(held).person_name)).toContainText(
         "Parley held this back for you to read.",
     );

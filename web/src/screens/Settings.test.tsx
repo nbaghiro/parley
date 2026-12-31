@@ -5,13 +5,12 @@ import { App } from "@/App";
 import type { Schema } from "@/lib/api/client";
 import { resetSearches } from "@/lib/searches";
 import { resetThemeStore } from "@/ui/theme";
-import { AVERY, fakeApi, routes, type FakeCall, type FakeTable } from "@/test/fakeApi";
+import { AVERY, fakeApi, routes, type FakeTable } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
 import { must } from "@/test/must";
 
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
-let calls: FakeCall[] = [];
 
 const GMAIL: Schema<"ConnectionOut"> = {
     provider: "gmail",
@@ -36,7 +35,6 @@ function start(extra: FakeTable = routes({}), resetUrl = true) {
     restore = api.restore;
     const auth = fakeDevAuth({ signedIn: true });
     undo = auth.restore;
-    calls = api.calls;
     if (resetUrl) window.history.replaceState(null, "", "/settings");
     render(<App />);
     return auth;
@@ -56,30 +54,6 @@ afterEach(() => {
 });
 
 describe("Settings", () => {
-    it("deletes the account only once the address is typed, then signs out to the home page", async () => {
-        const auth = start(routes({ "DELETE /api/me": { status: 204 } }));
-        await screen.findByRole("heading", { name: "Settings" });
-        fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
-        const confirm = screen.getByRole<HTMLButtonElement>("button", {
-            name: "Delete my account",
-        });
-        expect(confirm.disabled).toBe(true);
-        fireEvent.change(screen.getByLabelText(`Type ${AVERY.user.email} to confirm`), {
-            target: { value: "avery@" },
-        });
-        expect(confirm.disabled).toBe(true);
-        fireEvent.change(screen.getByLabelText(`Type ${AVERY.user.email} to confirm`), {
-            target: { value: " Avery@Northwind.example " },
-        });
-        expect(confirm.disabled).toBe(false);
-        fireEvent.click(confirm);
-        await waitFor(() => {
-            expect(window.location.pathname).toBe("/");
-        });
-        expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/api/me"]);
-        expect(auth.log.calls.map((c) => c.method)).toContain("signOut");
-    });
-
     it("keeps the account and says why when deleting fails, and Cancel closes the form", async () => {
         start(
             routes({

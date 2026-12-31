@@ -26,6 +26,7 @@ interface PartValues {
     sequence: Step[];
     answers: AnswerIntent[];
     handoff: string[];
+    credits: number;
 }
 
 export type PlanPart = keyof PartValues;
@@ -48,6 +49,7 @@ export const RULE_KEYS: readonly RuleKey[] = [
     "sequence",
     "answers",
     "handoff",
+    "credits",
 ];
 
 function isRuleKey(part: PlanPart): part is RuleKey {
@@ -66,6 +68,7 @@ export const SECTION_TITLES: Record<PlanPart, string> = {
     sequence: "Sequence",
     answers: "Answers alone",
     handoff: "Hand off when",
+    credits: "Credits",
 };
 
 export const STATUS_LABELS: Record<SearchStatus, string> = {
@@ -101,6 +104,8 @@ export function draftOf(key: PlanPart, plan: Pick<Plan, "brief" | "effective">):
             return { key, value: [...effective.answers] };
         case "handoff":
             return { key, value: [...effective.handoff] };
+        case "credits":
+            return { key, value: effective.credits };
     }
 }
 
@@ -162,6 +167,9 @@ export function weightWidth(weight: number, lines: readonly { weight: number }[]
     return max > 0 ? Math.round((Math.max(0, weight) / max) * 100) : 0;
 }
 
+/** The API refuses more (`SearchRules.credits` in api/app/shapes.py). */
+export const CREDITS_MAX = 100_000;
+
 function isWhole(n: number, min: number, max: number): boolean {
     return Number.isInteger(n) && n >= min && n <= max;
 }
@@ -205,6 +213,10 @@ export function sectionProblem(part: PartDraft): string | null {
             return sequenceProblem(part.value);
         case "target":
             return isWhole(part.value, 1, 200) ? null : "Use a whole number from 1 to 200.";
+        case "credits":
+            return isWhole(part.value, 0, CREDITS_MAX)
+                ? null
+                : "Use a whole number from 0 to 100,000.";
         case "autonomy":
         case "answers":
         case "handoff":

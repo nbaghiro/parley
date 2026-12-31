@@ -699,8 +699,8 @@ people sent in the same message is imported as people and never becomes the sour
 and stores the original and the text under the recruiter's prefix in `STORAGE_URL`: the
 search's folder when `search_id` is given, the Today folder otherwise. The web app doesn't
 send `search_id`, so its uploads start in the Today folder. The key it returns goes in the chat
-message's `files`. Locally `STORAGE_URL` is a folder (`.storage`), and
-`GET /api/files/url?key=` answers a short-lived signed URL to read a file in either backend.
+message's `files`. Locally `STORAGE_URL` is a folder (`.storage`). The file card's `open`
+action answers a short-lived signed URL to read the original in either backend.
 
 A Today file moves into a search's folder when it becomes that search's file: when it's sent
 in the search's thread (`POST /api/chat` with `search_id`), or when the Planner makes it a

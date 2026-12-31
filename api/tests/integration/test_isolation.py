@@ -62,30 +62,22 @@ CHECKED = {
     "GET /api/searches",
     "GET /api/searches/{search_id}",
     "PATCH /api/searches/{search_id}",
-    "POST /api/searches/{search_id}/start",
     "POST /api/searches/{search_id}/pause",
     "POST /api/searches/{search_id}/resume",
     "POST /api/searches/{search_id}/close",
-    "PUT /api/searches/{search_id}/brief/{section}",
     "GET /api/turns",
     "POST /api/chat",
-    "GET /api/messages",
     "GET /api/people/{person_id}/timeline",
     "GET /api/cards",
     "POST /api/act",
     "GET /api/needs/count",
     "GET /api/needs",
     "GET /api/decisions",
-    "GET /api/decisions/{decision_id}",
-    "POST /api/decisions/{decision_id}/resolve",
     "POST /api/decisions/resolve",
     "GET /api/people",
     "GET /api/people/{person_id}",
-    "POST /api/people/{person_id}/never-contact",
-    "POST /api/candidates/{candidate_id}/{action}",
     "GET /api/today",
     "POST /api/files",
-    "GET /api/files/url",
     "GET /api/never-contact",
     "DELETE /api/never-contact/{person_id}",
     "GET /api/activity",
@@ -159,16 +151,24 @@ async def test_ids_from_another_recruiter_answer_404(
     requests: list[tuple[str, str, dict[str, Any]]] = [
         ("GET", f"/api/searches/{sid}", {}),
         ("PATCH", f"/api/searches/{sid}", {"json": {"status": "paused"}}),
-        ("POST", f"/api/searches/{sid}/start", {}),
         ("POST", f"/api/searches/{sid}/pause", {}),
         ("POST", f"/api/searches/{sid}/resume", {}),
         ("POST", f"/api/searches/{sid}/close", {"json": {"reason": "filled"}}),
-        ("PUT", f"/api/searches/{sid}/brief/line", {"json": {"value": 50}}),
+        ("POST", "/api/act", {"json": {"verb": "start", "ref": f"plan:search:{sid}"}}),
+        (
+            "POST",
+            "/api/act",
+            {
+                "json": {
+                    "verb": "edit_section",
+                    "ref": f"plan:search:{sid}",
+                    "args": {"section": "line", "value": 50},
+                }
+            },
+        ),
         ("GET", "/api/turns", {"params": {"search": str(sid)}}),
-        ("GET", "/api/messages", {"params": {"candidate": str(cid)}}),
         ("GET", f"/api/people/{pid}/timeline", {}),
         ("GET", f"/api/people/{pid}", {}),
-        ("POST", f"/api/people/{pid}/never-contact", {}),
         ("DELETE", f"/api/never-contact/{pid}", {}),
         ("POST", "/api/act", {"json": {"verb": "pause", "ref": f"person:candidate:{cid}"}}),
         ("POST", "/api/act", {"json": {"verb": "approve", "ref": f"person:candidate:{cid}"}}),
@@ -176,8 +176,6 @@ async def test_ids_from_another_recruiter_answer_404(
         ("POST", "/api/act", {"json": {"verb": "discard", "ref": f"draft:message:{mid}"}}),
         ("GET", "/api/needs", {"params": {"search": str(sid)}}),
         ("GET", "/api/decisions", {"params": {"search": str(sid)}}),
-        ("GET", f"/api/decisions/{did}", {}),
-        ("POST", f"/api/decisions/{did}/resolve", {"json": {"answer": "approve"}}),
         (
             "POST",
             "/api/decisions/resolve",
@@ -186,7 +184,7 @@ async def test_ids_from_another_recruiter_answer_404(
         ("GET", "/api/people", {"params": {"search": str(sid)}}),
         ("GET", "/api/activity", {"params": {"search": str(sid)}}),
         ("GET", "/api/activity", {"params": {"candidate": str(cid)}}),
-        ("GET", "/api/files/url", {"params": {"key": owner.file_key}}),
+        ("POST", "/api/act", {"json": {"verb": "open", "ref": f"file:file:{owner.file_key}"}}),
         (
             "POST",
             "/api/files",
@@ -196,8 +194,8 @@ async def test_ids_from_another_recruiter_answer_404(
             },
         ),
         *(
-            ("POST", f"/api/candidates/{cid}/{action}", {})
-            for action in ("pause", "resume", "send_now", "cancel", "take_over")
+            ("POST", "/api/act", {"json": {"verb": verb, "ref": f"person:candidate:{cid}"}})
+            for verb in ("resume", "send_now", "cancel", "take_over")
         ),
     ]
     for method, url, extra in requests:

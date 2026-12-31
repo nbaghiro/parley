@@ -8,7 +8,6 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 from pydantic import BaseModel
@@ -22,13 +21,13 @@ from app.agents import context, reply
 from app.agents.engine import LLMTurn, Msg, ToolResults
 from app.agents.fake import FakeLLM, text_turn, tool_turn
 from app.agents.llm import get_llm
-from app.agents.roles import PLANNER, Role
-from app.agents.runtime import AgentLLM, AnyTool, Effort, StreamItem, Structured, SystemBlock
+from app.agents.runtime import AnyTool, Effort, StreamItem, Structured, SystemBlock
 from app.db import get_sessionmaker
 from app.demo import PAYMENTS_JD
 from app.providers import storage
 from app.shapes import Brief, Rules
-from app.tables import Activity, Candidate, Message, Search, Turn, User
+from app.tables import Activity, Candidate, Message, Search, Turn
+from app.turns import lock_thread
 from tests import outreach
 from tests.conftest import MakeUser, UseLLM
 from tests.helpers import (
@@ -388,31 +387,32 @@ async def test_scripted_turns_and_the_thread_history(
 
 
 async def test_an_unexpected_failure_still_ends_the_stream(
-    client: AsyncClient,
-    make_user: MakeUser,
-    llm: FakeLLM,
-    session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
+    client: AsyncClient, make_user: MakeUser, llm: FakeLLM
 ) -> None:
-    # Fail after Parley's turn is committed but outside run_agent, which catches its own
-    # failures: this is the path reply()'s last-resort handler and _save_failure cover.
-    async def broken(
-        session: AsyncSession,
-        user: User,
-        search: Search | None,
-        llm: AgentLLM,
-        *,
-        exclude: tuple[uuid.UUID, ...] = (),
-        role: Role = PLANNER,
-        now: datetime | None = None,
-        fold_history: bool = True,
-    ) -> context.Context:
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr("app.agents.context.build", broken)
-    sign_in(client, await make_user())
+    """The attached file can no longer be read by the time Parley starts its turn. That fails
+    outside the agent run, which catches its own failures: the last resort still ends the
+    stream and says so on the saved turn."""
+    user = await make_user()
+    sign_in(client, user)
     search_id = await new_search(client)
-    _, events = await send(client, "Hi", search_id=search_id)
+    files = {"file": ("jd.txt", b"Staff Engineer", "text/plain")}
+    key = (await client.post("/api/files", files=files)).json()["key"]
+    local = storage.backend()
+    assert isinstance(local, storage.LocalStorage)
+    async with get_sessionmaker()() as holder:
+        await lock_thread(holder, user.id, uuid.UUID(search_id))
+        chatting = asyncio.create_task(send(client, "Hi", search_id=search_id, files=[key]))
+        await held_on_lock()
+        details = list((local.root / storage.user_prefix(user.id)).rglob("*.json"))
+        assert details
+        for path in details:
+            path.chmod(0)
+        await holder.rollback()
+    try:
+        _, events = await asyncio.wait_for(chatting, timeout=20)
+    finally:
+        for path in details:
+            path.chmod(0o644)
     assert [e.event for e in events] == ["message", "error", "done"]
     reply_id = events[0].data["id"]
     assert events[1].data == {

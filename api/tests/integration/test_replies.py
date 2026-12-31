@@ -1,12 +1,11 @@
 """Replies: recording one stops the follow-ups, reading one acts on it, the reply card, and the
 mailbox recording replies and bounces from Gmail."""
 
-from typing import Any
+import asyncio
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import mail, replies, signals
@@ -20,7 +19,7 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import sign_in
+from tests.helpers import queued_for_rows, sign_in
 
 
 async def thread(session: AsyncSession, setup: outreach.Setup, c: Candidate) -> Thread:
@@ -409,10 +408,7 @@ async def test_the_mailbox_records_a_reply_once_and_a_bounce(
 
 
 async def test_a_reply_postgres_couldnt_store_is_read_again_next_sync(
-    session: AsyncSession,
-    make_user: MakeUser,
-    sent: RecordingClient,
-    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)
@@ -422,25 +418,24 @@ async def test_a_reply_postgres_couldnt_store_is_read_again_next_sync(
     assert setup.connection is not None
     start = await mail.sync(setup.connection.id)
     assert start.history_id is not None
-
-    real = replies.record_reply
-    calls: list[int] = []
-
-    async def connection_reset_once(*args: Any, **kwargs: Any) -> Message:
-        calls.append(1)
-        if len(calls) == 1:
-            raise OperationalError("INSERT", {}, ConnectionResetError("connection reset"))
-        return await real(*args, **kwargs)
-
-    monkeypatch.setattr(replies, "record_reply", connection_reset_once)
     person = await outreach.person_of(session, c)
     raw = inbox_mail(
         "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Remove me."
     )
     fake_outreach.deliver("avery@example.com", raw, thread_id=intro.thread_id)
 
+    # The sync's connection is cut while it waits to write the reply, as when Postgres
+    # restarts mid-transaction.
+    async with get_sessionmaker()() as holder:
+        await holder.execute(select(Candidate.id).where(Candidate.id == c.id).with_for_update())
+        syncing = asyncio.create_task(mail.sync(setup.connection.id, since=start.history_id))
+        await queued_for_rows(1)
+        waiting = await holder.scalar(QUEUED_PID)
+        assert await holder.scalar(text("select pg_terminate_backend(:pid)"), {"pid": waiting})
+        await holder.rollback()
+    failed = await syncing
+
     # Nothing is set aside and the history id stays put, so the next sync reads it again.
-    failed = await mail.sync(setup.connection.id, since=start.history_id)
     assert failed.replies == []
     assert failed.set_aside == []
     assert failed.history_id is None
@@ -450,8 +445,14 @@ async def test_a_reply_postgres_couldnt_store_is_read_again_next_sync(
     assert again.history_id is not None
 
 
+QUEUED_PID = text(
+    "select pid from pg_stat_activity"
+    " where datname = current_database() and wait_event_type = 'Lock'"
+)
+
+
 async def test_a_reply_postgres_refuses_to_store_is_set_aside(
-    session: AsyncSession, make_user: MakeUser, sent: RecordingClient
+    session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)
@@ -473,7 +474,7 @@ async def test_a_reply_postgres_refuses_to_store_is_set_aside(
 
 
 async def test_after_reconnecting_as_another_address_the_new_mailbox_is_caught_up(
-    session: AsyncSession, make_user: MakeUser, sent: RecordingClient
+    session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)

@@ -9,8 +9,8 @@
 # The test tiers (.docs/testing.md, "The tiers"): `make doctor` checks the stack, `make check`
 # is lint, types, the generated API schema and the structure check, then `make test` (the
 # workflow tests included; `make test-workflows` runs them alone), `test-migrations`,
-# `image-check` and `e2e`. `make confirm` runs them all in that order and stops at the first
-# failure.
+# `image-check`, `e2e`, and `coverage-web`, which holds the web floors on the unit and e2e runs
+# together. `make confirm` runs them all in that order and stops at the first failure.
 
 UV ?= uv
 NPM ?= npm
@@ -18,6 +18,7 @@ NPM ?= npm
 .PHONY: help up down install format api worker web run-api run-worker run-web dev doctor confirm \
 	test test-api test-web lint lint-api lint-web lint-shell lint-actions fmt typecheck \
 	typecheck-api typecheck-web gen-api schema-check structure migrate revision e2e e2e-live \
+	coverage-web \
 	e2e-stack neon-check check seed eval smoke-llm test-workflows record-histories \
 	test-migrations image-check hosted-check
 
@@ -36,10 +37,11 @@ help:
 	@echo "            Ctrl-C stops all three"
 	@echo "doctor      check the local stack (Docker, Postgres, Temporal, ports, keys by name, tools,"
 	@echo "            Neon, the dev proxy) and print the command that fixes each failure"
-	@echo "confirm     doctor, check, test, test-migrations, image-check and e2e in"
+	@echo "confirm     doctor, check, test, test-migrations, image-check, e2e and coverage-web in"
 	@echo "            order, stopping at the first failure: run it before calling something done"
 	@echo "test        backend tests, the workflow tests included (needs 'make up'), and frontend"
-	@echo "            unit tests, with coverage floors"
+	@echo "            unit tests, with coverage (the API's floor holds here, the web's in"
+	@echo "            coverage-web)"
 	@echo "test-workflows    only the workflow tests, the resilience cases and the history replay"
 	@echo "record-histories  re-record the workflow histories the replay test checks"
 	@echo "test-migrations   alembic check, the round trip and upgrades over seeded data"
@@ -57,6 +59,9 @@ help:
 	@echo "e2e         Playwright against the real API, worker, Temporal and a fresh parley_e2e_test"
 	@echo "            database"
 	@echo "            (dev issuer, FakeLLM, fake providers); pass specs with ARGS=\"e2e/shell.spec.ts\""
+	@echo "            E2E_COVERAGE=web records the web app's coverage in Chromium, =1 the API's too"
+	@echo "coverage-web  the web floors on Vitest's coverage (make test-web) with the e2e specs'"
+	@echo "            (E2E_COVERAGE=web make e2e) added"
 	@echo "e2e-live    the live suite (web/e2e/live): real model and People Data Labs, fake Gmail;"
 	@echo "            costs tokens and PDL credits, so run by hand"
 	@echo "e2e-stack   start that API (:8033) and worker and wait, for playwright --ui"
@@ -114,10 +119,10 @@ doctor:
 
 test: test-api test-web
 
-# Both with branch coverage, failing below the floors (api/pyproject.toml [tool.coverage.report],
-# web/vite.config.ts test.coverage.thresholds), which sit a point under the measured totals.
-# The API floor counts the workflow tests too, so test-api runs them; test-workflows is the same
-# tier on its own, for iterating on a workflow.
+# Both with branch coverage. The API's fails below its floor (api/pyproject.toml
+# [tool.coverage.report]), which counts the workflow tests too, so test-api runs them;
+# test-workflows is the same tier on its own, for iterating on a workflow. The web's floors count
+# the e2e specs as well, so test-web only reports and coverage-web holds them.
 test-api:
 	cd api && $(UV) run pytest -q --cov --cov-report=term
 
@@ -180,7 +185,8 @@ confirm:
 	$(MAKE) --no-print-directory test
 	$(MAKE) --no-print-directory test-migrations
 	$(MAKE) --no-print-directory image-check
-	$(MAKE) --no-print-directory e2e
+	E2E_COVERAGE=web $(MAKE) --no-print-directory e2e
+	$(MAKE) --no-print-directory coverage-web
 
 # Tier 3 (api/tests/workflows): every workflow on Temporal's time-skipping test server with the
 # real activities, the resilience cases, and the replay of the recorded histories. Needs
@@ -247,6 +253,11 @@ revision:
 
 e2e:
 	./scripts/e2e.sh $(ARGS)
+
+# The web floors (web/scripts/coverage.mjs) on Vitest's coverage from make test-web with what the
+# e2e specs ran in Chromium from E2E_COVERAGE=web make e2e (or =1) added.
+coverage-web:
+	cd web && node scripts/coverage.mjs
 
 e2e-live:
 	./scripts/e2e.sh --live $(ARGS)

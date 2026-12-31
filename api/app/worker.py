@@ -11,10 +11,11 @@ A database at a revision this code doesn't know (a rollback after a migration) i
 error and the worker carries on (`.docs/deploy.md`, Recovery).
 
 Then it installs the Temporal client as the signal client, so what an activity changes reaches
-the workflows waiting on it, and starts polling. Then, as it starts and hourly, it starts any
-workflow that should be running and isn't, wakes any a lost signal left behind (`app.reconcile`),
-sets every recruiter's daily schedule and removes those of deleted accounts
-(`app.temporal.sync_schedules`). With `RECONCILE_WORKFLOWS` off it only sets the schedules, once.
+the workflows waiting on it, and starts polling. Then, as it starts and hourly (sooner under
+TIME_SCALE), it starts any workflow that should be running and isn't, wakes any a lost signal
+left behind (`app.reconcile`), sets every recruiter's daily schedule and removes those of
+deleted accounts (`app.temporal.sync_schedules`). With `RECONCILE_WORKFLOWS` off it only sets
+the schedules, once.
 """
 
 import asyncio
@@ -111,7 +112,7 @@ async def run(stop: asyncio.Event) -> None:
             return await temporal.sync_schedules(client, queue, times)
 
         if settings.reconcile_workflows:
-            await reconcile.keep_reconciling(stop, sync=sync)
+            await reconcile.keep_reconciling(stop, reconcile.every(times), sync=sync)
         else:
             log.info("%d daily schedules set", await sync())
             await stop.wait()

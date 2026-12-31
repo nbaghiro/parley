@@ -9,9 +9,11 @@ import pytest
 import respx
 from httpx import Response
 
+from app import crypto
 from app.providers import findymail, gmail, millionverifier
 from app.providers.fake_outreach import FakeFindymail, FakeGmail, FakeMillionVerifier
 from app.providers.people import ProviderError
+from app.settings import FAKE_PROVIDERS, get_settings
 
 FIND_LINKEDIN = f"{findymail.BASE}/search/linkedin"
 FIND_NAME = f"{findymail.BASE}/search/name"
@@ -338,3 +340,231 @@ async def test_the_fakes() -> None:
     with pytest.raises(gmail.GmailError) as e:
         await fake.send("fake-refresh-revoked", b"To: a@b.example\r\n\r\nx", thread_id=None)
     assert e.value.auth
+
+
+@respx.mock
+async def test_findymail_down_is_an_error_and_not_no_email() -> None:
+    respx.post(FIND_LINKEDIN).mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(ProviderError) as down:
+        await findymail.FindymailProvider("k").find(
+            name="Maya Okafor", company="Lumen", linkedin="https://www.linkedin.com/in/maya"
+        )
+    assert str(down.value) == "Findymail: couldn't be reached (ConnectError)"
+    assert not down.value.rejected
+
+
+@respx.mock
+async def test_millionverifier_down_or_unreadable_is_an_error_and_not_invalid() -> None:
+    adapter = millionverifier.MillionVerifierProvider("mv")
+    respx.get(millionverifier.BASE).mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(ProviderError) as down:
+        await adapter.verify("a@b.example")
+    assert str(down.value) == "MillionVerifier: couldn't be reached (ReadTimeout)"
+    for unreadable in (Response(200, text="<html>"), Response(200, json=["ok"])):
+        respx.get(millionverifier.BASE).mock(return_value=unreadable)
+        with pytest.raises(ProviderError) as unread:
+            await adapter.verify("a@b.example")
+        assert unread.value.message == "sent an answer Parley can't read"
+
+
+@respx.mock
+async def test_millionverifier_tells_a_refused_key_from_other_errors() -> None:
+    adapter = millionverifier.MillionVerifierProvider("mv")
+    respx.get(millionverifier.BASE).mock(
+        return_value=Response(200, json={"result": "", "error": "Invalid API key"})
+    )
+    with pytest.raises(ProviderError) as key:
+        await adapter.verify("a@b.example")
+    assert key.value.rejected
+    respx.get(millionverifier.BASE).mock(
+        return_value=Response(200, json={"result": "", "error": "Insufficient credits"})
+    )
+    with pytest.raises(ProviderError) as credits:
+        await adapter.verify("a@b.example")
+    assert not credits.value.rejected
+    assert str(credits.value) == "MillionVerifier: Insufficient credits"
+    respx.get(millionverifier.BASE).mock(return_value=Response(402))
+    with pytest.raises(ProviderError) as refused:
+        await adapter.verify("a@b.example")
+    assert refused.value.status == 402
+
+
+def test_each_outreach_provider_is_the_fake_the_real_adapter_or_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "fake_providers", frozenset(FAKE_PROVIDERS))
+    assert isinstance(gmail.gmail_client(), FakeGmail)
+    assert isinstance(millionverifier.email_verifier(), FakeMillionVerifier)
+    assert isinstance(findymail.email_finder(), FakeFindymail)
+
+    monkeypatch.setattr(settings, "fake_providers", frozenset())
+    monkeypatch.setattr(settings, "google_client_id", "cid")
+    monkeypatch.setattr(settings, "google_client_secret", "")
+    monkeypatch.setattr(settings, "millionverifier_api_key", "")
+    monkeypatch.setattr(settings, "findymail_api_key", "")
+    assert gmail.gmail_client() is None
+    assert millionverifier.email_verifier() is None
+    assert findymail.email_finder() is None
+
+    monkeypatch.setattr(settings, "google_client_secret", "secret")
+    monkeypatch.setattr(settings, "millionverifier_api_key", "mv")
+    monkeypatch.setattr(settings, "findymail_api_key", "fm")
+    assert isinstance(gmail.gmail_client(), gmail.GoogleGmail)
+    assert isinstance(millionverifier.email_verifier(), millionverifier.MillionVerifierProvider)
+    assert isinstance(findymail.email_finder(), findymail.FindymailProvider)
+
+
+def test_the_consent_screen_asks_for_both_scopes_offline_on_every_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "app_url", "https://parley.example/")
+    url = httpx.URL(gmail.GoogleGmail("cid", "secret").authorize_url("st-1", "avery@example.com"))
+    assert f"{url.scheme}://{url.host}{url.path}" == gmail.AUTH_URL
+    assert dict(url.params) == {
+        "client_id": "cid",
+        "redirect_uri": "https://parley.example/connect/gmail",
+        "response_type": "code",
+        "scope": f"openid email {gmail.SEND_SCOPE} {gmail.READ_SCOPE}",
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": "st-1",
+        "login_hint": "avery@example.com",
+    }
+
+
+@respx.mock
+async def test_an_exchange_returns_the_grant_for_the_mailbox_google_names() -> None:
+    token = respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(
+            200,
+            json={
+                "access_token": "at",
+                "refresh_token": "rt",
+                "scope": f"{gmail.SEND_SCOPE} {gmail.READ_SCOPE}",
+                "expires_in": 3599,
+            },
+        )
+    )
+    profile = respx.get(f"{gmail.API}/profile").mock(
+        return_value=Response(200, json={"emailAddress": "Avery@Example.com", "historyId": "1"})
+    )
+    grant = await gmail.GoogleGmail("cid", "secret").exchange("code-1", hint="a@b.example")
+    assert grant == gmail.Grant("rt", gmail.SCOPES, "avery@example.com")
+    sent = dict(httpx.QueryParams(token.calls[0].request.content.decode()))
+    assert (sent["grant_type"], sent["code"], sent["client_secret"]) == (
+        "authorization_code",
+        "code-1",
+        "secret",
+    )
+    assert profile.calls[0].request.headers["authorization"] == "Bearer at"
+
+
+@pytest.mark.parametrize(
+    ("profile", "auth", "transient"),
+    [
+        (Response(200, json={"historyId": "1"}), False, False),
+        (Response(200, json={"emailAddress": "not-an-address"}), False, False),
+        (Response(401, json={"error": {"status": "UNAUTHENTICATED"}}), True, False),
+        (httpx.ConnectError("refused"), False, True),
+    ],
+)
+@respx.mock
+async def test_an_exchange_without_a_usable_profile_fails(
+    profile: Response | httpx.ConnectError, auth: bool, transient: bool
+) -> None:
+    respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(200, json={"access_token": "at", "refresh_token": "rt"})
+    )
+    route = respx.get(f"{gmail.API}/profile")
+    if isinstance(profile, Response):
+        route.mock(return_value=profile)
+    else:
+        route.mock(side_effect=profile)
+    with pytest.raises(gmail.GmailError) as e:
+        await gmail.GoogleGmail("cid", "secret").exchange("code", hint="a@b.example")
+    assert (e.value.auth, e.value.transient) == (auth, transient)
+
+
+@respx.mock
+async def test_a_token_endpoint_that_cant_be_reached_is_retried() -> None:
+    respx.post(gmail.TOKEN_URL).mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(gmail.GmailError) as e:
+        await gmail.GoogleGmail("cid", "secret").exchange("code", hint="a@b.example")
+    assert e.value.transient
+    assert e.value.message == "Google couldn't be reached (ConnectError)"
+
+
+@respx.mock
+async def test_revoking_forgets_the_access_token_and_never_fails() -> None:
+    token = respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(200, json={"access_token": "at", "expires_in": 3600})
+    )
+    respx.post(f"{gmail.API}/messages/send").mock(
+        return_value=Response(200, json={"id": "m1", "threadId": "t1"})
+    )
+    revoke = respx.post(gmail.REVOKE_URL).mock(return_value=Response(200))
+    client = gmail.GoogleGmail("cid", "secret")
+    await client.send("rt", b"x", thread_id=None)
+    await client.revoke("rt")
+    assert dict(httpx.QueryParams(revoke.calls[0].request.content.decode())) == {"token": "rt"}
+    await client.send("rt", b"x", thread_id=None)
+    assert token.call_count == 2
+
+    respx.post(gmail.REVOKE_URL).mock(side_effect=httpx.ConnectError("refused"))
+    await client.revoke("rt")
+
+
+@respx.mock
+async def test_a_401_on_send_drops_the_cached_access_token() -> None:
+    token = respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(200, json={"access_token": "at", "expires_in": 3600})
+    )
+    respx.post(f"{gmail.API}/messages/send").mock(
+        side_effect=[Response(401, json={}), Response(200, json={"id": "m1", "threadId": "t1"})]
+    )
+    client = gmail.GoogleGmail("cid", "secret")
+    with pytest.raises(gmail.GmailError) as e:
+        await client.send("rt", b"x", thread_id=None)
+    assert e.value.auth
+    assert await client.send("rt", b"x", thread_id=None) == gmail.Sent("m1", "t1")
+    assert token.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "limit"),
+    [
+        # No reason given: the message alone says which limit it is.
+        (403, {"error": {"code": 403, "message": DAILY}}, "daily"),
+        (403, {"error": {"code": 403, "message": "Rate limit exceeded, slow down"}}, "rate"),
+        (400, {"error": {"code": 400, "message": "Quota exceeded for quota metric"}}, "daily"),
+    ],
+)
+@respx.mock
+async def test_a_limit_named_only_in_the_message_is_still_a_limit(
+    status: int, body: dict[str, object], limit: str
+) -> None:
+    respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
+    respx.post(f"{gmail.API}/messages/send").mock(return_value=Response(status, json=body))
+    with pytest.raises(gmail.GmailError) as e:
+        await gmail.GoogleGmail("cid", "secret").send("rt", b"x", thread_id=None)
+    assert (e.value.limit, e.value.transient, e.value.auth) == (limit, True, False)
+
+
+@respx.mock
+async def test_an_error_body_gmail_cant_read_is_a_plain_refusal() -> None:
+    respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
+    for body in (Response(400, text="<html>Bad Request</html>"), Response(400, json={"error": 5})):
+        respx.post(f"{gmail.API}/messages/send").mock(return_value=body)
+        with pytest.raises(gmail.GmailError) as e:
+            await gmail.GoogleGmail("cid", "secret").send("rt", b"x", thread_id=None)
+        assert e.value.message == "Gmail refused the message (400)"
+        assert (e.value.auth, e.value.transient, e.value.unconfirmed) == (False, False, False)
+
+
+def test_a_stored_grant_from_before_scopes_were_kept_still_reads() -> None:
+    assert gmail.refresh_token_of(crypto.seal("legacy-rt", purpose="oauth")) == "legacy-rt"
+    for broken in ('{"scopes": []}', '{"refresh_token": ""}', '["rt"]'):
+        with pytest.raises(crypto.Unsealable):
+            gmail.refresh_token_of(crypto.seal(broken, purpose="oauth"))

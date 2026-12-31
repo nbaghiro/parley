@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     candidateRow,
     draftCard,
     messagesOf,
@@ -11,6 +11,7 @@ import {
     resolve,
     reviewItems,
     personCard,
+    personSheet,
     sourced,
     eventually,
     waitForDecisions,
@@ -88,13 +89,13 @@ test("a sourcing round asks about people; one is approved, one skipped, and the 
     );
 });
 
-test("Needs you works from the keyboard: J and K move, A approves and S skips", async ({
+test("Needs you works from the keyboard: J and K move, A approves, S skips, O and Enter open the person; a skip is moved back from the sheet", async ({
     page,
     request,
 }) => {
     test.slow();
     const { account, search } = await readyRecruiter(request, { autonomy: "intros", target: 20 });
-    await sourced(request, account, search.id, 3);
+    const asked = await sourced(request, account, search.id, 3);
 
     await openAs(page, account, "/needs?tab=people");
     const items = reviewItems(page);
@@ -133,6 +134,39 @@ test("Needs you works from the keyboard: J and K move, A approves and S skips", 
     expect(rows).not.toContain(names[0]);
     expect(rows).not.toContain(names[1]);
     expect(rows).toContain(names[2]);
+
+    // O opens the person in focus, Escape closes the sheet, and Enter on the card opens it again.
+    const third = personCard(page, must(names[2]));
+    await expect(third).toBeFocused();
+    await page.keyboard.press("o");
+    const sheet = personSheet(page);
+    await expect(sheet.getByRole("heading", { name: must(names[2]), level: 2 })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await third.getByText(must(names[2]), { exact: true }).first().click();
+    await expect(third).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(sheet.getByRole("heading", { name: must(names[2]), level: 2 })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // The skipped person, moved back to waiting from their sheet, is asked about again.
+    const skipped = must(asked.find((d) => d.person_name === names[1]));
+    const skippedId = must(skipped.candidate_id);
+    await page.goto(`/people?candidate=${skippedId}`);
+    await sheet.getByRole("button", { name: "Move back to waiting" }).click();
+    await expect(sheet.getByRole("status")).toHaveText(`Moved ${must(names[1])} back to waiting.`);
+    await expect
+        .poll(async () => (await candidateRow(request, account, search.id, skippedId)).stage)
+        .toBe("new");
+    await expect
+        .poll(async () =>
+            (await openDecisions(request, account, { kind: "person", search: search.id })).map(
+                (d) => d.person_name,
+            ),
+        )
+        .toContain(names[1]);
+    await page.goto("/needs?tab=people");
+    await expect(personCard(page, must(names[1]))).toBeVisible();
 });
 
 test("E edits the message in focus in Needs you, and Ctrl+Enter saves it", async ({

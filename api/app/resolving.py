@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import candidates, cards, decisions
-from app.cards.base import Args, CardData
+from app.cards.base import CardData
 from app.refusals import ActionRefused
 from app.shapes import Channel, DecisionKind, ResumePayload
 from app.tables import Decision, Message, Search, User
@@ -112,7 +112,6 @@ async def answer(
     user: User,
     decision: Decision,
     word: str,
-    args: Args | None = None,
     *,
     run_id: uuid.UUID | None = None,
 ) -> CardData:
@@ -130,7 +129,7 @@ async def answer(
     card_type, ref = decisions.card_of(decision)
     mine = decisions.settled(session)
     mine.discard(decision.id)
-    card = await cards.act(session, user, verb, f"{card_type}:{ref}", args or {}, run_id=run_id)
+    card = await cards.act(session, user, verb, f"{card_type}:{ref}", {}, run_id=run_id)
     if decision.id not in mine:
         await session.refresh(decision)
         if decision.status != "open":

@@ -1,6 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import {
+    expect,
+    test,
     apiAs,
     ok,
     demoAccounts,
@@ -114,10 +116,14 @@ test("a new address signs up and lands on Today", async ({ page }) => {
     await expect(page.getByTestId("account-email")).toHaveText(email);
 });
 
-test("any other address signs in from the sign-in page", async ({ page }) => {
+test("any other address signs in from the sign-in page, once the name and address are filled in", async ({
+    page,
+}) => {
     const email = uniqueEmail("other");
     await page.goto("/signin");
     await openDemoAccounts(page);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByText(/^Enter your name/)).toBeVisible();
     await page.getByLabel("Name").fill("Morgan Lee");
     await page.getByLabel("Work email").fill(email);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();

@@ -1,8 +1,9 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     eventually,
     openAs,
+    sidebar,
     openDecisions,
     personCard,
     proposalCards,
@@ -36,7 +37,8 @@ test("a search out of provider credits stops and suggests raising them; Accept r
         await openDecisions(request, account, { kind: "person", search: search.id }),
     ).toHaveLength(0);
 
-    await openAs(page, account, `/searches/${search.id}`);
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
     const card = proposalCards(page).last();
     await expect(card).toContainText("has used its 0 provider credits");
     await card.getByRole("button", { name: "Accept" }).click();
@@ -59,6 +61,12 @@ test("a search out of provider credits stops and suggests raising them; Accept r
             (d) => d.text.includes("provider credits"),
         ),
     ).toHaveLength(0);
-    await page.goto("/needs?tab=people");
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: /^People/ })
+        .click();
     await expect(personCard(page, must(proposed[0]).person_name)).toBeVisible();
 });

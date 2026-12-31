@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     INTRO_AND_FOLLOW_UP,
     candidateRow,
     draftCard,
@@ -185,4 +185,73 @@ test("a discarded intro sends nothing and skips the person", async ({ page, requ
             (d) => d.candidate_id === candidate,
         ),
     ).toHaveLength(0);
+});
+
+test("a draft edited then cancelled, or left with Escape, stays as it was; Keep it keeps it; with Gmail gone it points to Settings", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidate = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate });
+    const stored = async () =>
+        must((await messagesOf(request, account, candidate)).find((m) => m.key === "step:0"));
+    const before = await stored();
+
+    await openAs(page, account, "/needs?tab=drafts");
+    const card = draftCard(page, name);
+    const shown = await card.getByTestId("draft-body").innerText();
+    const form = card.getByRole("form", { name: "Edit draft" });
+
+    await card.getByRole("button", { name: "Edit" }).click();
+    await form.getByLabel("Message").fill("Something else entirely.");
+    await form.getByLabel("Subject").fill("A different subject");
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await expect(form).toHaveCount(0);
+    await expect(card.getByTestId("draft-body")).toHaveText(shown);
+
+    await card.getByRole("button", { name: "Edit" }).click();
+    await form.getByLabel("Message").fill("Something else entirely.");
+    await page.keyboard.press("Escape");
+    await expect(form).toHaveCount(0);
+    await expect(card).toBeFocused();
+    await expect(card.getByTestId("draft-body")).toHaveText(shown);
+
+    await card.getByRole("button", { name: "Discard" }).click();
+    await expect(card).toContainText("Discard this intro?");
+    await card.getByRole("button", { name: "Keep it" }).click();
+    await expect(card).not.toContainText("Discard this intro?");
+    await expect(card.getByTestId("draft-status")).toHaveText("Waiting for your approval");
+
+    const after = await stored();
+    expect({ subject: after.subject, body: after.body, status: after.status }).toEqual({
+        subject: before.subject,
+        body: before.body,
+        status: "draft",
+    });
+    expect(
+        (await openDecisions(request, account, { kind: "message" })).filter(
+            (d) => d.candidate_id === candidate,
+        ),
+    ).toHaveLength(1);
+
+    // Gmail disconnected in Settings: the draft can't send, and its status line links there.
+    await page.goto("/settings");
+    const gmail = page.getByRole("region", { name: "Gmail" });
+    await gmail.getByRole("button", { name: "Disconnect" }).click();
+    await gmail.getByRole("button", { name: "Disconnect" }).last().click();
+    await expect(gmail.getByTestId("gmail-status")).toHaveText("Not connected");
+    await page.goto("/needs?tab=drafts");
+    const status = draftCard(page, name).getByTestId("draft-status");
+    await expect(status).toContainText("Gmail");
+    await status.getByRole("link", { name: "Open Settings" }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(
+        page.getByRole("region", { name: "Gmail" }).getByRole("button", { name: "Connect Gmail" }),
+    ).toBeVisible();
+    expect(await sentTo(request, account, candidate)).toHaveLength(0);
 });

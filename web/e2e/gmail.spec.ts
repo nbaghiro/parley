@@ -1,11 +1,16 @@
-import { expect, test, type APIRequestContext, type Route } from "@playwright/test";
+import type { APIRequestContext, Route } from "@playwright/test";
 
 import {
+    expect,
+    test,
     apiAs,
     ok,
+    connectGmail,
     consentWith,
+    eventually,
     newAccount,
     openAs,
+    sidebar,
     signedInAt,
     withCode,
     type Schemas,
@@ -385,3 +390,45 @@ for (const { name, fail } of [
         expect(await gmailOf(request, account)).toBeUndefined();
     });
 }
+
+test("reconnecting from Needs you comes back there with a note that Gmail is connected, and Dismiss clears it", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const account = await newAccount(request, "drafting");
+    // The fake Gmail connects this grant, then refuses to read the mailbox with it, as Google does
+    // with a revoked grant, so the connection shows as failed.
+    await connectGmail(request, account, "fake-gmail-revoked");
+    await eventually(
+        async () => gmailOf(request, account),
+        (gmail) => gmail?.status === "failed",
+        30_000,
+        "Gmail marked failed",
+    );
+
+    await openAs(page, account);
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: /^Connections/ })
+        .click();
+    await page
+        .getByRole("region", { name: "Gmail connection" })
+        .getByRole("button", { name: "Reconnect Gmail" })
+        .click();
+
+    const note = page.getByRole("status").filter({ hasText: /^Gmail is connected\./ });
+    await expect(note).toHaveText(
+        "Gmail is connected. Approved emails send from it, and Parley reads replies to them.",
+        { timeout: 15_000 },
+    );
+    await expect(page).toHaveURL(/\/needs/);
+    await expect(page).not.toHaveURL(/gmail=/);
+    expect((await gmailOf(request, account))?.status).toBe("ok");
+    await note.locator("xpath=..").getByRole("button", { name: "Dismiss" }).click();
+    await expect(note).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Needs you", level: 1 })).toBeVisible();
+});

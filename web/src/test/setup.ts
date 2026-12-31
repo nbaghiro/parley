@@ -4,6 +4,17 @@
    unstubGlobals leaves them in place between tests and a test can still stub its own. A file on
    the node environment has no window to stub. */
 
+import { cleanup, configure } from "@testing-library/react";
+import { afterEach } from "vitest";
+
+// A screen's first render in a file pays for its imports, which takes longer than the default
+// second for findBy when coverage is on and the machine is busy.
+configure({ asyncUtilTimeout: 3000 });
+
+// Without vitest globals Testing Library can't unmount on its own, and a hook left mounted keeps
+// its poll timer running into the next file.
+afterEach(cleanup);
+
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 type StillQuery = Pick<

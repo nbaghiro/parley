@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     deliver,
     draftCard,
     INTRO_AND_FOLLOW_UP,
@@ -12,7 +12,6 @@ import {
     personCard,
     searchOf,
     sentTo,
-    setSearchAutonomy,
     eventually,
     waitForDecisions,
     waitForSent,
@@ -23,7 +22,7 @@ import {
 import { must } from "../src/test/must";
 
 /* Review everything, the most careful autonomy level: Parley drafts every step but sends none
-   of them until the recruiter approves it. The recruiter picks it for the search on its plan
+   of them until the recruiter approves it. The recruiter picks it on the search's plan card
    and starts the search; the person, the intro, the follow-up on its day and the answer to a
    reply each wait in Needs you. The answer is edited on its reply card before it goes, and what
    goes is the edited text. (Approve intros is covered by outreach.spec.ts and Autopilot by
@@ -37,11 +36,16 @@ test("under Review everything the intro, the follow-up and the answer to a reply
     const { account, search } = await readyRecruiter(request, { sequence: INTRO_AND_FOLLOW_UP });
 
     await openAs(page, account, `/searches/${search.id}?view=plan`);
-    await setSearchAutonomy(page, "everything");
+    const plan = planCard(page, search.title);
+    const autonomy = plan.getByRole("region", { name: "Autonomy", exact: true });
+    await autonomy.getByRole("button", { name: "Edit autonomy" }).click();
+    await autonomy.getByRole("radio", { name: /Review everything/ }).click();
+    await autonomy.getByRole("button", { name: "Save" }).click();
+    await expect(autonomy).toContainText("Review everything");
     await expect
         .poll(async () => (await searchOf(request, account, search.id)).rules.autonomy)
         .toBe("everything");
-    await planCard(page, search.title).getByRole("button", { name: "Start search" }).click();
+    await plan.getByRole("button", { name: "Start search" }).click();
     await expectStatus(page, /^Running/);
 
     // The person waits, and is approved from Needs you.

@@ -11,7 +11,7 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Message, Person, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import sign_in
+from tests.helpers import resolve, sign_in
 from tests.integration.test_outreach import draft
 
 
@@ -252,7 +252,7 @@ async def test_raising_the_default_credits_withdraws_the_old_suggestion(
     await session.refresh(theirs)
     assert old.status == "withdrawn"
     assert theirs.status == "open"
-    r = await client.post(f"/api/decisions/{old.id}/resolve", json={"answer": "accept"})
+    r = await resolve(client, old.id, "accept")
     assert r.status_code == 409
     await session.refresh(setup.search)
     user = await session.get(User, setup.user.id)

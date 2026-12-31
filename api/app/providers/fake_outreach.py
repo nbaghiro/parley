@@ -19,13 +19,18 @@ A browser test can change the code in that URL to reach other states:
   look in Sent twice, miss, and fail it for the recruiter to check);
 - a code containing `lost-answer` connects, then every send reaches Gmail but its answer is
   lost: the message lands in Sent and the send fails as unconfirmed, as when the connection
-  drops after Gmail took it, and the retry finds it in Sent and records it.
+  drops after Gmail took it, and the retry finds it in Sent and records it;
+- a code containing `sent-lags` makes the look in Sent miss each message the first time, as
+  when Gmail's search hasn't caught up yet; `lookup-fails` makes every look in Sent fail as if
+  Gmail couldn't be reached, and `lookup-fails-once` only the first look for each message.
+  Combined with `lost-answer` or `timeout` they reach the retry's harder cases.
 
 The demo seed's Gmail connections hold the token `demo-not-a-real-token`, which sends. A
 recipient whose address contains `rejected` is refused outright (Gmail's 400).
 
-Every message sent is kept in `FakeGmail.sent`, and every grant revoked in `FakeGmail.revoked`
-(this process only), for backend tests. The end-to-end specs read what was sent from the
+Every message sent is kept in `FakeGmail.sent`, every send tried (whether or not Gmail took
+it) in `FakeGmail.attempts` by recipient, and every grant revoked in `FakeGmail.revoked` (this
+process only), for backend tests. The end-to-end specs read what was sent from the
 sender's mailbox (below) through `GET /api/dev/gmail/sent`, since the worker sends and the API
 answers.
 
@@ -193,7 +198,17 @@ class FakeSent:
 
 class FakeGmail:
     sent: ClassVar[list[FakeSent]] = []
+    attempts: ClassVar[list[str]] = []
     revoked: ClassVar[list[str]] = []
+    # Messages already looked for in Sent, for the modes that differ on the first look.
+    looked: ClassVar[set[str]] = set()
+
+    @classmethod
+    def forget(cls) -> None:
+        cls.sent.clear()
+        cls.attempts.clear()
+        cls.revoked.clear()
+        cls.looked.clear()
 
     def authorize_url(self, state: str, login_hint: str) -> str:
         return f"{redirect_uri()}?{urlencode({'code': FAKE_CODE, 'state': state})}"
@@ -205,6 +220,8 @@ class FakeGmail:
         return Grant(refresh_token=f"fake-refresh-{code}", scopes=scopes, email=hint.lower())
 
     async def send(self, refresh_token: str, raw: bytes, *, thread_id: str | None) -> Sent:
+        message = message_from_bytes(raw)
+        self.attempts.append(parseaddr(str(message["To"] or ""))[1])
         if "revoked" in refresh_token:
             raise GmailError("Google no longer accepts Parley's access", status=401, auth=True)
         if "unreachable" in refresh_token:
@@ -217,7 +234,6 @@ class FakeGmail:
             raise GmailError("Gmail asked Parley to slow down", status=403, limit="rate")
         if "timeout" in refresh_token:
             raise GmailError("Gmail didn't answer (ReadTimeout)", unconfirmed=True)
-        message = message_from_bytes(raw)
         if "rejected" in str(message["To"]).lower():
             raise GmailError("Gmail refused the message (400 invalidArgument)", status=400)
         sent = FakeSent(
@@ -268,6 +284,16 @@ class FakeGmail:
 
     async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
         self._check_read(refresh_token)
+        first = rfc_id not in self.looked
+        self.looked.add(rfc_id)
+        unreachable = GmailError("Gmail couldn't be reached (ConnectError)", transient=True)
+        if "lookup-fails-once" in refresh_token:
+            if first:
+                raise unreachable
+        elif "lookup-fails" in refresh_token:
+            raise unreachable
+        if "sent-lags" in refresh_token and first:
+            return None
         with _open_mailbox(mailbox) as data:
             for m in data.messages:
                 if "SENT" not in m.labels:

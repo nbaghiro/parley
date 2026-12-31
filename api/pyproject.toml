@@ -72,6 +72,8 @@ pythonpath = ["."]
 # (`make test-migrations` passes `-m migrations`, which overrides this).
 addopts = ["-m", "not migrations", "--strict-markers"]
 xfail_strict = true
+# A test still running after five minutes prints every thread's stack, so a hang in CI says where.
+faulthandler_timeout = 300
 filterwarnings = ["error"]
 markers = ["migrations: the migration tier (tests/migrations), run by make test-migrations"]
 

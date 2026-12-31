@@ -21,7 +21,6 @@ from app.activity import RUN_FINISHED, record
 from app.agents import credits
 from app.providers import gmail
 from app.providers.fake_outreach import FakeGmail
-from app.providers.gmail import Sent
 from app.settings import get_settings
 from app.tables import Activity, Candidate, Connection, Decision, Json, Message, Person
 from tests import outreach as rows
@@ -340,21 +339,9 @@ async def test_a_lost_answer_is_looked_for_twice_and_never_sent_again(
 
 
 async def test_a_lost_answer_found_on_the_second_look_is_recorded_once(
-    session: AsyncSession, make_user: MakeUser, now: datetime, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, make_user: MakeUser, now: datetime
 ) -> None:
-    real_find = FakeGmail.find_sent
-    looks = {"n": 0}
-
-    async def lagging(
-        self: FakeGmail, refresh_token: str, *, mailbox: str, rfc_id: str
-    ) -> Sent | None:
-        looks["n"] += 1
-        if looks["n"] == 1:
-            return None
-        return await real_find(self, refresh_token, mailbox=mailbox, rfc_id=rfc_id)
-
-    monkeypatch.setattr(FakeGmail, "find_sent", lagging)
-    _, m = await approved(session, make_user, token="fake-refresh-lost-answer")
+    _, m = await approved(session, make_user, token="fake-refresh-lost-answer-sent-lags")
     assert (await sending.send_now(session, m.id, now=now)).outcome == "held"
     assert not await sending.deliver(session, m.id, now=now + timedelta(seconds=5))
     assert m.status == "sending"

@@ -135,7 +135,8 @@ request and every push to `main`.
 | 8 | `make hosted-check URL=...` | The deployed app through its own screens |
 
 Run `make confirm` before calling something done. It runs tiers 0 to 6 in order (tier 3 inside
-`make test`) and stops at the first failure.
+`make test`), then `make coverage-web`, which holds the web's coverage floors on Vitest and the
+e2e specs together, and stops at the first failure.
 
 Other targets you'll use:
 

@@ -17,7 +17,7 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import sign_in
+from tests.helpers import card, resolve, sign_in
 
 
 async def draft(session: AsyncSession, setup: outreach.Setup, c: object) -> Message:
@@ -100,7 +100,7 @@ async def test_drafting_refuses_what_cant_go(session: AsyncSession, make_user: M
 
 
 async def test_approving_on_the_draft_card_resolves_the_decision(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
@@ -133,8 +133,6 @@ async def test_approving_on_the_draft_card_resolves_the_decision(
     assert d is not None
     await session.refresh(d)
     assert d.answer == {"approve": True}
-    names = [(s.workflow_id, s.name) for s in sent.sent]
-    assert (f"candidate:{c.id}", "decided") in names
     verbs = (await session.scalars(select(Activity.verb).order_by(Activity.id))).all()
     assert "message.edited" in verbs
     assert "message.approved" in verbs
@@ -168,9 +166,9 @@ async def test_discarding_an_intro_skips_the_person_and_undo_brings_them_back(
     m = await draft(session, setup, c)
     [d] = await decisions.open_for(session, user_id=setup.user.id, kind="message")
 
-    r = await client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "discard"})
+    r = await resolve(client, d.id, "discard")
     assert r.status_code == 200, r.text
-    assert r.json()["card"]["status"] == "cancelled"
+    assert (await card(client, f"draft:message:{m.id}"))["status"] == "cancelled"
     await session.refresh(c)
     await session.refresh(m)
     await session.refresh(d)
@@ -204,8 +202,8 @@ async def test_discarding_a_follow_up_keeps_the_person_where_they_are(
     assert c.stage == "contacted"
 
 
-async def test_discarding_an_approved_follow_up_wakes_its_workflow_and_clears_the_step(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+async def test_discarding_an_approved_follow_up_clears_the_step(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user, autonomy="intros")
     sign_in(client, setup.user)
@@ -227,7 +225,6 @@ async def test_discarding_an_approved_follow_up_wakes_its_workflow_and_clears_th
     r = await client.post("/api/act", json={"verb": "discard", "ref": f"draft:message:{m.id}"})
     assert r.status_code == 200
     assert r.json()["status"] == "cancelled"
-    assert (f"candidate:{c.id}", "cancel") in [(s.workflow_id, s.name) for s in sent.sent]
     await session.refresh(c)
     assert c.next_step is not None
     assert c.next_step.kind == "none"
@@ -257,24 +254,22 @@ async def test_a_linkedin_note_decision_is_finished_by_marking_it_sent(
     other = await outreach.candidate(session, setup, name="Sam Lee")
     email = await draft(session, setup, other)
     await session.commit()
-    row = (await client.get(f"/api/decisions/{d.id}")).json()
-    assert row["answers"] == ["mark_sent", "discard"]
     email_d = await decisions.open_one(
         session, user_id=setup.user.id, kind="message", message_id=email.id
     )
     assert email_d is not None
-    assert (await client.get(f"/api/decisions/{email_d.id}")).json()["answers"] == [
-        "approve",
-        "discard",
-    ]
+    listed = (await client.get("/api/decisions", params={"kind": "message"})).json()
+    answers = {row["id"]: row["answers"] for row in listed["decisions"]}
+    assert answers == {str(d.id): ["mark_sent", "discard"], str(email_d.id): ["approve", "discard"]}
     # Mark sent doesn't fit an email.
-    r = await client.post(f"/api/decisions/{email_d.id}/resolve", json={"answer": "mark_sent"})
+    r = await resolve(client, email_d.id, "mark_sent")
     assert r.status_code == 409
-    r = await client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "mark_sent"})
+    r = await resolve(client, d.id, "mark_sent")
     assert r.status_code == 200
-    assert r.json()["status"] == "resolved"
-    assert r.json()["text"] == "Marked the LinkedIn note to Maya Okafor sent"
-    assert r.json()["card"]["status"] == "sent"
+    [row] = r.json()["decisions"]
+    assert row["status"] == "resolved"
+    assert row["text"] == "Marked the LinkedIn note to Maya Okafor sent"
+    assert (await card(client, f"draft:message:{note.id}"))["status"] == "sent"
     await session.refresh(c)
     assert c.stage == "contacted"
 

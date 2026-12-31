@@ -44,6 +44,11 @@ include them either way. With the flag on:
 - `PUT /api/dev/people-search {mode}` (signed in) sets how the fake People Data Labs answers
   the signed-in recruiter's searches (`off`, `on`, `refused`, `unreachable`, `empty`, `slow`;
   see `app.providers.fake_people`). Only with `FAKE_PROVIDERS=true`.
+- `PUT /api/dev/temporal {reachable}` (signed in) makes every start and signal the API sends to
+  the signed-in recruiter's workflows fail as if Temporal couldn't be reached, until it's set
+  back, and then answers what it refused (workflow types for starts, names for signals). The
+  API logs and drops them as it does in an outage, and the worker's reconcile (`app.reconcile`)
+  is what recovers a lost start. The worker itself is untouched.
 """
 
 import re
@@ -59,10 +64,10 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import addresses, auth, demo, mail, morning, temporal
+from app import addresses, auth, demo, mail, morning, signals, temporal
 from app.activity import RUN_FINISHED
 from app.checks import gmail_connection
-from app.db import Session
+from app.db import Session, get_sessionmaker
 from app.errors import errors, not_found, problem
 from app.outreach import header_id
 from app.providers import fake_outreach, fake_people
@@ -70,7 +75,7 @@ from app.routes.auth import EmailField
 from app.routes.connections import gmail_state
 from app.settings import get_settings
 from app.signals import day_workflow
-from app.tables import Activity, Candidate, Message, Person
+from app.tables import Activity, Candidate, Connection, Message, Person, Search
 
 
 async def dev_only() -> None:
@@ -484,3 +489,62 @@ async def dev_people_search(body: PeopleSearchMode, user: auth.CurrentUser) -> P
         raise problem(409, "real_provider", "People search is the real People Data Labs here.")
     fake_people.set_mode(user.id, body.mode)
     return body
+
+
+class TemporalReach(BaseModel):
+    reachable: bool
+
+
+class TemporalOutage(TemporalReach):
+    # What the API couldn't deliver for the recruiter while it was unreachable: workflow types
+    # for starts, names for signals. Answered when it's set reachable again.
+    refused: list[str]
+
+
+_UNREACHABLE: dict[uuid.UUID, list[str]] = {}
+
+
+async def _owner(workflow_id: str) -> uuid.UUID | None:
+    kind, _, rest = workflow_id.partition(":")
+    if kind == "user":
+        return uuid.UUID(rest.split(":", 1)[0])
+    row = uuid.UUID(rest)
+    async with get_sessionmaker()() as session:
+        if kind == "search":
+            return await session.scalar(select(Search.user_id).where(Search.id == row))
+        if kind == "candidate":
+            return await session.scalar(select(Candidate.user_id).where(Candidate.id == row))
+        if kind == "mailbox":
+            return await session.scalar(select(Connection.user_id).where(Connection.id == row))
+    return None
+
+
+class _Outage:
+    """The API's workflow client, failing every start and signal for a recruiter in
+    `_UNREACHABLE` the way an unreachable Temporal does."""
+
+    def __init__(self, inner: signals.WorkflowClient) -> None:
+        self.inner = inner
+
+    async def send(self, signal: signals.Signal) -> None:
+        owner = await _owner(signal.workflow_id) if _UNREACHABLE else None
+        if owner is not None:
+            refused = _UNREACHABLE.get(owner)
+            if refused is not None:
+                refused.append(signal.name)
+                raise ConnectionError("Temporal can't be reached (PUT /api/dev/temporal)")
+        await self.inner.send(signal)
+
+
+@router.put("/temporal", response_model=TemporalOutage)
+async def dev_temporal(body: TemporalReach, user: auth.CurrentUser) -> TemporalOutage:
+    """Make Temporal unreachable from the API for the signed-in recruiter's workflows, or
+    reachable again, answering what was refused meanwhile. Only the API's starts and signals
+    fail; the worker is untouched."""
+    current = signals.client()
+    if not isinstance(current, _Outage):
+        signals.use_client(_Outage(current))
+    if body.reachable:
+        return TemporalOutage(reachable=True, refused=_UNREACHABLE.pop(user.id, []))
+    _UNREACHABLE.setdefault(user.id, [])
+    return TemporalOutage(reachable=False, refused=[])

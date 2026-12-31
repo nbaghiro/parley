@@ -1,9 +1,8 @@
-import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     INTRO_AND_FOLLOW_UP,
     MARKETING_HEADING,
     apiAs,
@@ -11,22 +10,27 @@ import {
     holds,
     ok,
     openAs,
+    send,
     sentTo,
+    sidebar,
     stringIn,
+    thread,
+    todayHeading,
 } from "./helpers";
 import { must } from "../src/test/must";
 
 /* Deleting an account that has work under way: a sequence with a follow-up still to come and a
-   file uploaded to the search. After Delete account in Settings nothing more reaches Gmail, the
-   file's link stops working, the unsubscribe link in the email that already went still answers,
-   and signing up again with the same address starts an empty account. (The dev issuer refuses a
-   deleted account's address for an hour, as its `sub` comes from the address; a real sign-up
-   gets a new one, so the spec signs up again through the sign-in stand-in.) */
+   file attached in the search's thread. After Delete account in Settings nothing more reaches
+   Gmail, the file's link stops working, the unsubscribe link in the email that already went
+   still answers, and signing up again with the same address starts an empty account. (The dev
+   issuer refuses a deleted account's address for an hour, as its `sub` comes from the address;
+   a real sign-up gets a new one, so the spec signs up again on the production sign-up screens
+   the neon project serves, which run against the API's stand-in for Neon Auth.) */
 
 const PDF_FIXTURE = fileURLToPath(new URL("./fixtures/job-description.pdf", import.meta.url));
-const API_URL = process.env.E2E_API_URL ?? "http://localhost:8033";
-// The sign-in routes check the Origin a browser sends: the web app's own.
-const APP_ORIGIN = "http://localhost:8034";
+const SIGN_UP = "http://localhost:8035/signup";
+// The stand-in's code for every address.
+const CODE = "000000";
 // A sequence day lasts six seconds under the e2e TIME_SCALE; the follow-up is on day 3.
 const FOLLOW_UP_DUE_MS = 3 * 6_000;
 
@@ -42,25 +46,30 @@ test("deleting an account mid-sequence stops its follow-up, its file and its row
     const intro = must(sentIntro);
     const introAt = Date.parse(intro.sent_at);
 
-    const uploaded = await request.post(`${API_URL}/api/files`, {
-        headers: { Authorization: `Bearer ${account.token}` },
-        multipart: {
-            file: {
-                name: "job-description.pdf",
-                mimeType: "application/pdf",
-                buffer: await readFile(PDF_FIXTURE),
-            },
-            search_id: search.id,
-        },
-    });
-    expect(uploaded.status()).toBe(201);
-    const key = stringIn(await uploaded.json(), "key");
-    const { url: fileUrl } = await ok(
-        apiAs(request, account).GET("/api/files/url", { params: { query: { key } } }),
+    // The recruiter attaches the description in the search's thread, then opens it there.
+    await openAs(page, account, `/searches/${search.id}`);
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Attach a file" }).click();
+    await (await chooser).setFiles(PDF_FIXTURE);
+    await expect(
+        page.getByRole("list", { name: "Attached files" }).getByText("job-description.pdf"),
+    ).toBeVisible();
+    await send(page, "The full description for this role.");
+    const file = thread(page)
+        .getByRole("article", { name: /, you$/ })
+        .last()
+        .getByRole("region", { name: "File: job-description.pdf" });
+    const opened = page.waitForResponse(
+        (r) => r.url().endsWith("/api/act") && r.request().method() === "POST",
     );
+    await file.getByRole("button", { name: "Open" }).click();
+    const answer = await opened;
+    expect(answer.status()).toBe(200);
+    const fileUrl = stringIn(await answer.json(), "url");
+    await expect(file.getByRole("button", { name: "Show less" })).toBeVisible();
     expect((await request.get(fileUrl)).status()).toBe(200);
 
-    await openAs(page, account, "/settings");
+    await page.goto("/settings");
     await page.getByRole("button", { name: "Delete account" }).click();
     await page.getByLabel(`Type ${account.email} to confirm`).fill(account.email);
     await page.getByRole("button", { name: "Delete my account" }).click();
@@ -73,29 +82,27 @@ test("deleting an account mid-sequence stops its follow-up, its file and its row
     const unsubscribe = await request.get(must(intro.unsubscribe_url));
     expect(unsubscribe.status()).toBeLessThan(500);
 
-    // Signing up again with the same address, through sign-up and the emailed code (the API's
-    // stand-in for Neon Auth): a new, empty account on the same mailbox.
-    const headers = { Origin: APP_ORIGIN };
-    const up = await request.post(`${API_URL}/api/auth/sign-up`, {
-        data: { name: account.name, email: account.email, password: "correct horse battery" },
-        headers,
-    });
-    expect(up.status(), await up.text()).toBe(200);
-    const verified = await request.post(`${API_URL}/api/auth/verify`, {
-        data: { email: account.email, code: "000000" },
-        headers,
-    });
-    expect(verified.status(), await verified.text()).toBe(200);
-    const again = apiAs(request);
-    expect((await ok(again.GET("/api/me"))).user.email).toBe(account.email);
-    expect(await ok(again.GET("/api/searches"))).toEqual([]);
-    expect(
-        (await ok(again.GET("/api/people", { params: { query: { limit: 100 } } }))).people,
-    ).toEqual([]);
-    expect(
-        (await ok(again.GET("/api/decisions", { params: { query: { status: "open" } } })))
-            .decisions,
-    ).toEqual([]);
+    // Signing up again with the same address, through sign-up and the emailed code: a new,
+    // empty account on the same mailbox.
+    await page.goto(SIGN_UP);
+    await page.getByLabel("Name").fill(account.name);
+    await page.getByLabel("Work email").fill(account.email);
+    await page.getByLabel("Password").fill("correct horse battery");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByLabel("Code").fill(CODE);
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(todayHeading(page, account.name)).toBeVisible();
+    await expect(sidebar(page)).toContainText(account.email);
+    await expect(page.getByText("Nothing needs you right now")).toBeVisible();
+    await expect(sidebar(page).getByRole("navigation", { name: "Searches" })).not.toContainText(
+        search.title,
+    );
+    await sidebar(page).getByRole("link", { name: "People" }).click();
+    await expect(
+        page.getByText("No one yet. People Parley finds or you add show up here."),
+    ).toBeVisible();
+    // The browser's session cookie, for reading the mailbox as the new account.
+    const again = apiAs(page.request);
     // Nothing else leaves that mailbox past the follow-up's day: only the intro, now nobody's.
     await holds(
         async () => ok(again.GET("/api/dev/gmail/sent")),

@@ -5,14 +5,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, reconcile, replies, searches, signals
+from app import candidates, demo, reconcile, replies, searches, signals
 from app import outreach as outreach_keys
 from app.shapes import Brief, NextStep
 from app.signals import RecordingClient
-from app.tables import Activity, Decision, Message, Search
+from app.tables import Activity, Candidate, Connection, Decision, Message, Search
+from app.workflows.shared import Timing
 from tests import outreach
 from tests.conftest import MakeUser
 
@@ -286,3 +287,40 @@ async def test_keep_reconciling_syncs_the_schedules_every_pass(
     )
     assert len(passes) == 3
     assert "syncing the daily schedules failed" in caplog.text
+
+
+async def test_a_demo_account_seeded_with_open_searches_is_left_alone(
+    session: AsyncSession, make_user: MakeUser, sent: RecordingClient
+) -> None:
+    """Its searches, people and mailbox are history no workflow ran, so reconcile starts none of
+    them. A demo account seeded as a draft isn't marked: what it starts later is reconciled."""
+    seeded = await demo.seed_stage(session, "outreach", email="seeded@example.com", name="")
+    drafting = await demo.seed_stage(session, "drafting", email="drafting@example.com", name="")
+    setup = await outreach.ready(session, make_user)
+    live = await outreach.candidate(session, setup, name="Maya Okafor")
+    await session.commit()
+
+    await reconcile.reconcile()
+
+    started = {s.workflow_id for s in sent.sent}
+    assert signals.candidate_workflow(live.id) in started
+    assert signals.search_workflow(setup.search.id) in started
+    owned = [
+        *(await session.scalars(select(Search.id).where(Search.user_id == seeded.id))),
+        *(await session.scalars(select(Candidate.id).where(Candidate.user_id == seeded.id))),
+        *(await session.scalars(select(Connection.id).where(Connection.user_id == seeded.id))),
+    ]
+    assert owned
+    assert not {w for w in started if w.split(":", 1)[1] in {str(i) for i in owned}}
+    drafted = await session.scalar(select(Search).where(Search.user_id == drafting.id))
+    assert drafted is not None
+    drafted.status = "running"
+    await session.commit()
+    await reconcile.reconcile()
+    assert signals.search_workflow(drafted.id) in {s.workflow_id for s in sent.sent}
+
+
+def test_the_pass_comes_hourly_and_sooner_under_time_scale() -> None:
+    assert reconcile.every(Timing()) == timedelta(hours=1)
+    assert reconcile.every(Timing(scale=60)) == timedelta(minutes=1)
+    assert reconcile.every(Timing(scale=14400)) == reconcile.MIN_EVERY

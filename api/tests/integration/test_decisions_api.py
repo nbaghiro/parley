@@ -17,7 +17,7 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import at_once, queued_for_rows, sign_in
+from tests.helpers import at_once, card, queued_for_rows, resolve, sign_in
 
 
 async def _propose(session: AsyncSession, setup: outreach.Setup, c: Candidate) -> Decision:
@@ -87,9 +87,8 @@ async def test_open_decisions_come_hand_offs_first(
     bad = await client.get("/api/decisions", params={"before": str(uuid.uuid4())})
     assert bad.status_code == 422
 
-    one = (await client.get(f"/api/decisions/{person['id']}")).json()
-    assert one["card"]["type"] == "person"
-    assert one["card"]["candidate_id"] == str(maya.id)
+    shown = await card(client, person["card_key"])
+    assert (shown["type"], shown["candidate_id"]) == ("person", str(maya.id))
 
 
 async def test_open_decisions_page_on_past_the_first_page(
@@ -121,57 +120,55 @@ async def test_open_decisions_page_on_past_the_first_page(
     ]
 
 
-async def test_answering_one_runs_the_cards_action_and_signals_after_commit(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+async def test_answering_one_runs_the_cards_action(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     maya = await outreach.candidate(session, setup, stage="new")
     d = await _propose(session, setup, maya)
 
-    wrong = await client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "send"})
+    wrong = await resolve(client, d.id, "send")
     assert wrong.status_code == 409
-    assert wrong.json()["detail"]["message"] == "A person decision takes approve or skip."
+    assert wrong.json()["detail"]["message"] == (
+        "Maya Okafor: A person decision takes approve or skip. Nothing was changed."
+    )
 
-    r = await client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "approve"})
+    r = await resolve(client, d.id, "approve")
     assert r.status_code == 200, r.text
-    body = r.json()
+    [body] = r.json()["decisions"]
     assert body["status"] == "resolved"
     assert body["answer"] == {"approve": True}
     assert body["text"] == "Approved Maya Okafor"
     assert body["answers"] == []
-    assert body["card"]["stage"] == "approved"
-    assert [s.workflow_id for s in sent.named("CandidateWorkflow")] == [
-        signals.candidate_workflow(maya.id)
-    ]
+    assert (await card(client, body["card_key"]))["stage"] == "approved"
 
-    again = await client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "approve"})
+    again = await resolve(client, d.id, "approve")
     assert again.status_code == 409
-    assert again.json()["detail"]["message"] == "This has already been answered."
+    assert again.json()["detail"]["message"] == (
+        "Maya Okafor: This has already been answered. Nothing was changed."
+    )
 
 
 async def test_answering_a_message_and_a_hand_off(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     dan = await outreach.candidate(session, setup, name="Dan Ray")
     m = await outreach.message(session, setup, dan)
     d = await _ask_message(session, setup, m)
-    r = await client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "discard", "args": {}})
+    r = await resolve(client, d.id, "discard")
     assert r.status_code == 200, r.text
-    assert r.json()["card"]["status"] == "cancelled"
-    assert r.json()["text"] == "Discarded the message to Dan Ray"
-    decided = sent.named("decided")
-    assert decided
-    assert decided[-1].args == {"decision_id": str(d.id)}
+    assert (await card(client, f"draft:message:{m.id}"))["status"] == "cancelled"
+    assert r.json()["decisions"][0]["text"] == "Discarded the message to Dan Ray"
 
     elena = await outreach.candidate(session, setup, name="Elena Petrova", stage="replied")
     await _hand_off(session, setup, elena)
     [handoff] = (await client.get("/api/decisions", params={"kind": "handoff"})).json()["decisions"]
-    r = await client.post(f"/api/decisions/{handoff['id']}/resolve", json={"answer": "handled"})
+    r = await resolve(client, handoff["id"], "handled")
     assert r.status_code == 200, r.text
-    assert r.json()["card"]["stage"] == "handed_off"
+    assert (await card(client, handoff["card_key"]))["stage"] == "handed_off"
 
 
 async def test_recent_decisions_newest_first_a_page_at_a_time(
@@ -184,7 +181,7 @@ async def test_recent_decisions_newest_first_a_page_at_a_time(
         c = await outreach.candidate(session, setup, name=name, stage="new")
         ids.append((await _propose(session, setup, c)).id)
     for i, answer in zip(ids, ("approve", "skip", "approve"), strict=True):
-        r = await client.post(f"/api/decisions/{i}/resolve", json={"answer": answer})
+        r = await resolve(client, i, answer)
         assert r.status_code == 200, r.text
 
     first = (await client.get("/api/decisions", params={"status": "resolved", "limit": 2})).json()
@@ -265,12 +262,14 @@ async def test_two_tabs_answering_one_person_differently_apply_only_the_first(
 
     rs = await at_once(
         _hold(d),
-        client.post(f"/api/decisions/{d.id}/resolve", json={"answer": first}),
-        client.post(f"/api/decisions/{d.id}/resolve", json={"answer": second}),
+        resolve(client, d.id, first),
+        resolve(client, d.id, second),
     )
 
     assert [r.status_code for r in rs] == [200, 409], [r.text for r in rs]
-    assert rs[1].json()["detail"]["message"] == "This has already been answered."
+    assert rs[1].json()["detail"]["message"] == (
+        "Maya Okafor: This has already been answered. Nothing was changed."
+    )
     await session.refresh(maya)
     await session.refresh(d)
     assert maya.stage == ("approved" if first == "approve" else "skipped")
@@ -297,7 +296,7 @@ async def test_two_tabs_approving_one_person_at_once_approve_them_once(
         client.post("/api/act", json=approve),
         client.post("/api/act", json=approve),
         client.post("/api/act", json={"verb": "approve", "ref": f"person:candidate:{maya.id}"}),
-        client.post(f"/api/decisions/{d.id}/resolve", json={"answer": "approve"}),
+        resolve(client, d.id, "approve"),
     )
 
     # The cards' Approve is idempotent; the decision, once answered, can't be answered again.
@@ -321,8 +320,8 @@ async def test_two_tabs_answering_one_message_differently_apply_only_the_first(
 
     rs = await at_once(
         select(Message.id).where(Message.id == m.id).with_for_update(),
-        client.post(f"/api/decisions/{d.id}/resolve", json={"answer": first}),
-        client.post(f"/api/decisions/{d.id}/resolve", json={"answer": second}),
+        resolve(client, d.id, first),
+        resolve(client, d.id, second),
     )
 
     assert [r.status_code for r in rs] == [200, 409], [r.text for r in rs]

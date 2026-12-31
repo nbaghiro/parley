@@ -8,8 +8,8 @@ Actions:
 
 - `edit_section {section, value}` replaces one brief section's value, stamped `by: "you"`, so
   the Planner leaves it alone unless asked.
-- `set_rules {autonomy?, target?, sequence?, answers?, handoff?}` changes the search's rules; a
-  key set to null goes back to the recruiter's default.
+- `set_rules {autonomy?, target?, sequence?, answers?, handoff?, credits?}` changes the search's
+  rules; a key set to null goes back to the recruiter's default.
 - `start` takes a draft search to running (or resumes a paused one) once the brief has what
   sourcing needs.
 

@@ -1,9 +1,9 @@
 /* The plan card (d2's memo): the brief section by section, then how Parley runs the search
-   (autonomy, how many people in outreach, the sequence, which replies it answers alone and when
-   it hands over). Each part shows who set it and has an Edit button; Start search sits at the
-   foot while the search is a draft. A brief edit runs `edit_section`, a rule edit `set_rules`
-   (null puts the recruiter's default back), and Start runs `start`. Each comes back with the
-   refreshed card. */
+   (autonomy, how many people in outreach, the sequence, which replies it answers alone, when it
+   hands over and how many provider credits it may spend). Each part shows who set it and has an
+   Edit button; Start search sits at the foot while the search is a draft. A brief edit runs
+   `edit_section`, a rule edit `set_rules` (null puts the recruiter's default back), and Start
+   runs `start`. Each comes back with the refreshed card. */
 
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 
@@ -22,6 +22,7 @@ import {
     SECTIONS,
     SECTION_TITLES,
     STATUS_LABELS,
+    CREDITS_MAX,
     cleanSection,
     draftOf,
     linesToList,
@@ -415,6 +416,14 @@ function SectionView({ sectionKey, plan }: { sectionKey: PlanPart; plan: Plan })
             ) : (
                 <Empty>Only interest and what Parley isn't sure about.</Empty>
             );
+        case "credits":
+            return (
+                <p className="m-0 text-[13.5px]">
+                    Up to <b className="font-mono font-medium">{rules.credits}</b> provider credits
+                    for finding, enriching and verifying people. A round that reaches the limit
+                    stops and asks you first.
+                </p>
+            );
     }
 }
 
@@ -772,6 +781,18 @@ function EditorFields({
                     value={draft.value}
                     onChange={(value) => {
                         onChange({ key: "handoff", value });
+                    }}
+                />
+            );
+        case "credits":
+            return (
+                <NumberField
+                    label="Provider credits this search may spend"
+                    min={0}
+                    max={CREDITS_MAX}
+                    value={draft.value}
+                    onChange={(value) => {
+                        onChange({ key: "credits", value });
                     }}
                 />
             );

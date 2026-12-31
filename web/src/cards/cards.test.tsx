@@ -53,6 +53,7 @@ describe("PlanCard", () => {
             "Sequence",
             "Answers alone",
             "Hand off when",
+            "Credits",
         ]) {
             expect(within(plan).getByRole("region", { name })).toBeTruthy();
         }

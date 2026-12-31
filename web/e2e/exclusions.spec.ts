@@ -1,6 +1,8 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import type { APIRequestContext } from "@playwright/test";
 
 import {
+    expect,
+    test,
     apiAs,
     ok,
     type Decision,
@@ -17,6 +19,7 @@ import {
     waitForCandidate,
     eventually,
     finished,
+    holds,
     openDecisions,
     type PersonDetail,
 } from "./helpers";
@@ -198,4 +201,65 @@ test("lifting an exclusion offers the people it stopped back, and Resume drafts 
         (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0")?.status,
     ).toBe("draft");
     expect(await sentTo(request, account, candidateId)).toHaveLength(0);
+});
+
+test("Dismiss on the card of people an exclusion had stopped leaves them as they are", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros", target: 20 });
+    const proposed = await sourced(request, account, search.id, 1);
+    const people = await Promise.all(
+        proposed.map(async (d) => ({ decision: d, person: await detailOf(request, account, d) })),
+    );
+    const chosen = people.find((p) => p.person.profile.company);
+    if (!chosen) throw new Error("the first round needs someone with a company");
+    const candidateId = must(chosen.decision.candidate_id);
+    await resolve(request, account, chosen.decision.id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/rules");
+    const companies = page.getByLabel("Companies");
+    const save = async () => {
+        await page.getByRole("button", { name: "Save changes" }).first().click();
+        await expect(
+            page.getByRole("status").filter({ hasText: "Your rules are saved." }).first(),
+        ).toBeVisible();
+    };
+    await companies.fill(chosen.person.profile.company);
+    await save();
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        finished,
+        30_000,
+        "the sequence stopped",
+    );
+    await companies.fill("");
+    await save();
+
+    await page.goto("/needs?tab=proposals");
+    const card = page.getByRole("region", { name: "People an exclusion had stopped" });
+    await expect(card).toContainText(chosen.decision.person_name);
+    await card.getByRole("button", { name: "Dismiss" }).click();
+    await expect(card).toContainText("Left as they are.");
+    await expect(card.getByRole("button", { name: "Resume" })).toHaveCount(0);
+    expect(await openDecisions(request, account, { kind: "resume" })).toHaveLength(0);
+
+    // Nothing is drafted for them again, and nothing goes.
+    await holds(
+        () => openDecisions(request, account, { kind: "message" }),
+        (open) => open.every((d) => d.candidate_id !== candidateId),
+        Date.now() + 6_000,
+        "no new draft for them",
+    );
+    expect(
+        (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0")?.status,
+    ).toBe("cancelled");
+    expect(await sentTo(request, account, candidateId)).toHaveLength(0);
+    await page.reload();
+    await expect(card).toHaveCount(0);
 });

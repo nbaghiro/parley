@@ -6,17 +6,138 @@
    Specs that change data sign in as an account of their own, created at a demo stage with
    POST /api/dev/accounts, so specs can run in parallel without seeing each other's rows. Setup a
    spec isn't about (connecting Gmail, adding a key, approving the people before the step under
-   test) goes through the same API routes the buttons use, so the workflows see real changes. */
+   test) sends the requests the page's buttons send, POST /api/act with the card's verb and key
+   for a card button, so the workflows see real changes. */
 
-import { readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
-import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+import {
+    test as base,
+    expect,
+    type APIRequestContext,
+    type Locator,
+    type Page,
+} from "@playwright/test";
 import createClient, { type Client } from "openapi-fetch";
 
 import type { components, paths } from "../src/lib/api/schema";
 import { must } from "../src/test/must";
 
 const API_URL = process.env.E2E_API_URL ?? "http://localhost:8033";
+
+/* Every spec takes `test` from here. With E2E_WEB_COVERAGE set (scripts/e2e.sh sets it under
+   E2E_COVERAGE), each page a test opens records Chromium's coverage of the app's modules under
+   /src, for scripts/coverage.mjs to add to Vitest's. Chromium drops a document's counts with
+   it, so they're taken as each navigation starts and again when the test ends; a document
+   replaced faster than that loses its counts, which can only undercount.
+   The restart project kills the worker mid-test, so as with the API's measurement it doesn't
+   count. */
+const WEB_COVERAGE = process.env.E2E_WEB_COVERAGE ?? "";
+const COUNTED_PROJECTS = new Set(["chromium", "neon"]);
+const savedSources = new Set<string>();
+const recording = new WeakMap<Page, Promise<() => Promise<SavedScript[]>>>();
+
+interface SavedScript {
+    url: string;
+    hash: string;
+    functions: unknown[];
+}
+
+export const test = base.extend({
+    context: async ({ context }, run, testInfo) => {
+        if (!WEB_COVERAGE || !COUNTED_PROJECTS.has(testInfo.project.name)) {
+            await run(context);
+            return;
+        }
+        const pages: Page[] = [];
+        context.on("page", (page) => {
+            pages.push(page);
+            recording.set(
+                page,
+                recordCoverage(page).catch(() => () => Promise.resolve([])),
+            );
+        });
+        await run(context);
+        const scripts = await Promise.all(
+            pages.map(async (page) => (await recording.get(page))?.() ?? []),
+        );
+        if (scripts.flat().length > 0)
+            await writeFile(
+                join(WEB_COVERAGE, `${randomUUID()}.json`),
+                JSON.stringify(scripts.flat()),
+            );
+    },
+    page: async ({ page }, run) => {
+        await recording.get(page);
+        await run(page);
+    },
+});
+
+export { expect };
+
+function ownModule(url: string): string | undefined {
+    const path = url.startsWith("http") ? new URL(url).pathname : "";
+    return /^\/src\/.*\.tsx?$/.test(path) ? path : undefined;
+}
+
+/** Starts Chromium's precise coverage on the page and returns what finishes it. */
+async function recordCoverage(page: Page): Promise<() => Promise<SavedScript[]>> {
+    const session = await page.context().newCDPSession(page);
+    const hashes = new Map<string, Promise<string | undefined>>();
+    const counted: SavedScript[] = [];
+    session.on("Debugger.paused", () => {
+        void session.send("Debugger.resume").catch(() => undefined);
+    });
+    session.on("Debugger.scriptParsed", ({ scriptId, url }) => {
+        if (ownModule(url) === undefined) return;
+        hashes.set(
+            scriptId,
+            session.send("Debugger.getScriptSource", { scriptId }).then(
+                ({ scriptSource }) => saveSource(scriptSource),
+                () => undefined,
+            ),
+        );
+    });
+    let taking = Promise.resolve();
+    const take = () => {
+        taking = taking
+            .then(async () => {
+                const { result } = await session.send("Profiler.takePreciseCoverage");
+                for (const { scriptId, url, functions } of result) {
+                    const path = ownModule(url);
+                    const hash = await hashes.get(scriptId);
+                    if (path !== undefined && hash !== undefined)
+                        counted.push({ url: path, hash, functions });
+                }
+            })
+            .catch(() => undefined);
+        return taking;
+    };
+    page.on("request", (request) => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) void take();
+    });
+    await session.send("Profiler.enable");
+    await session.send("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+    await session.send("Debugger.enable");
+    await session.send("Debugger.setSkipAllPauses", { skip: true });
+    return async () => {
+        if (!page.isClosed()) await take();
+        return counted;
+    };
+}
+
+/** Saves a module's source once, by its hash, and returns the hash. */
+async function saveSource(source: string): Promise<string> {
+    const hash = createHash("sha256").update(source).digest("hex");
+    if (!savedSources.has(hash)) {
+        savedSources.add(hash);
+        await mkdir(join(WEB_COVERAGE, "sources"), { recursive: true });
+        await writeFile(join(WEB_COVERAGE, "sources", `${hash}.js`), source);
+    }
+    return hash;
+}
 
 export type Schemas = components["schemas"];
 type Stage = Schemas["DemoAccount"]["key"];
@@ -30,7 +151,8 @@ export type PersonDetail = Schemas["PersonDetail"];
 export type InboxKind = Schemas["InboxRequest"]["kind"];
 type PeopleSearchMode = Schemas["PeopleSearchMode"]["mode"];
 type Autonomy = Rules["autonomy"];
-type Answer = Schemas["Resolve"]["answer"];
+type Answer = Schemas["ResolveMany"]["answer"];
+type CardOut = paths["/api/act"]["post"]["responses"][200]["content"]["application/json"];
 export type GmailSent = Schemas["GmailSent"];
 interface Token {
     token: string;
@@ -389,37 +511,50 @@ export async function readyRecruiter(
     const api = apiAs(request, account);
     const [search] = await ok(api.GET("/api/searches"));
     if (!search) throw new Error("the drafting account has no search");
-    const path = { search_id: search.id };
-    const rules = {
-        autonomy: setup.autonomy ?? "intros",
+    await succeeds(
+        api.PATCH("/api/searches/{search_id}", {
+            params: { path: { search_id: search.id } },
+            body: { rules: { autonomy: setup.autonomy ?? "intros" } },
+        }),
+    );
+    const plan = planKey(search.id);
+    const rules: Schemas["Act"]["args"] = {
         target: setup.target ?? 5,
         sequence: setup.sequence ?? INTRO_ONLY,
         ...(setup.answers ? { answers: setup.answers } : {}),
         ...(setup.credits !== undefined ? { credits: setup.credits } : {}),
     };
-    await succeeds(api.PATCH("/api/searches/{search_id}", { params: { path }, body: { rules } }));
-    if (setup.line !== undefined) {
-        await succeeds(
-            api.PUT("/api/searches/{search_id}/brief/{section}", {
-                params: { path: { ...path, section: "line" } },
-                body: { value: setup.line },
-            }),
-        );
-    }
+    for (const [key, value] of Object.entries(rules))
+        await act(request, account, "set_rules", plan, { [key]: value });
+    if (setup.line !== undefined)
+        await act(request, account, "edit_section", plan, { section: "line", value: setup.line });
     return { account, search };
 }
 
-/** Starts the search through POST /api/searches/{id}/start, as the plan card's Start does. */
+/** The plan card's key for a search. */
+function planKey(searchId: string): string {
+    return `plan:search:${searchId}`;
+}
+
+/** Runs a card action through POST /api/act, the request every card button sends (verb, the
+    card's key and the editor's args), and answers the refreshed card. */
+export async function act(
+    request: APIRequestContext,
+    account: Token,
+    verb: string,
+    key: string,
+    args: Schemas["Act"]["args"] = {},
+): Promise<CardOut> {
+    return ok(apiAs(request, account).POST("/api/act", { body: { verb, ref: key, args } }));
+}
+
+/** Starts the search as the plan card's Start search button does. */
 export async function startSearch(
     request: APIRequestContext,
     account: Token,
     searchId: string,
 ): Promise<void> {
-    await succeeds(
-        apiAs(request, account).POST("/api/searches/{search_id}/start", {
-            params: { path: { search_id: searchId } },
-        }),
-    );
+    await act(request, account, "start", planKey(searchId));
 }
 
 export async function searchOf(
@@ -438,10 +573,11 @@ export async function searchOf(
 export async function openDecisions(
     request: APIRequestContext,
     account: Token,
-    filter: { kind?: Decision["kind"]; search?: string } = {},
+    filter: { kind?: Decision["kind"]; search?: string; limit?: number } = {},
 ): Promise<Decision[]> {
     const query = {
         status: "open" as const,
+        ...(filter.limit ? { limit: filter.limit } : {}),
         ...(filter.kind ? { kind: filter.kind } : {}),
         ...(filter.search ? { search: filter.search } : {}),
     };
@@ -470,20 +606,36 @@ export async function waitForDecisions(
     );
 }
 
-/** Answers a decision through POST /api/decisions/{id}/resolve, as its card's button does. */
+/** The card action each answer runs (api/app/resolving.py VERBS): what the button on the
+    decision's card sends. */
+const VERB: Record<Answer, string> = {
+    approve: "approve",
+    skip: "skip",
+    discard: "discard",
+    mark_sent: "mark_sent",
+    send: "send_answer",
+    take_over: "take_over",
+    not_now: "not_now",
+    handled: "resolve",
+    accept: "accept",
+    dismiss: "dismiss",
+    resume: "resume",
+};
+
+/** Answers an open decision by pressing its card's button: POST /api/act with the answer's verb
+    on the card the decision shows as. */
 export async function resolve(
     request: APIRequestContext,
     account: Token,
     decisionId: string,
     answer: Answer,
-    args: Schemas["Resolve"]["args"] = {},
+    args: Schemas["Act"]["args"] = {},
 ): Promise<void> {
-    await succeeds(
-        apiAs(request, account).POST("/api/decisions/{decision_id}/resolve", {
-            params: { path: { decision_id: decisionId } },
-            body: { answer, args },
-        }),
+    const decision = (await openDecisions(request, account, { limit: 200 })).find(
+        (d) => d.id === decisionId,
     );
+    if (!decision) throw new Error(`no open decision ${decisionId}`);
+    await act(request, account, VERB[answer], decision.card_key, args);
 }
 
 /** The people in a search (or everyone), newest first. */
@@ -492,7 +644,7 @@ export async function peopleIn(
     account: Token,
     searchId?: string,
 ): Promise<PeopleRow[]> {
-    const query = { limit: 100, ...(searchId ? { search: searchId } : {}) };
+    const query = { limit: 200, ...(searchId ? { search: searchId } : {}) };
     return (await ok(apiAs(request, account).GET("/api/people", { params: { query } }))).people;
 }
 
@@ -528,19 +680,21 @@ export async function waitForCandidate(
     );
 }
 
-/** A candidate's email and LinkedIn messages, oldest first. */
+/** A candidate's email and LinkedIn messages, oldest first, from the person sheet's timeline
+    (GET /api/people/{id}/timeline) narrowed to this candidate's search. */
 export async function messagesOf(
     request: APIRequestContext,
     account: Token,
     candidateId: string,
 ): Promise<Schemas["MessageOut"][]> {
-    return (
-        await ok(
-            apiAs(request, account).GET("/api/messages", {
-                params: { query: { candidate: candidateId } },
-            }),
-        )
-    ).messages;
+    const row = (await peopleIn(request, account)).find((r) => r.candidate_id === candidateId);
+    if (!row) throw new Error(`no candidate ${candidateId}`);
+    const timeline = await ok(
+        apiAs(request, account).GET("/api/people/{person_id}/timeline", {
+            params: { path: { person_id: row.person_id } },
+        }),
+    );
+    return timeline.map((t) => t.message).filter((m) => m.candidate_id === candidateId);
 }
 
 /** Everything the fake Gmail took from the account's mailbox, newest first, read from the
@@ -573,12 +727,21 @@ export async function waitForSent(
     count = 1,
     timeout = 45_000,
 ): Promise<GmailSent[]> {
-    return eventually(
+    const sent = await eventually(
         () => sentTo(request, account, candidateId),
         (rows) => rows.length >= count,
         timeout,
         `${String(count)} email(s) sent`,
     );
+    // Gmail has the email a moment before Parley records it as sent, and a reply can't be
+    // delivered to a send Parley hasn't recorded yet.
+    await eventually(
+        () => messagesOf(request, account, candidateId),
+        (messages) => messages.filter((m) => m.status === "sent").length >= count,
+        timeout,
+        `${String(count)} email(s) recorded as sent`,
+    );
+    return sent;
 }
 
 /** A search's thread, oldest first. */
@@ -634,11 +797,61 @@ export async function resolvedDecisions(
 /** Kills the Temporal worker outright, as a crash or a lost machine would, and waits for
     scripts/e2e.sh to start it again (it keeps the running worker's process id in .e2e/worker.pid). */
 export async function killWorker(): Promise<void> {
-    const file = must(process.env.E2E_WORKER_PID, "E2E_WORKER_PID from scripts/e2e.sh");
-    const before = Number((await readFile(file, "utf8")).trim());
+    const before = await workerPid();
     process.kill(before, "SIGKILL");
+    await workerAfter(before);
+}
+
+/** Kills the worker and keeps it down: scripts/e2e.sh doesn't start it again while
+    .e2e/worker.hold exists. `startWorker` ends the outage. */
+export async function stopWorker(): Promise<void> {
+    await writeFile(workerHold(), "");
+    const pid = await workerPid();
+    process.kill(pid, "SIGKILL");
     await eventually(
-        async () => Number((await readFile(file, "utf8")).trim()),
+        () => Promise.resolve(alive(pid)),
+        (up) => !up,
+        20_000,
+        "the worker stopped",
+    );
+}
+
+/** Ends the outage `stopWorker` began, if there is one, and waits for scripts/e2e.sh to start
+    the worker. */
+export async function startWorker(): Promise<void> {
+    const before = await workerPid();
+    try {
+        await rm(workerHold());
+    } catch {
+        return;
+    }
+    await workerAfter(before);
+}
+
+/** Makes every start and signal the API sends to the account's workflows fail as an unreachable
+    Temporal would, or reachable again (PUT /api/dev/temporal). Set reachable, it answers what was
+    refused meanwhile: workflow types for starts, names for signals. */
+export async function temporalReachable(
+    request: APIRequestContext,
+    account: Token,
+    reachable: boolean,
+): Promise<string[]> {
+    return (await ok(apiAs(request, account).PUT("/api/dev/temporal", { body: { reachable } })))
+        .refused;
+}
+
+function workerHold(): string {
+    return must(process.env.E2E_WORKER_HOLD, "E2E_WORKER_HOLD from scripts/e2e.sh");
+}
+
+async function workerPid(): Promise<number> {
+    const file = must(process.env.E2E_WORKER_PID, "E2E_WORKER_PID from scripts/e2e.sh");
+    return Number((await readFile(file, "utf8")).trim());
+}
+
+async function workerAfter(before: number): Promise<void> {
+    await eventually(
+        workerPid,
         (pid) => pid !== before && alive(pid),
         20_000,
         "the worker started again",

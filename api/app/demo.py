@@ -39,6 +39,8 @@ doesn't write another.
 
 Rows are created at their stage directly rather than walked through the workflows: this is seed
 data describing a history. What Needs you shows comes from the open decisions seeded with it.
+An account seeded with an open search is marked (`app.reconcile.SEEDED`), so the worker's
+reconcile doesn't start workflows for that history.
 """
 
 import asyncio
@@ -52,7 +54,7 @@ from typing import Literal
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import addresses, morning, outreach, scoring, signals
+from app import addresses, morning, outreach, reconcile, scoring, signals
 from app.auth import dev_sub
 from app.cards import needs as needs_card
 from app.cards import stats as stats_card
@@ -1619,6 +1621,17 @@ async def _seed_one(session: AsyncSession, account: Account, *, brief: bool = Tr
     await session.flush()
     user = await session.scalar(select(User).where(User.auth_id == dev_sub(account.email)))
     assert user is not None
+    open_search = await session.scalar(
+        select(Search.id)
+        .where(Search.user_id == user.id, Search.status.in_(reconcile.OPEN))
+        .limit(1)
+    )
+    if open_search is not None:
+        session.add(
+            Activity(
+                user_id=user.id, actor="system", verb=reconcile.SEEDED, created_at=user.created_at
+            )
+        )
     if brief:
         await _brief_today(session, user)
     return user

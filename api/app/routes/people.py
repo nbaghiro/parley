@@ -9,30 +9,24 @@ person in a search.
   never-contact, and each search they're in as a `person` card (fit reasons, stage and the next
   step with its controls). Their messages across searches are at
   `GET /api/people/{person_id}/timeline`.
-- `POST /api/people/{person_id}/never-contact` puts them on the never-contact list; lifting it
-  is `DELETE /api/never-contact/{person_id}`.
-- `POST /api/candidates/{candidate_id}/{action}` runs `pause`, `resume`, `send_now`, `cancel`
-  (stop an approved email in its wait or grace period) or `take_over` on one person in one
-  search, the same as the person card's buttons, and answers the refreshed card.
 """
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 from sqlalchemy import ColumnElement, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import cards, people, status
+from app import status
 from app.auth import CurrentUser
 from app.cards import person as person_card
-from app.cards.base import CardData, key_of
+from app.cards.base import key_of
 from app.cards.people import Reach, reach_of
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
-from app.refusals import CardNotFound
 from app.routes.searches import owned_search
 from app.shapes import NextStep, Origin, Profile
 from app.tables import STAGES, Candidate, DoNotContact, Person, Search, SearchStatus, Stage, User
@@ -40,7 +34,6 @@ from app.tables import STAGES, Candidate, DoNotContact, Person, Search, SearchSt
 router = APIRouter(prefix="/api", tags=["people"], responses=UNAUTHENTICATED)
 
 PAGE = 50
-CandidateAction = Literal["pause", "resume", "send_now", "cancel", "take_over"]
 
 
 class PeopleRow(BaseModel):
@@ -208,28 +201,3 @@ async def person_detail(session: AsyncSession, user: User, p: Person) -> PersonD
 @router.get("/people/{person_id}", response_model=PersonDetail, responses=errors(404))
 async def get_person(person_id: uuid.UUID, user: CurrentUser, session: Session) -> PersonDetail:
     return await person_detail(session, user, await _person(session, user, person_id))
-
-
-@router.post(
-    "/people/{person_id}/never-contact", response_model=PersonDetail, responses=errors(404)
-)
-async def never_contact(person_id: uuid.UUID, user: CurrentUser, session: Session) -> PersonDetail:
-    """Never contact this person again, in any search: everything waiting for them stops."""
-    p = await _person(session, user, person_id)
-    await people.stop_contact(session, p, "by_you", actor="you", why="On your never-contact list")
-    await session.flush()
-    return await person_detail(session, user, p)
-
-
-@router.post(
-    "/candidates/{candidate_id}/{action}",
-    response_model=person_card.PersonCard,
-    responses=errors(404, 409, 422),
-)
-async def candidate_action(
-    candidate_id: uuid.UUID, action: CandidateAction, user: CurrentUser, session: Session
-) -> CardData:
-    try:
-        return await cards.act(session, user, action, f"person:candidate:{candidate_id}", {})
-    except CardNotFound:
-        raise not_found("That person") from None

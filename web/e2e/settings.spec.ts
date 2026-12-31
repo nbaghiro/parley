@@ -1,6 +1,14 @@
-import { expect, test } from "@playwright/test";
-
-import { apiAs, followSystemTheme, jsonObject, ok, signedInAt } from "./helpers";
+import {
+    expect,
+    test,
+    apiAs,
+    followSystemTheme,
+    jsonObject,
+    ok,
+    searchesOf,
+    sidebar,
+    signedInAt,
+} from "./helpers";
 
 /* Settings on the real stack: the footer and the summary time save through PUT /api/settings
    and come back after a reload, invalid values are refused with a reason under each field, the
@@ -92,6 +100,36 @@ test("signing out from Settings returns to sign in", async ({ page, request }) =
     await signedInAt(page, request, "new", "/settings");
     await page.getByRole("main").getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/signin$/);
+});
+
+test("Cancel on Delete account closes it and leaves the account as it was", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "active");
+    await sidebar(page).getByRole("link", { name: "Settings" }).click();
+    const main = page.getByRole("main");
+    await main.getByRole("button", { name: "Delete account" }).click();
+    const confirm = page.getByLabel(`Type ${account.email} to confirm`);
+    await expect(confirm).toBeFocused();
+    const remove = main.getByRole("button", { name: "Delete my account" });
+    await expect(remove).toBeDisabled();
+    await confirm.fill(account.email);
+    await expect(remove).toBeEnabled();
+    await main.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(main.getByRole("button", { name: "Delete account" })).toBeVisible();
+
+    // Opened again, the address has to be typed again.
+    await main.getByRole("button", { name: "Delete account" }).click();
+    await expect(page.getByLabel(`Type ${account.email} to confirm`)).toHaveValue("");
+    await main.getByRole("button", { name: "Cancel" }).click();
+
+    const me = await ok(apiAs(request, account).GET("/api/me"));
+    expect(me.user.email).toBe(account.email);
+    expect(await searchesOf(request, account)).not.toHaveLength(0);
+    await page.reload();
+    await expect(page.getByTestId("account-email")).toHaveText(account.email);
 });
 
 test("with no theme picked the app stays light under a dark system, like the public site", async ({

@@ -1,7 +1,14 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 
 import {
+    expect,
+    test,
+    JOB_DESCRIPTION,
+    JOB_TITLE,
     MARKETING_HEADING,
+    planCard,
+    replied,
+    send,
     sidebar,
     signOutFromSettings,
     todayHeading,
@@ -18,6 +25,8 @@ const CODE = "000000";
 const PASSWORD = "correct horse battery";
 const ORIGIN = "http://localhost:8035";
 const WRONG_PASSWORD = "That email and password don't match.";
+// The API's code-sending limit per address (api/app/limits.py PER_ADDRESS).
+const PER_ADDRESS = 20;
 
 /** An account made through the API's routes, confirmed unless `confirm` is false. */
 async function account(
@@ -258,31 +267,145 @@ test("deleting the account from Settings signs out, and the password no longer s
     await expect(page.getByRole("alert")).toHaveText(WRONG_PASSWORD);
 });
 
-test("a rate limit on sending a code is explained, and the form stays put", async ({ page }) => {
+/** The code step's resend button, while it counts down and once it can send again. */
+function resendButton(page: Page, waiting: boolean) {
+    return page.getByRole("button", {
+        name: waiting ? /^Send a new code in \d+s$/ : "Send a new code",
+        exact: true,
+    });
+}
+
+test("Send a new code waits out its cooldown, sends a code that signs in, and counts down again", async ({
+    page,
+    request,
+}) => {
+    const { email, name } = await account(request, "neon.resend");
+    // The cooldown is 30 seconds of the browser's clock, moved forward rather than waited out.
+    await page.clock.install();
     await page.goto("/signin");
-    // The API's own 429 body for its per-address limit (api/app/routes/auth.py), for one request.
-    await page.route(
-        "**/api/auth/code",
-        (route) =>
-            route.fulfill({
-                status: 429,
-                contentType: "application/json",
-                headers: { "Retry-After": "60" },
-                body: JSON.stringify({
-                    detail: {
-                        code: "rate_limited",
-                        message: "Too many attempts. Please wait a few minutes and try again.",
-                    },
-                }),
-            }),
-        { times: 1 },
-    );
-    await page.getByLabel("Email", { exact: true }).fill(uniqueEmail("neon.limited"));
+    await page.getByLabel("Email", { exact: true }).fill(email);
     await page.getByRole("button", { name: "Email me a code instead" }).click();
+    await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    await expect(resendButton(page, true)).toBeDisabled();
+
+    await page.clock.fastForward("00:31");
+    const sent = page.waitForResponse((r) => r.url().endsWith("/api/auth/code"));
+    await resendButton(page, false).click();
+    expect((await sent).status()).toBe(202);
+    await expect(page.getByRole("status")).toHaveText(`A new code is on its way to ${email}.`);
+    await expect(resendButton(page, true)).toBeDisabled();
+    await expect(page.getByLabel("Code")).toBeFocused();
+
+    await page.getByLabel("Code").fill(CODE);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(todayHeading(page, name)).toBeVisible();
+});
+
+test("Use a different email goes back to the form with the address kept, and a code to the new one signs in", async ({
+    page,
+    request,
+}) => {
+    const { email, name } = await account(request, "neon.other");
+    const typo = email.replace("@example.com", "@exmaple.com");
+    await page.goto("/signin");
+    await page.getByLabel("Email", { exact: true }).fill(typo);
+    await page.getByRole("button", { name: "Email me a code instead" }).click();
+    await expect(page.getByText(`We sent a 6-digit code to ${typo}`)).toBeVisible();
+
+    await page.getByRole("button", { name: "Use a different email" }).click();
+    await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+    await expect(page.getByLabel("Email", { exact: true })).toHaveValue(typo);
+    await page.getByLabel("Email", { exact: true }).fill(email);
+    await page.getByRole("button", { name: "Email me a code instead" }).click();
+    await expect(page.getByText(`We sent a 6-digit code to ${email}`)).toBeVisible();
+    await page.getByLabel("Code").fill(CODE);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(todayHeading(page, name)).toBeVisible();
+    await expect(sidebar(page)).toContainText(email);
+});
+
+test("past the per-address limit, sending another code is refused and explained, and the code step stays put", async ({
+    page,
+}) => {
+    const email = uniqueEmail("neon.limited");
+    await page.clock.install();
+    await page.goto("/signin");
+    await page.getByLabel("Email", { exact: true }).fill(email);
+    await page.getByRole("button", { name: "Email me a code instead" }).click();
+    await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    // The first of the address's attempts went out above.
+    for (let sent = 1; sent < PER_ADDRESS; sent++) {
+        await page.clock.fastForward("00:31");
+        await resendButton(page, false).click();
+        await expect(resendButton(page, true)).toBeDisabled();
+    }
+    await page.clock.fastForward("00:31");
+    const refused = page.waitForResponse((r) => r.url().endsWith("/api/auth/code"));
+    await resendButton(page, false).click();
+    const answer = await refused;
+    expect(answer.status()).toBe(429);
+    expect(Number(answer.headers()["retry-after"])).toBeGreaterThan(0);
     await expect(page.getByRole("alert")).toHaveText(
         "Too many attempts. Wait a few minutes, then try again.",
     );
-    await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    await expect(page.getByLabel("Code")).toBeVisible();
+});
+
+test("a recruiter signed in through the cookie session creates a search, edits its plan and saves Settings, and a reload keeps it all", async ({
+    page,
+    request,
+}) => {
+    const { email, name } = await account(request, "neon.writes", { name: "Robin Okafor" });
+    await page.goto("/signin");
+    await signInWithPassword(page, email);
+    await expect(todayHeading(page, name)).toBeVisible();
+    expect(await sessionCookie(page)).toBeDefined();
+    // Every write below is the page's own request on the cookie, which the API takes only from
+    // an Origin it trusts.
+    const writes: { call: string; bearer: boolean }[] = [];
+    page.on("request", (r) => {
+        if (r.url().includes("/api/") && r.method() !== "GET")
+            writes.push({
+                call: `${r.method()} ${new URL(r.url()).pathname}`,
+                bearer: r.headers().authorization !== undefined,
+            });
+    });
+
+    await sidebar(page).getByRole("link", { name: "New search" }).click();
+    await send(page, JOB_DESCRIPTION, "Job description");
+    await expect(page).toHaveURL(/\/searches\/[^/?]+$/);
+    const plan = planCard(page, JOB_TITLE).first();
+    await expect(plan).toBeVisible({ timeout: 20_000 });
+    await replied(page);
+    const target = plan.getByRole("region", { name: "In outreach", exact: true });
+    await target.getByRole("button", { name: "Edit in outreach" }).click();
+    await target.getByLabel("People in outreach at a time").fill("14");
+    await target.getByRole("button", { name: "Save" }).click();
+    await expect(target).toContainText("14");
+    await expect(target.getByRole("button", { name: "Use my default" })).toBeVisible();
+
+    await sidebar(page).getByRole("link", { name: "Settings" }).click();
+    await page.getByLabel("Postal address").fill("300 Front St W, Toronto ON");
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(
+        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+    ).toBeVisible();
+    expect(writes.map((w) => w.call)).toEqual(
+        expect.arrayContaining(["POST /api/searches", "POST /api/act", "PUT /api/settings"]),
+    );
+    expect(writes.filter((w) => w.bearer)).toEqual([]);
+
+    await page.reload();
+    await expect(page.getByLabel("Postal address")).toHaveValue("300 Front St W, Toronto ON");
+    await sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: JOB_TITLE })
+        .click();
+    await page.reload();
+    await expect(
+        planCard(page, JOB_TITLE).first().getByRole("region", { name: "In outreach", exact: true }),
+    ).toContainText("14");
 });
 
 test("when the API can't check sign-in, the form shows its reason and trying again goes on", async ({

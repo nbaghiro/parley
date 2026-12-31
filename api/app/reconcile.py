@@ -20,12 +20,17 @@ as it starts and every hour after:
   so someone the Writer can't write to isn't retried every hour;
 - a MailboxWorkflow for every Gmail connection.
 
+A demo account seeded with open searches (`app.demo`) is history no workflow ever ran, so
+outside production every query leaves out the recruiters marked `SEEDED`: starting their
+workflows would move the rows the demo and the end-to-end specs read.
+
 Starts use Temporal's use-existing policy, so a workflow already running is left alone, and a
 signal to a running workflow only makes it read Postgres again. Each query reads `BATCH` rows at
 a time in id order, through an index, and what a batch queued is delivered before the next is
 read. `keep_reconciling` also sets every recruiter's daily schedule on each pass (`sync`, which
 the worker points at `app.temporal.sync_schedules`), so a lost schedule comes back within the
-hour.
+hour. Under TIME_SCALE the hour shrinks like every other wait (`every`), to no less than
+`MIN_EVERY`.
 """
 
 import asyncio
@@ -35,19 +40,23 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
-from sqlalchemy import Select, Text, cast, func, or_, select, text
+from sqlalchemy import ColumnElement, Select, Text, cast, func, or_, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app import outreach, signals
 from app.db import get_sessionmaker
+from app.settings import get_settings
 from app.stage import IN_OUTREACH
 from app.tables import Activity, Candidate, Connection, Decision, Message, Search
 from app.temporal import CANDIDATE_PREFIX
+from app.workflows.shared import Timing
 
 log = logging.getLogger("parley.reconcile")
 
 EVERY = timedelta(hours=1)
+# The shortest pass interval under TIME_SCALE: each pass also sets every recruiter's schedule.
+MIN_EVERY = timedelta(minutes=1)
 BATCH = 500
 # A reply still unread this long after it was recorded most likely lost its signal. One that's
 # being read gets a duplicate, which only wakes its workflow.
@@ -58,6 +67,8 @@ OPEN = ("running", "paused")
 # SQL rather than bound values, so Postgres can use the partial indexes on message.
 UNREAD = text("message.direction = 'in' and message.intent is null")
 APPROVED = text("message.status = 'approved'")
+# The activity verb `app.demo` records on an account it seeds with open searches.
+SEEDED = "demo.seeded"
 
 type Ids = Select[uuid.UUID]
 type Finder = tuple[
@@ -65,12 +76,23 @@ type Finder = tuple[
 ]
 
 
+def every(times: Timing) -> timedelta:
+    return max(times.of(EVERY), MIN_EVERY)
+
+
+def _live(owner: InstrumentedAttribute[uuid.UUID]) -> ColumnElement[bool]:
+    """Not a seeded demo account. Production has none, so it skips the lookup."""
+    if get_settings().environment == "production":
+        return true()
+    return ~select(Activity.id).where(Activity.user_id == owner, Activity.verb == SEEDED).exists()
+
+
 def _reply_received(session: AsyncSession, candidate_id: uuid.UUID) -> None:
     signals.queue(session, signals.candidate_workflow(candidate_id), "reply_received")
 
 
 def _searches() -> Ids:
-    return select(Search.id).where(Search.status.in_(OPEN))
+    return select(Search.id).where(Search.status.in_(OPEN), _live(Search.user_id))
 
 
 def _working() -> Ids:
@@ -84,6 +106,7 @@ def _working() -> Ids:
             Candidate.stage.in_(IN_OUTREACH),
             Search.status.in_(OPEN),
             or_(kind != "none", Candidate.next_step["label"].astext == "Paused"),
+            _live(Candidate.user_id),
         )
     )
 
@@ -100,7 +123,9 @@ def _unread() -> Ids:
     )
     return (
         select(Message.candidate_id)
-        .where(UNREAD, Message.created_at < func.now() - UNREAD_AFTER, ~asked)
+        .where(
+            UNREAD, Message.created_at < func.now() - UNREAD_AFTER, ~asked, _live(Message.user_id)
+        )
         .distinct()
     )
 
@@ -114,6 +139,7 @@ def _final_notes() -> Ids:
                 Message.key == outreach.CLOSING_KEY,
                 Message.key.startswith(outreach.CONFIRM_PREFIX),
             ),
+            _live(Message.user_id),
         )
         .distinct()
     )
@@ -140,13 +166,16 @@ def _raised() -> Ids:
             Candidate.next_step["kind"].astext == "none",
             ~drafted,
             raised,
+            _live(Candidate.user_id),
         )
     )
 
 
 def _mailboxes() -> Ids:
     return select(Connection.id).where(
-        Connection.provider == "gmail", Connection.status.in_(("ok", "failed"))
+        Connection.provider == "gmail",
+        Connection.status.in_(("ok", "failed")),
+        _live(Connection.user_id),
     )
 
 

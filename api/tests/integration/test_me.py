@@ -252,14 +252,21 @@ async def test_a_deletion_that_fails_before_its_commit_leaves_the_account_usable
     async with AsyncClient(transport=transport, base_url="http://test") as browser:
         await _stand_in_session(browser, monkeypatch)
 
-        def unavailable(user_id: object) -> None:
-            raise OSError("the file store is unavailable")
-
-        monkeypatch.setattr(storage, "delete_user", unavailable)
-        r = await browser.delete("/api/me", headers=ORIGIN)
+        files = {"file": ("jd.txt", b"Staff Engineer", "text/plain")}
+        key = (await browser.post("/api/files", files=files, headers=ORIGIN)).json()["key"]
+        local = storage.backend()
+        assert isinstance(local, storage.LocalStorage)
+        # A folder its files can't be removed from, as on a read-only disk.
+        folder = (local.root / key).parent
+        folder.chmod(0o555)
+        try:
+            r = await browser.delete("/api/me", headers=ORIGIN)
+        finally:
+            folder.chmod(0o755)
         assert r.status_code == 500
         assert await _accounts(session) == 1
         assert (await browser.get("/api/me")).status_code == 200
+        assert (local.root / key).is_file()
 
 
 async def test_an_account_whose_neon_identity_outlived_its_deletion_isnt_made_again_at_once(

@@ -223,8 +223,7 @@ class Settings(BaseSettings):
     # How often a running search tops up its pipeline when nothing asks sooner.
     source_every_hours: float = Field(24.0, gt=0, le=24 * 7)
     # The worker starts any workflow that should be running and isn't (a start the API couldn't
-    # deliver), as it starts and hourly. `make e2e` turns it off, so the seeded demo accounts
-    # stay still for the specs that read them.
+    # deliver), as it starts and hourly (`app.reconcile`).
     reconcile_workflows: bool = True
 
     # Logs (app.observability): one JSON object per line with `json`, plain text with `text`.

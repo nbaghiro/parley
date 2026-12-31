@@ -74,6 +74,13 @@ class Storage(Protocol):
     def signed_url(self, key: str, *, name: str, content_type: str, seconds: int) -> str: ...
 
 
+def _gone_already(_: object, __: str, error: BaseException) -> None:
+    """A file another deletion removed first is fine; one that can't be removed is an error,
+    as it is in R2."""
+    if not isinstance(error, FileNotFoundError):
+        raise error
+
+
 class LocalStorage:
     """A folder on disk. Signed URLs point at the API's `/api/files/raw/{token}` route."""
 
@@ -95,9 +102,9 @@ class LocalStorage:
     def delete_prefix(self, prefix: str) -> None:
         target = self._path(prefix.rstrip("/"))
         if target.is_dir():
-            shutil.rmtree(target, ignore_errors=True)
+            shutil.rmtree(target, onexc=_gone_already)
         elif target.is_file():
-            target.unlink()
+            target.unlink(missing_ok=True)
 
     def delete(self, keys: list[str]) -> None:
         for key in keys:

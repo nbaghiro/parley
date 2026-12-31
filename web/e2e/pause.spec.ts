@@ -1,12 +1,15 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import type { APIRequestContext } from "@playwright/test";
 
 import {
+    expect,
+    test,
     candidateRow,
     closeSearchMenu,
     type Contacted,
     contactedCandidate,
     deliver,
     openAs,
+    sidebar,
     openDecisions,
     openSearchMenu,
     proposalCards,
@@ -62,8 +65,14 @@ async function heldThenSent(request: APIRequestContext, c: Contacted, resume: ()
 test("pausing one person holds their follow-up, and Resume sends it", async ({ page, request }) => {
     test.slow();
     const c = await contactedCandidate(request, { sequence: SEQUENCE });
-    await openAs(page, c.account, `/people?candidate=${c.candidateId}`);
+    await openAs(page, c.account);
+    await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+    await page
+        .getByRole("list", { name: "People" })
+        .getByRole("button", { name: new RegExp(`^${c.name}`) })
+        .click();
     const sheet = personSheet(page);
+    await expect(sheet.getByRole("heading", { name: c.name, level: 2 })).toBeVisible();
     await sheet.getByRole("button", { name: "Pause" }).click();
     await expect(sheet.getByRole("status")).toHaveText(
         `Paused. Nothing goes to ${c.name} until you resume.`,
@@ -85,7 +94,8 @@ test("pausing a search holds every send in it, and Resume carries on", async ({
 }) => {
     test.slow();
     const c = await contactedCandidate(request, { sequence: SEQUENCE });
-    await openAs(page, c.account, `/searches/${c.search.id}`);
+    await openAs(page, c.account);
+    await sidebar(page).getByRole("link", { name: c.search.title }).click();
     await (await openSearchMenu(page)).getByRole("button", { name: "Pause" }).click();
     await expectStatus(page, /^Paused/);
     expect((await searchOf(request, c.account, c.search.id)).status).toBe("paused");
@@ -102,7 +112,8 @@ test("Pause everything in Ground rules holds every send, and Resume everything c
 }) => {
     test.slow();
     const c = await contactedCandidate(request, { sequence: SEQUENCE });
-    await openAs(page, c.account, "/rules");
+    await openAs(page, c.account);
+    await sidebar(page).getByRole("link", { name: "Ground rules" }).click();
     const card = page.getByRole("region", { name: "Pause everything" });
     await card.getByRole("button", { name: "Pause everything" }).click();
     await expect(card.getByTestId("pause-state")).toHaveText(/^Everything is paused\./);
@@ -130,7 +141,8 @@ test("closing a search stops its sequences and suggests a closing note for peopl
     );
     await waitForDecisions(request, c.account, "reply", 1, { candidate: c.candidateId });
 
-    await openAs(page, c.account, `/searches/${c.search.id}`);
+    await openAs(page, c.account);
+    await sidebar(page).getByRole("link", { name: c.search.title }).click();
     await (await openSearchMenu(page)).getByRole("button", { name: "Close" }).click();
     await page
         .getByRole("dialog", { name: "Close this search" })
@@ -150,7 +162,13 @@ test("closing a search stops its sequences and suggests a closing note for peopl
     });
     expect(must(proposal).search_id).toBe(c.search.id);
     await expect(proposalCards(page).first()).toBeVisible({ timeout: 15_000 });
-    await page.goto("/needs?tab=proposals");
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: /^Suggestions/ })
+        .click();
     const card = proposalCards(page).first();
     await expect(card).toBeVisible();
     await card.getByRole("button", { name: "Dismiss" }).click();

@@ -1,16 +1,21 @@
-import { expect, test } from "@playwright/test";
-
 import {
+    expect,
+    test,
     apiAs,
     ok,
+    changeRules,
     connectGmail,
     eventually,
     newAccount,
     openAs,
+    planCard,
+    quietAroundNow,
     readyRecruiter,
     resolve,
+    searchOf,
     sourced,
 } from "./helpers";
+
 import { must } from "../src/test/must";
 
 /* Ground rules (the recruiter's defaults and account-wide limits), the never-contact list, the
@@ -77,18 +82,144 @@ test("the never-contact list takes an address, shows opt-outs, and gives an addr
         .toBe(0);
 });
 
-test("recent decisions list what the recruiter approved and skipped", async ({ page, request }) => {
+test("recent decisions list what the recruiter approved and skipped, eight at a time", async ({
+    page,
+    request,
+}) => {
     test.slow();
-    const { account, search } = await readyRecruiter(request, { target: 20 });
-    const [one, two] = await sourced(request, account, search.id, 2);
-    await resolve(request, account, must(one).id, "approve");
-    await resolve(request, account, must(two).id, "skip");
+    // A low fit line, so the first round proposes nine people or more.
+    const { account, search } = await readyRecruiter(request, { target: 20, line: 50 });
+    const asked = (await sourced(request, account, search.id, 9)).slice(0, 9);
+    const [oldest, ...rest] = asked;
+    await resolve(request, account, must(oldest).id, "approve");
+    for (const d of rest) await resolve(request, account, d.id, "skip");
     await openAs(page, account, "/rules");
-    const decisions = page
-        .getByRole("region", { name: "Recent decisions" })
-        .getByRole("list", { name: "Decisions" });
-    await expect(decisions).toContainText(must(one).person_name);
-    await expect(decisions).toContainText(must(two).person_name);
+    const recent = page.getByRole("region", { name: "Recent decisions" });
+    const decisions = recent.getByRole("list", { name: "Decisions" });
+    await expect(decisions.getByRole("listitem")).toHaveCount(8);
+    await expect(decisions).toContainText(must(rest.at(-1)).person_name);
+    await expect(decisions).not.toContainText(must(oldest).person_name);
+
+    await recent.getByRole("button", { name: "Show older" }).click();
+    await expect(decisions.getByRole("listitem")).toHaveCount(9);
+    await expect(decisions).toContainText(must(oldest).person_name);
+    await expect(recent.getByRole("button", { name: "Show older" })).toHaveCount(0);
+});
+
+test("the sequence and hand-off rules change in Ground rules, and a search on the defaults runs them", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "drafting");
+    await openAs(page, account, "/rules");
+
+    // The default sequence is Intro, Follow-up on day 3 and a LinkedIn note on day 7.
+    await page.getByRole("button", { name: "Remove step 3" }).click();
+    await page.getByLabel("Day for step 2").fill("4");
+    await page.getByLabel("Channel for step 2").selectOption("linkedin");
+    await page.getByRole("button", { name: "Add step" }).click();
+    await expect(page.getByLabel("Day for step 3")).toHaveValue("7");
+    await page.getByLabel("Label for step 3").fill("Last check-in");
+
+    await expect(page.getByLabel("Hand-off rule 1")).toHaveValue("asks about pay");
+    await page
+        .getByLabel("Hand-off rule 1")
+        .locator("xpath=..")
+        .getByRole("button", { name: "Remove" })
+        .click();
+    await expect(page.getByLabel("Hand-off rule 1")).toHaveValue("asks about visas or terms");
+    await page.getByLabel("New hand-off rule").fill("asks about equity");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByLabel("Hand-off rule 3")).toHaveValue("asks about equity");
+    await expect(page.getByText("You have unsaved changes.")).toBeVisible();
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(
+        page.getByRole("status").filter({ hasText: "Your rules are saved." }).first(),
+    ).toBeVisible();
+
+    const rules = await ok(apiAs(request, account).GET("/api/settings"));
+    expect(rules.sequence).toEqual([
+        { day: 0, channel: "email", label: "Intro" },
+        { day: 4, channel: "linkedin", label: "Follow-up" },
+        { day: 7, channel: "email", label: "Last check-in" },
+    ]);
+    expect(rules.handoff).toEqual([
+        "asks about visas or terms",
+        "asks to speak to a person",
+        "asks about equity",
+    ]);
+
+    await page.reload();
+    await expect(page.getByLabel("Channel for step 2")).toHaveValue("linkedin");
+    await expect(page.getByLabel("Label for step 3")).toHaveValue("Last check-in");
+    await expect(page.getByLabel("Hand-off rule 3")).toHaveValue("asks about equity");
+
+    // The drafting search sets neither, so its plan runs on the new defaults.
+    const [search] = await ok(apiAs(request, account).GET("/api/searches"));
+    expect((await searchOf(request, account, must(search).id)).effective.handoff).toEqual(
+        rules.handoff,
+    );
+    await page.goto(`/searches/${must(search).id}?view=plan`);
+    const card = planCard(page, must(search).title);
+    const sequence = card.getByRole("region", { name: "Sequence", exact: true });
+    await expect(sequence).toContainText("Your default");
+    await expect(sequence).toContainText("Day 4");
+    await expect(sequence).toContainText("Last check-in");
+    const handoff = card.getByRole("region", { name: "Hand off when", exact: true });
+    await expect(handoff).toContainText("asks about equity");
+    await expect(handoff).not.toContainText("asks about pay");
+});
+
+test("the time zone sets when quiet hours are, and the note says so once it's saved", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "drafting");
+    // Quiet from an hour ago to an hour from now in Toronto.
+    await changeRules(request, account, (r) => ({ ...r, quiet_hours: quietAroundNow() }));
+    await openAs(page, account, "/rules");
+    const zone = page.getByLabel("Time zone");
+    await expect(zone).toHaveValue("America/Toronto");
+    await expect(page.getByTestId("quiet-now")).toContainText(
+        "It's quiet hours now, so approved emails wait until",
+    );
+
+    // The same hours in Honolulu, five or six hours behind, are hours away.
+    await zone.selectOption({ label: "Hawaii" });
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(page.getByTestId("quiet-now")).toHaveText("It isn't quiet hours now.");
+    expect((await ok(apiAs(request, account).GET("/api/settings"))).quiet_hours.tz).toBe(
+        "Pacific/Honolulu",
+    );
+    await page.reload();
+    await expect(page.getByLabel("Time zone")).toHaveValue("Pacific/Honolulu");
+    await expect(page.getByTestId("quiet-now")).toHaveText("It isn't quiet hours now.");
+});
+
+test("Connect Gmail on Ground rules comes back to Ground rules, connected", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "drafting");
+    await openAs(page, account, "/rules");
+    const gmail = page.getByRole("region", { name: "Gmail" });
+    await expect(gmail.getByTestId("gmail-status")).toHaveText("Not connected");
+    const start = page.waitForResponse((r) => r.url().includes("/api/connections/gmail/start"));
+    await gmail.getByRole("button", { name: "Connect Gmail" }).click();
+    expect(new URL((await start).url()).searchParams.get("return_to")).toBe("/rules");
+
+    await expect(page).toHaveURL(/\/rules$/, { timeout: 15_000 });
+    await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
+    const back = page.getByRole("region", { name: "Gmail" });
+    await expect(back.getByRole("status")).toHaveText(
+        "Gmail is connected. Approved emails send from it, and Parley reads replies to them.",
+    );
+    await expect(back.getByTestId("gmail-status")).toHaveText(/^Connected/);
+    expect(
+        (await ok(apiAs(request, account).GET("/api/connections"))).find(
+            (c) => c.provider === "gmail",
+        )?.status,
+    ).toBe("ok");
 });
 
 test("Gmail that stops working shows in Needs you with Reconnect, which connects it again", async ({

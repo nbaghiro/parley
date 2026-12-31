@@ -313,64 +313,6 @@ describe("the search conversation", () => {
         expect(within(log).getAllByRole("article", { name: "Parley" })).toHaveLength(1);
     });
 
-    it("shows the status line and pipeline, and changes the search's autonomy", async () => {
-        let rules: Record<string, unknown> = {};
-        const api = setup(
-            routes({
-                "GET /api/searches/s1": () => ({
-                    body: {
-                        ...RUNNING,
-                        rules: { ...RUNNING.rules, ...rules },
-                        effective: { ...EFFECTIVE, ...rules },
-                    },
-                }),
-                "PATCH /api/searches/s1": (body) => {
-                    rules = body.rules ?? {};
-                    return {
-                        body: {
-                            ...RUNNING,
-                            rules: { ...RUNNING.rules, ...rules },
-                            effective: { ...EFFECTIVE, ...rules },
-                        },
-                    };
-                },
-            }),
-        );
-        open();
-        await openMenu();
-        await waitFor(() => {
-            expect(screen.getByTestId("status-line").textContent).toBe(
-                "Running · 18 in outreach · next send tomorrow 9:00",
-            );
-        });
-        const strip = screen.getByRole("list", { name: "Pipeline" });
-        expect(
-            within(strip)
-                .getAllByRole("listitem")
-                .map((li) => li.textContent),
-        ).toEqual([
-            "64Found",
-            "4Approved",
-            "12Contacted",
-            "3Replied",
-            "2Interested",
-            "1Handed off",
-        ]);
-        const autonomy = screen.getByLabelText<HTMLSelectElement>("Autonomy for this search");
-        expect(autonomy.value).toBe("intros");
-        fireEvent.change(autonomy, { target: { value: "autopilot" } });
-        await waitFor(() => {
-            expect(api.calls.find((c) => c.method === "PATCH")?.body).toEqual({
-                rules: { autonomy: "autopilot" },
-            });
-        });
-        await waitFor(() => {
-            expect(screen.getByLabelText<HTMLSelectElement>("Autonomy for this search").value).toBe(
-                "autopilot",
-            );
-        });
-    });
-
     it("opens the pipeline at a stage from the strip, and the plan from the switch", async () => {
         const people: Schema<"PeoplePage"> = {
             people: [
@@ -439,33 +381,6 @@ describe("the search conversation", () => {
         expect(await screen.findByRole("log", { name: "Conversation" })).toBeTruthy();
     });
 
-    it("pauses a running search and resumes it", async () => {
-        let status: Schema<"SearchOut">["status"] = "running";
-        const api = setup(
-            routes({
-                "GET /api/searches/s1": () => ({ body: { ...RUNNING, status } }),
-                "POST /api/searches/s1/pause": () => {
-                    status = "paused";
-                    return { body: { ...RUNNING, status } };
-                },
-                "POST /api/searches/s1/resume": () => {
-                    status = "running";
-                    return { body: { ...RUNNING, status } };
-                },
-            }),
-        );
-        open();
-        await openMenu();
-        fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
-        fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
-        await screen.findByRole("button", { name: "Pause" });
-        expect(status).toBe("running");
-        expect(api.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([
-            "/api/searches/s1/pause",
-            "/api/searches/s1/resume",
-        ]);
-    });
-
     it("keeps a pause on screen when an older read of the search lands after it", async () => {
         let answer: ((reply: FakeReply<"GET /api/searches/s1">) => void) | undefined;
         setup(
@@ -497,30 +412,6 @@ describe("the search conversation", () => {
             await Promise.resolve();
         });
         expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
-        expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
-    });
-
-    it("closes a search as filled", async () => {
-        const api = setup(
-            routes({
-                "GET /api/searches/s1": { body: RUNNING },
-                "POST /api/searches/s1/close": (body) => ({
-                    body: { ...RUNNING, status: "closed", closed_reason: body.reason },
-                }),
-            }),
-        );
-        open();
-        await openMenu();
-        fireEvent.click(await screen.findByRole("button", { name: "Close" }));
-        fireEvent.click(await screen.findByRole("button", { name: "The role is filled" }));
-        await waitFor(() => {
-            expect(api.calls.find((c) => c.path === "/api/searches/s1/close")?.body).toEqual({
-                reason: "filled",
-            });
-        });
-        expect(
-            await screen.findByText(/Closed as filled\. Every sequence has stopped\./),
-        ).toBeTruthy();
         expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
     });
 

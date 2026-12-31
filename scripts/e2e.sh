@@ -14,8 +14,9 @@
 #      and MillionVerifier are in api/app/providers/fake_outreach.py), and the Temporal worker,
 #      both against that database. The worker is restarted whenever it exits, and its process id
 #      is kept in .e2e/worker.pid, so a spec can kill it and see what a restart does
-#      (e2e/restart/). TIME_SCALE makes a sequence day last six seconds, and
-#      grace periods, rechecks and mailbox polls shrink the same way. The fake Gmail's consent
+#      (e2e/restart/); while .e2e/worker.hold exists it isn't started again. TIME_SCALE makes a
+#      sequence day last six seconds, and grace periods, rechecks, mailbox polls and the worker's
+#      reconcile pass shrink the same way. The fake Gmail's consent
 #      link points at the web app's /connect/gmail on :8034, which posts the code to this API's
 #      callback. Its mailboxes live in the storage folder, so a spec can have a candidate reply
 #      (or an address bounce) with POST /api/dev/gmail/inbox.
@@ -31,7 +32,9 @@
 # E2E_COVERAGE=1 runs the API and the worker under coverage.py, writes its data to .e2e/cov/
 # (apart from the unit tests' .coverage), and prints the report for the API code the specs
 # reached once Playwright is done, with a JSON copy in .e2e/cov/api-e2e.json. The report never
-# fails the run.
+# fails the run. It also has the specs record Chromium's coverage of the web app in
+# .e2e/cov/web/ (web/e2e/helpers.ts), which `make coverage-web` adds to Vitest's and holds to the
+# web floors. E2E_COVERAGE=web records only the web app's, as CI does.
 #
 # --live (`make e2e-live`) runs the live suite instead (web/e2e/live/): the same stack, but with
 # the real model (LLM from the environment, else anthropic) and the real People Data Labs, on
@@ -140,8 +143,10 @@ export SEND_RETRY_SECONDS=1
 # through POST /api/dev/gmail/inbox, which reads the mailbox straight away, so they don't wait on
 # the poll; it's what notices a grant Google stopped honouring.
 export MAIL_POLL_SECONDS=1
-# The seeded demo accounts have no workflows; the worker leaves them that way.
-export RECONCILE_WORKFLOWS=false
+# The worker reconciles as it starts and then every minute (its hour under TIME_SCALE, floored),
+# as production does hourly. Demo accounts seeded with open searches are marked, so it leaves
+# their history alone (api/app/reconcile.py).
+export RECONCILE_WORKFLOWS=true
 export APP_URL="http://localhost:$WEB_PORT"
 export API_URL="http://localhost:$API_PORT"
 export STORAGE_URL="$LOGS/storage"
@@ -168,9 +173,13 @@ UV="${UV:-uv}"
 # so without that the API would exit before coverage wrote anything.
 RUN=("$PY")
 COVERAGE="$LOGS/cov"
+if [[ "${E2E_COVERAGE:-}" == 1 || "${E2E_COVERAGE:-}" == web ]]; then
+  rm -rf "$COVERAGE/web"
+  mkdir -p "$COVERAGE/web"
+  export E2E_WEB_COVERAGE="$COVERAGE/web"
+fi
 if [[ "${E2E_COVERAGE:-}" == 1 ]]; then
-  rm -rf "$COVERAGE"
-  mkdir -p "$COVERAGE"
+  find "$COVERAGE" -mindepth 1 -maxdepth 1 ! -name web -exec rm -rf {} +
   cat >"$COVERAGE/coveragerc" <<EOF
 [run]
 branch = true
@@ -200,13 +209,17 @@ trap cleanup EXIT INT TERM
   --timeout-keep-alive 75) \
   >"$LOGS/api.log" 2>&1 &
 PIDS+=($!)
-# The worker, started again whenever it exits until this script stops it.
+# The worker, started again whenever it exits until this script stops it. While the hold file
+# exists it stays down, so a spec can act during an outage and then end it (e2e/restart/).
 export E2E_WORKER_PID="$LOGS/worker.pid"
+export E2E_WORKER_HOLD="$LOGS/worker.hold"
+rm -f "$E2E_WORKER_HOLD"
 : >"$LOGS/worker.log"
 (
   worker=""
   trap '[[ -n "$worker" ]] && kill "$worker" 2>/dev/null; wait; exit 0' TERM INT
   while true; do
+    while [[ -e "$E2E_WORKER_HOLD" ]]; do sleep 0.2; done
     (cd "$ROOT/api" && exec "${RUN[@]}" -m app.worker) >>"$LOGS/worker.log" 2>&1 &
     worker=$!
     echo "$worker" >"$E2E_WORKER_PID"
@@ -260,6 +273,13 @@ if [[ "$LIVE" == 1 ]]; then
 fi
 status=0
 npx playwright test "$@" || status=$?
+# A Temporal dev server that degrades mid-run loses the namespace, and every spec after that
+# times out waiting on a workflow that never started. Say so, rather than leave it to the timeouts.
+if grep -q "Namespace $TEMPORAL_NAMESPACE is not found" "$LOGS/worker.log"; then
+  echo "e2e.sh: Temporal lost the $TEMPORAL_NAMESPACE namespace during the run (.e2e/worker.log)," \
+    "so workflow timeouts above are from that; restart it with docker compose restart temporal." >&2
+  status=1
+fi
 if [[ "${E2E_COVERAGE:-}" == 1 ]]; then
   # Stopped first, so each process writes its data before it's combined.
   cleanup

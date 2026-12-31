@@ -67,9 +67,9 @@ policy, so a duplicate is harmless):
 - a `MailboxWorkflow` for every Gmail connection.
 
 Each pass also syncs every recruiter's daily schedule and removes the schedules of recruiters
-who are gone. `make e2e` turns reconciling off
-(`RECONCILE_WORKFLOWS=false`) so the seeded demo accounts stay still, and then the worker
-syncs the schedules once as it starts. That matters locally: the Temporal dev server keeps
+who are gone. Passes come hourly, sooner under `TIME_SCALE` (no more often than once a minute).
+Outside production, recruiters the demo seed marked `demo.seeded` are left out, since no
+workflow ever drove their seeded history; `make e2e` runs reconcile on that basis. That matters locally: the Temporal dev server keeps
 its state in memory, so a restart of its container drops every workflow and schedule until the
 worker starts again. A schedule Temporal refuses is logged and the rest are still set. Before
 any of this the worker waits for the database to reach the migrations' head, and on SIGTERM it

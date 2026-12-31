@@ -115,10 +115,6 @@ const STATS: CardOf<"stats"> = {
     ],
 };
 
-function sse(events: [string, object][]): string {
-    return events.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join("");
-}
-
 /** GET /api/today for the turns: the summary is the brief when it's there, and the recruiter
     has started when one of the turns is theirs. */
 function todayOf(messages: Turn[], extra: Partial<Schema<"Today">> = {}): Schema<"Today"> {
@@ -190,28 +186,6 @@ function setup(extra: FakeTable = routes({}), messages: Turn[] = [BRIEF]) {
 }
 
 describe("Today", () => {
-    it("opens on the question with the morning summary and what needs you", async () => {
-        const api = setup();
-        expect(
-            await screen.findByRole("heading", { name: "What should we work on, Avery?" }),
-        ).toBeTruthy();
-        const summary = await screen.findByTestId("today-summary");
-        await within(summary).findByText("4 new people");
-        expect(summary.textContent).toContain("Start with the Payments search.");
-        expect(api.calls.find((c) => c.path === "/api/today")?.method).toBe("GET");
-        expect(screen.getByTestId("today-date").textContent).toBe("Saturday, November 28");
-
-        const needs = await screen.findByRole("region", { name: "Needs you" });
-        expect(needs.getAttribute("data-need")).toBe("true");
-        expect(within(needs).getByText("5 items")).toBeTruthy();
-        expect(within(needs).getByText("people to review")).toBeTruthy();
-        expect(within(needs).getByText("reply to answer")).toBeTruthy();
-        expect(within(needs).getByText("connection to fix")).toBeTruthy();
-        // The summary's other cards come under it.
-        expect(await screen.findByRole("region", { name: "Pipeline" })).toBeTruthy();
-        expect(screen.getByText("Morning brief")).toBeTruthy();
-    });
-
     it("Start review and a line's Open go to Needs you", async () => {
         setup(routes({ "GET /api/needs": { body: { total: 0, groups: [] } } }));
         const needs = await screen.findByRole("region", { name: "Needs you" });
@@ -283,55 +257,6 @@ describe("Today", () => {
         fail = false;
         fireEvent.click(within(summary).getByRole("button", { name: "Try again" }));
         await within(summary).findByText("4 new people");
-    });
-
-    it("turns into the Today conversation when the recruiter sends, with no search", async () => {
-        const reply: Turn = {
-            ...BRIEF,
-            id: "m3",
-            kind: "message",
-            body: "Three people wait on the Payments search.",
-            cards: [],
-            created_at: new Date(Date.now() + 1000).toISOString(),
-        };
-        const mine: Turn = {
-            ...BRIEF,
-            id: "m2",
-            speaker: "you",
-            kind: "message",
-            body: "What needs me today?",
-            cards: [],
-            created_at: new Date().toISOString(),
-        };
-        let stored = [BRIEF];
-        const api = setup(
-            routes({
-                "GET /api/turns": () => ({ body: { turns: stored, before: null } }),
-                "POST /api/chat": () => {
-                    stored = [BRIEF, mine, reply];
-                    return {
-                        raw: sse([
-                            ["message", { id: "m3", speaker: "parley" }],
-                            ["text", { delta: "Three people wait on the Payments search." }],
-                            ["done", { id: "m3" }],
-                        ]),
-                    };
-                },
-            }),
-        );
-        const box = await screen.findByLabelText("Message Parley");
-        fireEvent.change(box, { target: { value: "What needs me today?" } });
-        fireEvent.keyDown(box, { key: "Enter" });
-
-        const log = await screen.findByRole("log", { name: "Conversation" });
-        await within(log).findByText("Three people wait on the Payments search.");
-        expect(within(log).getByText("What needs me today?")).toBeTruthy();
-        expect(
-            screen.queryByRole("heading", { name: "What should we work on, Avery?" }),
-        ).toBeNull();
-        expect(screen.getByText("Conversation")).toBeTruthy();
-        const post = api.calls.find((c) => c.method === "POST" && c.path === "/api/chat");
-        expect(post?.body).toEqual({ body: "What needs me today?" });
     });
 
     it("opens on the conversation when the recruiter already wrote today", async () => {

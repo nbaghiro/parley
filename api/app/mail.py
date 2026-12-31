@@ -46,7 +46,7 @@ from html import unescape
 from typing import Literal
 
 from sqlalchemy import ColumnElement, select
-from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -74,8 +74,15 @@ PARLEY_ID = re.compile(
 )
 EMAIL = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DAEMONS = ("mailer-daemon", "postmaster", "mail-daemon")
-# Database failures that say nothing about the message: it's read again next time.
-TRANSIENT = (OperationalError, InterfaceError, PoolTimeout, OSError)
+
+
+def transient(error: Exception) -> bool:
+    """A database failure that says nothing about the message, so it's read again next time.
+    A connection Postgres cut mid-query (a restart, a failover) comes as a plain DBAPIError
+    that marks the connection invalidated."""
+    if isinstance(error, DBAPIError) and error.connection_invalidated:
+        return True
+    return isinstance(error, OperationalError | InterfaceError | PoolTimeout | OSError)
 
 
 @dataclass(frozen=True)
@@ -569,17 +576,15 @@ async def _sync(
                 elif isinstance(item, Bounce) and await record_bounce(session, user_id, item):
                     out.bounces += 1
                 await session.commit()
-            except TRANSIENT as e:
-                # Postgres was briefly unreachable: stop with the history id where it was, so
-                # the next sync reads this message again.
+            except Exception as e:
                 await session.rollback()
                 signals.discard(session)
-                log.error("recording Gmail message %s failed; read again next sync", gmail_id)
-                out.error = f"{type(e).__name__}: {e}"
-                return out
-            except Exception:
-                await session.rollback()
-                signals.discard(session)
+                if transient(e):
+                    # Postgres was briefly unreachable: stop with the history id where it was,
+                    # so the next sync reads this message again.
+                    log.error("recording Gmail message %s failed; read again next sync", gmail_id)
+                    out.error = f"{type(e).__name__}: {e}"
+                    return out
                 log.exception("recording Gmail message %s failed; set aside", gmail_id)
                 out.set_aside.append(gmail_id)
                 continue

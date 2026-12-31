@@ -21,6 +21,8 @@ PACKAGE = ROOT / "web" / "package.json"
 TSCONFIG = ROOT / "web" / "tsconfig.json"
 TSCONFIG_PROJECTS = (ROOT / "web" / "tsconfig.app.json", ROOT / "web" / "tsconfig.node.json")
 VITE = ROOT / "web" / "vite.config.ts"
+WEB_COVERAGE_GATE = ROOT / "web" / "scripts" / "coverage.mjs"
+CI = ROOT / ".github" / "workflows" / "ci.yml"
 
 RUFF_SELECT = frozenset(
     {
@@ -173,14 +175,33 @@ def check_coverage(pyproject: dict[str, object]) -> list[str]:
     if extra := frozenset(omit if isinstance(omit, list) else []) - API_COVERAGE_OMIT:
         errors.append(f"api/pyproject.toml: coverage omits {', '.join(sorted(extra))}")
 
-    vite = VITE.read_text()
+    # The web floors count Vitest and the e2e specs together, so they live in the gate that merges
+    # the two (web/scripts/coverage.mjs), which CI's e2e job and make confirm run after the specs.
+    gate = WEB_COVERAGE_GATE.read_text()
+    floors = re.search(r"^const FLOORS = \{([^}]*)\};$", gate, re.MULTILINE)
     for name, minimum in WEB_COVERAGE_FLOORS.items():
-        found = re.search(rf"\b{name}:\s*(\d+(?:\.\d+)?)", vite)
-        if found is None or float(found.group(1)) < minimum:
-            errors.append(f"web/vite.config.ts: coverage {name} threshold is below {minimum}")
+        found = floors and re.search(rf"\b{name}:\s*(\d+(?:\.\d+)?)", floors.group(1))
+        if not found or float(found.group(1)) < minimum:
+            errors.append(f"web/scripts/coverage.mjs: the {name} floor is below {minimum}")
+    vite = VITE.read_text()
     exclude = re.search(r"exclude:\s*(\[[^\]]*\])", vite)
     if exclude is None or exclude.group(1) != WEB_COVERAGE_EXCLUDE:
         errors.append(f"web/vite.config.ts: coverage exclude must stay {WEB_COVERAGE_EXCLUDE}")
+    if '"json"' not in vite:
+        errors.append("web/vite.config.ts: coverage must write the json report the gate reads")
+    makefile = MAKEFILE.read_text()
+    if not re.search(
+        r"^coverage-web:\n\tcd web && node scripts/coverage\.mjs$", makefile, re.MULTILINE
+    ):
+        errors.append("Makefile: coverage-web must run web/scripts/coverage.mjs")
+    confirm = re.search(r"^confirm:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+    if confirm is None or not re.search(
+        r"E2E_COVERAGE=web .*\be2e\n\t.*\bcoverage-web\b", confirm.group(1)
+    ):
+        errors.append("Makefile: confirm must run e2e with E2E_COVERAGE=web, then coverage-web")
+    ci = CI.read_text()
+    if not re.search(r"E2E_COVERAGE: web\n\s*- run: make coverage-web", ci):
+        errors.append(".github/workflows/ci.yml: the e2e job must run make coverage-web after it")
     return errors
 
 
