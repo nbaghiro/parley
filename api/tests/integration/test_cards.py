@@ -89,6 +89,58 @@ async def test_editing_sections_on_the_card(
     assert [s.name for s in sent.sent] == ["rubric_changed", "rubric_changed"]
 
 
+async def test_renaming_the_role_renames_the_search_until_it_has_its_own_name(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    search = Search(
+        user_id=user.id, title="Senior Backend Engineer, Payments", brief=payments_brief()
+    )
+    named = Search(user_id=user.id, title="Payments hire", brief=payments_brief())
+    session.add_all([search, named])
+    await session.commit()
+
+    async def rename(s: Search, title: str) -> str:
+        key = f"plan:search:{s.id}"
+        [card] = (await client.get("/api/cards", params={"ref": key})).json()
+        role = {**card["brief"]["role"]["value"], "title": title}
+        status, card = await act(client, "edit_section", key, section="role", value=role)
+        assert status == 200, card
+        return str((await client.get(f"/api/searches/{s.id}")).json()["title"])
+
+    assert await rename(search, "Staff Backend Engineer, Payments") == (
+        "Staff Backend Engineer, Payments"
+    )
+    assert await rename(search, "Principal Backend Engineer") == "Principal Backend Engineer"
+    assert await rename(named, "Staff Backend Engineer, Payments") == "Payments hire"
+
+
+async def test_a_new_description_renames_a_search_named_after_its_role(
+    make_user: MakeUser, session: AsyncSession
+) -> None:
+    """Reading another description goes through the same rule as an edit on the card."""
+    user = await make_user()
+    search = Search(
+        user_id=user.id, title="Senior Backend Engineer, Payments", brief=payments_brief()
+    )
+    session.add(search)
+    await session.commit()
+    _, result, failed = await run_tool(
+        session,
+        user,
+        search,
+        "write_brief",
+        {"notes": ""},
+        role=PLANNER,
+        inputs=RunInputs(text="Staff Data Engineer\n\nWe need someone to own our pipelines."),
+    )
+    assert not failed, result
+    await session.commit()
+    assert search.brief.role.value.title != "Senior Backend Engineer, Payments"
+    assert search.title == search.brief.role.value.title
+
+
 async def test_raising_the_fit_line_withdraws_the_asks_below_it(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:

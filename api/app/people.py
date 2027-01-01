@@ -52,6 +52,7 @@ from app.tables import (
     Candidate,
     Decision,
     DoNotContact,
+    EmailKind,
     Message,
     Person,
     Search,
@@ -80,6 +81,8 @@ class Incoming:
     kind: OriginKind
     provider_id: str | None = None
     file: FileRef | None = None
+    # The kind the source labels each address with (`app.addresses.add`).
+    kinds: dict[str, EmailKind] = field(default_factory=dict)
 
 
 @dataclass
@@ -188,7 +191,7 @@ async def upsert(
             filled.append("linkedin")
         held = set(addresses.emails_of(existing))
         added = [
-            await addresses.add(session, existing, e, source=source)
+            await addresses.add(session, existing, e, source=source, kind=incoming.kinds.get(e))
             for e in emails_in(incoming.emails)
             if e not in held
         ]
@@ -218,7 +221,7 @@ async def upsert(
     session.add(person)
     await session.flush()
     for email in emails_in(incoming.emails):
-        await addresses.add(session, person, email, source=source)
+        await addresses.add(session, person, email, source=source, kind=incoming.kinds.get(email))
     return Merged(person, True)
 
 

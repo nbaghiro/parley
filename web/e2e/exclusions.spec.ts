@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import type { APIRequestContext } from "@playwright/test";
 
 import {
@@ -21,6 +23,9 @@ import {
     finished,
     holds,
     openDecisions,
+    newAccount,
+    peopleIn,
+    send,
     type PersonDetail,
 } from "./helpers";
 import { must } from "../src/test/must";
@@ -262,4 +267,50 @@ test("Dismiss on the card of people an exclusion had stopped leaves them as they
     expect(await sentTo(request, account, candidateId)).toHaveLength(0);
     await page.reload();
     await expect(card).toHaveCount(0);
+});
+
+test("an imported person at a left-out company says so on the people card and isn't approved with the rest", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "started");
+    const [search] = await ok(apiAs(request, account).GET("/api/searches"));
+    await openAs(page, account, "/rules");
+    await page.getByLabel("Companies").fill("Quayside");
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(
+        page.getByRole("status").filter({ hasText: "Your rules are saved." }).first(),
+    ).toBeVisible();
+
+    await page.goto(`/searches/${must(search).id}`);
+    await page
+        .getByTestId("attach-input")
+        .setInputFiles(fileURLToPath(new URL("./fixtures/sales-navigator.csv", import.meta.url)));
+    await expect(page.getByRole("list", { name: "Attached files" })).toContainText(
+        "sales-navigator.csv",
+    );
+    await send(page, "Here's my Sales Navigator lead list.");
+    await expect(page.getByRole("region", { name: "3 new people", exact: true })).toBeVisible({
+        timeout: 15_000,
+    });
+    // Approving retitles the card, so it's found by its kind from here.
+    const card = page.locator('[data-card="people"]').last();
+    const yara = card
+        .locator("li[data-row]")
+        .filter({ has: page.getByRole("button", { name: "Yara Silva", exact: true }) });
+    await expect(yara).toContainText(
+        "Quayside is on your excluded companies, so Parley won't contact them.",
+    );
+
+    await card.getByRole("button", { name: "Select all" }).click();
+    await expect(card).toContainText("3 selected · 2 can be approved");
+    await card.getByRole("button", { name: "Approve selected" }).click();
+    await expect(card.getByRole("status")).toHaveText("Approved 2 people.");
+    const stages = async () =>
+        Object.fromEntries(
+            (await peopleIn(request, account, must(search).id)).map((r) => [r.name, r.stage]),
+        );
+    await expect
+        .poll(stages)
+        .toEqual({ "Amira Haddad": "approved", "Lukas Brandt": "approved", "Yara Silva": "new" });
 });

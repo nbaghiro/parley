@@ -8,6 +8,8 @@ section 3.3). People Data Labs is the in-process fake, switched on per recruiter
 """
 
 import uuid
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,15 +17,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import addresses
 from app.agents.roles import SOURCER
 from app.agents.runtime import RunInputs
-from app.providers import fake_people
-from app.providers.people import query_from_brief
-from app.shapes import Exclude, Profile
-from app.tables import Candidate, Json, Person, Search
+from app.agents.tools import sourcer
+from app.providers import fake_people, storage
+from app.providers.people import PersonHit, query_from_brief
+from app.shapes import Exclude, FileRef, Profile
+from app.tables import Candidate, Decision, Json, Person, Search
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import items, obj, run_tool, string
 
 AMARA = fake_people.POOL[0]
+FIXTURES = Path(__file__).parent.parent / "fixtures" / "imports"
 
 
 async def with_pdl(
@@ -391,3 +395,134 @@ async def test_enriching_is_scoped_to_the_runs_search(
     assert failed
     assert out["error"] == f"{elsewhere.id} isn't a candidate in this search."
     assert ctx.credits == 0
+
+
+async def _with_credits(session: AsyncSession, search: Search, n: int) -> None:
+    row = await session.get(Search, search.id)
+    assert row is not None
+    row.rules = row.rules.model_copy(update={"credits": n})
+    await session.commit()
+
+
+async def test_pasted_urls_fill_in_only_as_many_profiles_as_the_credits_allow(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await with_pdl(session, make_user)
+    await _with_credits(session, setup.search, 2)
+    urls = [f"https://www.linkedin.com/in/pasted-person-{n}" for n in range(4)]
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "import_people",
+        {"notes": ""},
+        role=SOURCER,
+        inputs=RunInputs(body="\n".join(urls)),
+    )
+    assert not failed
+    assert (out["added"], out["enriched"], out["waiting_for_credits"]) == (4, 2, 2)
+    assert ctx.credits == 2
+    assert string(items(out["problems"])[0]).startswith(
+        "This search ran out of provider credits after filling in 2 people, so 2 people are "
+        "added without a profile."
+    )
+    [asked] = ctx.inputs.proposals
+    decision = await session.get(Decision, uuid.UUID(asked))
+    assert decision is not None
+    assert decision.kind == "proposal"
+    assert decision.resolved_at is None
+    assert any(card.type == "proposal" for card in ctx.cards)
+
+
+async def test_a_search_out_of_credits_still_imports_a_csv(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await with_pdl(session, make_user)
+    await _with_credits(session, setup.search, 0)
+    text = (FIXTURES / "sales-navigator.csv").read_text()
+    stored = storage.put(
+        setup.user.id,
+        name="sales-navigator.csv",
+        content_type="text/csv",
+        data=text.encode(),
+        pages=None,
+        text=text,
+        search_id=setup.search.id,
+    )
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "import_people",
+        {"notes": ""},
+        role=SOURCER,
+        inputs=RunInputs(files=[FileRef(key=stored.key, name=stored.name)]),
+    )
+    assert not failed
+    assert out["added"] == 2
+    assert out["waiting_for_credits"] == 0
+    assert ctx.credits == 0
+
+
+class _Untitled(fake_people.FakePeople):
+    """PDL matches the URL but has no current job for the person."""
+
+    async def enrich(
+        self,
+        *,
+        linkedin: str | None = None,
+        email: str | None = None,
+        name: str | None = None,
+        company: str | None = None,
+        provider_id: str | None = None,
+    ) -> PersonHit | None:
+        hit = await super().enrich(
+            linkedin=linkedin, email=email, name=name, company=company, provider_id=provider_id
+        )
+        return None if hit is None else replace(hit, title="", company="")
+
+
+async def test_a_pasted_url_is_looked_up_once_even_when_pdl_has_no_title_for_it(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await with_pdl(session, make_user)
+    monkeypatch.setattr(sourcer, "people_search", lambda _user: _Untitled())
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "import_people",
+        {"notes": ""},
+        role=SOURCER,
+        inputs=RunInputs(body="https://www.linkedin.com/in/between-jobs"),
+    )
+    assert not failed
+    assert out["added"] == 1
+    assert ctx.credits == 1
+
+
+async def test_a_person_pdl_labels_personal_keeps_that_address_first(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await with_pdl(session, make_user)
+    lucas = next(p for p in fake_people.POOL if p.name == "Lucas Bergeron")
+    _, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "import_people",
+        {"notes": ""},
+        role=SOURCER,
+        inputs=RunInputs(body=lucas.linkedin or ""),
+    )
+    assert not failed
+    [cid] = items(out["candidate_ids"])
+    c = await session.get(Candidate, uuid.UUID(string(cid)))
+    assert c is not None
+    person = await session.get(Person, c.person_id)
+    assert person is not None
+    await session.refresh(person)
+    assert [(r.email, r.kind) for r in addresses.ordered(person.emails)] == [
+        ("lucas.bergeron@personal.example", "personal"),
+        ("lucas@brightledger.example", "work"),
+    ]

@@ -20,8 +20,10 @@ export interface Session {
     setRules: (rules: Rules) => void;
     /** Keep the shell in step after Pause everything or Resume. */
     setPaused: (pausedAt: string | null) => void;
-    /** Ends the session and goes to `to` (sign-in by default). */
-    signOut: (to?: string) => Promise<void>;
+    /** Ends the session and goes to `to` (sign-in by default). With `before`, that runs first
+      and the session ends only once it succeeds; a 401 meanwhile is expected and ignored, and a
+      failure is thrown with the session kept. Only the first of overlapping calls has effect. */
+    signOut: (to?: string, before?: () => Promise<void>) => Promise<void>;
 }
 
 export const SessionContext = createContext<Session | null>(null);

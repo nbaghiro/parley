@@ -499,3 +499,27 @@ async def test_after_reconnecting_as_another_address_the_new_mailbox_is_caught_u
     assert result.caught_up
     assert len(result.replies) == 1
     assert result.mailbox == new
+
+
+async def test_a_reply_to_an_email_gmail_never_confirmed_is_still_recorded(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """Gmail took the intro but its answer was lost, so Parley doesn't know its thread yet. A
+    reply naming the intro's Message-ID still reaches the candidate."""
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup, stage="contacted")
+    intro = await outreach.message(session, setup, c, status="sending")
+    assert setup.connection is not None
+    start = await mail.sync(setup.connection.id)
+    assert start.history_id is not None
+
+    person = await outreach.person_of(session, c)
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Sounds good."
+    )
+    fake_outreach.deliver("avery@example.com", raw, thread_id="thread-parley-never-saw")
+    result = await mail.sync(setup.connection.id, since=start.history_id)
+    assert len(result.replies) == 1
+    row = await session.get(Message, result.replies[0])
+    assert row is not None
+    assert row.candidate_id == c.id

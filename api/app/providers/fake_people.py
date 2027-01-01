@@ -89,6 +89,8 @@ def _person(
                 }
             )
         )
+    work_email = f"{slug.split('-')[0]}@{domain}"
+    personal_email = f"{slug.replace('-', '.')}@personal.example"
     return PersonHit(
         provider="pdl",
         provider_id=f"fake-{n:02d}",
@@ -96,10 +98,11 @@ def _person(
         title=title,
         company=company,
         location=location,
-        emails=[
-            *([f"{slug.split('-')[0]}@{domain}"] if work else []),
-            *([f"{slug.replace('-', '.')}@personal.example"] if personal else []),
-        ],
+        emails=[*([work_email] if work else []), *([personal_email] if personal else [])],
+        kinds={
+            **({work_email: "work"} if work else {}),
+            **({personal_email: "personal"} if personal else {}),
+        },
         linkedin=f"https://www.linkedin.com/in/{slug}-fake",
         skills=skills,
         years=years,

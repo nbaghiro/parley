@@ -181,6 +181,25 @@ async def test_a_description_on_today_creates_a_search(
     assert created.actor == "parley"
 
 
+async def test_guidance_from_today_adds_to_the_searchs_guidance(
+    client: AsyncClient, make_user: MakeUser, llm: FakeLLM, session: AsyncSession
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    path = f"/api/searches/{setup.search.id}"
+    r, _ = await send(client, "Never mention the salary range.", search_id=str(setup.search.id))
+    assert r.status_code == 200, r.text
+
+    r, events = await send(client, "Always lead with the team for the payments search.")
+    assert r.status_code == 200, r.text
+    assert "added that to the plan's guidance" in text_of(events)
+    guidance = (await client.get(path)).json()["brief"]["guidance"]["value"]
+    assert guidance == [
+        "Never mention the salary range.",
+        "Always lead with the team for the payments search.",
+    ]
+
+
 async def test_an_attached_file_is_read_and_shown(
     client: AsyncClient, make_user: MakeUser, llm: FakeLLM, session: AsyncSession
 ) -> None:

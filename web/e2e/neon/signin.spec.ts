@@ -201,6 +201,42 @@ test("Forgot password sets a new one with a code and signs in, and the old passw
     await expect(todayHeading(page, name)).toBeVisible();
 });
 
+test("changing the password from Settings signs in with the new one, ends the other session and comes back to Settings", async ({
+    page,
+    browser,
+    request,
+}) => {
+    const { email, name } = await account(request, "neon.change");
+    const other = await browser.newContext({ baseURL: ORIGIN });
+    const elsewhere = await other.newPage();
+    await elsewhere.goto("/signin?next=%2Fsettings");
+    await signInWithPassword(elsewhere, email);
+    await expect(elsewhere.getByTestId("account-email")).toHaveText(email);
+
+    await page.goto("/signin?next=%2Fsettings");
+    await signInWithPassword(page, email);
+    await expect(page.getByTestId("account-email")).toHaveText(email);
+    await page.getByRole("link", { name: "Change your password" }).click();
+    await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Back to Settings" })).toBeVisible();
+    await page.getByRole("button", { name: "Email me a code" }).click();
+    await page.getByLabel("Code").fill(CODE);
+    await page.getByLabel("New password").fill("a changed password");
+    await page.getByRole("button", { name: "Set password and sign in" }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByTestId("account-email")).toHaveText(email);
+
+    await elsewhere.reload();
+    await expect(elsewhere).toHaveURL(/\/signin\?next=%2Fsettings$/);
+    await other.close();
+
+    await signOutFromSettings(page);
+    await signInWithPassword(page, email);
+    await expect(page.getByRole("alert")).toHaveText(WRONG_PASSWORD);
+    await signInWithPassword(page, email, "a changed password");
+    await expect(todayHeading(page, name)).toBeVisible();
+});
+
 test("Continue with Google leaves the page and comes back signed in to the page asked for", async ({
     page,
 }) => {
@@ -265,6 +301,62 @@ test("deleting the account from Settings signs out, and the password no longer s
     await page.goto("/signin");
     await signInWithPassword(page, email);
     await expect(page.getByRole("alert")).toHaveText(WRONG_PASSWORD);
+});
+
+test("a request that fails while the account is being deleted doesn't send the recruiter to sign in", async ({
+    page,
+    request,
+}) => {
+    const { email } = await account(request, "neon.delete-race");
+    // Settings reads the rules when it opens. That read is held until the deletion has answered,
+    // so the API refuses it for an account that no longer exists while the sign-out that follows
+    // the deletion is still on its way. Any second sign-out waits for the first to finish.
+    let deleted: () => void = () => undefined;
+    const gone = new Promise<void>((resolve) => {
+        deleted = resolve;
+    });
+    let refused: () => void = () => undefined;
+    const read = new Promise<void>((resolve) => {
+        refused = resolve;
+    });
+    let signedOut: () => void = () => undefined;
+    const first = new Promise<void>((resolve) => {
+        signedOut = resolve;
+    });
+    page.on("requestfinished", (r) => {
+        const path = new URL(r.url()).pathname;
+        if (path === "/api/me" && r.method() === "DELETE") deleted();
+        if (path === "/api/settings" && r.method() === "GET") refused();
+    });
+    await page.route("**/api/settings", async (route) => {
+        if (route.request().method() === "GET") await gone;
+        await route.continue();
+    });
+    let signOuts = 0;
+    await page.route("**/api/auth/sign-out", async (route) => {
+        signOuts += 1;
+        if (signOuts > 1) {
+            await first;
+            await route.continue();
+            return;
+        }
+        await read;
+        const response = await route.fetch();
+        await route.fulfill({ response });
+        signedOut();
+    });
+
+    await page.goto("/signin?next=%2Fsettings");
+    await signInWithPassword(page, email);
+    await expect(page.getByTestId("account-email")).toHaveText(email);
+    await page.getByRole("button", { name: "Delete account" }).click();
+    await page.getByLabel(`Type ${email} to confirm`).fill(email);
+    await page.getByRole("button", { name: "Delete my account" }).click();
+    await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
+    await first;
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
+    expect(signOuts).toBe(1);
 });
 
 /** The code step's resend button, while it counts down and once it can send again. */
@@ -389,7 +481,7 @@ test("a recruiter signed in through the cookie session creates a search, edits i
     await page.getByLabel("Postal address").fill("300 Front St W, Toronto ON");
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await expect(
-        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
     ).toBeVisible();
     expect(writes.map((w) => w.call)).toEqual(
         expect.arrayContaining(["POST /api/searches", "POST /api/act", "PUT /api/settings"]),

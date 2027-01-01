@@ -48,6 +48,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const [status, setStatus] = useState<SessionStatus>("loading");
     const [me, setMe] = useState<Me | null>(null);
     const statusRef = useRef(status);
+    // Set while the session is ending (or about to, with `signOut`'s `before`), so a 401 from a
+    // request still in flight, or a second sign-out, can't send the recruiter somewhere else.
+    const leaving = useRef(false);
 
     useEffect(() => {
         statusRef.current = status;
@@ -55,6 +58,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     const apply = useCallback((outcome: Outcome) => {
         if ("me" in outcome) {
+            leaving.current = false;
             setMe(outcome.me);
             setStatus("authed");
             return { me: outcome.me, error: null };
@@ -66,7 +70,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     const refresh = useCallback(() => load().then(apply), [apply]);
 
-    const end = useCallback(async (to: string) => {
+    const end = useCallback(async (to: string, before?: () => Promise<void>) => {
+        if (leaving.current) return;
+        leaving.current = true;
+        if (before) {
+            try {
+                await before();
+            } catch (error) {
+                leaving.current = false;
+                throw error;
+            }
+        }
         try {
             await getAuth().signOut();
         } catch {
@@ -109,7 +123,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         );
     }, []);
 
-    const signOut = useCallback((to = "/signin") => end(to), [end]);
+    const signOut = useCallback(
+        (to = "/signin", before?: () => Promise<void>) => end(to, before),
+        [end],
+    );
 
     const value = useMemo<Session>(
         () => ({ status, me, refresh, setRules, setPaused, signOut }),

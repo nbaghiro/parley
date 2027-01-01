@@ -699,6 +699,51 @@ async def test_google_removes_a_strangers_unproven_password(
     assert r.status_code == 401
 
 
+async def test_a_strangers_sign_up_name_doesnt_survive_the_owners_password_reset(
+    web: AsyncClient, app: FastAPI, stand_in: StandIn
+) -> None:
+    """Someone signs up with another person's address and a name of their choosing, and never
+    enters the code. The owner is told the address has an account, resets the password and
+    confirms the address: the account and its email footer carry the owner's address, not the
+    stranger's name."""
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Origin": auth.origin(get_settings().app_url)},
+    ) as stranger:
+        body = {"name": "Not Vic", "email": "vic@example.com", "password": "stranger pw 1"}
+        assert (await stranger.post("/api/auth/sign-up", json=body)).json() == {"next": "code"}
+
+    owner = {"name": "Vic Owner", "email": "vic@example.com", "password": "owner pw 12"}
+    assert (await web.post("/api/auth/sign-up", json=owner)).json() == {"next": "sign-in"}
+    await web.post("/api/auth/reset", json={"email": "vic@example.com"})
+    r = await web.post(
+        "/api/auth/reset",
+        json={"email": "vic@example.com", "code": CODE, "password": "owner pw 12"},
+    )
+    assert r.json() == {"next": "verify", "user": None}
+    r = await web.post("/api/auth/verify", json={"email": "vic@example.com", "code": CODE})
+    assert r.json() == {"next": "signed-in", "user": {"email": "vic@example.com", "name": "vic"}}
+    me = (await web.get("/api/me")).json()
+    assert me["user"]["name"] == "vic"
+    assert me["rules"]["footer"]["name"] == "vic"
+    # The password the owner chose still signs in.
+    web.cookies.clear()
+    r = await web.post(
+        "/api/auth/sign-in", json={"email": "vic@example.com", "password": "owner pw 12"}
+    )
+    assert r.json()["next"] == "signed-in"
+
+
+async def test_a_sign_up_keeps_its_name_when_its_code_is_entered(
+    web: AsyncClient, stand_in: StandIn
+) -> None:
+    """Without a reset in between, the name chosen at sign-up is the one the code confirms."""
+    r = await signed_up(web)
+    assert r.json()["user"] == {"email": "riley@example.com", "name": "Riley Morgan"}
+    assert (await web.get("/api/me")).json()["rules"]["footer"]["name"] == "Riley Morgan"
+
+
 async def test_a_code_sign_in_keeps_a_proven_password(web: AsyncClient, stand_in: StandIn) -> None:
     """An account whose address was proven at sign-up keeps its password when its owner signs
     in with a code instead."""

@@ -23,7 +23,7 @@ from typing import Final
 import httpx
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from app.imports import emails_in, normalize_linkedin
+from app.imports import emails_in, labelled, normalize_linkedin
 from app.providers.people import COUNTRIES, PersonHit, ProviderError, Query, SearchPage
 from app.shapes import CareerItem
 from app.tables import Json
@@ -79,10 +79,13 @@ def _titled(text: str) -> str:
     return text.title() if text and text == text.lower() else text
 
 
+def _personal(rec: _Record) -> list[str]:
+    listed = rec.personal_emails if isinstance(rec.personal_emails, list) else []
+    return [_str(v) for v in (rec.recommended_personal_email, *listed)]
+
+
 def _emails(rec: _Record) -> list[str]:
-    personal = rec.personal_emails if isinstance(rec.personal_emails, list) else []
-    values = (rec.work_email, rec.recommended_personal_email, *personal)
-    return emails_in(_str(v) for v in values)
+    return emails_in([_str(rec.work_email), *_personal(rec)])
 
 
 def _career(rec: _Record) -> list[CareerItem]:
@@ -151,6 +154,7 @@ def _normalize(rec: _Record, searched_cities: list[str] | None = None) -> Person
         company=_titled(_str(rec.job_company_name)),
         location=_location(rec, searched_cities or []),
         emails=_emails(rec),
+        kinds=labelled(work=[_str(rec.work_email)], personal=_personal(rec)),
         linkedin=normalize_linkedin(_str(rec.linkedin_url)),
         skills=[s for s in skills if s],
         years=(

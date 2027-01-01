@@ -39,6 +39,30 @@ async def test_read_and_replace_rules(
     assert entry.search_id is None
 
 
+async def test_a_save_changes_only_the_fields_it_sends(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    sign_in(client, await make_user())
+    r = await client.put("/api/settings", json={"daily_limit": 12})
+    assert r.status_code == 200, r.text
+    footer = {"name": "Rae Chen", "address": "100 King St W, Toronto ON"}
+    r = await client.put("/api/settings", json={"footer": footer, "brief_at": "06:30"})
+    assert r.status_code == 200, r.text
+
+    rules = (await client.get("/api/settings")).json()
+    assert rules["daily_limit"] == 12
+    assert rules["footer"] == footer
+    assert rules["brief_at"] == "06:30"
+    assert rules["quiet_hours"] == {"from": "19:00", "to": "08:00", "tz": "America/Toronto"}
+    entries = await session.scalars(
+        select(Activity).where(Activity.verb == "rules.changed").order_by(Activity.created_at)
+    )
+    assert [e.data for e in entries] == [
+        {"fields": ["daily_limit"]},
+        {"fields": ["brief_at", "footer"]},
+    ]
+
+
 async def test_bad_rules_are_refused(client: AsyncClient, make_user: MakeUser) -> None:
     sign_in(client, await make_user())
     rules = (await client.get("/api/settings")).json()

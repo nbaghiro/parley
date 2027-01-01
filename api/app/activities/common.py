@@ -17,8 +17,9 @@ from email.utils import format_datetime, formataddr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
-from app import crypto, outreach, turns
+from app import crypto, outreach, sending, turns
 from app.activity import record
 from app.db import get_sessionmaker
 from app.providers.gmail import GmailError, gmail_client, refresh_token_of
@@ -77,6 +78,10 @@ async def _keyed(session: AsyncSession, user_id: uuid.UUID, verb: str, key: str)
     return found is not None
 
 
+class NotInSentYet(ApplicationError):
+    """A note an earlier attempt gave Gmail isn't in Sent yet: look again, never send again."""
+
+
 def recruiter_message_id(user_id: uuid.UUID, key: str, sender: str) -> str:
     """The Message-ID of the note for `key`: the same on every attempt, so a retry can look for
     it in the Sent folder."""
@@ -91,8 +96,8 @@ async def email_recruiter(
     brief). Commits.
 
     Two-phase like outreach: a `recruiter.emailing` row is committed before Gmail is called.
-    When a retry finds it, Sent is searched for the note's Message-ID first, so a send Gmail
-    took but never confirmed isn't sent again. A failed search raises, to be retried."""
+    When a retry finds it, Sent is searched for the note's Message-ID, and the note is never
+    sent again. A failed search, or a miss soon after the attempt, raises to be retried."""
     if await _keyed(session, user.id, "recruiter.emailed", key):
         return True
     connection = await session.scalar(
@@ -110,14 +115,26 @@ async def email_recruiter(
     except crypto.Unsealable:
         return False
     rfc_id = recruiter_message_id(user.id, key, connection.handle)
-    if await _keyed(session, user.id, "recruiter.emailing", key):
+    tried_at = await session.scalar(
+        select(Activity.created_at).where(
+            Activity.user_id == user.id,
+            Activity.verb == "recruiter.emailing",
+            Activity.data["key"].astext == key,
+        )
+    )
+    if tried_at is not None:
         if await gmail.find_sent(token, mailbox=connection.handle, rfc_id=rfc_id) is not None:
             return await _sent(session, user, key)
-    else:
-        await record(
-            session, user_id=user.id, actor="system", verb="recruiter.emailing", data={"key": key}
-        )
-        await session.commit()
+        # Gmail's search can trail a send, so a miss soon after the attempt is looked at again.
+        # Still missing `LOOK_AGAIN` later, it's given up rather than risk a second note.
+        if datetime.now(UTC) - tried_at < sending.LOOK_AGAIN:
+            raise NotInSentYet("The note isn't in Sent yet; looking again.")
+        log.warning("a note to the recruiter (%s) may not have gone: it isn't in Sent", key)
+        return False
+    await record(
+        session, user_id=user.id, actor="system", verb="recruiter.emailing", data={"key": key}
+    )
+    await session.commit()
     email = EmailMessage(policy=outreach.SEND_POLICY)
     email["From"] = formataddr(("Parley", connection.handle))
     email["To"] = formataddr((outreach.one_line(user.name), user.email))

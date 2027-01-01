@@ -133,7 +133,7 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
     await page.getByLabel("Postal address").fill(ADDRESS);
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await expect(
-        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
     ).toBeVisible();
 
     // Now it can go, with the address and an unsubscribe link in its footer.

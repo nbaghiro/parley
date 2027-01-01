@@ -3,19 +3,11 @@
 Every query is scoped to the signed-in recruiter. A search that belongs to someone else answers
 404, the same as one that doesn't exist.
 
-`PATCH {status, closed_reason?}` allows the moves the search screen offers:
-
-- to `running` (Start or Resume), with the same checks as the plan card's `start`;
-- to `paused` only from `running`;
-- to `closed` from any open status, with a reason (`filled` or `cancelled`, default
-  `cancelled`);
-- back to `draft` never.
-
-`PATCH {rules}` changes the search's own rules (autonomy, target, sequence, answers, hand-off
-triggers); a key set to null goes back to the recruiter's default.
-
-Pausing, resuming and closing also have their own routes: `POST /api/searches/{id}/pause`,
-`/resume` and `/close {reason}`.
+A draft starts from its plan card (`POST /api/act {verb: start}`). After that,
+`POST /api/searches/{id}/pause`, `/resume` and `/close {reason}` move it: pause only from
+`running`, resume only from `paused`, and close from any open status as `filled` or
+`cancelled`. `PATCH {rules}` changes the search's own rules (autonomy, target, sequence,
+answers, hand-off triggers); a key set to null goes back to the recruiter's default.
 
 Each search carries its status line ("Running · 18 in outreach · next send tomorrow 9:00"),
 worked out in the recruiter's time zone, and its pipeline counts by stage.
@@ -35,7 +27,7 @@ from app import decisions, searches, status
 from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
-from app.refusals import ActionRefused, BadArgs
+from app.refusals import BadArgs
 from app.shapes import Brief, NextStep, Rules, SearchRules, effective_rules
 from app.stage import IN_OUTREACH
 from app.tables import Candidate, ClosedReason, Json, Search, SearchStatus, Stage, User
@@ -95,9 +87,7 @@ class Close(BaseModel):
 
 
 class SearchPatch(BaseModel):
-    status: SearchStatus | None = None
-    closed_reason: ClosedReason | None = None
-    rules: Json | None = None
+    rules: Json
 
 
 async def _pipelines(
@@ -237,10 +227,7 @@ async def patch_search(
 ) -> SearchOut:
     search = await owned_search(session, user, search_id)
     try:
-        if body.rules is not None:
-            await searches.set_rules(session, search, body.rules, actor="you")
-        if body.status is not None:
-            await change_status(session, search, body.status, body.closed_reason)
+        await searches.set_rules(session, search, body.rules, actor="you")
     except BadArgs as e:
         raise problem(422, "bad_rules", str(e)) from None
     return await search_out(session, user, search)
@@ -249,7 +236,7 @@ async def patch_search(
 @router.post("/searches/{search_id}/pause", response_model=SearchOut, responses=errors(404, 409))
 async def pause_search(search_id: uuid.UUID, user: CurrentUser, session: Session) -> SearchOut:
     search = await owned_search(session, user, search_id)
-    await change_status(session, search, "paused")
+    await searches.pause(session, search, actor="you")
     return await search_out(session, user, search)
 
 
@@ -269,23 +256,3 @@ async def close_search(
     search = await owned_search(session, user, search_id)
     await searches.close(session, search, body.reason, actor="you")
     return await search_out(session, user, search)
-
-
-async def change_status(
-    session: AsyncSession,
-    search: Search,
-    to: SearchStatus,
-    reason: ClosedReason | None = None,
-) -> None:
-    if to == search.status:
-        return
-    if search.status == "closed":
-        raise ActionRefused("This search is closed. Start a new search to hire for it again.")
-    if to == "running":
-        await searches.start(session, search, actor="you")
-    elif to == "paused":
-        await searches.pause(session, search, actor="you")
-    elif to == "closed":
-        await searches.close(session, search, reason or "cancelled", actor="you")
-    else:
-        raise ActionRefused("A search can't go back to draft. Pause it or close it instead.")

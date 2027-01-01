@@ -225,6 +225,10 @@ class CandidateWorkflow(Woken):
             return False
 
         if v.decision_id is not None:
+            if workflow.patched("candidate-send-now-ends-at-a-decision"):
+                # Send now got as far as the recruiter: what they approve later gets its grace
+                # period like any approved email.
+                self._input.send_now = False
             await self._show(
                 NextStep(
                     kind="wait_you",
@@ -358,6 +362,10 @@ class CandidateWorkflow(Woken):
                 await self._recheck()
                 return False
             self._input.held_id = p.id
-            await self._show(NextStep(kind="send", label=label, at=at, message_id=p.id))
+            if result.check == "paused":
+                # Resuming wakes the loop; the time is only when Parley looks again.
+                await self._show(NextStep(kind="none", label="Paused"))
+            else:
+                await self._show(NextStep(kind="send", label=label, at=at, message_id=p.id))
             await self._wait(until(workflow.now(), at))
         return False

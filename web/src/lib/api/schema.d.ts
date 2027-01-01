@@ -1037,8 +1037,6 @@ export interface components {
         Body_upload_file: {
             /** File */
             file: string;
-            /** Search Id */
-            search_id?: string | null;
         };
         /**
          * Brief
@@ -1628,10 +1626,6 @@ export interface components {
              * @enum {string}
              */
             kind: "reply" | "auto_reply" | "bounce" | "complaint" | "unrelated";
-            /** Message Id */
-            message_id?: string | null;
-            /** Sender */
-            sender?: string | null;
             /**
              * Sync
              * @default true
@@ -1663,7 +1657,7 @@ export interface components {
         Me: {
             /** Connections */
             connections: components["schemas"]["ConnectionSummary"][];
-            rules: components["schemas"]["Rules-Output"];
+            rules: components["schemas"]["Rules"];
             user: components["schemas"]["UserOut"];
         };
         /** MessageOut */
@@ -2139,6 +2133,8 @@ export interface components {
             created_at: string;
             /** Fit */
             fit: number | null;
+            /** Left Out */
+            left_out: string | null;
             /** Location */
             location: string;
             /** Name */
@@ -2187,7 +2183,7 @@ export interface components {
             brief: components["schemas"]["Brief"];
             /** Can Start */
             can_start: boolean;
-            effective: components["schemas"]["Rules-Output"];
+            effective: components["schemas"]["Rules"];
             /** Key */
             key: string;
             /** Missing */
@@ -2593,50 +2589,7 @@ export interface components {
          *     exist for the whole account (`daily_limit`, `quiet_hours`, `exclude`, `footer`,
          *     `brief_at`).
          */
-        "Rules-Input": {
-            /** Answers */
-            answers?: ("question" | "not_now" | "opt_out")[];
-            /**
-             * Autonomy
-             * @default intros
-             * @enum {string}
-             */
-            autonomy: "everything" | "intros" | "autopilot";
-            /**
-             * Brief At
-             * @default 07:00
-             */
-            brief_at: string;
-            /**
-             * Credits
-             * @default 500
-             */
-            credits: number;
-            /**
-             * Daily Limit
-             * @default 40
-             */
-            daily_limit: number;
-            exclude?: components["schemas"]["Exclude-Input"];
-            footer?: components["schemas"]["Footer-Input"];
-            /** Handoff */
-            handoff?: string[];
-            quiet_hours?: components["schemas"]["QuietHours-Input"];
-            /** Sequence */
-            sequence?: components["schemas"]["Step-Input"][];
-            /**
-             * Target
-             * @default 20
-             */
-            target: number;
-        };
-        /**
-         * Rules
-         * @description `user.rules`: the recruiter's defaults for every search, and the settings that only
-         *     exist for the whole account (`daily_limit`, `quiet_hours`, `exclude`, `footer`,
-         *     `brief_at`).
-         */
-        "Rules-Output": {
+        Rules: {
             /** Answers */
             answers: ("question" | "not_now" | "opt_out")[];
             /**
@@ -2673,6 +2626,32 @@ export interface components {
              */
             target: number;
         };
+        /**
+         * RulesChange
+         * @description `PUT /api/settings`: the fields of `user.rules` to replace. An absent key keeps what's
+         *     stored, so a screen (or an older tab) that sends only its own fields can't undo another's.
+         */
+        RulesChange: {
+            /** Answers */
+            answers?: ("question" | "not_now" | "opt_out")[] | null;
+            /** Autonomy */
+            autonomy?: ("everything" | "intros" | "autopilot") | null;
+            /** Brief At */
+            brief_at?: string | null;
+            /** Credits */
+            credits?: number | null;
+            /** Daily Limit */
+            daily_limit?: number | null;
+            exclude?: components["schemas"]["Exclude-Input"] | null;
+            footer?: components["schemas"]["Footer-Input"] | null;
+            /** Handoff */
+            handoff?: string[] | null;
+            quiet_hours?: components["schemas"]["QuietHours-Input"] | null;
+            /** Sequence */
+            sequence?: components["schemas"]["Step-Input"][] | null;
+            /** Target */
+            target?: number | null;
+        };
         /** SearchOut */
         SearchOut: {
             brief: components["schemas"]["Brief"];
@@ -2685,7 +2664,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
-            effective: components["schemas"]["Rules-Output"];
+            effective: components["schemas"]["Rules"];
             /** Id */
             id: string;
             /** Needs */
@@ -2707,14 +2686,10 @@ export interface components {
         };
         /** SearchPatch */
         SearchPatch: {
-            /** Closed Reason */
-            closed_reason?: ("filled" | "cancelled") | null;
             /** Rules */
-            rules?: {
+            rules: {
                 [key: string]: components["schemas"]["JsonValue"];
-            } | null;
-            /** Status */
-            status?: ("draft" | "running" | "paused" | "closed") | null;
+            };
         };
         /**
          * SearchRules
@@ -4837,15 +4812,6 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
             /** @description Unprocessable Content */
             422: {
                 headers: {
@@ -5702,7 +5668,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Rules-Output"];
+                    "application/json": components["schemas"]["Rules"];
                 };
             };
             /** @description Not signed in */
@@ -5725,7 +5691,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Rules-Input"];
+                "application/json": components["schemas"]["RulesChange"];
             };
         };
         responses: {
@@ -5735,7 +5701,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Rules-Output"];
+                    "application/json": components["schemas"]["Rules"];
                 };
             };
             /** @description Not signed in */

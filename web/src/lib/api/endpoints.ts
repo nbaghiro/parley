@@ -40,8 +40,11 @@ export function getSettings(): Promise<Rules> {
     return unwrap(api.GET("/api/settings"));
 }
 
-export function saveSettings(rules: Rules): Promise<Rules> {
-    return unwrap(api.PUT("/api/settings", { body: rules }));
+/** The fields of `user.rules` to replace; the API keeps the rest as stored. */
+export type RulesChange = Schema<"RulesChange">;
+
+export function saveSettings(change: RulesChange): Promise<Rules> {
+    return unwrap(api.PUT("/api/settings", { body: change }));
 }
 
 export type Usage = Schema<"Usage">;

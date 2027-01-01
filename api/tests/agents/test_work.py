@@ -54,6 +54,27 @@ async def test_a_paused_search_isnt_sourced(session: AsyncSession, make_user: Ma
     assert await session.scalar(select(func.count()).select_from(Candidate)) == 0
 
 
+async def test_a_round_scores_everyone_an_import_left_waiting(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    for n in range(60):
+        await outreach.candidate(
+            session,
+            setup,
+            name=f"Person Number{n}",
+            stage="new",
+            company=f"Company {n}",
+            verified=None,
+            verdicts=[],
+        )
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
+    waiting = await session.scalar(
+        select(func.count()).select_from(Candidate).where(Candidate.fit.is_(None))
+    )
+    assert waiting == 0
+
+
 async def test_writing_a_step_drafts_it_and_asks(
     session: AsyncSession, make_user: MakeUser
 ) -> None:

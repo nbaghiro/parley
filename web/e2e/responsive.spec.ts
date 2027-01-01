@@ -121,7 +121,7 @@ test("Settings on a phone: the fields fit and Save changes saves", async ({ page
     await expectInsideWidth(save);
     await save.click();
     await expect(
-        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
     ).toBeVisible();
     await expectNoSideScroll(page);
 });

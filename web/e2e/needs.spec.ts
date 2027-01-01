@@ -1,7 +1,10 @@
 import {
     expect,
     test,
+    anotherContacted,
     candidateRow,
+    contactedCandidate,
+    deliver,
     draftCard,
     messagesOf,
     openAs,
@@ -12,9 +15,11 @@ import {
     reviewItems,
     personCard,
     personSheet,
+    replyCard,
     sourced,
     eventually,
     waitForDecisions,
+    waitForSent,
 } from "./helpers";
 import { must } from "../src/test/must";
 
@@ -200,4 +205,43 @@ test("E edits the message in focus in Needs you, and Ctrl+Enter saves it", async
                 )?.body,
         )
         .toContain("a short note about a backend role");
+});
+
+test("A marks the hand-off in focus handled, then A sends the answer on the reply in focus", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const c = await contactedCandidate(request);
+    const { account, search, candidateId, name } = c;
+    const other = await anotherContacted(request, c);
+    const otherId = other.candidateId;
+
+    await deliver(request, account, candidateId, "Sounds good, I'd be happy to talk.");
+    await deliver(request, account, otherId, "What does on-call look like for this team?");
+    await waitForDecisions(request, account, "handoff", 1, { candidate: candidateId });
+    await waitForDecisions(request, account, "reply", 1, { candidate: otherId });
+
+    await openAs(page, account, "/needs");
+    const handoff = personCard(page, name);
+    const reply = replyCard(page, other.name);
+    await expect(reply).toBeVisible();
+    await page.keyboard.press("j");
+    await expect(handoff).toBeFocused();
+    await page.keyboard.press("a");
+    await expect(handoff.getByRole("status")).toHaveText(
+        `Marked handled. ${name} is off Needs you.`,
+    );
+    await expect(reply).toBeFocused();
+    await page.keyboard.press("a");
+    await expect(reply.getByTestId("reply-status")).toHaveText(/^Approved\./);
+
+    await expect
+        .poll(async () => (await candidateRow(request, account, search.id, candidateId)).stage)
+        .toBe("handed_off");
+    const [answer] = await waitForSent(request, account, otherId, 2);
+    expect(must(answer).text).not.toBe("");
+    await page.reload();
+    await expect(personCard(page, name)).toHaveCount(0);
+    await expect(replyCard(page, other.name)).toHaveCount(0);
 });

@@ -73,11 +73,9 @@ export function applyEvent(reply: StreamingReply, event: StreamEvent): Streaming
         case "done":
             return { ...reply, status: null };
         case "error":
-            return {
-                ...reply,
-                status: null,
-                error: event.text ? `${STREAM_FAILED} ${event.text}` : STREAM_FAILED,
-            };
+            // The API's text is a whole sentence already; the fallback is for a stream that
+            // ended without one.
+            return { ...reply, status: null, error: event.text || STREAM_FAILED };
     }
 }
 
@@ -109,10 +107,15 @@ export function mergeLatest(current: readonly Turn[], page: readonly Turn[]): Tu
     ];
 }
 
-/** The turns in `next` that `current` doesn't have. */
-export function arrivals(current: readonly Turn[], next: readonly Turn[]): Turn[] {
-    const seen = new Set(current.map((m) => m.id));
-    return next.filter((m) => !seen.has(m.id));
+/** The turns in `next` that `current` doesn't have, or has with other words or cards: Parley's
+    turn is stored empty while it's written (in another tab, or before a reload), and fills in
+    later. */
+export function changes(current: readonly Turn[], next: readonly Turn[]): Turn[] {
+    const shown = new Map(current.map((m) => [m.id, m]));
+    return next.filter((m) => {
+        const before = shown.get(m.id);
+        return before?.body !== m.body || JSON.stringify(before.cards) !== JSON.stringify(m.cards);
+    });
 }
 
 /** What's left of the streamed reply once the stored turns are read: the API writes a failure
@@ -130,7 +133,7 @@ type SendResult = { ok: true } | { ok: false; error: string };
 
 interface ConversationOptions {
     onReplyDone?: (cards: CardRef[]) => void;
-    /** Turns that arrived on a poll, not from the recruiter's own send. */
+    /** Turns that arrived or changed on a poll, not from the recruiter's own send. */
     onArrived?: (turns: Turn[]) => void;
     /** Read the latest page this often (ms) while the tab is visible; 0 or unset to not poll. */
     pollMs?: number;
@@ -218,9 +221,14 @@ export function useConversation(searchId: string | null, options: ConversationOp
                         }));
                         return;
                     }
-                    const fresh = arrivals(now.turns, page.turns);
+                    const fresh = changes(now.turns, page.turns);
                     if (fresh.length === 0) return;
-                    setState((st) => ({ ...st, turns: mergeLatest(st.turns, page.turns) }));
+                    setState((st) => ({
+                        ...st,
+                        turns: mergeLatest(st.turns, page.turns),
+                        // A reply whose stream broke stays on screen until Parley's turn shows up.
+                        reply: fresh.some((t) => t.speaker === "parley") ? null : st.reply,
+                    }));
                     onArrived.current?.(fresh);
                 })
                 .catch(() => {

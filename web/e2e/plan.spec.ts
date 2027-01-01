@@ -29,6 +29,7 @@ import {
     searchOf,
     send,
     signedInAt,
+    sidebar,
     expectStatus,
 } from "./helpers";
 import { must } from "../src/test/must";
@@ -38,6 +39,7 @@ import { must } from "../src/test/must";
    and on the card, and Start sets the search running, which starts its SearchWorkflow. */
 
 const PDF_FIXTURE = fileURLToPath(new URL("./fixtures/job-description.pdf", import.meta.url));
+const SCAN_FIXTURE = fileURLToPath(new URL("./fixtures/scan.pdf", import.meta.url));
 
 test("a pasted description becomes a plan, edited in chat and on the card, then started", async ({
     page,
@@ -430,13 +432,23 @@ test("the composer refuses files it can't take, lets one be removed, and a sugge
         page.getByText("huge.txt is larger than 10 MB. Attach a smaller file or paste the text."),
     ).toBeVisible();
 
+    // A PDF with no text passes the checks in the page, and the API says why it can't be read.
+    await input.setInputFiles(SCAN_FIXTURE);
+    await expect(
+        page.getByText(
+            "scan.pdf couldn't be uploaded. This PDF has no text Parley can read. It may be a scan; paste the text instead.",
+        ),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+
     await input.setInputFiles(PDF_FIXTURE);
     const attached = page.getByRole("list", { name: "Attached files" });
     await expect(attached.getByText("2 pages")).toBeVisible();
-    for (const name of ["photo.png", "huge.txt", "job-description.pdf"])
+    for (const name of ["photo.png", "huge.txt", "scan.pdf", "job-description.pdf"])
         await attached.getByRole("button", { name: `Remove ${name}` }).click();
     await expect(attached).toHaveCount(0);
     await expect(page.getByText("photo.png isn't a PDF")).toHaveCount(0);
+    await expect(page.getByText("scan.pdf couldn't be uploaded.")).toHaveCount(0);
 
     // Sent with the button, not Enter, and with no file on it.
     await page.getByLabel("Job description").fill(JOB_DESCRIPTION);
@@ -461,4 +473,174 @@ test("the composer refuses files it can't take, lets one be removed, and a sugge
     await expect(part(card, "Fit line")).toContainText("85");
     const [search] = await searchesOf(request, account);
     expect((await searchOf(request, account, must(search).id)).brief.line.value).toBe(85);
+});
+
+test("renaming the role on the card renames the search everywhere, and a reload keeps it", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "drafting", "/");
+    const [summary] = await searchesOf(request, account);
+    const id = must(summary).id;
+    await page.goto(`/searches/${id}?view=plan`);
+    const role = part(planCard(page, must(summary).title), "Role");
+    await role.getByRole("button", { name: "Edit role" }).click();
+    const renamed = "Staff Backend Engineer, Payments";
+    await role.getByLabel("Title", { exact: true }).fill(renamed);
+    await role.getByRole("button", { name: "Save" }).click();
+
+    const link = sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: renamed });
+    for (const reloaded of [false, true]) {
+        if (reloaded) await page.reload();
+        await expect(part(planCard(page, renamed), "Role")).toContainText(renamed);
+        await expect(page.getByRole("heading", { level: 1 })).toHaveText(renamed);
+        await expect(page.getByTitle("About this search")).toContainText(renamed);
+        await expect(link).toBeVisible();
+    }
+    expect((await searchOf(request, account, id)).title).toBe(renamed);
+});
+
+test("a guidance line from chat in one tab shows on the plan in another, and an edit there keeps it", async ({
+    page,
+    context,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "drafting", "/");
+    const [summary] = await searchesOf(request, account);
+    const id = must(summary).id;
+    const before = (await searchOf(request, account, id)).brief.guidance.value;
+    await page.goto(`/searches/${id}`);
+    const other = await context.newPage();
+    await other.goto(`/searches/${id}?view=plan`);
+    const guidance = part(planCard(other, must(summary).title), "Guidance");
+    await expect(guidance).toBeVisible();
+
+    await send(page, "Never mention the salary range.");
+    await replied(page);
+    await expect(guidance).toContainText("Never mention the salary range.");
+
+    await guidance.getByRole("button", { name: "Edit guidance" }).click();
+    const box = guidance.getByLabel("Standing instructions for Parley's writing");
+    const shown = await box.inputValue();
+    expect(shown).toContain("Never mention the salary range.");
+    await box.fill(`${shown}\nAlways lead with the team.`);
+    await guidance.getByRole("button", { name: "Save" }).click();
+    await expect(box).toHaveCount(0);
+    await expect(guidance).toContainText("Always lead with the team.");
+    await expect
+        .poll(async () => (await searchOf(request, account, id)).brief.guidance.value)
+        .toEqual([...before, "Never mention the salary range.", "Always lead with the team."]);
+});
+
+test("a plan section opened while Parley is still replying stays open with what was typed", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "drafting", "/");
+    const [summary] = await searchesOf(request, account);
+    const id = must(summary).id;
+    await page.goto(`/searches/${id}`);
+    await send(page, "Raise the fit line to 82 simulate a slow reply");
+
+    const busy = thread(page).locator('article[aria-busy="true"]');
+    const streaming = part(
+        busy.getByRole("region", { name: `Plan: ${must(summary).title}` }),
+        "Fit line",
+    );
+    await streaming.getByRole("button", { name: "Edit fit line" }).click({ timeout: 20_000 });
+    await streaming.getByLabel("Propose people scoring at or above").fill("77");
+    await replied(page);
+    await expect(busy).toHaveCount(0);
+
+    const line = part(planCard(page, must(summary).title).last(), "Fit line");
+    await expect(line.getByLabel("Propose people scoring at or above")).toHaveValue("77");
+    await line.getByRole("button", { name: "Save" }).click();
+    await expect(line).toContainText("77");
+    expect((await searchOf(request, account, id)).brief.line.value).toBe(77);
+});
+
+test("a section editor refuses a value it can't save, and Cancel or Escape leaves the plan as it was", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "drafting", "/");
+    const [summary] = await searchesOf(request, account);
+    const id = must(summary).id;
+    const before = (await searchOf(request, account, id)).brief;
+    await page.goto(`/searches/${id}?view=plan`);
+    const card = planCard(page, must(summary).title);
+
+    const role = part(card, "Role");
+    await role.getByRole("button", { name: "Edit role" }).click();
+    await role.getByLabel("Title", { exact: true }).fill("");
+    await role.getByRole("button", { name: "Save" }).click();
+    await expect(role.getByRole("alert")).toHaveText("Give the role a title.");
+    await role.getByRole("button", { name: "Cancel" }).click();
+    await expect(role.getByLabel("Title", { exact: true })).toHaveCount(0);
+
+    const criteria = part(card, "Who to look for");
+    await criteria.getByRole("button", { name: "Edit who to look for" }).click();
+    for (const label of ["Must have", "Nice to have", "Titles"])
+        await criteria.getByLabel(label, { exact: true }).fill("");
+    await criteria.getByRole("button", { name: "Save" }).click();
+    await expect(criteria.getByRole("alert")).toHaveText(
+        "Add at least one must-have, nice-to-have or title.",
+    );
+    await criteria.getByRole("button", { name: "Cancel" }).click();
+
+    const rubric = part(card, "How I'll score");
+    await rubric.getByRole("button", { name: "Edit how i'll score" }).click();
+    await rubric.getByLabel("Weight for line 1").fill("150");
+    await rubric.getByRole("button", { name: "Save" }).click();
+    await expect(rubric.getByRole("alert")).toHaveText("Weights are whole numbers from 0 to 100.");
+    await rubric.getByLabel("Weight for line 1").press("Escape");
+    await expect(rubric.getByLabel("Weight for line 1")).toHaveCount(0);
+
+    await page.reload();
+    await expect(part(planCard(page, must(summary).title), "Role")).toContainText(
+        before.role.value.title,
+    );
+    const after = (await searchOf(request, account, id)).brief;
+    expect(after.role).toEqual(before.role);
+    expect(after.criteria).toEqual(before.criteria);
+    expect(after.rubric).toEqual(before.rubric);
+});
+
+test("a message takes up to five files, and a send that doesn't go through keeps them", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "drafting", "/");
+    const [summary] = await searchesOf(request, account);
+    await page.goto(`/searches/${must(summary).id}`);
+    const note = (n: number) => ({
+        name: `note-${String(n)}.txt`,
+        mimeType: "text/plain",
+        buffer: Buffer.from(`Note ${String(n)} about the role.`),
+    });
+    await page.getByTestId("attach-input").setInputFiles([1, 2, 3, 4, 5, 6].map(note));
+    const attached = page.getByRole("list", { name: "Attached files" });
+    await expect(
+        page.getByText("note-6.txt wasn't attached. A message takes up to five files."),
+    ).toBeVisible();
+    await attached.getByRole("button", { name: "Remove note-6.txt" }).click();
+    await expect(attached.getByRole("listitem")).toHaveCount(5);
+
+    // The connection drops before the API has the message: the text and the files come back.
+    await page.route("**/api/chat", (route) => route.abort("failed"));
+    await send(page, "Notes from the hiring manager.");
+    await expect(page.getByText("Parley's server can't be reached.")).toBeVisible();
+    await expect(page.getByLabel("Message Parley")).toHaveValue("Notes from the hiring manager.");
+    await expect(attached.getByRole("listitem")).toHaveCount(5);
+    await page.unroute("**/api/chat");
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const mine = thread(page)
+        .getByRole("article", { name: /, you$/ })
+        .last();
+    await expect(mine.getByRole("region", { name: /^File: note-/ })).toHaveCount(5);
+    await expect(attached).toHaveCount(0);
+    await replied(page);
 });

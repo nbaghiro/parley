@@ -36,7 +36,7 @@ import html
 import logging
 import secrets
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -75,6 +75,11 @@ GOOGLE_RETURN = "parley_google_return"
 GOOGLE_COOKIE_PATH = "/api/auth/google"
 GOOGLE_COOKIE_AGE = 600  # Neon's challenge lasts ten minutes
 SIGN_IN_PAGE = "/signin"
+# Left by a reset that answers `verify`: the address was proven by the reset's code, so the code
+# that confirms it doesn't keep the name a sign-up chose, which may have been a stranger's.
+RESET_PROOF = "parley_reset_proof"
+RESET_PROOF_PATH = "/api/auth/verify"
+RESET_PROOF_AGE = 900
 
 WRONG_PASSWORD = "That email and password don't match."
 
@@ -309,13 +314,53 @@ async def sign_up(body: SignUpIn, request: Request) -> SignUpOut:
         raise _refused(e) from None
 
 
+def _reset_proof(response: Response, email: str | None) -> None:
+    secure = get_settings().cookie_secure
+    if email is None:
+        response.delete_cookie(
+            RESET_PROOF, path=RESET_PROOF_PATH, secure=secure, httponly=True, samesite="lax"
+        )
+        return
+    until = int(datetime.now(UTC).timestamp()) + RESET_PROOF_AGE
+    response.set_cookie(
+        RESET_PROOF,
+        crypto.sign(f"{until}|{email}"),
+        max_age=RESET_PROOF_AGE,
+        path=RESET_PROOF_PATH,
+        secure=secure,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _proven_by_reset(request: Request, email: str) -> bool:
+    payload = crypto.verify(request.cookies.get(RESET_PROOF) or "")
+    until, _, proven = (payload or "").partition("|")
+    return proven == email and until.isdigit() and int(until) > datetime.now(UTC).timestamp()
+
+
+async def _reset_then_confirmed(request: Request, session: Session, new: NewSession) -> SessionUser:
+    """As `_signed_in`, for an address the recruiter proved with a reset and then confirmed. An
+    account with no Parley row yet is named from its address, as `_proven` does, rather than by
+    whoever signed up with it."""
+    claims = await _open(request, new)
+    known = await session.scalar(select(User.id).where(User.auth_id == claims.sub))
+    if known is None:
+        claims = auth.Claims(sub=claims.sub, email=claims.email, name=claims.email.split("@")[0])
+    await _provision(request, session, claims)
+    return SessionUser(email=claims.email, name=claims.name)
+
+
 @router.post("/auth/verify", response_model=SignedIn, responses=AUTH_ERRORS)
-async def verify(body: CodeIn, request: Request, session: Session) -> SignedIn:
+async def verify(body: CodeIn, request: Request, response: Response, session: Session) -> SignedIn:
     limits.check(request, body.email)
     try:
         new = await identity.get_identity().verify_email(body.email, body.code)
     except (IdentityError, identity.Unavailable) as e:
         raise _refused(e) from None
+    if _proven_by_reset(request, body.email):
+        _reset_proof(response, None)
+        return SignedIn(next="signed-in", user=await _reset_then_confirmed(request, session, new))
     return SignedIn(next="signed-in", user=await _signed_in(request, session, new))
 
 
@@ -382,6 +427,8 @@ async def reset(body: ResetIn, request: Request, response: Response, session: Se
     # Sessions Neon revokes on reset may still be cached here; drop them so they're asked again.
     auth.sessions.forget_email(body.email)
     signed = await _sign_in(request, session, body.email, body.password)
+    if signed.next == "verify":
+        _reset_proof(response, body.email)
     return ResetOut(next=signed.next, user=signed.user)
 
 

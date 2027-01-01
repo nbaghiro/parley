@@ -21,9 +21,10 @@ write is keyed.
 
 import json
 import logging
+import time
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import get_args
 
 from sqlalchemy import func, select
@@ -248,6 +249,50 @@ async def earlier_attempts(session: AsyncSession, search: Search, key: str) -> E
     return found
 
 
+# How long a round keeps scoring batches, well inside the round activity's 15 minutes.
+SCORING_TIME = timedelta(minutes=10)
+
+
+async def _score_the_rest(
+    ctx: RunContext, search: Search, model: AgentLLM, key: str | None
+) -> RunContext:
+    """A round scores everyone still waiting, a batch per Sourcer run, rather than leaving a
+    large import for the next round a day later. It stops when nobody is left, when the day's
+    tokens are spent, or when a batch scores nobody (the model failed, or the brief has no
+    rubric). Past `SCORING_TIME` it asks for another round, so the activity stays inside its
+    timeout. Returns the last run's context, which carries the round's outcomes."""
+    session = ctx.session
+    tz = ctx.user.rules.quiet_hours.tz
+    until = time.monotonic() + SCORING_TIME.total_seconds()
+    before = await unscored(session, search, scorer.BATCH)
+    while before and await tokens_today(session, ctx.user.id, tz) < get_settings().daily_tokens:
+        if time.monotonic() > until:
+            signals.queue(session, signals.search_workflow(search.id), "find_more")
+            break
+        ctx = RunContext(
+            session=session,
+            user=ctx.user,
+            search=search,
+            run_id=uuid.uuid4(),
+            role=SOURCER.name,
+            llm=model,
+            commit_steps=True,
+            inputs=RunInputs(
+                round=key,
+                searched=True,
+                searched_before=True,
+                scored=dict(ctx.inputs.scored),
+                proposals=list(ctx.inputs.proposals),
+            ),
+        )
+        await _run(ctx, SOURCER, search, source_trigger(search, [], [str(c.id) for c in before]))
+        after = await unscored(session, search, scorer.BATCH)
+        if {c.id for c in after} == {c.id for c in before}:
+            break
+        before = after
+    return ctx
+
+
 async def source_round(
     search_id: uuid.UUID, *, llm: AgentLLM | None = None, key: str | None = None
 ) -> uuid.UUID | None:
@@ -293,6 +338,7 @@ async def source_round(
         if connected or waiting:
             trigger = source_trigger(search, connected, [str(c.id) for c in waiting])
             await _run(ctx, SOURCER, search, trigger)
+            ctx = await _score_the_rest(ctx, search, model, key)
         posted = await post_round(session, ctx, search, key)
         await session.commit()
         await signals.deliver(session)
@@ -593,7 +639,8 @@ async def read_reply(
 ) -> str | None:
     """Read a reply and act on it. Returns what happened (`app.replies.apply_reading`'s
     outcome), or None when the reply is gone or couldn't be read. `quiet`: Parley has stopped
-    working with the person, so nothing is drafted and only an opt-out or decline is acted on."""
+    working with the person (or they're handed to the recruiter and not yet handled), so
+    nothing is drafted or asked and only an opt-out or decline is acted on."""
     model = llm or llm_for("write")
     async with get_sessionmaker()() as session:
         reply = await session.get(Message, reply_id)
@@ -601,6 +648,7 @@ async def read_reply(
         t = await replies.owned_reply(session, user, reply_id) if user and reply else None
         if reply is None or user is None or t is None:
             return None
+        quiet = quiet or await replies.handed_over(session, t.candidate)
         brief = t.search.brief
         rules = effective_rules(user.rules, t.search.rules)
         thread = await thread_of(session, t.candidate, until=reply)
@@ -615,6 +663,10 @@ async def read_reply(
             )
         except (LLMError, ValueError) as e:
             log.warning("reading reply %s failed: %s", reply_id, e)
+            if quiet:
+                # The recruiter owns this conversation, so there's nothing to ask them: the
+                # reading is retried until it works, in case it's an opt-out.
+                raise
             await replies.ask_about_reply(
                 session,
                 t,

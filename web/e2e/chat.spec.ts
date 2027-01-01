@@ -18,6 +18,8 @@ import {
     sourced,
     turnsOf,
     expectStatus,
+    planCard,
+    thread,
 } from "./helpers";
 import { must } from "../src/test/must";
 
@@ -119,4 +121,96 @@ test("from Today, pausing the design search pauses it and says so in its own thr
     await designLink.click();
     await expect(parleyTurns(page, "update").filter({ hasText: "Asked from Today" })).toBeVisible();
     await expectStatus(page, /^Paused/);
+});
+
+test("a reply written in another tab or across a reload shows up in full without reloading again", async ({
+    page,
+    context,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request);
+    await openAs(page, account, `/searches/${search.id}`);
+    const other = await context.newPage();
+    await other.goto(`/searches/${search.id}`);
+    await expect(parleyTurns(other).first()).toBeVisible();
+    const shown = await parleyTurns(other).count();
+
+    // A draft: the other tab gets Parley's reply, words and plan card, as it's stored.
+    await send(page, "Raise the fit line to 60 simulate a slow reply");
+    await replied(page);
+    await expect(parleyTurns(other)).toHaveCount(shown + 1);
+    const arrived = parleyTurns(other).last();
+    await expect(arrived).toContainText("Done. I updated the line section.");
+    await expect(arrived.getByRole("region", { name: `Plan: ${search.title}` })).toBeVisible();
+    await other.close();
+
+    // Reloading while Parley is still replying shows its turn, which fills in once it's done.
+    await send(page, "Raise the fit line to 65 simulate a slow reply");
+    await expect(thread(page).locator('article[aria-busy="true"]')).toBeVisible();
+    await page.reload();
+    const last = parleyTurns(page).last();
+    await expect(last).toContainText("Done. I updated the line section.", { timeout: 20_000 });
+    await expect(last.getByRole("region", { name: `Plan: ${search.title}` })).toBeVisible();
+    expect((await searchOf(request, account, search.id)).brief.line.value).toBe(65);
+});
+
+test("a reply that fails says so once, the failed turn stays after a reload, and asking again works", async ({
+    page,
+    request,
+}) => {
+    const { account, search } = await readyRecruiter(request);
+    await openAs(page, account, `/searches/${search.id}`);
+    const failed =
+        "Parley couldn't finish this reply. Your message is saved, so you can try again.";
+
+    // Reading the thread after the reply waits a moment (the real API answers), so the streamed
+    // failure can be read before the stored turn takes its place.
+    await page.route("**/api/turns**", async (route) => {
+        await new Promise((done) => setTimeout(done, 1500));
+        await route.continue();
+    });
+    await send(page, "Please simulate an error now");
+    await expect(thread(page).getByRole("alert")).toHaveText(failed);
+    await replied(page);
+    await page.unrouteAll({ behavior: "wait" });
+    await expect(parleyTurns(page).last()).toContainText(failed);
+    await expect(page.getByText("Parley couldn't finish that reply")).toHaveCount(0);
+
+    await page.reload();
+    await expect(parleyTurns(page).last()).toContainText(failed);
+
+    await send(page, "Raise the fit line to 85");
+    await replied(page);
+    await expect(
+        planCard(page, search.title).last().getByRole("region", { name: "Fit line", exact: true }),
+    ).toContainText("85");
+    expect((await searchOf(request, account, search.id)).brief.line.value).toBe(85);
+});
+
+test("a guidance line sent from Today is added to the search's guidance, keeping what's there", async ({
+    page,
+    request,
+}) => {
+    const { account, search } = await readyRecruiter(request);
+    await openAs(page, account, `/searches/${search.id}`);
+    await send(page, "Never mention the salary range.");
+    await replied(page);
+    const before = (await searchOf(request, account, search.id)).brief.guidance.value;
+    expect(before).toContain("Never mention the salary range.");
+
+    await sidebar(page).getByRole("link", { name: "Today", exact: true }).click();
+    await send(page, "Always lead with the team for the payments search.");
+    await replied(page);
+    await expect(parleyTurns(page).last()).toContainText("I've added that to the plan's guidance");
+    expect((await searchOf(request, account, search.id)).brief.guidance.value).toEqual([
+        ...before,
+        "Always lead with the team for the payments search.",
+    ]);
+
+    await sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: search.title })
+        .click();
+    await expect(parleyTurns(page, "update").filter({ hasText: "Asked from Today" })).toBeVisible();
 });

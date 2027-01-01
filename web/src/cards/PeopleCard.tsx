@@ -230,7 +230,14 @@ export function PeopleCard({ card: people, act }: CardProps<CardOf<"people">>) {
                     {PEOPLE_CLOSED}
                 </p>
             ) : people.rows.length > 0 ? (
-                <CardFooter note={selectionNote(selected.length, people.rows.length, people.total)}>
+                <CardFooter
+                    note={selectionNote(
+                        selected.length,
+                        people.rows.length,
+                        people.total,
+                        approvable.length,
+                    )}
+                >
                     <Button
                         variant="ghost"
                         size="sm"
@@ -307,6 +314,11 @@ function Row({
             {row.reason ? (
                 <div className="col-start-3 col-end-5 -mt-0.5 text-[13px] text-mute max-sm:col-start-1">
                     {row.reason}
+                </div>
+            ) : null}
+            {row.left_out ? (
+                <div className="col-start-3 col-end-5 -mt-0.5 text-[13px] font-medium text-ink max-sm:col-start-1">
+                    {row.left_out}
                 </div>
             ) : null}
         </li>

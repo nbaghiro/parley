@@ -90,11 +90,11 @@ async def read_activity(
             raise problem(422, "bad_cursor", "That page of the activity couldn't be found.")
         query = query.where(tuple_(Activity.created_at, Activity.id) < tuple_(cursor, before))
     entries: list[ActivityEntry] = []
-    last: Activity | None = None
-    # Rows with no wording are skipped, so read a little past the page to fill it.
+    # Rows with no wording are skipped, so read a little past the page to fill it, and on to
+    # one more worded row: only that one says there's an older page worth offering.
     batch = query.order_by(Activity.created_at.desc(), Activity.id.desc())
     offset = 0
-    while len(entries) < limit:
+    while len(entries) <= limit:
         rows = list((await session.scalars(batch.offset(offset).limit(limit * 2))).all())
         if not rows:
             break
@@ -119,14 +119,9 @@ async def read_activity(
                     why=_why(r.data),
                 )
             )
-            last = r
-            if len(entries) == limit:
+            if len(entries) > limit:
                 break
         if len(rows) < limit * 2:
             break
-    before_next = None
-    if last is not None and len(entries) == limit:
-        older = tuple_(Activity.created_at, Activity.id) < tuple_(last.created_at, last.id)
-        if await session.scalar(select(query.where(older).exists())):
-            before_next = str(last.id)
-    return ActivityPage(entries=entries, before=before_next)
+    before_next = entries[limit - 1].id if len(entries) > limit else None
+    return ActivityPage(entries=entries[:limit], before=before_next)

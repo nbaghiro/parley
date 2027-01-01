@@ -585,8 +585,7 @@ async def write_brief(ctx: RunContext, args: WriteBriefInput) -> JsonObject:
         getattr(before, key).value != getattr(applied.brief, key).value for key in searches.SCORED
     ):
         await searches.rescored(ctx.session, search)
-    if search.title.strip() in ("", "New search") and draft.title.strip():
-        search.title = draft.title.strip()
+    searches.follow_role_title(search, before, name=draft.title)
     await record(
         ctx.session,
         user_id=ctx.user.id,

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import type { Turn } from "@/lib/api/conversation";
+import type { CardRef, Turn } from "@/lib/api/conversation";
 
 import { dayLabel, groupByDay, timeLabel } from "./days";
 import { parseInline, parseProse } from "./markup";
 import {
     applyEvent,
-    arrivals,
+    changes,
     mergeLatest,
     prependPage,
     STREAM_FAILED,
@@ -107,11 +107,10 @@ describe("the streaming reply", () => {
         expect(applyEvent(reply, { event: "done", id: "m1" }).error).toBeNull();
     });
 
-    it("says what failed", () => {
+    it("says what failed once, in the API's words when it sent some", () => {
         expect(applyEvent(empty, { event: "error", text: "" }).error).toBe(STREAM_FAILED);
-        expect(applyEvent(empty, { event: "error", text: "The model timed out." }).error).toBe(
-            `${STREAM_FAILED} The model timed out.`,
-        );
+        const daily = "Parley has used today's allowance, so it will pick up again tomorrow.";
+        expect(applyEvent(empty, { event: "error", text: daily }).error).toBe(daily);
     });
 
     it("puts an older page in front without repeating messages", () => {
@@ -139,13 +138,18 @@ describe("the streaming reply", () => {
         expect(withoutOutgoing(stored, null)).toBe(stored);
     });
 
-    it("folds a polled latest page in behind older pages and finds what arrived", () => {
+    it("folds a polled latest page in behind older pages and finds what arrived or changed", () => {
+        const plan: CardRef = { type: "plan", ref: "search:s1" };
         const m = (id: string, at: string) => turn({ id, created_at: `2026-11-28T10:0${at}:00Z` });
         const shown = [m("a", "0"), m("b", "1"), m("c", "2")];
         const page = [m("b", "1"), m("c", "2"), m("d", "3")];
         expect(mergeLatest(shown, page).map((x) => x.id)).toEqual(["a", "b", "c", "d"]);
-        expect(arrivals(shown, page).map((x) => x.id)).toEqual(["d"]);
-        expect(arrivals(shown, shown)).toEqual([]);
+        expect(changes(shown, page).map((x) => x.id)).toEqual(["d"]);
+        expect(changes(shown, shown)).toEqual([]);
+        const written = [m("a", "0"), { ...m("b", "1"), body: "Done." }, m("c", "2")];
+        expect(changes(shown, written).map((x) => x.id)).toEqual(["b"]);
+        const carded = [m("a", "0"), m("b", "1"), { ...m("c", "2"), cards: [plan] }];
+        expect(changes(shown, carded).map((x) => x.id)).toEqual(["c"]);
         expect(mergeLatest(shown, []).map((x) => x.id)).toEqual(["a", "b", "c"]);
     });
 });

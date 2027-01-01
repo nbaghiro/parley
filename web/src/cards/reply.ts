@@ -8,7 +8,7 @@
 import type { CardOf } from "@/lib/api/conversation";
 import { firstName } from "@/lib/format";
 
-import { BODY_MAX, HELD_REASONS, SUBJECT_MAX, atPhrase, whenLabel } from "./draft";
+import { BODY_MAX, HELD_REASONS, PAUSED, SUBJECT_MAX, atPhrase, whenLabel } from "./draft";
 
 type Reply = CardOf<"reply">;
 type Intent = NonNullable<Reply["intent"]>;
@@ -108,6 +108,7 @@ export function replyStatusLine(
             return { text: at ? `${what} ${atPhrase(at)}` : what, tone: "good" };
         }
         if (r.problem) return { text: `Approved. ${r.problem}`, tone: "bad" };
+        if (answer.held === "paused") return { text: `Approved. ${PAUSED}`, tone: "neutral" };
         if (answer.due_at && new Date(answer.due_at).getTime() > now.getTime()) {
             const why = answer.held ? HELD_REASONS[answer.held] : undefined;
             return {
@@ -130,7 +131,10 @@ export function replyStatusLine(
             text: `Copy the answer, send it to ${name} on LinkedIn, then mark it sent.`,
             tone: "need",
         };
-    return { text: `Follow-ups to ${name} are paused while you reply`, tone: "need" };
+    return {
+        text: `Parley stopped the follow-ups to ${name}. The answer waits for you.`,
+        tone: "need",
+    };
 }
 
 interface AnswerEdit {

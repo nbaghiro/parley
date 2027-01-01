@@ -97,6 +97,8 @@ class PersonRow(BaseModel):
     # False for someone on the never-contact list or ruled out by the account's exclusions,
     # whom approving is refused for.
     can_approve: bool
+    # Why Parley won't contact them, for the recruiter, or None.
+    left_out: str | None
 
 
 class PeopleCounts(BaseModel):
@@ -159,7 +161,16 @@ def matches(filter: Filter, stage: Stage, proposed: bool) -> bool:
 def left_out(rules: Rules | None, p: Person) -> bool:
     """Parley may not contact this person: never contact, or the account's exclusions (the
     rule `candidates.propose` and `candidates.decide` apply)."""
-    return p.do_not_contact is not None or (rules is not None and excluded(rules, p) is not None)
+    return why_left_out(rules, p) is not None
+
+
+def why_left_out(rules: Rules | None, p: Person) -> str | None:
+    if p.do_not_contact is not None:
+        return "On your never-contact list, so Parley won't contact them."
+    reason = excluded(rules, p) if rules is not None else None
+    if reason is None:
+        return None
+    return f"{reason.removesuffix('.')}, so Parley won't contact them."
 
 
 def row(
@@ -173,7 +184,8 @@ def row(
     emails to them have gone to (`app.addresses.sent_to`)."""
     scored = scoring.score(c.stage, c.verdicts, brief)
     profile = p.profile
-    out = left_out(rules, p)
+    why = why_left_out(rules, p)
+    out = why is not None
     return PersonRow(
         candidate_id=str(c.id),
         name=p.name,
@@ -188,6 +200,7 @@ def row(
         reach=reach_of(p, sent),
         created_at=c.created_at,
         can_approve=c.stage in candidates.FROM["approve"] and not out,
+        left_out=why,
     )
 
 

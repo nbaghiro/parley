@@ -31,9 +31,10 @@ test("the footer and the summary time save, and Ground rules' fields are left as
     await page.getByLabel("Write my summary of the day at").fill("06:45");
     await expect(page.getByText("You have unsaved changes.")).toBeVisible();
     await save.click();
+    // The note appears beside the button at the foot of the page, where the recruiter is.
     await expect(
-        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
-    ).toBeVisible();
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
+    ).toBeInViewport();
     await expect(save).toBeDisabled();
 
     await page.reload();
@@ -54,6 +55,35 @@ test("the footer and the summary time save, and Ground rules' fields are left as
     await expect(page).toHaveURL(/\/settings$/);
 });
 
+test("a save on Settings in an older tab keeps the daily limit Ground rules saved in another", async ({
+    page,
+    context,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "new", "/settings");
+    await expect(page.getByLabel("Postal address")).toBeVisible();
+
+    const rules = await context.newPage();
+    await rules.goto("/rules");
+    await rules.getByLabel("Send at most").fill("12");
+    await rules.getByRole("button", { name: "Save changes" }).click();
+    await expect(
+        rules.getByRole("status").filter({ hasText: "Your rules are saved." }),
+    ).toBeVisible();
+
+    await page.getByLabel("Postal address").fill("100 King St W, Toronto ON");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
+    ).toBeVisible();
+
+    await rules.reload();
+    await expect(rules.getByLabel("Send at most")).toHaveValue("12");
+    const saved = await ok(apiAs(request, account).GET("/api/settings"));
+    expect(saved.daily_limit).toBe(12);
+    expect(saved.footer.address).toBe("100 King St W, Toronto ON");
+});
+
 test("an empty footer name and a summary time that isn't a time are refused in the browser", async ({
     page,
     request,
@@ -68,8 +98,8 @@ test("an empty footer name and a summary time that isn't a time are refused in t
     await page.getByLabel("Write my summary of the day at").fill("7am");
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await expect(
-        page.getByRole("alert").filter({ hasText: "Some rules need a fix" }),
-    ).toBeVisible();
+        page.getByRole("alert").filter({ hasText: "Some settings need a fix" }),
+    ).toBeInViewport();
     await expect(page.getByText("Add the name your emails are signed with.")).toBeVisible();
     await expect(page.getByText("Use a time like 07:00.")).toBeVisible();
     expect(puts).toHaveLength(0);
@@ -84,7 +114,7 @@ test("Settings points to Ground rules for what Parley may do on its own", async 
     await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
 });
 
-test("the account shows the address from sign-in and links to changing the password", async ({
+test("the account shows the address from sign-in and links to changing the password and back", async ({
     page,
     request,
 }) => {
@@ -94,6 +124,10 @@ test("the account shows the address from sign-in and links to changing the passw
     await page.getByRole("link", { name: "Change your password" }).click();
     await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
     await expect(page.getByLabel("Email", { exact: true })).toHaveValue(account.email);
+    await expect(page.getByRole("link", { name: "Back to sign in" })).toHaveCount(0);
+    await page.getByRole("link", { name: "Back to Settings" }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByTestId("account-email")).toHaveText(account.email);
 });
 
 test("signing out from Settings returns to sign in", async ({ page, request }) => {
@@ -184,7 +218,7 @@ test("a save the server fails says so on Settings and keeps the footer edit", as
     const save = page.getByRole("button", { name: "Save changes" }).first();
     await save.click();
     await expect(page.getByRole("alert").filter({ hasText: "couldn't be saved" })).toHaveText(
-        "Your rules couldn't be saved. Try again.",
+        "Your settings couldn't be saved. Try again.",
     );
     await expect(page.getByLabel("Postal address")).toHaveValue("200 Bay St, Toronto ON");
     await expect(page.getByText("You have unsaved changes.")).toBeVisible();
@@ -192,7 +226,7 @@ test("a save the server fails says so on Settings and keeps the footer edit", as
 
     await save.click();
     await expect(
-        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
     ).toBeVisible();
     const saved = await ok(apiAs(request, account).GET("/api/settings"));
     expect(saved.footer.address).toBe("200 Bay St, Toronto ON");

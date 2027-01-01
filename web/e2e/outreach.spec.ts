@@ -3,11 +3,13 @@ import {
     test,
     INTRO_AND_FOLLOW_UP,
     candidateRow,
+    contactedCandidate,
     draftCard,
     messagesOf,
     openAs,
     openDecisions,
     personSheet,
+    planCard,
     readyRecruiter,
     resolve,
     sentTo,
@@ -18,6 +20,7 @@ import {
     finished,
     waitsOnRecruiter,
     firstName,
+    holds,
 } from "./helpers";
 import { must } from "../src/test/must";
 
@@ -254,4 +257,90 @@ test("a draft edited then cancelled, or left with Escape, stays as it was; Keep 
         page.getByRole("region", { name: "Gmail" }).getByRole("button", { name: "Connect Gmail" }),
     ).toBeVisible();
     expect(await sentTo(request, account, candidate)).toHaveLength(0);
+});
+
+test("moving a waiting follow-up earlier on the plan card reaches the person, and it goes on its new day", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId } = await contactedCandidate(request, {
+        sequence: [
+            { day: 0, channel: "email", label: "Intro" },
+            { day: 30, channel: "email", label: "Follow-up" },
+        ],
+    });
+    const before = await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        (r) => r.next_step?.kind === "wait_reply" && r.next_step.label.startsWith("Follow-up"),
+        30_000,
+        "the day-30 follow-up waiting",
+    );
+
+    await openAs(page, account, `/searches/${search.id}?view=plan`);
+    const sequence = planCard(page, search.title).getByRole("region", {
+        name: "Sequence",
+        exact: true,
+    });
+    await sequence.getByRole("button", { name: "Edit sequence" }).click();
+    await sequence.getByLabel("Day for step 2").fill("1");
+    await sequence.getByRole("button", { name: "Save" }).click();
+    await expect(sequence).toContainText("Day 1");
+
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        (r) => r.next_step?.at !== before.next_step?.at,
+        20_000,
+        "the next step moved",
+    );
+    await waitForSent(request, account, candidateId, 2, 20_000);
+});
+
+test("an email step after a LinkedIn note the recruiter sent goes once, on its day counted from the intro", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, {
+        autonomy: "intros",
+        sequence: [
+            { day: 0, channel: "email", label: "Intro" },
+            { day: 1, channel: "linkedin", label: "Connection note" },
+            { day: 2, channel: "email", label: "Follow-up" },
+        ],
+    });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidate = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    const [intro] = await waitForDecisions(request, account, "message", 1, { candidate });
+    await resolve(request, account, must(intro).id, "approve");
+    await waitForSent(request, account, candidate);
+    await waitForDecisions(request, account, "message", 1, { candidate }, 45_000);
+
+    await openAs(page, account, "/needs?tab=drafts");
+    const note = draftCard(page, name);
+    await expect(note.getByTestId("draft-status")).toHaveText("You send this one on LinkedIn.");
+    await note.getByRole("button", { name: "I sent it" }).click();
+    await expect(note.getByRole("status")).toContainText("Marked sent.");
+
+    const [followUp] = await waitForSent(request, account, candidate, 2, 45_000);
+    expect(must(followUp).subject).not.toBe("");
+    const sent = await messagesOf(request, account, candidate);
+    const at = (key: string) =>
+        Date.parse(must(sent.find((m) => m.key === key)?.sent_at, `${key} sent`));
+    // Day 2 is twelve seconds after the intro under TIME_SCALE.
+    expect(at("step:2") - at("step:0")).toBeGreaterThanOrEqual(11_000);
+    await holds(
+        () => sentTo(request, account, candidate),
+        (rows) => rows.length === 2,
+        Date.now() + 6_000,
+        "the follow-up sent once",
+    );
 });

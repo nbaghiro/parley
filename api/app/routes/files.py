@@ -1,25 +1,21 @@
-"""Files: `POST /api/files` (multipart, one `file` field, optional `search_id`) and the local
-backend's signed reads.
+"""Files: `POST /api/files` (multipart, one `file` field) and the local backend's signed reads.
 
 Reads text from a PDF or a text file (`app.extract`), stores the original and the text in file
-storage (`app.providers.storage`) under the recruiter's prefix (the search's folder when
-`search_id` is given, the Today folder otherwise), and returns `{key, name, pages, text}`. The
-key goes in `POST /api/chat {files}`, and the turn shows it as a `file` card.
+storage (`app.providers.storage`) in the recruiter's Today folder, and returns
+`{key, name, pages, text}`. The key goes in `POST /api/chat {files}`, which moves a file sent in
+a search's thread into that search's folder, and the turn shows it as a `file` card.
 
 `GET /api/files/raw/{token}` serves a file for the local backend's signed URLs (R2 serves its
 own); the token names the key and expires.
 """
 
 import json
-import uuid
 from pathlib import PurePath
-from typing import Annotated
 
-from fastapi import APIRouter, Form, Response, UploadFile
+from fastapi import APIRouter, Response, UploadFile
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from app import searches
 from app.activity import record
 from app.auth import CurrentUser
 from app.db import Session
@@ -48,16 +44,9 @@ def _name(raw: str | None) -> str:
     "/files",
     status_code=201,
     response_model=FileOut,
-    responses={**UNAUTHENTICATED, **errors(404, 422)},
+    responses={**UNAUTHENTICATED, **errors(422)},
 )
-async def upload_file(
-    file: UploadFile,
-    user: CurrentUser,
-    session: Session,
-    search_id: Annotated[uuid.UUID | None, Form()] = None,
-) -> FileOut:
-    if search_id is not None and await searches.owned(session, user, search_id) is None:
-        raise not_found("That search")
+async def upload_file(file: UploadFile, user: CurrentUser, session: Session) -> FileOut:
     data = await file.read(MAX_BYTES + 1)
     name = _name(file.filename)
     try:
@@ -74,7 +63,6 @@ async def upload_file(
             data=data,
             pages=found.pages,
             text=found.text,
-            search_id=search_id,
         )
     )
     await record(
@@ -82,7 +70,6 @@ async def upload_file(
         user_id=user.id,
         actor="you",
         verb="file.uploaded",
-        search_id=search_id,
         data={"name": name, "pages": found.pages, "size": len(data), "key": stored.key},
     )
     return FileOut(

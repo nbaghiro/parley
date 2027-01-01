@@ -1,15 +1,17 @@
 """The recruiter's rules (`user.rules`): `GET` and `PUT /api/settings`, and pausing everything.
 
-`PUT` replaces the whole object, as `GET` returns it. Changing a default that searches inherit
-(autonomy, target, sequence, answers, hand-off triggers, credits) reaches each open search that
-doesn't override it as if the search's own rule changed (`app.searches.defaults_changed`): its
-workflow is told, stale suggestions are withdrawn, and tighter autonomy puts emails the gate
-approved alone back for review. The mailbox settings (daily limit, quiet hours) are read at
-send time, so a change to them wakes every candidate workflow holding an approved email, which
-looks again at when it may send. A new `brief_at` or time zone moves the recruiter's daily
-schedule. A change to the exclusions withdraws what's waiting for anyone they now rule out
-(`app.people.leave_out`), and lifting one lists the people it had stopped on a `resume` card
-in Needs you (`app.people.ask_to_resume`).
+`PUT` changes only the fields the body carries and keeps the rest as stored, so Settings and
+Ground rules (and a tab opened before another saved) each send their own fields without undoing
+the other's. A field it carries is replaced whole (the footer with both its lines). Changing a
+default that searches inherit (autonomy, target, sequence, answers, hand-off triggers, credits)
+reaches each open search that doesn't override it as if the search's own rule changed
+(`app.searches.defaults_changed`): its workflow is told, stale suggestions are withdrawn, and
+tighter autonomy puts emails the gate approved alone back for review. The mailbox settings
+(daily limit, quiet hours) are read at send time, so a change to them wakes every candidate
+workflow holding an approved email, which looks again at when it may send. A new `brief_at` or
+time zone moves the recruiter's daily schedule. A change to the exclusions withdraws what's
+waiting for anyone they now rule out (`app.people.leave_out`), and lifting one lists the people
+it had stopped on a `resume` card in Needs you (`app.people.ask_to_resume`).
 
 `GET /api/settings/usage` answers what Ground rules shows beside the rules: emails sent today
 against the daily limit, and whether it's quiet hours now (and until when).
@@ -31,7 +33,7 @@ from app.auth import CurrentUser
 from app.checks import quiet_until, sends_today
 from app.db import Session
 from app.errors import UNAUTHENTICATED
-from app.shapes import SEARCH_RULE_KEYS, Rules, dump
+from app.shapes import SEARCH_RULE_KEYS, Rules, RulesChange, dump
 from app.stage import IN_OUTREACH
 from app.tables import Candidate, Message, Search
 
@@ -73,13 +75,14 @@ async def read_settings(user: CurrentUser) -> Rules:
 
 
 @router.put("/settings", response_model=Rules)
-async def update_settings(body: Rules, user: CurrentUser, session: Session) -> Rules:
+async def update_settings(body: RulesChange, user: CurrentUser, session: Session) -> Rules:
+    new = body.applied_to(user.rules)
     before = dump(user.rules)
-    after = dump(body)
+    after = dump(new)
     changed = sorted(key for key, value in after.items() if before.get(key) != value)
     inherited = set(changed) & set(SEARCH_RULE_KEYS)
     open_ = await searches.lock_open(session, user) if inherited else []
-    old, user.rules = user.rules, body
+    old, user.rules = user.rules, new
     if changed:
         await record(
             session, user_id=user.id, actor="you", verb="rules.changed", data={"fields": [*changed]}
@@ -88,7 +91,7 @@ async def update_settings(body: Rules, user: CurrentUser, session: Session) -> R
         await people.leave_out(session, user)
         await people.ask_to_resume(session, user, old)
     if {"brief_at", "quiet_hours"} & set(changed):
-        signals.schedule_day(session, user.id, body.brief_at, body.quiet_hours.tz)
+        signals.schedule_day(session, user.id, new.brief_at, new.quiet_hours.tz)
     if inherited:
         await searches.defaults_changed(session, user, open_, old, inherited)
     if {"daily_limit", "quiet_hours"} & set(changed):
@@ -105,7 +108,7 @@ async def update_settings(body: Rules, user: CurrentUser, session: Session) -> R
         )
         for candidate_id in held.all():
             signals.queue(session, signals.candidate_workflow(candidate_id), "rules_changed")
-    return body
+    return new
 
 
 @router.post("/settings/pause", response_model=Paused)

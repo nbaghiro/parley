@@ -90,19 +90,30 @@ async def taken(session: AsyncSession, user_id: uuid.UUID, email: str, besides: 
 
 
 async def add(
-    session: AsyncSession, person: Person, value: str | None, *, source: EmailSource
+    session: AsyncSession,
+    person: Person,
+    value: str | None,
+    *,
+    source: EmailSource,
+    kind: EmailKind | None = None,
 ) -> PersonEmail | None:
     """Add an address to the person, beside any they have. Returns its row (theirs already,
-    or new), or None when it isn't an address or another of the recruiter's people holds it."""
+    or new), or None when it isn't an address or another of the recruiter's people holds it.
+    `kind` is what the source labels it; without one it's guessed from the domain, and a
+    label that comes later corrects a guess."""
     email = email_address(value)
     if email is None:
         return None
     mine = find(person, email)
     if mine is not None:
+        if kind is not None:
+            mine.kind = kind
         return mine
     if person.id is not None and await taken(session, person.user_id, email, person.id):
         return None
-    row = PersonEmail(user_id=person.user_id, email=email, kind=kind_of(email), source=source)
+    row = PersonEmail(
+        user_id=person.user_id, email=email, kind=kind or kind_of(email), source=source
+    )
     person.emails.append(row)
     await session.flush()
     return row

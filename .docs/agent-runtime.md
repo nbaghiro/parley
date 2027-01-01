@@ -109,7 +109,8 @@ Keeps the pipeline at its target.
 - `close`: signal every running candidate workflow to stop, create a `proposal` decision for a
   closing note to people mid-conversation, set the retention clock, and finish. Accepting the
   proposal writes a fixed closing note (keyed `closing`) to each of them by email, approved by
-  that answer, and starts their candidate workflows again to send it.
+  that answer, and starts their candidate workflows again to send it. A person the recruiter
+  paused gets none, since a closed search can't be resumed.
 
 ### 2.2 `CandidateWorkflow`
 
@@ -150,7 +151,11 @@ For each step:
 4. **Wait for the send time.** That's the step's day offset, then the send window: outside quiet
    hours and under the daily limit. `next_step` shows the time. A `send_now` signal skips the
    wait; `pause` holds it. Send now is refused when nothing is waiting or due, and the workflow
-   drops it once nothing is left to send early. A `rules_changed` signal (the limits changed, or
+   drops it once nothing is left to send early, or once the step it drafted waits for the
+   recruiter (what they approve then goes at its own time, after its grace period). A send held
+   by a pause shows `Paused` rather than the time Parley looks again. Changing the sequence
+   wakes everyone whose sequence is still running, so a step they wait for moves to its new
+   day; a sequence that already finished isn't started again. A `rules_changed` signal (the limits changed, or
    Gmail was connected again) retries only a send the limits or Gmail held, without a second
    grace period, and only while that message stays approved: one cancelled and approved again
    waits for its time and grace period like any other.
@@ -180,7 +185,7 @@ When a reply arrives:
    - `not_now`: if the rules allow, draft and send (or gate) a short answer, then set a check-in
      timer and `next_step` to `check_in`. The check-in is the sequence's next step written as a
      check-in, so a not-now after the last step gets no check-in, and the Writer is told not to
-     offer one.
+     offer one. A not-now the recruiter closes with Not now on the reply card gets none either.
    - `question`: draft an answer (keyed `answer:{reply id}`). Send it alone if `question` is in
      the rules' `answers` and the Writer marked its confidence high. Otherwise create a `reply`
      decision.
@@ -195,7 +200,10 @@ When a reply arrives:
 
 A reply that arrives after Parley stopped working with the person (handed off, taken over,
 declined, or the search closed) is still classified before the workflow finishes, but quietly:
-an opt-out or a decline is recorded, and nothing is drafted or asked.
+an opt-out or a decline is recorded, and nothing is drafted or asked. The same holds while a
+hand-off waits for the recruiter: a reply goes on the person's timeline, with no answer, no
+second hand-off and no second email. A quiet reply the model can't read is retried rather than
+asked about.
 
 Reading a reply is `candidate.read_reply`, a structured call at effort `low`
 (`api/app/agents/classify.py`). When the model can't read it, the reply becomes a `reply`
@@ -574,8 +582,11 @@ their model.
   sourcing round leaves a fifth of what's left for finding and verifying the addresses of the
   people approved from it. The check of an address just before a send spends one too, recorded
   on its own `email.verified` row. Once the allowance is spent, the next `spend` tool is
-  refused, a send whose address needs checking waits, and a `proposal` asks to raise it. Raising it restarts the sequence of anyone approved who is still
-  waiting for their intro.
+  refused, a send whose address needs checking waits, and a `proposal` asks to raise it. A tool
+  that pays per person (filling in imported profiles, verifying each of someone's addresses)
+  checks before each one and stops at 0. An import costs nothing itself, so a file or a paste is
+  always added; only the fill-in waits. Raising the allowance restarts the sequence of anyone
+  approved who is still waiting for their intro.
 
 ## 5. Models
 

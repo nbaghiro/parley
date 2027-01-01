@@ -73,7 +73,8 @@ export function NewSearch() {
                         label="Job description"
                     />
                     <p className="mt-3 mb-0 text-center text-[12.5px] text-faint">
-                        PDF, .txt or .md, up to 10 MB. Enter sends, Shift+Enter adds a line.
+                        A PDF, .txt or .md file, or a .csv of people, up to 10 MB each. Enter sends,
+                        Shift+Enter adds a line.
                     </p>
                 </div>
             </div>

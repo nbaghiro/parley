@@ -322,18 +322,32 @@ async def _match(
     session: AsyncSession, user_id: uuid.UUID, item: Reply
 ) -> tuple[Candidate, Person] | None:
     """The candidate a reply answers: by the Gmail thread of an email Parley sent them, then by
-    the Message-IDs it names."""
+    the Message-IDs it names. An email still `sending` counts for the second: Gmail took it but
+    its answer was lost, so Parley doesn't know its thread yet, and the reply proves it went."""
     base = (
         select(Candidate, Person)
         .join(Person, Person.id == Candidate.person_id)
         .join(Message, Message.candidate_id == Candidate.id)
-        .where(*_sent_email(user_id))
         .order_by(Message.sent_at.desc())
         .limit(1)
     )
-    found = (await session.execute(base.where(Message.thread_id == item.thread_id))).first()
+    found = (
+        await session.execute(
+            base.where(*_sent_email(user_id), Message.thread_id == item.thread_id)
+        )
+    ).first()
     if found is None and item.refs:
-        found = (await session.execute(base.where(Message.id.in_(item.refs)))).first()
+        found = (
+            await session.execute(
+                base.where(
+                    Message.user_id == user_id,
+                    Message.channel == "email",
+                    Message.direction == "out",
+                    Message.status.in_(("sent", "sending")),
+                    Message.id.in_(item.refs),
+                )
+            )
+        ).first()
     return (found[0], found[1]) if found else None
 
 

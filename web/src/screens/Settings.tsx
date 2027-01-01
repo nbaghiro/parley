@@ -1,7 +1,7 @@
 /* Settings: the Gmail Parley sends from, the email footer, when the morning summary is written,
    the theme, the account, and deleting it. What Parley may do on its own (approval, limits,
-   quiet hours, hand-off rules, never contact) lives on Ground rules. Both save the rules through
-   PUT /api/settings (lib/useRulesForm.ts). */
+   quiet hours, hand-off rules, never contact) lives on Ground rules. Both save their own fields
+   of the rules through PUT /api/settings (lib/useRulesForm.ts). */
 
 import { useId } from "react";
 
@@ -23,7 +23,15 @@ import { Section, Sentence, inlineInput } from "./RulesParts";
 export function Settings() {
     const me = useMe();
     const { signOut } = useSession();
-    const rules = useRulesForm(["footer_name", "brief_at"]);
+    const rules = useRulesForm({
+        owns: ["footer", "brief_at"],
+        checks: ["footer_name", "brief_at"],
+        notes: {
+            saved: "Your settings are saved.",
+            invalid: "Some settings need a fix before they can be saved.",
+            failed: "Your settings couldn't be saved. Try again.",
+        },
+    });
     const { form, errors, update } = rules;
     const briefId = useId();
 
@@ -50,9 +58,9 @@ export function Settings() {
                         Settings
                     </h1>
                     <p className="m-0 mb-2 max-w-[60ch] text-[15px] text-mute">
-                        Your Gmail, your email footer, your keys and your account. What Parley may
-                        do on its own (what you approve, limits, hand-off rules and who it never
-                        contacts) is on{" "}
+                        Your Gmail, your email footer and your account. What Parley may do on its
+                        own (what you approve, limits, hand-off rules and who it never contacts) is
+                        on{" "}
                         <Link
                             to="/rules"
                             className="font-medium text-ink underline underline-offset-[3px]"
@@ -61,12 +69,6 @@ export function Settings() {
                         </Link>
                         .
                     </p>
-
-                    {rules.result ? (
-                        <div className="mt-4">
-                            <FormNote tone={rules.result.tone}>{rules.result.text}</FormNote>
-                        </div>
-                    ) : null}
 
                     <Section title="Email" sub="Where approved emails send from">
                         <GmailConnection />
@@ -157,7 +159,7 @@ export function Settings() {
                             <p className="m-0 border-t border-line px-4 py-2.5 text-[12.5px] text-mute">
                                 This is the address you sign in with.{" "}
                                 <Link
-                                    to={`/reset-password?${new URLSearchParams({ email: me.user.email }).toString()}`}
+                                    to={`/reset-password?${new URLSearchParams({ email: me.user.email, next: "/settings" }).toString()}`}
                                     className="font-medium text-ink underline underline-offset-[3px]"
                                 >
                                     Change your password
@@ -181,7 +183,10 @@ export function Settings() {
                         <DeleteAccount />
                     </Section>
 
-                    <div className="mt-8 flex items-center justify-end gap-3">
+                    <div className="mt-8 flex items-center justify-end gap-3 max-md:flex-wrap">
+                        {rules.result ? (
+                            <FormNote tone={rules.result.tone}>{rules.result.text}</FormNote>
+                        ) : null}
                         {rules.dirty ? (
                             <span className="text-[12.5px] text-faint">
                                 You have unsaved changes.

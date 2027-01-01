@@ -2,7 +2,7 @@
    the API's sign-in routes (.docs/neon-auth-plan.md, section 4). Local builds with the dev
    adapter show the same screens on top of the dev issuer, with the demo accounts behind a
    shortcut on sign-in and sign-up. Settings links to the reset page to change the password, so
-   it stays open to a recruiter who is signed in. The three pages share one layout and two steps:
+   it stays open to a recruiter who is signed in, and leads back to Settings. The three pages share one layout and two steps:
 
    - the form: email and password for sign-in, with Google, "Email me a code instead" and
      "Forgot password?"; name, email and a new password for sign-up; the email alone for a reset.
@@ -23,6 +23,7 @@ import { describeAuthError } from "@/lib/auth/neon";
 import type { NeonAuthClient } from "@/lib/auth/types";
 import { PLAN } from "@/lib/site";
 import { navigate, useLocation } from "@/lib/router";
+import { useSession } from "@/lib/session";
 import {
     CODE_LENGTH,
     PASSWORD_MIN,
@@ -125,6 +126,7 @@ export function PasswordAuth({ mode }: { mode: Mode }) {
 function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient; local: boolean }) {
     const { search } = useLocation();
     const next = search.get("next");
+    const authed = useSession().status === "authed";
     const finish = useFinishSignIn();
     const [step, setStep] = useState<"form" | "code">("form");
     const [purpose, setPurpose] = useState<Purpose>(mode === "reset" ? "reset" : "verify");
@@ -478,6 +480,10 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
                     Sign in
                 </Link>
             </>
+        ) : mode === "reset" && authed ? (
+            <Link to="/settings" className={linkClass}>
+                Back to Settings
+            </Link>
         ) : mode === "reset" ? (
             <>
                 Remembered it?{" "}

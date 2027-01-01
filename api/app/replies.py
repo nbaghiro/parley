@@ -393,15 +393,30 @@ class Reading:
     confident: bool = False
 
 
+async def handed_over(session: AsyncSession, c: Candidate) -> bool:
+    """A hand-off to the recruiter is open for this candidate: until it's handled, Parley only
+    notes what they write."""
+    return (
+        await decisions.open_one(session, user_id=c.user_id, kind="handoff", candidate_id=c.id)
+        is not None
+    )
+
+
 async def hand_off(session: AsyncSession, t: Thread, *, why: str) -> Decision:
-    """Hand the conversation to the recruiter: a `handoff` decision, and any answer waiting is
-    cancelled so Parley doesn't answer for them."""
+    """Hand the conversation to the recruiter: a `handoff` decision (the one already open for
+    the candidate, if any), and any answer waiting is cancelled so Parley doesn't answer for
+    them."""
     answer = await answer_for(session, t.reply)
     if answer is not None and answer.status in ("draft", "failed", "approved"):
         answer.status = "cancelled"
     d = await reply_decision(session, t.reply)
     if d is not None:
         await decisions.withdraw(session, d)
+    opened = await decisions.open_one(
+        session, user_id=t.candidate.user_id, kind="handoff", candidate_id=t.candidate.id
+    )
+    if opened is not None:
+        return opened
     return await decisions.ask(
         session,
         user_id=t.candidate.user_id,

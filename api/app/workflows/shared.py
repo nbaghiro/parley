@@ -146,6 +146,8 @@ class SendResult(BaseModel):
     outcome: Literal["sent", "held", "cancelled", "failed", "gone"]
     retry_at: datetime | None = None
     reason: str = ""
+    # The send check that held or stopped it (`app.checks.CheckName`), if one did.
+    check: str = ""
 
 
 class LookIn(BaseModel):

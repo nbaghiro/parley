@@ -119,12 +119,15 @@ export function whenLabel(iso: string, now: Date = new Date()): string {
     return `${date.toLocaleDateString("en-US", opts)} at ${time}`;
 }
 
+export const PAUSED = "It's paused, so it waits until you resume.";
+
 /** Why an approved email is being held, by the send check that held it (api/app/checks.py). */
 export const HELD_REASONS: Partial<Record<NonNullable<Draft["held"]>, string>> = {
     quiet_hours: "It's within your quiet hours.",
     daily_limit: "Today's sending limit is reached.",
     gmail: "It's waiting for Gmail.",
     schedule: "It goes on its day in the sequence.",
+    paused: PAUSED,
 };
 
 /** The footer's status line. */
@@ -146,6 +149,9 @@ export function draftStatusLine(
     if (d.status === "approved") {
         // Something that would stop it now (Gmail needs reconnecting, say) comes first.
         if (d.problem) return { text: `Approved. ${d.problem}`, tone: "bad" };
+        // The time a pause holds it until is only when Parley looks again.
+        if (d.held === "paused")
+            return { text: `Approved. ${PAUSED} Cancel stops it.`, tone: "neutral" };
         if (d.due_at && new Date(d.due_at).getTime() > now.getTime()) {
             const why = d.held ? HELD_REASONS[d.held] : undefined;
             return {

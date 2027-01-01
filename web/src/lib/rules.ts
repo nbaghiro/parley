@@ -5,7 +5,7 @@
 import type { Schema } from "@/lib/api/client";
 import { validationSentence } from "@/lib/api/http";
 
-export type Rules = Schema<"Rules-Output">;
+export type Rules = Schema<"Rules">;
 export type Autonomy = Rules["autonomy"];
 export type AnswerIntent = Rules["answers"][number];
 export type Step = Rules["sequence"][number];
@@ -205,10 +205,6 @@ export function cleanRules(rules: Rules): Rules {
         },
         footer: { name: rules.footer.name.trim(), address: rules.footer.address.trim() },
     };
-}
-
-export function rulesEqual(a: Rules, b: Rules): boolean {
-    return JSON.stringify(cleanRules(a)) === JSON.stringify(cleanRules(b));
 }
 
 /** The line under the composer that says what Parley may do on its own. */

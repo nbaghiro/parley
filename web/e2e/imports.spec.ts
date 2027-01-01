@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
@@ -5,9 +6,14 @@ import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import {
     expect,
     test,
+    act,
     apiAs,
     ok,
     candidateRow,
+    eventually,
+    proposalCards,
+    readyRecruiter,
+    startSearch,
     expectStatus,
     openSearchMenu,
     searchOf,
@@ -28,7 +34,10 @@ import { must } from "../src/test/must";
    and the connections export. The Planner hands each to import_candidates (FakeLLM scripts that
    turn), which scores the people and shows them on a people card of everyone waiting ("N new
    people"). Then the ways an import comes to nothing: a CSV with no columns Parley knows, text
-   that isn't a profile, the same person twice, and a closed search.
+   that isn't a profile, the same person twice, and a closed search. And what credits change: a
+   paste of URLs fills in only as many profiles as the search has credits for, and a CSV, which
+   costs none, still imports once they're spent. A file larger than one scoring batch is scored in
+   full by the search's workflow, and someone already in another search stays one person.
 
    The `started` demo account has a live Payments search with nobody in it yet, so every person on
    the card came from the import under test. */
@@ -536,4 +545,137 @@ test("what the recruiter picks on a card as the reply streams in stays picked on
     await expect(lastReply(page).locator("time")).toBeVisible(REPLY_WAIT);
     await expect(card).toContainText("3 selected");
     await expect(card.getByRole("checkbox", { checked: true })).toHaveCount(3);
+});
+
+/** Sets the search's provider credits, as the plan card's editor does. */
+async function withCredits(
+    request: APIRequestContext,
+    account: { token: string },
+    searchId: string,
+    credits: number,
+) {
+    await act(request, account, "set_rules", `plan:search:${searchId}`, { credits });
+}
+
+test("a person People Data Labs gives a personal and a work address shows the personal one first", async ({
+    page,
+    request,
+}) => {
+    const { account } = await onStartedSearch(page, request);
+    await turnOnPeopleSearch(request, account);
+    await send(page, "https://www.linkedin.com/in/lucas-bergeron-fake");
+    const card = peopleCard(page, "1 new person");
+    await expect(card).toBeVisible(REPLY_WAIT);
+    const reach = await reachOf(page, card, "Lucas Bergeron");
+    await expect(reach).toContainText(
+        /lucas\.bergeron@personal\.example.*Personal, used first.*lucas@brightledger\.example.*Work/,
+    );
+});
+
+test("pasted profile URLs fill in only as many profiles as the search's credits allow, then ask to raise them", async ({
+    page,
+    request,
+}) => {
+    const { account, search } = await onStartedSearch(page, request);
+    await turnOnPeopleSearch(request, account);
+    await withCredits(request, account, search.id, 2);
+    const names = ["Ada Quinn", "Ben Ruiz", "Cleo Santos", "Dev Tran"];
+    await send(
+        page,
+        names
+            .map((n) => `https://www.linkedin.com/in/${n.toLowerCase().replace(" ", "-")}-e2e`)
+            .join("\n"),
+    );
+
+    const card = peopleCard(page, "4 new people");
+    await expect(card).toBeVisible(REPLY_WAIT);
+    await expect(lastReply(page)).toContainText(
+        "This search ran out of provider credits after filling in 2 people, so 2 people are added without a profile.",
+    );
+    await expect(card.locator("li[data-row]", { hasText: "Senior Software Engineer" })).toHaveCount(
+        2,
+    );
+    await expect(proposalCards(lastReply(page))).toContainText("has used its 2 provider credits");
+    const rows = await waiting(request, account, search.id);
+    expect(rows.map((r) => r.title).sort()).toEqual([
+        "",
+        "",
+        "Senior Software Engineer",
+        "Senior Software Engineer",
+    ]);
+});
+
+test("a search out of provider credits still imports a CSV, which costs none", async ({
+    page,
+    request,
+}) => {
+    const { account, search } = await onStartedSearch(page, request);
+    await withCredits(request, account, search.id, 0);
+    await attachAndSend(page, "sales-navigator.csv", "Here's my Sales Navigator lead list.");
+    const card = peopleCard(page, "3 new people");
+    await expect(card).toBeVisible(REPLY_WAIT);
+    await expect(lastReply(page)).not.toContainText("couldn't");
+    const rows = await waiting(request, account, search.id);
+    expect(rows.map((r) => r.name).sort()).toEqual(["Amira Haddad", "Lukas Brandt", "Yara Silva"]);
+    expect(rows.every((r) => r.fit !== null)).toBe(true);
+});
+
+test("a CSV of sixty people is scored in full, and Parley says which rows it skipped", async ({
+    page,
+    request,
+}, testInfo) => {
+    test.slow();
+    // A started search has its workflow, which scores whoever the import leaves waiting.
+    const { account, search } = await readyRecruiter(request);
+    await turnOnPeopleSearch(request, account, "off");
+    await startSearch(request, account, search.id);
+    const lines = ["First Name,Last Name,Title,Company"];
+    for (let n = 1; n <= 60; n++)
+        lines.push(`Person,Number${String(n)},Backend Engineer,Firm ${String(n)}`);
+    lines.splice(3, 0, ",,Backend Engineer,Nameless Inc");
+    lines.push("Person,Number7,Backend Engineer,Firm 7");
+    const file = testInfo.outputPath("sixty-people.csv");
+    await writeFile(file, lines.join("\n"));
+
+    await openAs(page, account, `/searches/${search.id}`);
+    await page.getByTestId("attach-input").setInputFiles(file);
+    await expect(page.getByRole("list", { name: "Attached files" })).toContainText(
+        "sixty-people.csv",
+    );
+    await send(page, "Sixty people from my network.");
+    await expect(peopleCard(page, "60 new people")).toBeVisible(REPLY_WAIT);
+    await expect(lastReply(page)).toContainText("I added 60 people.");
+    await expect(lastReply(page)).toContainText("Row 4 has no name, so it was skipped.");
+    await expect(lastReply(page)).toContainText(
+        "1 row repeats someone listed earlier in the file, so each person was read once.",
+    );
+    const rows = await eventually(
+        () => peopleIn(request, account, search.id),
+        (all) => all.length === 60 && all.every((r) => r.fit !== null),
+        60_000,
+        "everyone in the file scored",
+    );
+    expect(new Set(rows.map((r) => r.name)).size).toBe(60);
+});
+
+test("someone already in another search is added to this one as the same person", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "active");
+    const searches = await ok(apiAs(request, account).GET("/api/searches"));
+    const designer = must(searches.find((s) => s.title === "Staff Product Designer"));
+    await openAs(page, account, `/searches/${designer.id}`);
+    await send(page, "https://www.linkedin.com/in/victor-lim");
+
+    // The card lists everyone waiting in the search: Victor and the two already there.
+    const card = peopleCard(page, "3 new people");
+    await expect(card).toBeVisible(REPLY_WAIT);
+    await expect(row(card, "Victor Lim")).toBeVisible();
+    const victor = (await peopleIn(request, account)).filter((r) => r.name === "Victor Lim");
+    expect(victor.map((r) => r.search_title).sort()).toEqual([
+        "Senior Backend Engineer, Payments",
+        "Staff Product Designer",
+    ]);
+    expect(new Set(victor.map((r) => r.person_id)).size).toBe(1);
 });

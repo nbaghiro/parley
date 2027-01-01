@@ -7,7 +7,6 @@ import {
     cleanRules,
     isTime,
     quietHoursLength,
-    rulesEqual,
     rulesErrorsFrom,
     sendingNote,
     sequenceSummary,
@@ -101,16 +100,6 @@ describe("helpers", () => {
         ]);
         expect(cleaned.exclude).toEqual({ companies: ["Acme"], domains: ["acme.com"] });
         expect(cleaned.footer).toEqual({ name: "Avery", address: "1 Main St" });
-    });
-
-    it("rulesEqual ignores whitespace-only differences", () => {
-        expect(
-            rulesEqual(fixtureRules(), {
-                ...fixtureRules(),
-                footer: { name: "Avery Chen ", address: "" },
-            }),
-        ).toBe(true);
-        expect(rulesEqual(fixtureRules(), { ...fixtureRules(), daily_limit: 41 })).toBe(false);
     });
 
     it("quietHoursLength wraps past midnight", () => {

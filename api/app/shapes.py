@@ -146,6 +146,29 @@ class Rules(Shape):
     credits: int = Field(500, ge=0, le=100_000)
 
 
+class RulesChange(Shape):
+    """`PUT /api/settings`: the fields of `user.rules` to replace. An absent key keeps what's
+    stored, so a screen (or an older tab) that sends only its own fields can't undo another's."""
+
+    autonomy: Autonomy | None = None
+    target: int | None = Field(None, ge=1, le=200)
+    sequence: Steps | None = None
+    answers: Answers | None = None
+    handoff: Handoff | None = None
+    daily_limit: int | None = Field(None, ge=1, le=200)
+    quiet_hours: QuietHours | None = None
+    exclude: Exclude | None = None
+    footer: Footer | None = None
+    brief_at: Clock | None = None
+    credits: int | None = Field(None, ge=0, le=100_000)
+
+    def applied_to(self, rules: Rules) -> Rules:
+        changes = {
+            k: getattr(self, k) for k in type(self).model_fields if getattr(self, k) is not None
+        }
+        return rules.model_copy(update=changes)
+
+
 class SearchRules(Shape):
     """`search.rules`: overrides of the recruiter's defaults. An absent key uses the default;
     the mailbox settings (daily limit, quiet hours) can't be raised per search."""

@@ -125,6 +125,7 @@ def incoming(person: Imported, file: FileRef | None = None) -> Incoming:
         profile=person.profile,
         kind=person.kind,
         file=file,
+        kinds=dict(person.kinds),
     )
 
 
@@ -221,13 +222,20 @@ async def import_people(ctx: RunContext, args: ImportInput) -> JsonObject:
 
     # A paste of bare profile URLs has nothing to score yet: fill those in first when people
     # search is on, before matching, so someone already pasted without their URL is found again
-    # rather than added twice.
+    # rather than added twice. Each fill-in costs a credit, so it stops when the search has none
+    # left; those people are still added, by the name in their URL.
     enriched = 0
+    tried: set[str] = set()
     provider = people_search(ctx.user)
-    bare_urls = [i for i in found if i.linkedin and not i.profile.title]
+    first = [i for i in found if i.linkedin and not i.profile.title][:ENRICH_ON_IMPORT]
+    out_of_credits = False
     if provider is not None:
-        for item in bare_urls[:ENRICH_ON_IMPORT]:
+        for item in first:
+            if not await credits.has_left(ctx):
+                out_of_credits = True
+                break
             ctx.status(f"Filling in {item.name}'s profile")
+            tried.add(item.linkedin or "")
             if await _enrich_incoming(ctx, item, provider):
                 enriched += 1
 
@@ -238,12 +246,33 @@ async def import_people(ctx: RunContext, args: ImportInput) -> JsonObject:
     added = [(c, await _person(ctx, c)) for c in result.candidates]
     already = result.already
 
-    bare = [(c, p) for c, p in added if not p.profile.title and p.linkedin]
-    if provider is not None:
-        for _, p in bare[:ENRICH_ON_IMPORT]:
+    # Matched people still thin, and URLs past the first batch. One lookup per URL: a profile
+    # PDL filled in without a title isn't looked up, and charged, again.
+    bare = [p for _, p in added if p.linkedin and p.linkedin not in tried and not p.profile.title]
+    bare = bare[:ENRICH_ON_IMPORT]
+    short = len(bare) if out_of_credits else 0
+    if provider is not None and not out_of_credits:
+        for n, p in enumerate(bare):
+            if not await credits.has_left(ctx):
+                short = len(bare) - n
+                break
             ctx.status(f"Filling in {p.name}'s profile")
             if await _enrich(ctx, p, provider):
                 enriched += 1
+    if short:
+        await credits.ran_out(ctx)
+        waits = f"{_people(short)} {'is' if short == 1 else 'are'} added without a profile"
+        problems.insert(
+            0,
+            (
+                f"This search ran out of provider credits after filling in {_people(enriched)}, "
+                f"so {waits}."
+                if enriched
+                else f"This search has no provider credits left, so {waits}."
+            )
+            + " I've asked whether to raise the allowance, and I can fill them in once it's "
+            "raised.",
+        )
 
     if added:
         ctx.status(f"Scoring {_people(len(added[: scorer.BATCH]))}")
@@ -258,6 +287,7 @@ async def import_people(ctx: RunContext, args: ImportInput) -> JsonObject:
         "added": len(added),
         "already_in_search": already,
         "enriched": enriched,
+        "waiting_for_credits": short,
         "not_scored_yet": waiting + len(view["failed"]),
         "proposed": sum(1 for s in view["scored"] if s["proposed"]),
         "line": search.brief.line.value,
@@ -293,6 +323,7 @@ def _hit(hit: PersonHit) -> Incoming:
         profile=_profile(hit),
         kind="pdl",
         provider_id=hit.provider_id,
+        kinds=dict(hit.kinds),
     )
 
 
@@ -466,6 +497,7 @@ async def _enrich_incoming(ctx: RunContext, item: Incoming, provider: PeopleProv
     ctx.charge(1)
     item.profile = people.merge_profile(item.profile, _profile(hit))
     item.emails = emails_in([*item.emails, *hit.emails])
+    item.kinds = {**item.kinds, **hit.kinds}
     if hit.name and imports.name_from_slug(item.linkedin or "") == item.name:
         item.name = hit.name
     return True
@@ -489,7 +521,7 @@ async def _enrich(ctx: RunContext, p: Person, provider: PeopleProvider) -> bool:
     ctx.charge(1)
     p.profile = people.merge_profile(profile, _profile(hit))
     for email in hit.emails:
-        await addresses.add(ctx.session, p, email, source="pdl")
+        await addresses.add(ctx.session, p, email, source="pdl", kind=hit.kinds.get(email))
     if hit.name and not profile.title and imports.name_from_slug(p.linkedin or "") == p.name:
         p.name = hit.name
     await ctx.session.flush()
@@ -545,7 +577,8 @@ IMPORT = Tool(
     "the search are skipped.",
     ImportInput,
     import_people,
-    frozenset({"write", "signal", "external", "spend"}),
+    # Not `spend`: a file or a paste always imports, and each fill-in checks the credits left.
+    frozenset({"write", "signal", "external"}),
     "search",
 )
 

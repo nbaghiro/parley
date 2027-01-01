@@ -96,4 +96,34 @@ describe("useConversation", () => {
         expect(result.current.state.turns.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
         expect(result.current.state.reply).toBeNull();
     });
+
+    it("fills in a Parley turn that was still being written when the thread was read", async () => {
+        let latest = [turn("t1", 1, "you"), { ...turn("t2", 2), body: "" }];
+        const api = fakeApi({
+            "GET /api/turns": () => ({ body: { turns: latest, before: null } }),
+        });
+        restore = api.restore;
+        const arrived: string[] = [];
+
+        const { result } = renderHook(() =>
+            useConversation("s1", {
+                pollMs: 20,
+                onArrived: (turns) => arrived.push(...turns.map((t) => t.id)),
+            }),
+        );
+        await waitFor(() => {
+            expect(result.current.state.status).toBe("ready");
+        });
+        expect(result.current.state.turns.map((t) => t.body)).toEqual(["Turn t1", ""]);
+
+        latest = [
+            turn("t1", 1, "you"),
+            { ...turn("t2", 2), cards: [{ type: "plan", ref: "search:s1" }] },
+        ];
+        await waitFor(() => {
+            expect(result.current.state.turns.map((t) => t.body)).toEqual(["Turn t1", "Turn t2"]);
+        });
+        expect(result.current.state.turns[1]?.cards).toEqual([{ type: "plan", ref: "search:s1" }]);
+        expect(arrived).toEqual(["t2"]);
+    });
 });

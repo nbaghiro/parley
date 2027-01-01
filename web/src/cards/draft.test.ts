@@ -250,7 +250,17 @@ describe("labels", () => {
         ).toBe("Approved. Today's sending limit is reached. Sends at 6:30 PM. Cancel stops it.");
         expect(
             draftStatusLine(draft({ status: "approved", due_at: later, held: "paused" }), NOW).text,
-        ).toBe("Approved. Sends at 6:30 PM. Cancel stops it.");
+        ).toBe("Approved. It's paused, so it waits until you resume. Cancel stops it.");
+        expect(
+            draftStatusLine(
+                draft({
+                    status: "approved",
+                    due_at: new Date(2026, 10, 28, 8).toISOString(),
+                    held: "paused",
+                }),
+                NOW,
+            ).text,
+        ).toBe("Approved. It's paused, so it waits until you resume. Cancel stops it.");
         // Something that would stop it now comes before when it's due.
         expect(
             draftStatusLine(

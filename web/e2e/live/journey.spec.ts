@@ -96,7 +96,7 @@ test("a new recruiter connects Gmail, sets the email footer and turns off quiet 
     await page.getByLabel("Postal address").fill("100 King St W, Toronto ON");
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await expect(
-        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
     ).toBeVisible();
 
     // No quiet hours, so the intro goes whatever the time of day the suite runs. With the default

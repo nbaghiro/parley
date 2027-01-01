@@ -125,7 +125,8 @@ def closing_note(user: User, search: Search, person: Person) -> str:
 async def send_closing_notes(session: AsyncSession, user: User, search: Search) -> int:
     """Write the closing note to everyone still in conversation by email whom the exclusions
     don't rule out, approved (accepting the suggestion is the approval), and wake their
-    workflows to send it. Returns how many."""
+    workflows to send it. A person the recruiter paused gets none: pause means nothing goes,
+    and a closed search can't be resumed. Returns how many."""
     rows = (
         await session.execute(
             select(Candidate, Person)
@@ -133,6 +134,7 @@ async def send_closing_notes(session: AsyncSession, user: User, search: Search) 
             .where(
                 Candidate.search_id == search.id,
                 Candidate.stage.in_(IN_CONVERSATION),
+                Candidate.paused_at.is_(None),
                 Person.do_not_contact.is_(None),
                 select(PersonEmail.id).where(PersonEmail.person_id == Person.id).exists(),
             )

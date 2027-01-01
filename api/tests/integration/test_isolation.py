@@ -39,6 +39,7 @@ OWN_ONLY = {
     "GET /u/{token}",
     "POST /u/{token}",
     "POST /api/searches",
+    "POST /api/files",
     "POST /api/never-contact",
 }
 
@@ -77,7 +78,6 @@ CHECKED = {
     "GET /api/people",
     "GET /api/people/{person_id}",
     "GET /api/today",
-    "POST /api/files",
     "GET /api/never-contact",
     "DELETE /api/never-contact/{person_id}",
     "GET /api/activity",
@@ -112,6 +112,19 @@ class Owner:
 @pytest.fixture
 async def owner(client: AsyncClient, make_user: MakeUser, session: AsyncSession) -> Owner:
     setup = await outreach.ready(session, make_user)
+    # A file sent in the search's thread, the way the app sends one: uploaded, then attached.
+    sign_in(client, setup.user)
+    r = await client.post(
+        "/api/files",
+        files={"file": ("jd.txt", b"Staff engineer, payments.", "text/plain")},
+    )
+    assert r.status_code == 201, r.text
+    r, _ = await send(
+        client, "A note for this search", search_id=str(setup.search.id), files=[r.json()["key"]]
+    )
+    assert r.status_code == 200, r.text
+    turns = (await client.get("/api/turns", params={"search": str(setup.search.id)})).json()
+    [key] = [a["key"] for t in turns["turns"] for a in t["attachments"]]
     talking = await outreach.candidate(session, setup, stage="contacted")
     m = await outreach.message(session, setup, talking, status="approved")
     waiting = await outreach.candidate(session, setup, name="Dan Ray", stage="new")
@@ -123,15 +136,8 @@ async def owner(client: AsyncClient, make_user: MakeUser, session: AsyncSession)
         session, user_id=setup.user.id, kind="person", candidate_id=waiting.id
     )
     assert d is not None
-    sign_in(client, setup.user)
-    r = await client.post(
-        "/api/files",
-        files={"file": ("jd.txt", b"Staff engineer, payments.", "text/plain")},
-        data={"search_id": str(setup.search.id)},
-    )
-    assert r.status_code == 201, r.text
     client.headers.pop("Authorization")
-    return Owner(setup, talking, m, d, r.json()["key"])
+    return Owner(setup, talking, m, d, key)
 
 
 async def _as_intruder(client: AsyncClient, make_user: MakeUser) -> None:
@@ -150,7 +156,7 @@ async def test_ids_from_another_recruiter_answer_404(
     did, mid = owner.decision.id, owner.message.id
     requests: list[tuple[str, str, dict[str, Any]]] = [
         ("GET", f"/api/searches/{sid}", {}),
-        ("PATCH", f"/api/searches/{sid}", {"json": {"status": "paused"}}),
+        ("PATCH", f"/api/searches/{sid}", {"json": {"rules": {"autonomy": "autopilot"}}}),
         ("POST", f"/api/searches/{sid}/pause", {}),
         ("POST", f"/api/searches/{sid}/resume", {}),
         ("POST", f"/api/searches/{sid}/close", {"json": {"reason": "filled"}}),
@@ -185,14 +191,6 @@ async def test_ids_from_another_recruiter_answer_404(
         ("GET", "/api/activity", {"params": {"search": str(sid)}}),
         ("GET", "/api/activity", {"params": {"candidate": str(cid)}}),
         ("POST", "/api/act", {"json": {"verb": "open", "ref": f"file:file:{owner.file_key}"}}),
-        (
-            "POST",
-            "/api/files",
-            {
-                "files": {"file": ("x.txt", b"Hello.", "text/plain")},
-                "data": {"search_id": str(sid)},
-            },
-        ),
         *(
             ("POST", "/api/act", {"json": {"verb": verb, "ref": f"person:candidate:{cid}"}})
             for verb in ("resume", "send_now", "cancel", "take_over")

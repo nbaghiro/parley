@@ -14,15 +14,24 @@ from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
 
-async def _status(
-    client: AsyncClient, search_id: object, to: str, **extra: object
+async def _move(
+    client: AsyncClient, search_id: object, verb: str, **body: object
 ) -> tuple[int, dict[str, object]]:
-    r = await client.patch(f"/api/searches/{search_id}", json={"status": to, **extra})
-    body: dict[str, object] = r.json()
-    return r.status_code, body
+    """Start from the plan card, or pause, resume or close from the search header, as the app
+    does."""
+    if verb == "start":
+        r = await client.post("/api/act", json={"verb": "start", "ref": f"plan:search:{search_id}"})
+        if r.status_code == 200:
+            r = await client.get(f"/api/searches/{search_id}")
+    else:
+        r = await client.post(
+            f"/api/searches/{search_id}/{verb}", json=body if verb == "close" else None
+        )
+    out: dict[str, object] = r.json()
+    return r.status_code, out
 
 
-async def test_create_list_read_and_change_status(client: AsyncClient, make_user: MakeUser) -> None:
+async def test_create_list_read_and_close(client: AsyncClient, make_user: MakeUser) -> None:
     sign_in(client, await make_user())
     assert (await client.get("/api/searches")).json() == []
 
@@ -58,13 +67,13 @@ async def test_create_list_read_and_change_status(client: AsyncClient, make_user
         "status_line": "Draft · press Start when the plan is ready",
     }
 
-    status, body = await _status(client, created["id"], "closed", closed_reason="filled")
+    status, body = await _move(client, created["id"], "close", reason="filled")
     assert (status, body["status"], body["closed_reason"]) == (200, "closed", "filled")
     r = await client.get(f"/api/searches/{created['id']}")
     assert r.json()["status"] == "closed"
     assert r.json()["closed_at"] is not None
 
-    bad = await client.patch(f"/api/searches/{created['id']}", json={"status": "archived"})
+    bad = await client.post(f"/api/searches/{second['id']}/close", json={"reason": "archived"})
     assert bad.status_code == 422
 
 
@@ -126,19 +135,19 @@ async def test_needs_counts_open_decisions_per_search(
 async def test_start_runs_the_checks(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
-    """Going to running through PATCH is the same as Start on the plan card: an empty brief is
-    refused with what's missing, and a ready one starts."""
+    """Start on the plan card refuses an empty brief with what's missing, and starts a ready
+    one."""
     user = await make_user()
     sign_in(client, user)
     empty = (await client.post("/api/searches", json={})).json()
-    status, body = await _status(client, empty["id"], "running")
+    status, body = await _move(client, empty["id"], "start")
     assert status == 409
     assert "Add the job title." in str(body["detail"])
 
     ready = Search(user_id=user.id, title="Ready", brief=payments_brief())
     session.add(ready)
     await session.commit()
-    status, body = await _status(client, ready.id, "running")
+    status, body = await _move(client, ready.id, "start")
     assert status == 200, body
     assert body["status"] == "running"
     assert body["started_at"] is not None
@@ -148,13 +157,13 @@ async def test_start_runs_the_checks(
     assert started is not None
     assert started.actor == "you"
 
-    # Already running: nothing changes.
-    status, body = await _status(client, ready.id, "running")
-    assert status == 200
-    assert body["status"] == "running"
+    # Already running: Start is refused and nothing changes.
+    status, body = await _move(client, ready.id, "start")
+    assert status == 409
+    assert "already running" in str(body["detail"])
 
 
-async def test_pause_resume_and_close_through_patch(
+async def test_pause_resume_and_close(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
@@ -162,11 +171,11 @@ async def test_pause_resume_and_close_through_patch(
     await outreach.candidate(session, setup, stage="contacted")
     waiting = await outreach.candidate(session, setup, name="Leah Park", stage="new")
     search_id = setup.search.id
-    status, body = await _status(client, search_id, "paused")
+    status, body = await _move(client, search_id, "pause")
     assert (status, body["status"]) == (200, "paused")
-    status, body = await _status(client, search_id, "running")
+    status, body = await _move(client, search_id, "resume")
     assert (status, body["status"]) == (200, "running")
-    status, body = await _status(client, search_id, "closed")
+    status, body = await _move(client, search_id, "close")
     assert (status, body["status"], body["closed_reason"]) == (200, "closed", "cancelled")
     verbs = (
         await session.scalars(
@@ -181,7 +190,7 @@ async def test_pause_resume_and_close_through_patch(
     assert person.delete_after is not None
 
 
-async def test_patch_refuses_moves_that_skip_a_check(
+async def test_moves_that_skip_a_check_are_refused(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     user = await make_user()
@@ -191,14 +200,14 @@ async def test_patch_refuses_moves_that_skip_a_check(
     draft = Search(user_id=user.id, title="Draft")
     session.add_all([running, closed, draft])
     await session.commit()
-    status, body = await _status(client, running.id, "draft")
+    status, body = await _move(client, running.id, "resume")
+    assert (status, body["status"]) == (200, "running")
+    status, _ = await _move(client, draft.id, "pause")
     assert status == 409
-    status, _ = await _status(client, draft.id, "paused")
-    assert status == 409
-    for to in ("running", "paused", "draft"):
-        status, body = await _status(client, closed.id, to)
-        assert status == 409, to
-        assert "closed" in str(body["detail"])
+    for verb in ("start", "pause", "resume"):
+        status, body = await _move(client, closed.id, verb)
+        assert status == 409, verb
+        assert "This search is closed." in str(body["detail"]), verb
 
 
 async def test_rules_per_search(

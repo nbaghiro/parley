@@ -65,6 +65,17 @@ def test_a_csv_with_a_personal_email_column_keeps_both_addresses() -> None:
     assert person.emails == ["ana@quill.example", "ana.silva@gmail.com"]
 
 
+def test_a_csv_keeps_the_kind_its_columns_give_each_address() -> None:
+    parsed = imports.parse_csv(
+        "First Name,Last Name,Email,Work Email,Personal Email,Company\n"
+        "Ana,Silva,ana@silva.example,ana@quill.example,ana@silva.fr,Quill\n"
+    )
+    [person] = parsed.people
+    # The personal column holds a custom domain no list would know; the plain column is left
+    # for the domain to decide when it's stored.
+    assert person.kinds == {"ana@quill.example": "work", "ana@silva.fr": "personal"}
+
+
 def test_the_profile_pdf() -> None:
     person = imports.parse_linkedin_pdf(sample("linkedin-pdf.txt"), now=NOW)
     assert person is not None
@@ -155,6 +166,13 @@ def test_a_list_of_profile_urls() -> None:
         ("Jane Doe", "https://www.linkedin.com/in/jane-doe-4a7b2c91"),
         ("Sam Lee", "https://www.linkedin.com/in/sam-lee"),
     ]
+
+
+def test_more_profile_urls_than_can_be_read_says_so() -> None:
+    urls = "\n".join(f"https://www.linkedin.com/in/person-{n}" for n in range(imports.MAX_ROWS + 1))
+    parsed = imports.parse_profile_text(urls)
+    assert len(parsed.people) == imports.MAX_ROWS
+    assert parsed.problems == [f"Only the first {imports.MAX_ROWS} people were read."]
 
 
 def test_text_with_no_profile() -> None:

@@ -34,6 +34,7 @@ from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from app.shapes import CareerItem, Profile
+from app.tables import EmailKind
 
 Kind = Literal["paste", "pdf", "export"]
 
@@ -86,6 +87,9 @@ class Imported:
     linkedin: str | None
     profile: Profile
     kind: Kind
+    # The kind of each address the source labels (a CSV's personal or work email column).
+    # Unlabelled ones are guessed from their domain when stored (`app.addresses.kind_of`).
+    kinds: dict[str, EmailKind] = field(default_factory=dict)
 
 
 @dataclass
@@ -135,6 +139,13 @@ def is_free_mail(value: str | None) -> bool:
 def emails_in(values: Iterable[str | None]) -> list[str]:
     """Every address among the values, lower-cased, each once, in order."""
     return list(dict.fromkeys(e for e in map(email_address, values) if e is not None))
+
+
+def labelled(*, work: Iterable[str | None], personal: Iterable[str | None]) -> dict[str, EmailKind]:
+    """The kind a source gives each address. One it lists as both is taken as personal."""
+    kinds: dict[str, EmailKind] = dict.fromkeys(emails_in(work), "work")
+    kinds.update(dict.fromkeys(emails_in(personal), "personal"))
+    return kinds
 
 
 def name_from_slug(url: str) -> str:
@@ -519,7 +530,10 @@ def parse_profile_text(text: str, *, now: datetime | None = None) -> Parsed:
                     name=name_from_slug(u), emails=[], linkedin=u, profile=Profile(), kind="paste"
                 )
                 for u in unique[:MAX_ROWS]
-            ]
+            ],
+            problems=[f"Only the first {MAX_ROWS} people were read."]
+            if len(unique) > MAX_ROWS
+            else [],
         )
 
     content = [ln for ln in lines if not _NOISE.match(ln)]
@@ -592,7 +606,8 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "headline": ("headline",),
     "location": ("location", "geography", "currentlocation", "city", "region", "geo"),
-    "email": ("emailaddress", "email", "workemail", "businessemail", "workemailaddress"),
+    "email": ("emailaddress", "email"),
+    "work_email": ("workemail", "businessemail", "workemailaddress"),
     "personal_email": ("personalemail", "personalemailaddress", "homeemail", "otheremail"),
     "linkedin": (
         "profileurl",
@@ -680,7 +695,8 @@ def parse_csv(text: str) -> Parsed:
         if len(out.people) >= MAX_ROWS:
             out.problems.append(f"Only the first {MAX_ROWS} people were read.")
             break
-        emails = emails_in([cell("email"), cell("personal_email")])
+        emails = emails_in([cell("email"), cell("work_email"), cell("personal_email")])
+        kinds = labelled(work=[cell("work_email")], personal=[cell("personal_email")])
         linkedin = normalize_linkedin(cell("linkedin"))
         title, company = cell("title"), cell("company")
         headline = cell("headline")
@@ -715,6 +731,7 @@ def parse_csv(text: str) -> Parsed:
                     skills=skills[:30],
                 ),
                 kind="export",
+                kinds=kinds,
             )
         )
     if repeated:

@@ -294,6 +294,34 @@ test("interest becomes a hand-off: Needs you, an update in the thread, an email 
     const update = parleyTurns(page, "update").filter({ has: personCard(page, name) });
     await expect(update.first()).toBeVisible();
 
+    // They write again before the recruiter has handled it: the replies go on the timeline,
+    // and Parley neither answers nor hands them over a second time.
+    const before = (await messagesOf(request, account, candidateId)).length;
+    await deliver(request, account, candidateId, "One more thing: where is the role based?");
+    await deliver(
+        request,
+        account,
+        candidateId,
+        "Also keen to hear about the team. I'm interested, let's talk.",
+    );
+    await eventually(
+        () => messagesOf(request, account, candidateId),
+        (rows) =>
+            rows.length === before + 2 && rows.every((m) => m.direction === "out" || m.intent),
+        30_000,
+        "both replies read",
+    );
+    expect((await openDecisions(request, account, { kind: "handoff" })).length).toBe(1);
+    expect((await openDecisions(request, account, { kind: "reply" })).length).toBe(0);
+    expect(
+        (await messagesOf(request, account, candidateId))
+            .filter((m) => m.direction === "out")
+            .map((m) => m.key),
+    ).toEqual(["step:0"]);
+    expect((await gmailSent(request, account)).filter((e) => e.to === account.email)).toHaveLength(
+        1,
+    );
+
     // On Needs you, first, under Handed to you.
     await page.goto("/needs");
     await page.getByRole("tab", { name: /^Handed to you/ }).click();
@@ -305,6 +333,9 @@ test("interest becomes a hand-off: Needs you, an update in the thread, an email 
         .poll(async () => (await candidateRow(request, account, search.id, candidateId)).stage)
         .toBe("handed_off");
     expect((await openDecisions(request, account, { kind: "handoff" })).length).toBe(0);
+    await page.reload();
+    await expect(page.getByRole("tab", { name: /^Handed to you/ })).toHaveCount(0);
+    await expect(personCard(page, name)).toHaveCount(0);
 });
 
 test("a decline ends the sequence with nothing more sent, and the person sheet says Declined", async ({
@@ -441,6 +472,44 @@ test("a reply Parley couldn't read waits with no answer; Open timeline, Keep Par
     expect(must(answer).text).toContain("six engineers in Toronto");
 });
 
+test("Not now on a not-now reply plans no check-in, as the card says", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request, {
+        sequence: INTRO_AND_FOLLOW_UP,
+        answers: ["question", "opt_out"],
+    });
+    await deliver(
+        request,
+        account,
+        candidateId,
+        "Not right now, maybe check back in a few months.",
+    );
+    await waitForDecisions(request, account, "reply", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=replies");
+    const card = replyCard(page, name);
+    await card.getByRole("button", { name: "Not now" }).click();
+    await expect(card.getByTestId("reply-status")).toHaveText(
+        `Marked not now. Parley won't follow up with ${firstName(name)}.`,
+    );
+    const row = await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        finished,
+        30_000,
+        "the sequence finished",
+    );
+    expect(row.next_step?.kind).not.toBe("check_in");
+    await openAs(page, account, `/people?candidate=${candidateId}`);
+    await expect(personSheet(page).getByTestId("next-step")).not.toContainText("Checking in");
+    expect(await sentTo(request, account, candidateId)).toHaveLength(1);
+});
+
 test("Not now closes a reply without an answer, and nothing more goes to them", async ({
     page,
     request,
@@ -454,9 +523,10 @@ test("Not now closes a reply without an answer, and nothing more goes to them", 
     const card = replyCard(page, name);
     await expect(card.getByRole("group", { name: "Parley's answer" })).toBeVisible();
     await card.getByRole("button", { name: "Not now" }).click();
-    await expect(card.getByRole("status")).toHaveText(
+    await expect(card.getByTestId("reply-status")).toHaveText(
         `Marked not now. Parley won't follow up with ${firstName(name)}.`,
     );
+    await expect(card.getByText("Marked not now.", { exact: false })).toHaveCount(1);
     await expect
         .poll(async () => (await openDecisions(request, account, { kind: "reply" })).length)
         .toBe(0);

@@ -471,9 +471,10 @@ class Flow:
         read_search. Returns the next turn instead when it has to look first or can't tell."""
         if not self.today:
             return "", None
-        if not self.called("read_search"):
+        listed = _results(self.history, "read_search")
+        if not listed:
             return None, self.call("read_search", {})
-        named = _search_named(self.latest, self.result("read_search"))
+        named = _search_named(self.latest, listed[0])
         if named is None:
             return None, self.say("Which search do you mean? Tell me its name.")
         return str(named["search_id"]), None
@@ -535,12 +536,11 @@ def _flow_guidance(f: Flow) -> LLMTurn:
     if first is not None:
         return first
     if not f.called("set_brief_section"):
-        view = f.result("read_search") if not f.today else None
-        if view is None and not f.today:
-            return f.call("read_search", {})
-        current: list[str] = []
-        if view is not None:
-            current = list(view.get("brief", {}).get("guidance", {}).get("value", []))
+        # The guidance is added to, so the search's own read comes first (on Today, by its id).
+        view = f.result("read_search")
+        if view is None or "brief" not in view:
+            return f.call("read_search", {"search_id": search_id or ""})
+        current = list(view["brief"].get("guidance", {}).get("value", []))
         line = f.latest.strip().rstrip(".") + "."
         args = {
             "search_id": search_id or "",

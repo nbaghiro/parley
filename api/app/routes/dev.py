@@ -22,12 +22,11 @@ include them either way. With the flag on:
 - `GET /api/dev/gmail/expired-state` (signed in) answers a Gmail consent `state` for the
   signed-in recruiter that has already expired, so a spec can run the real callback on a stale
   link without waiting ten minutes.
-- `POST /api/dev/gmail/inbox {kind, candidate_id?, message_id?, body?, sender?, sync?}`
-  (signed in, and only with `FAKE_PROVIDERS=true`) puts a message in the fake Gmail mailbox
-  of the signed-in recruiter, as if it had arrived: a candidate's `reply` (or an
-  `auto_reply`) on the thread of the last email sent to them (from `sender` instead, for
-  someone else writing on the thread), a `bounce` or a `complaint` about that email, or an
-  `unrelated` email nobody at Parley should touch. With `sync` (the default) the mailbox is
+- `POST /api/dev/gmail/inbox {kind, candidate_id?, body?, sync?}` (signed in, and only with
+  `FAKE_PROVIDERS=true`) puts a message in the fake Gmail mailbox of the signed-in recruiter,
+  as if it had arrived: a candidate's `reply` (or an `auto_reply`) on the thread of the last
+  email sent to them, a `bounce` or a `complaint` about that email, or an `unrelated` email
+  nobody at Parley should touch. With `sync` (the default) the mailbox is
   read straight away, by catching up on the last week of Parley's threads, so the reply is
   recorded before the call returns (and anything recorded before isn't recorded again); the
   reply is then read as it would be for a real one.
@@ -266,11 +265,7 @@ class InboxRequest(BaseModel):
     kind: InboxKind = "reply"
     # The candidate whose last sent email it answers, or the email itself.
     candidate_id: uuid.UUID | None = None
-    message_id: uuid.UUID | None = None
     body: str = Field("", max_length=10_000)
-    # For a reply: the address it comes from when someone other than the candidate writes on
-    # the thread (a colleague, someone copied in). The candidate's own address by default.
-    sender: EmailField | None = None
     sync: bool = True
 
 
@@ -298,7 +293,6 @@ def inbox_mail(
     sent: Message,
     mailbox: str,
     body: str,
-    sender: str | None = None,
 ) -> bytes:
     """The message as it would arrive, as raw RFC 2822 bytes."""
     original = header_id(sent.id, mailbox)
@@ -314,7 +308,7 @@ def inbox_mail(
             mail["Subject"] = "This week's news"
             mail.set_content(body or "Nothing to do with any candidate.")
             return mail.as_bytes()
-        mail["From"] = formataddr(("", sender)) if sender else formataddr((candidate.name, to))
+        mail["From"] = formataddr((candidate.name, to))
         mail["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
         mail["In-Reply-To"] = original
         mail["References"] = original
@@ -386,9 +380,7 @@ async def dev_gmail_inbox(
         .order_by(Message.sent_at.desc())
         .limit(1)
     )
-    if body.message_id is not None:
-        query = query.where(Message.id == body.message_id)
-    elif body.candidate_id is not None:
+    if body.candidate_id is not None:
         query = query.where(Message.candidate_id == body.candidate_id)
     found = (await session.execute(query)).first()
     if found is None:
@@ -400,7 +392,6 @@ async def dev_gmail_inbox(
         sent=sent,
         mailbox=connection.handle,
         body=body.body,
-        sender=body.sender,
     )
     thread = sent.thread_id if body.kind in ("reply", "auto_reply", "bounce") else None
     connection_id = connection.id

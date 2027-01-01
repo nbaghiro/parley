@@ -186,7 +186,7 @@ refuses (`api/app/routes/dev.py`). Besides minting tokens and listing the demo a
 - `GET /api/dev/gmail/sent` (with `FAKE_PROVIDERS`) lists what the fake Gmail took from the
   recruiter's mailbox, newest first, as Gmail got it, so a spec can count sends and follow the
   unsubscribe link.
-- `POST /api/dev/gmail/inbox {kind, candidate_id?, message_id?, body?, sender?, sync?}` (with
+- `POST /api/dev/gmail/inbox {kind, candidate_id?, body?, sync?}` (with
   `FAKE_PROVIDERS`) delivers a candidate's `reply` or `auto_reply`, a `bounce` or `complaint`
   about the last email sent to them, or an `unrelated` email. With `sync` (the default) it reads
   the mailbox straight away, so the reply is recorded before the call returns, and the

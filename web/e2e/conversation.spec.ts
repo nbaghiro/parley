@@ -18,7 +18,8 @@ import {
     send,
     sentTo,
     sourced,
-    startSearch,
+    expectStatus,
+    planCard,
     turnsOf,
     waitForDecisions,
     waitForCandidate,
@@ -128,7 +129,9 @@ test("a guidance line from chat is kept, and the Guard holds an Autopilot intro 
 
     // Autopilot approves the first person and drafts their intro; the Guard reads it before it
     // goes, finds "hiring" in it, and asks the recruiter instead.
-    await startSearch(request, account, search.id);
+    await page.goto(`/searches/${search.id}?view=plan`);
+    await planCard(page, search.title).getByRole("button", { name: "Start search" }).click();
+    await expectStatus(page, /^Running/);
     const [held] = await waitForDecisions(request, account, "message", 1, { search: search.id });
     expect(must(held).payload.guard).toContain("Never mention hiring.");
     expect(must(held).text).toContain("Never mention hiring.");

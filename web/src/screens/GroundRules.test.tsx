@@ -23,16 +23,11 @@ let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
 let calls: FakeCall[] = [];
 
-/** The rules as the API keeps them: what was sent, with the defaults for anything left out. */
-function stored(sent: Schema<"Rules-Input">): Rules {
+/** The rules as the API keeps them: each field sent, over what was stored. */
+function stored(sent: Schema<"RulesChange">): Rules {
     return {
-        ...sent,
-        answers: sent.answers ?? AVERY.rules.answers,
-        exclude: { ...AVERY.rules.exclude, ...sent.exclude },
-        footer: { ...AVERY.rules.footer, ...sent.footer },
-        handoff: sent.handoff ?? AVERY.rules.handoff,
-        quiet_hours: { ...AVERY.rules.quiet_hours, ...sent.quiet_hours },
-        sequence: sent.sequence ?? AVERY.rules.sequence,
+        ...AVERY.rules,
+        ...Object.fromEntries(Object.entries(sent).filter(([, value]) => value != null)),
     };
 }
 

@@ -21,6 +21,13 @@ import {
     sourced,
     todayHeading,
     turnsOf,
+    expectStatus,
+    JOB_DESCRIPTION,
+    JOB_TITLE,
+    parleyTurns,
+    replied,
+    searchesOf,
+    send,
 } from "./helpers";
 import { must } from "../src/test/must";
 
@@ -259,4 +266,30 @@ test("a search with no replies for a week brings a suggestion to lower the fit l
     await expect
         .poll(async () => (await searchOf(request, account, search.id)).brief.line.value)
         .toBe(75);
+});
+
+test("a description pasted on Today becomes a draft search whose own thread opens on its plan, and it starts there", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "new");
+    await send(page, JOB_DESCRIPTION);
+    await expect(planCard(page, JOB_TITLE)).toBeVisible({ timeout: 20_000 });
+    await replied(page);
+
+    const link = sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: JOB_TITLE });
+    await link.click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(JOB_TITLE);
+    await expectStatus(page, /^Draft/);
+    const opening = parleyTurns(page, "update").first();
+    await expect(opening).toContainText(
+        `I wrote this plan for ${JOB_TITLE} from the description you pasted on Today.`,
+    );
+    const card = opening.getByRole("region", { name: `Plan: ${JOB_TITLE}`, exact: true });
+    await card.getByRole("button", { name: "Start search" }).click();
+    await expectStatus(page, /^Running/);
+    const [search] = await searchesOf(request, account);
+    expect(must(search).status).toBe("running");
 });

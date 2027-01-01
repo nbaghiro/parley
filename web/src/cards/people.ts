@@ -87,9 +87,15 @@ export function shownLabel(shown: number, total: number): string {
 }
 
 /** "1 selected", "+8 more · 2 selected" for the people card's footer. */
-export function selectionNote(selected: number, shown: number, total: number): string {
+export function selectionNote(
+    selected: number,
+    shown: number,
+    total: number,
+    approvable = selected,
+): string {
     const more = total > shown ? `+${String(total - shown)} more · ` : "";
-    return `${more}${String(selected)} selected`;
+    const some = approvable < selected ? ` · ${String(approvable)} can be approved` : "";
+    return `${more}${String(selected)} selected${some}`;
 }
 
 /** What happened after a decision ran on one or several people. */

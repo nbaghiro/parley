@@ -202,15 +202,16 @@ def email_status(row: PersonEmail | None) -> AddressState:
 
 async def find_email(
     session: AsyncSession, person: Person, finder: EmailFinder
-) -> PersonEmail | None:
-    """Look for an address for the person and add it beside their others. Returns its row,
-    or None when nobody was found or the address belongs to another of the recruiter's people.
-    Raises `ProviderError` when the finder fails."""
+) -> tuple[bool, PersonEmail | None]:
+    """Look for an address for the person and add it beside their others. Returns whether the
+    finder found one (what Findymail charges for) and its row, which is None when nobody was
+    found or the address belongs to another of the recruiter's people. Raises `ProviderError`
+    when the finder fails."""
     company = person.profile.company
     found = await finder.find(name=person.name, company=company, linkedin=person.linkedin)
     if found is None:
-        return None
-    return await addresses.add(session, person, found.email, source="findymail")
+        return False, None
+    return True, await addresses.add(session, person, found.email, source="findymail")
 
 
 async def verify_email(

@@ -13,7 +13,7 @@ from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import cards, decisions, searches, signals
+from app import addresses, cards, decisions, searches, signals
 from app.activities.candidate import needs_guard
 from app.agents.roles import REWRITE, WRITER
 from app.agents.runtime import RunInputs
@@ -89,6 +89,8 @@ async def test_finding_no_address_says_so(session: AsyncSession, make_user: Make
     assert out == {"found": False, "email": None}
     # Looked for, so an email step can fall back to LinkedIn now.
     assert c.person_id in ctx.looked_up
+    # Findymail charges only for an address it finds.
+    assert ctx.credits == 0
 
 
 async def test_a_failed_lookup_charges_nothing(session: AsyncSession, make_user: MakeUser) -> None:
@@ -610,3 +612,29 @@ async def test_rewriting_an_answer_the_rules_no_longer_send_alone_puts_it_back(
     assert await decisions.open_one(
         session, user_id=setup.user.id, kind="message", message_id=answer.id
     )
+
+
+async def test_verifying_stops_when_the_search_runs_out_of_credits(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup, email="maya@catchall.example", verified=None)
+    person = await outreach.person_of(session, c)
+    await addresses.add(session, person, "maya.okafor@lumenpay.example", source="pdl")
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    search.rules = search.rules.model_copy(update={"credits": 1})
+    await session.commit()
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "verify_email",
+        {"candidate_id": str(c.id)},
+        role=WRITER,
+        candidate=c,
+    )
+    assert not failed
+    assert ctx.credits == 1
+    assert out["not_checked"] == 1
+    assert len(ctx.inputs.proposals) == 1

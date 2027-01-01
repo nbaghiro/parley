@@ -44,7 +44,7 @@ describe("ReplyCard", () => {
         expect(within(card).getByText(/Parley answered from the brief/)).toBeTruthy();
         expect(within(card).getByTestId("reply-answer").textContent).toContain("one-week rotation");
         expect(within(card).getByTestId("reply-status").textContent).toBe(
-            "Follow-ups to Fatima are paused while you reply",
+            "Parley stopped the follow-ups to Fatima. The answer waits for you.",
         );
         fireEvent.click(within(card).getByRole("button", { name: "Open timeline" }));
         expect(window.location.search).toBe("?candidate=fixture-fatima");

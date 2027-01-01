@@ -6,7 +6,9 @@ spent. The check of an address just before it's sent (`app.sending.prepare`) is 
 run, so it writes its own `email.verified` row with the credit. A search may spend its
 effective `rules.credits`. Once it has, the runtime refuses the next `spend` tool, a send that
 needs its address checked waits, and a `proposal` decision asks to raise the allowance, keyed
-by the allowance so it's asked once per level.
+by the allowance so it's asked once per level. A tool that pays per person (filling in imported
+profiles, verifying each of someone's addresses) checks before each one (`has_left`) and stops
+at 0, so one call can't go past the allowance; an import itself costs nothing and always runs.
 
 A sourcing round leaves a fifth of what's left (`reserve`) for finding and verifying the
 addresses of the people the recruiter approves from it. Raising the allowance restarts the
@@ -102,16 +104,32 @@ async def ask_to_raise(session: AsyncSession, user: User, search: Search) -> Dec
     )
 
 
-async def ensure(ctx: RunContext) -> None:
-    """Refuse a `spend` tool when the search has no credits left, and ask to raise them."""
+async def has_left(ctx: RunContext) -> bool:
+    """Whether the run's search can spend another credit. A tool that pays per person checks
+    before each one and stops at 0 (`ran_out`), so one call can't overspend the allowance."""
     left = await remaining(ctx)
-    if left is None or left > 0:
-        return
+    return left is None or left > 0
+
+
+async def ran_out(ctx: RunContext) -> None:
+    """The search has spent its credits: ask once per level to raise them, and show the ask in
+    the run's reply."""
+    # Cards import the send path, which imports this module.
+    from app.cards import proposal as proposal_card
+
     assert ctx.search is not None
     d = await ask_to_raise(ctx.session, ctx.user, ctx.search)
     asked = ctx.inputs.proposals
     if str(d.id) not in asked:
         asked.append(str(d.id))
+    ctx.show(proposal_card.TYPE, proposal_card.ref_of(d))
+
+
+async def ensure(ctx: RunContext) -> None:
+    """Refuse a `spend` tool when the search has no credits left, and ask to raise them."""
+    if await has_left(ctx):
+        return
+    await ran_out(ctx)
     raise ToolFailed(
         "This search has used its provider credit allowance, so nothing more can be searched, "
         "enriched or verified for it. The recruiter has been asked whether to raise it."

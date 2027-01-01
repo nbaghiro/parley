@@ -3,18 +3,23 @@ import type { APIRequestContext } from "@playwright/test";
 import {
     expect,
     test,
+    anotherContacted,
     candidateRow,
     closeSearchMenu,
     type Contacted,
     contactedCandidate,
     deliver,
+    draftCard,
     openAs,
     sidebar,
     openDecisions,
     openSearchMenu,
     proposalCards,
     personSheet,
+    readyRecruiter,
+    resolve,
     searchOf,
+    sourced,
     sentTo,
     waitForCandidate,
     waitForDecisions,
@@ -187,4 +192,100 @@ test("closing a search stops its sequences and suggests a closing note for peopl
         "the sequence stopped",
     );
     expect(await sentTo(request, c.account, c.candidateId)).toHaveLength(1);
+});
+
+test("an intro approved while everything is paused says it's paused, not when it sends", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidateId = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate: candidateId });
+
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: "Ground rules" }).click();
+    const pause = page.getByRole("region", { name: "Pause everything" });
+    await pause.getByRole("button", { name: "Pause everything" }).click();
+    await expect(pause.getByTestId("pause-state")).toHaveText(/^Everything is paused\./);
+
+    await page.goto("/needs?tab=drafts");
+    await draftCard(page, name).getByRole("button", { name: "Approve and send" }).click();
+    await expect
+        .poll(
+            async () =>
+                (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0")
+                    ?.status,
+        )
+        .toBe("approved");
+    await page.goto(`/people?candidate=${candidateId}`);
+    const sheet = personSheet(page);
+    await expect(sheet.getByTestId("next-step")).not.toContainText("sends");
+    await sheet.getByRole("button", { name: "Edit" }).click();
+    await expect(draftCard(sheet, name).getByTestId("draft-status")).toHaveText(
+        "Approved. It's paused, so it waits until you resume. Cancel stops it.",
+    );
+    await holds(
+        () => sentTo(request, account, candidateId),
+        (rows) => rows.length === 0,
+        Date.now() + 6_000,
+        "nothing sent while paused",
+    );
+});
+
+test("accepting the closing note sends it once to each person in conversation, leaving out a person you paused", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const c = await contactedCandidate(request, { sequence: SEQUENCE });
+    const other = await anotherContacted(request, c);
+
+    await openAs(page, c.account, `/people?candidate=${other.candidateId}`);
+    const sheet = personSheet(page);
+    await sheet.getByRole("button", { name: "Pause" }).click();
+    await expect(sheet.getByRole("status")).toHaveText(
+        `Paused. Nothing goes to ${other.name} until you resume.`,
+    );
+    await page.keyboard.press("Escape");
+
+    await sidebar(page).getByRole("link", { name: c.search.title }).click();
+    await (await openSearchMenu(page)).getByRole("button", { name: "Close" }).click();
+    await page
+        .getByRole("dialog", { name: "Close this search" })
+        .getByRole("button", { name: "The role is filled" })
+        .click();
+    await expectStatus(page, /^Closed/);
+    await closeSearchMenu(page);
+    await waitForDecisions(request, c.account, "proposal", 1, { search: c.search.id });
+
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await page
+        .getByRole("tablist", { name: "Kinds" })
+        .getByRole("tab", { name: /^Suggestions/ })
+        .click();
+    await proposalCards(page).first().getByRole("button", { name: "Accept" }).click();
+    await expect
+        .poll(async () => (await openDecisions(request, c.account, { kind: "proposal" })).length)
+        .toBe(0);
+
+    const [note] = await waitForSent(request, c.account, c.candidateId, 2, 30_000);
+    expect(must(note).text).toContain("has been filled");
+    await holds(
+        async () => [
+            await sentTo(request, c.account, c.candidateId),
+            await sentTo(request, c.account, other.candidateId),
+        ],
+        ([mine, theirs]) => mine?.length === 2 && theirs?.length === 1,
+        Date.now() + 6_000,
+        "one closing note, and none to the paused person",
+    );
+    expect(
+        (await messagesOf(request, c.account, other.candidateId)).map((m) => m.key),
+    ).not.toContain("closing");
 });

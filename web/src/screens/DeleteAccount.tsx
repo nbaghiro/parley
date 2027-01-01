@@ -31,13 +31,11 @@ export function DeleteAccount() {
         setBusy(true);
         setProblem(null);
         try {
-            await deleteAccount();
+            await signOut("/", deleteAccount);
         } catch (error) {
             setProblem(describeError(error, "Your account couldn't be deleted. Try again."));
             setBusy(false);
-            return;
         }
-        await signOut("/");
     }
 
     return (

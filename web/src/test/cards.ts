@@ -171,6 +171,7 @@ const MAYA_ROW: PersonRow = {
     },
     created_at: AT,
     can_approve: true,
+    left_out: null,
 };
 
 const PEOPLE_ROWS: PersonRow[] = [
@@ -194,6 +195,7 @@ const PEOPLE_ROWS: PersonRow[] = [
         },
         created_at: AT,
         can_approve: true,
+        left_out: null,
     },
     {
         candidate_id: "fixture-priya",
@@ -214,6 +216,7 @@ const PEOPLE_ROWS: PersonRow[] = [
         },
         created_at: AT,
         can_approve: true,
+        left_out: null,
     },
     {
         candidate_id: "fixture-kwame",
@@ -229,6 +232,7 @@ const PEOPLE_ROWS: PersonRow[] = [
         reach: { email: null, email_status: "missing", emails: [], linkedin: null },
         created_at: AT,
         can_approve: true,
+        left_out: null,
     },
 ];
 

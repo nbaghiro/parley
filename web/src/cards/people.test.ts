@@ -37,6 +37,7 @@ describe("labels", () => {
         expect(shownLabel(4, 4)).toBe("");
         expect(selectionNote(2, 4, 12)).toBe("+8 more · 2 selected");
         expect(selectionNote(0, 2, 2)).toBe("0 selected");
+        expect(selectionNote(3, 3, 3, 2)).toBe("3 selected · 2 can be approved");
         expect(actedNote("approve", 1)).toBe("Approved 1 person.");
         expect(actedNote("skip", 3)).toBe("Skipped 3 people.");
     });

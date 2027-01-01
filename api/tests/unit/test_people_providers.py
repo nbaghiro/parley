@@ -166,6 +166,15 @@ async def test_pdl_keeps_every_address_it_gives_and_no_match_is_empty() -> None:
 
 
 @respx.mock
+async def test_pdl_says_which_addresses_are_personal() -> None:
+    record = {**PDL_RECORD, "personal_emails": ["jane@doe.example"]}
+    respx.post(PDL_SEARCH).mock(return_value=Response(200, json={"data": [record]}))
+    [hit] = (await pdl.PDLProvider("k").search(QUERY, limit=5)).hits
+    # A personal address at a domain no list of mail providers knows is still personal.
+    assert hit.kinds == {"jane@lumenpay.example": "work", "jane@doe.example": "personal"}
+
+
+@respx.mock
 async def test_pdl_failures_raise_rather_than_look_like_no_one() -> None:
     respx.post(PDL_SEARCH).mock(return_value=Response(401))
     with pytest.raises(ProviderError) as refused:

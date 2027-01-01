@@ -137,7 +137,7 @@ async def test_addresses_found_later_are_added_beside_the_others(
     setup = await rows.ready(session, make_user)
     c = await rows.candidate(session, setup, email=PERSONAL, company="Lumen Pay")
     person = await rows.person_of(session, c)
-    found = await outreach.find_email(session, person, FakeFindymail())
+    _, found = await outreach.find_email(session, person, FakeFindymail())
     assert found is not None
     assert (found.kind, found.source, found.status) == ("work", "findymail", "unknown")
     assert addresses.emails_of(person) == [PERSONAL, found.email]

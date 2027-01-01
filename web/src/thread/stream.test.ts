@@ -170,6 +170,26 @@ describe("streamMessage", () => {
         expect(error).toMatchObject({ status: 0 });
     });
 
+    it("ends with an error, not a refusal, when the connection breaks after the API accepted the message", async () => {
+        restore.push(
+            setFetcher(() =>
+                Promise.resolve(
+                    new Response(
+                        new ReadableStream({
+                            start(controller) {
+                                controller.error(new TypeError("network error"));
+                            },
+                        }),
+                        { status: 200 },
+                    ),
+                ),
+            ),
+        );
+        const events: StreamEvent[] = [];
+        await streamMessage({ body: "x" }, (e) => events.push(e));
+        expect(events).toEqual([{ event: "error", text: "" }]);
+    });
+
     it("adds an error when the stream closes without done", async () => {
         restore.push(
             setFetcher(() =>

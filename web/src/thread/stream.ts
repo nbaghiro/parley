@@ -122,8 +122,8 @@ export function toStreamEvent(raw: RawEvent): StreamEvent | null {
 
 /** POST /api/chat and call `onEvent` for each event until the stream ends. Resolves when it
     has; rejects with an ApiError when the API refuses the message before streaming. A stream
-    that closes without `done` or `error` gets a synthetic error, so the page never waits on a
-    reply that isn't coming. */
+    that closes or breaks without `done` or `error` gets a synthetic error, so the page never
+    waits on a reply that isn't coming. */
 export async function streamMessage(
     body: Schema<"NewTurn">,
     onEvent: (event: StreamEvent) => void,
@@ -166,18 +166,24 @@ export async function streamMessage(
     };
 
     const parser = new SseParser();
-    if (response.body) {
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            parser.feed(decoder.decode(value, { stream: true })).forEach(emit);
+    try {
+        if (response.body) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                parser.feed(decoder.decode(value, { stream: true })).forEach(emit);
+            }
+            parser.feed(decoder.decode()).forEach(emit);
+        } else {
+            parser.feed(await response.text()).forEach(emit);
         }
-        parser.feed(decoder.decode()).forEach(emit);
-    } else {
-        parser.feed(await response.text()).forEach(emit);
+        parser.flush().forEach(emit);
+    } catch (error) {
+        // The API stored the message before it answered 200, so a connection cut from here on
+        // ends the reply with an error rather than reading as a refusal.
+        if (signal?.aborted) throw error;
     }
-    parser.flush().forEach(emit);
     if (!progress.finished) onEvent({ event: "error", text: "" });
 }

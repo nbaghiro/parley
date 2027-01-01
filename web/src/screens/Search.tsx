@@ -54,7 +54,7 @@ import { NotFound } from "@/screens/NotFound";
 
 import { PeopleList } from "./PeopleList";
 
-/** How often a started search's thread is read for what Parley posts on its own. */
+/** How often a search's thread is read for what Parley posts on its own or writes in another tab. */
 const THREAD_POLL_MS = 3000;
 
 type SearchView = "thread" | "pipeline" | "plan";
@@ -203,26 +203,26 @@ function SearchPage({
             cardStore.refresh((key) => changedByReply(key, id, shown));
             refreshAround();
         },
-        // Parley posted on its own (a round, a hand-off, a suggestion): the cards about this search
-        // and the counts read again.
+        // Parley posted on its own (a round, a hand-off, a suggestion), or a reply from another tab
+        // arrived or filled in: the cards about this search and the counts read again.
         onArrived: () => {
             cardStore.refresh((key) => cardShowsSearch(key, id) || key.startsWith("needs:"));
             refreshAround();
         },
-        // Parley also posts once a search has paused or closed (a hand-off, the closing note).
-        pollMs: status && status !== "draft" ? THREAD_POLL_MS : 0,
+        pollMs: THREAD_POLL_MS,
     });
 
     const submit = useCallback(
         async (body: string, files = attachments.ready) => {
             setSendError(null);
             setDraft("");
-            attachments.clear();
+            const putBack = attachments.take();
             pinned.current = true;
             follow.current = true;
             const result = await send(body, files);
             if (!result.ok) {
                 setDraft(body);
+                putBack();
                 setSendError(result.error);
             }
         },

@@ -23,9 +23,10 @@ mailbox that made the attempt for our Message-ID, and records the send it finds.
 can lag behind a send, so one miss isn't trusted: Parley looks again at least `LOOK_AGAIN` later,
 and only when that misses too is the message failed (`unconfirmed`) for the recruiter to check
 their Sent folder. When the search itself fails, the message stays `sending` and the caller
-tries again later. When the mailbox that made the attempt isn't connected any more (Gmail was
-removed, or reconnected to another address), Parley can't look, and the message fails the same
-way.
+tries again later, and once the looks have failed for `STOP_LOOKING` the message is failed
+(`unconfirmed`) the same way. When the mailbox that made the attempt isn't connected any more
+(Gmail was removed, or reconnected to another address), Parley can't look, and the message fails
+the same way.
 
 A message left `sending` is checked again before it's retried: if the person opted out or the
 search closed, a miss cancels it (or fails it) at once, since it may no longer go anyway.
@@ -320,6 +321,14 @@ NOT_FOUND = (
 )
 
 
+UNCHECKED = (
+    "Gmail didn't confirm this email, and Parley couldn't reach Gmail to look for it in your "
+    "Sent folder. Look there before you approve it again, so it doesn't go twice."
+)
+# How long looks in Sent may keep failing before Parley stops and asks the recruiter.
+STOP_LOOKING = timedelta(hours=1)
+
+
 def moved(mailbox: str) -> str:
     return (
         f"Parley couldn't check whether Gmail sent this, because it was sent from {mailbox}, "
@@ -428,8 +437,11 @@ async def _settle(
             rfc_id=rfc_id or outreach.header_id(m.id, connection.handle),
         )
     except GmailError as e:
-        # Not knowing isn't "not sent": stay `sending` and look again on the retry.
+        # Not knowing isn't "not sent": stay `sending` and look again on the retry, until the
+        # looks have failed for long enough that the recruiter should check Sent themselves.
         log.warning("looking for message %s in Sent failed: %s", m.id, e.message)
+        if m.due_at is not None and at - m.due_at >= STOP_LOOKING:
+            await fail(session, ctx, Check("unconfirmed", UNCHECKED))
         return False
     if earlier is not None:
         await _recorded(session, ctx, connection, earlier, m.due_at or at)

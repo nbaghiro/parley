@@ -37,16 +37,34 @@ function lines(text: string): string[] {
 }
 
 export function GroundRules() {
-    const rules = useRulesForm([
-        "daily_limit",
-        "quiet_from",
-        "quiet_to",
-        "tz",
-        "handoff",
-        "target",
-        "sequence",
-        "exclude",
-    ]);
+    const rules = useRulesForm({
+        owns: [
+            "autonomy",
+            "target",
+            "sequence",
+            "answers",
+            "handoff",
+            "daily_limit",
+            "quiet_hours",
+            "exclude",
+            "credits",
+        ],
+        checks: [
+            "daily_limit",
+            "quiet_from",
+            "quiet_to",
+            "tz",
+            "handoff",
+            "target",
+            "sequence",
+            "exclude",
+        ],
+        notes: {
+            saved: "Your rules are saved. They apply from the next action.",
+            invalid: "Some rules need a fix before they can be saved.",
+            failed: "Your rules couldn't be saved. Try again.",
+        },
+    });
     const { form, errors, update } = rules;
     const usage = useUsage();
     const [newRule, setNewRule] = useState("");

@@ -23,7 +23,7 @@ from typing import Literal, Protocol
 
 from app.settings import get_settings
 from app.shapes import Brief, CareerItem
-from app.tables import User
+from app.tables import EmailKind, User
 
 SearchProvider = Literal["pdl"]
 NAMES: dict[str, str] = {
@@ -56,8 +56,9 @@ class PersonHit:
     title: str = ""
     company: str = ""
     location: str = ""
-    # Every address the provider gave, personal and work.
+    # Every address the provider gave, personal and work, and the kind it gives each.
     emails: list[str] = field(default_factory=list)
+    kinds: dict[str, EmailKind] = field(default_factory=dict)
     linkedin: str | None = None
     skills: list[str] = field(default_factory=list)
     years: float | None = None

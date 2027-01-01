@@ -20,7 +20,7 @@ from sqlalchemy import select
 
 from app import addresses, candidates, decisions, drafts, outreach, replies, signals
 from app.activity import record
-from app.agents import guard
+from app.agents import credits, guard
 from app.agents.classify import classify
 from app.agents.engine import JsonObject
 from app.agents.runtime import AnyTool, Effect, RunContext, Tool, ToolFailed
@@ -131,10 +131,11 @@ async def find_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
     ctx.status(f"Looking for {first_name(p.name)}'s email address")
     ctx.looked_up.add(p.id)
     try:
-        row = await outreach.find_email(ctx.session, p, finder)
+        answered, row = await outreach.find_email(ctx.session, p, finder)
     except ProviderError as e:
         raise ToolFailed(f"{e}. Try again later, or write on LinkedIn.") from None
-    ctx.charge(1)
+    if answered:
+        ctx.charge(1)
     return {"found": row is not None, "email": row.email if row else None}
 
 
@@ -149,8 +150,13 @@ async def verify_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
     verifier = email_verifier()
     if verifier is None:
         raise ToolFailed("Email verification isn't set up, so the address can't be checked.")
-    for row in rows:
+    unchecked = 0
+    for n, row in enumerate(rows):
         if addresses.needs_verifying(row, now):
+            if not await credits.has_left(ctx):
+                unchecked = len(rows) - n
+                await credits.ran_out(ctx)
+                break
             ctx.status(f"Checking {row.email}")
             try:
                 await outreach.verify_email(row, verifier, now)
@@ -164,6 +170,15 @@ async def verify_email(ctx: RunContext, args: CandidateInput) -> JsonObject:
         "email": chosen.email if chosen else None,
         "result": chosen.status if chosen else "invalid",
         "checked": [{"email": r.email, "result": r.status} for r in rows],
+        **(
+            {
+                "not_checked": unchecked,
+                "why": "The search used its provider credits before the rest could be checked. "
+                "The recruiter has been asked whether to raise them.",
+            }
+            if unchecked
+            else {}
+        ),
     }
 
 

@@ -147,7 +147,7 @@ async def test_activity_reads_as_what_happened(
     sign_in(client, setup.user)
     maya = await outreach.candidate(session, setup, stage="new")
     await client.post("/api/act", json={"verb": "approve", "ref": f"person:candidate:{maya.id}"})
-    await client.patch(f"/api/searches/{setup.search.id}", json={"status": "paused"})
+    await client.post(f"/api/searches/{setup.search.id}/pause")
     await client.post("/api/never-contact", json={"value": "dan@x.example"})
     page = (await client.get("/api/activity")).json()
     texts = [(e["who"], e["text"]) for e in page["entries"]]
@@ -190,3 +190,26 @@ async def test_activity_pages_past_rows_with_no_wording(
     params = {"limit": 1, "before": first["before"]}
     second = (await client.get("/api/activity", params=params)).json()
     assert [e["text"] for e in second["entries"]] == ["Resumed Senior Backend Engineer, Payments"]
+
+
+async def test_activity_offers_no_older_page_when_only_rows_with_no_wording_are_left(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    later = datetime(2100, 1, 1, tzinfo=UTC)
+    for verb, minutes in (("search.paused", 2), ("run.finished", 1), ("run.finished", 0)):
+        session.add(
+            Activity(
+                user_id=setup.user.id,
+                actor="you",
+                verb=verb,
+                search_id=setup.search.id,
+                created_at=later + timedelta(minutes=minutes),
+            )
+        )
+    await session.commit()
+    params: dict[str, str | int] = {"limit": 1, "search": str(setup.search.id)}
+    page = (await client.get("/api/activity", params=params)).json()
+    assert [e["text"] for e in page["entries"]] == ["Paused Senior Backend Engineer, Payments"]
+    assert page["before"] is None

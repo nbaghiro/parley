@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from app import decisions, outreach, sending, signals
+from app import decisions, outreach, replies, sending, signals
 from app.activities.common import email_recruiter, post, uid
 from app.activity import GUARDED, record
 from app.agents import guard, work
@@ -42,7 +42,6 @@ from app.workflows.shared import (
 
 log = logging.getLogger("parley.activities")
 
-GATES = ("message", "reply", "handoff")
 CHECKED_IN = "candidate.checked_in"
 CHECK_IN_INSTRUCTIONS = (
     "Earlier they said now wasn't a good time. This is the check-in they agreed to: keep it "
@@ -119,6 +118,11 @@ async def _stopped_at(session: AsyncSession, c: Candidate, step: Message) -> boo
     return (drafted or step.created_at) >= since
 
 
+async def closed_without_answer(session: AsyncSession, reply: Message) -> bool:
+    d = await replies.reply_decision(session, reply)
+    return d is not None and d.status == "resolved" and not (d.answer or {}).get("send")
+
+
 @activity.defn(name="candidate.look")
 async def look(inp: LookIn) -> CandidateView:
     async with get_sessionmaker()() as session:
@@ -155,7 +159,7 @@ async def look(inp: LookIn) -> CandidateView:
             .where(
                 Decision.candidate_id == c.id,
                 Decision.status == "open",
-                Decision.kind.in_(GATES),
+                Decision.kind.in_(decisions.GATES),
             )
             .order_by(Decision.created_at.desc())
             .limit(1)
@@ -182,8 +186,14 @@ async def look(inp: LookIn) -> CandidateView:
             .limit(1)
         )
         not_now: Message | None = None
-        # The check-in is the sequence's next step, so with every step gone there's none.
-        if latest_in is not None and latest_in.intent == "not_now" and info is not None:
+        # The check-in is the sequence's next step, so with every step gone there's none. A
+        # not-now the recruiter closed with Not now gets none either.
+        if (
+            latest_in is not None
+            and latest_in.intent == "not_now"
+            and info is not None
+            and not await closed_without_answer(session, latest_in)
+        ):
             checked = await session.scalar(
                 select(Activity.id).where(
                     Activity.candidate_id == c.id,
@@ -443,6 +453,7 @@ async def send(inp: SendIn) -> SendResult:
                 outcome=prepared.outcome,
                 retry_at=check.retry_at if check else None,
                 reason=check.reason if check else "",
+                check=check.name if check else "",
             )
         sent = await sending.deliver(
             session, message_id, now=at, fresh=prepared.fresh, stop=prepared.stop

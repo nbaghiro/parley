@@ -96,13 +96,14 @@ export function Today({ now: fixedNow }: { now?: Date }) {
         async (body: string, files = attachments.ready) => {
             setSendError(null);
             setDraft("");
-            attachments.clear();
+            const putBack = attachments.take();
             pinned.current = true;
             const result = await send(body, files);
             if (result.ok) {
                 setStartedHere(true);
             } else {
                 setDraft(body);
+                putBack();
                 setSendError(result.error);
             }
         },

@@ -412,11 +412,7 @@ export function ReplyCard({ card: reply, act }: CardProps<CardOf<"reply">>) {
                                 busy={busy === "not_now"}
                                 disabled={busy !== null}
                                 onClick={() => {
-                                    run(
-                                        "not_now",
-                                        {},
-                                        `Marked not now. Parley won't follow up with ${first}.`,
-                                    ).catch(() => undefined);
+                                    run("not_now").catch(() => undefined);
                                 }}
                             >
                                 Not now

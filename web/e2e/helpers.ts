@@ -146,7 +146,7 @@ export type SeededAccount = Schemas["SeededAccount"];
 type SearchSummary = Schemas["SearchSummary"];
 export type Decision = Schemas["DecisionOut"];
 export type PeopleRow = Schemas["PeopleRow"];
-type Rules = Schemas["Rules-Output"];
+type Rules = Schemas["Rules"];
 export type PersonDetail = Schemas["PersonDetail"];
 export type InboxKind = Schemas["InboxRequest"]["kind"];
 type PeopleSearchMode = Schemas["PeopleSearchMode"]["mode"];
@@ -946,6 +946,24 @@ export async function contactedCandidate(
         name: person.person_name,
         personId: person.person_id,
     };
+}
+
+/** A second person in the same search as `c`, approved and their intro sent the same way. */
+export async function anotherContacted(
+    request: APIRequestContext,
+    c: Contacted,
+): Promise<{ candidateId: string; name: string }> {
+    const [other] = await waitForDecisions(request, c.account, "person", 1, {
+        search: c.search.id,
+    });
+    const candidateId = must(other?.candidate_id, "a second person proposed");
+    await resolve(request, c.account, must(other).id, "approve");
+    const [intro] = await waitForDecisions(request, c.account, "message", 1, {
+        candidate: candidateId,
+    });
+    await resolve(request, c.account, must(intro).id, "approve");
+    await waitForSent(request, c.account, candidateId);
+    return { candidateId, name: must(other).person_name };
 }
 
 /** The search's details (status line, pipeline strip, view switch, autonomy, Pause and Close)

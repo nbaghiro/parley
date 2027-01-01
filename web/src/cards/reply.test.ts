@@ -77,7 +77,7 @@ describe("labels", () => {
 
     it("says what's happening in the footer", () => {
         expect(replyStatusLine(r, NOW)).toEqual({
-            text: "Follow-ups to Fatima are paused while you reply",
+            text: "Parley stopped the follow-ups to Fatima. The answer waits for you.",
             tone: "need",
         });
         expect(replyStatusLine({ ...r, answer: null }, NOW).text).toBe(
@@ -138,6 +138,10 @@ describe("labels", () => {
         };
         expect(replyStatusLine({ ...r, state: "answered", answer: held }, NOW).text).toBe(
             "Approved. It's within your quiet hours. Sends at 10:30 AM.",
+        );
+        const paused = { ...held, held: "paused" as const };
+        expect(replyStatusLine({ ...r, state: "answered", answer: paused }, NOW).text).toBe(
+            "Approved. It's paused, so it waits until you resume.",
         );
     });
 });

@@ -4,11 +4,13 @@ import {
     expect,
     test,
     apiAs,
+    closeSearchMenu,
     newAccount,
     openAs,
     openSearchMenu,
     peopleIn,
     planCard,
+    searchOf,
     searchesOf,
     sidebar,
     succeeds,
@@ -175,4 +177,46 @@ test("a long thread opens on its latest messages, and Show earlier messages brin
     await expect(earliest).toBeVisible();
     await expect(turns).toHaveCount(54);
     await expect(earlier).toHaveCount(0);
+});
+
+test("the autonomy picker in the search menu sets this search's level, and Use my default on the plan puts it back", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "drafting");
+    const [summary] = await searchesOf(request, account);
+    const id = must(summary).id;
+    await openSearch(page, account, PAYMENTS);
+    const picker = (await openSearchMenu(page)).getByLabel("Autonomy for this search");
+    await expect(picker.locator("option:checked")).toHaveText(/\(your default\)$/);
+    await picker.selectOption("autopilot");
+    await expect(picker.locator("option:checked")).toHaveText("Autopilot");
+    await closeSearchMenu(page);
+    await expect(page.getByText("Autopilot: you approve only exceptions")).toBeVisible();
+    await expect
+        .poll(async () => (await searchOf(request, account, id)).rules.autonomy)
+        .toBe("autopilot");
+
+    await page.reload();
+    const menu = await openSearchMenu(page);
+    await expect(menu.getByLabel("Autonomy for this search")).toHaveValue("autopilot");
+    await menu.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Plan" }).click();
+    await closeSearchMenu(page);
+    const autonomy = planCard(page, PAYMENTS).getByRole("region", {
+        name: "Autonomy",
+        exact: true,
+    });
+    await expect(autonomy).toContainText("Autopilot");
+    await expect(autonomy).toContainText("This search");
+    await autonomy.getByRole("button", { name: "Use my default" }).click();
+    await expect(autonomy.getByRole("button", { name: "Use my default" })).toHaveCount(0);
+    await expect
+        .poll(async () => (await searchOf(request, account, id)).rules.autonomy ?? null)
+        .toBeNull();
+    await expect(
+        (await openSearchMenu(page))
+            .getByLabel("Autonomy for this search")
+            .locator("option:checked"),
+    ).toHaveText(/\(your default\)$/);
+    await closeSearchMenu(page);
 });
