@@ -511,7 +511,7 @@ company, detail}]}`.
 ### 3.5 `candidate.next_step`
 
 ```json
-{"kind": "send", "label": "Follow-up 2", "at": "2026-12-04T14:00:00Z", "message_id": "..."}
+{"kind": "send", "label": "Follow-up 2 to Priya", "at": "2026-12-04T14:00:00Z", "message_id": "...", "until_reply": true}
 ```
 
 The kinds:
@@ -524,7 +524,10 @@ The kinds:
 | `check_in` | A "not now" reply asked to be contacted again on `at` |
 | `none` | Nothing is planned |
 
-The interface turns it into a line such as "Follow-up 2 sends Thu 9:00 unless Priya replies".
+The interface turns it into a line such as "Follow-up 2 to Priya sends Thu 9:00 AM unless Priya
+replies". `until_reply` is false for a send a reply doesn't stop (an answer, an opt-out
+confirmation, a closing note), whose line has no "unless"; it defaults to true, so a step stored
+before the field existed reads as a sequence step.
 
 ### 3.6 `decision.payload` and `decision.answer`
 
@@ -533,7 +536,7 @@ The interface turns it into a line such as "Follow-up 2 sends Thu 9:00 unless Pr
 | `person` | `{}` | `{"approve": true}` |
 | `message` | `{}`, or `{"guard": "Says the role is remote; the brief says hybrid"}` when the Guard stopped an automatic send | `{"approve": true}`; edits are saved on the message itself |
 | `reply` | `{"reply_id": "...", "intent": "question", "summary": "..."}` | `{"send": true}` or `{"take_over": true}` |
-| `handoff` | `{"why": "Interested, asked for a call next week"}` | `{"handled": true}` |
+| `handoff` | `{"why": "Interested, asked for a call next week", "rule": ""}`, with `rule` the hand-off rule a reply matched (`"asks about pay"`) | `{"handled": true}` |
 | `proposal` | `{"change": {"rubric": [...]}, "why": "You skipped 9 of 12 agency profiles"}` | `{"accept": true}` |
 
 ### 3.7 Other shapes
@@ -645,8 +648,9 @@ The daily limit counts `message` rows sent today in the recruiter's time zone. T
 workflows could pass the check at the same moment, so the count and the move to `sending` happen
 in one transaction that locks the recruiter's `user` row.
 
-In code, the candidate workflow waits until an approved email's `due_at`, then for the grace
-period in which Cancel can still stop it, then runs the `candidate.send` activity:
+In code, the candidate workflow waits until an approved email's `due_at`, then for what's left
+of the grace period, counted from the approval, in which Cancel can still stop it, then runs the
+`candidate.send` activity:
 `sending.prepare` runs these checks and `sending.deliver` hands the email to Gmail
 (`api/app/sending.py`). A send the checks hold returns when it can go (`retry_at`), and the
 workflow waits until then. An attempt whose answer from Gmail was lost is never sent again:

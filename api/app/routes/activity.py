@@ -51,8 +51,9 @@ class ActivityPage(BaseModel):
     before: str | None
 
 
-def _why(data: Json) -> str | None:
-    for key in ("why", "reason"):
+def _why(verb: str, data: Json) -> str | None:
+    # A never-contact row's reason is a code (`opted_out`), and its text already words it.
+    for key in ("why",) if verb == "person.do_not_contact" else ("why", "reason"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
             return value
@@ -116,7 +117,7 @@ async def read_activity(
                     created_at=r.created_at,
                     who=WHO.get(r.actor, "Parley"),
                     text=text,
-                    why=_why(r.data),
+                    why=_why(r.verb, r.data),
                 )
             )
             if len(entries) > limit:

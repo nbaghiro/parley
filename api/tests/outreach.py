@@ -36,6 +36,15 @@ def rules(**changes: object) -> Rules:
     return base.model_copy(update=changes)
 
 
+def quiet_now() -> tuple[QuietHours, datetime]:
+    """Quiet hours in UTC from the hour before now to two hours after it, and when they end. A
+    test inside them stays inside them whatever the time of day, midnight included."""
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    start, end = hour - timedelta(hours=1), hour + timedelta(hours=2)
+    quiet = QuietHours(**{"from": f"{start:%H:%M}", "to": f"{end:%H:%M}", "tz": "UTC"})
+    return quiet, end
+
+
 @dataclass
 class Setup:
     user: User

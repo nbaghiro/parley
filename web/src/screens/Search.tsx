@@ -1,5 +1,5 @@
 /* A search (d2's search screen): a header with the status line ("Running · 18 in outreach · next
-   send tomorrow 9:00"), the pipeline strip and the autonomy level, with Pause, Resume and Close.
+   send tomorrow 9:00 AM"), the pipeline strip and the autonomy level, with Pause, Resume and Close.
    Below it a small switch picks the view:
 
    - Thread: the conversation with Parley about the role, including what Parley posts on its own
@@ -74,20 +74,30 @@ type SearchState =
     | { status: "failed"; error: unknown }
     | { status: "ready"; search: SearchRow };
 
-const CHIPS: Record<SearchRow["status"], string[]> = {
-    draft: [
-        "Make it remote anywhere in Canada",
-        "Raise the fit line to 85",
-        "Never mention the salary range",
-    ],
-    running: [
-        "What happened overnight?",
-        "Find more people like the ones I approved",
-        "Lower the fit line to 75",
-    ],
-    paused: ["What's waiting while this is paused?"],
-    closed: [],
-};
+/** Suggestions under the composer. The fit-line one starts from the search's own line: a draft
+    is offered a higher bar, a running search a lower one. */
+function chipsFor(status: SearchRow["status"], line: number | null): string[] {
+    const fit = (verb: string, to: number) =>
+        line !== null && to >= 0 && to <= 100 ? [`${verb} the fit line to ${String(to)}`] : [];
+    switch (status) {
+        case "draft":
+            return [
+                "Make it remote anywhere in Canada",
+                ...fit("Raise", (line ?? 0) + 5),
+                "Never mention the salary range",
+            ];
+        case "running":
+            return [
+                "What happened overnight?",
+                "Find more people like the ones I approved",
+                ...fit("Lower", (line ?? 0) - 5),
+            ];
+        case "paused":
+            return ["What's waiting while this is paused?"];
+        case "closed":
+            return [];
+    }
+}
 
 export function Search({ id }: { id: string }) {
     const [state, setState] = useState<SearchState>({ status: "loading" });
@@ -419,6 +429,7 @@ function SearchPage({
                                 )
                             }
                             autonomyBusy={busy === "autonomy"}
+                            defaultAutonomy={me.rules.autonomy}
                             controls={controls}
                         />
                     </SearchMenu>
@@ -554,7 +565,7 @@ function SearchPage({
                                     )}
                                     chips={
                                         status && convo.turns.length > 0 && !convo.sending
-                                            ? CHIPS[status]
+                                            ? chipsFor(status, search?.brief.line.value ?? null)
                                             : []
                                     }
                                     onAttach={attachments.add}
@@ -602,6 +613,9 @@ function SearchMenu({ onClose, children }: { onClose: () => void; children: Reac
     );
 }
 
+/** The autonomy picker's value for dropping the search's own level and following the account's. */
+const FOLLOW_DEFAULT = "default";
+
 /** The status line, the pipeline strip, the autonomy level and the view switch. */
 function SearchHeader({
     search,
@@ -610,6 +624,7 @@ function SearchHeader({
     onStage,
     onAutonomy,
     autonomyBusy,
+    defaultAutonomy,
     controls,
 }: {
     controls: ReactNode;
@@ -617,8 +632,9 @@ function SearchHeader({
     view: SearchView;
     onView: (view: SearchView) => void;
     onStage: (stage: StageFilter) => void;
-    onAutonomy: (autonomy: Autonomy) => Promise<boolean>;
+    onAutonomy: (autonomy: Autonomy | null) => Promise<boolean>;
     autonomyBusy: boolean;
+    defaultAutonomy: Autonomy;
 }) {
     const own = search?.rules.autonomy ?? null;
     return (
@@ -690,19 +706,25 @@ function SearchHeader({
                             value={search.effective.autonomy}
                             disabled={autonomyBusy || search.status === "closed"}
                             onChange={(e) => {
-                                const autonomy = AUTONOMY.find((a) => a.id === e.target.value)?.id;
-                                if (autonomy) onAutonomy(autonomy).catch(() => undefined);
+                                const value = e.target.value;
+                                const autonomy =
+                                    value === FOLLOW_DEFAULT
+                                        ? null
+                                        : AUTONOMY.find((a) => a.id === value)?.id;
+                                if (autonomy !== undefined)
+                                    onAutonomy(autonomy).catch(() => undefined);
                             }}
                             className="cursor-pointer rounded-md border border-line bg-card px-1.5 py-[3px] text-[12.5px] text-ink"
                         >
                             {AUTONOMY.map((a) => (
                                 <option key={a.id} value={a.id}>
                                     {a.label}
-                                    {own === null && a.id === search.effective.autonomy
-                                        ? " (your default)"
-                                        : ""}
+                                    {a.id === defaultAutonomy ? " (your default)" : ""}
                                 </option>
                             ))}
+                            {own !== null ? (
+                                <option value={FOLLOW_DEFAULT}>Use my default</option>
+                            ) : null}
                         </select>
                     </label>
                 ) : null}

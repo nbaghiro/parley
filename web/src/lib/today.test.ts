@@ -46,7 +46,7 @@ describe("promptCards", () => {
 });
 
 describe("noSummaryLine", () => {
-    const today = { brief_at: "11:00", tz: "America/Toronto" };
+    const today = { brief_at: "11:00", tz: "America/Toronto", needs_total: 2 };
 
     it("says when the summary comes, on the recruiter's clock", () => {
         // 11:00 in Toronto is 16:00 UTC, half an hour after NOW.
@@ -78,6 +78,24 @@ describe("noSummaryLine", () => {
             "America/Toronto",
         );
         expect(line).toBe("There's no summary yet today. Here's what's waiting.");
+    });
+
+    it("doesn't point at what's waiting when nothing is", () => {
+        const empty = { ...today, needs_total: 0 };
+        expect(
+            noSummaryLine(
+                { ...empty, brief_due_at: "2026-11-28T16:00:00Z" },
+                NOW,
+                "America/Toronto",
+            ),
+        ).toBe("Your summary of the day arrives at 11:00 AM.");
+        expect(
+            noSummaryLine(
+                { ...empty, brief_due_at: "2026-11-28T15:00:00Z" },
+                NOW,
+                "America/Toronto",
+            ),
+        ).toBe("There's no summary yet today.");
     });
 });
 

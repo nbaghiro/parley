@@ -81,7 +81,7 @@ async def test_reading_acts_on_the_intent(session: AsyncSession, make_user: Make
     assert keen.stage == "interested"
     handoff = await session.scalar(select(Decision).where(Decision.kind == "handoff"))
     assert handoff is not None
-    assert handoff.payload == {"why": "Free next week."}
+    assert handoff.payload == {"why": "Free next week.", "rule": ""}
 
     pay = await outreach.candidate(session, setup, name="Owen Grant", stage="replied")
     t = await thread(session, setup, pay)
@@ -93,7 +93,7 @@ async def test_reading_acts_on_the_intent(session: AsyncSession, make_user: Make
     )
     await session.commit()
     whys = (await session.scalars(select(Decision.payload).where(Decision.kind == "handoff"))).all()
-    assert {"why": "Owen asks about pay"} in whys
+    assert {"why": "Owen asks about pay", "rule": "asks about pay"} in whys
 
 
 async def test_a_question_is_answered_alone_only_when_the_rules_allow(
@@ -311,6 +311,37 @@ async def test_the_reply_card(
     assert r.status_code == 409
 
 
+async def test_an_answer_sent_in_quiet_hours_shows_when_they_end(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """Send answer times the answer as an approved intro is timed, so the card, the timeline
+    and the person's next step name when quiet hours end."""
+    quiet, ends = outreach.quiet_now()
+    setup = await outreach.ready(session, make_user, quiet_hours=quiet)
+    sign_in(client, setup.user)
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    answer = await replies.save_answer(
+        session, t, subject_line=None, body="One week in six.", author="parley"
+    )
+    await replies.apply_reading(
+        session, user, t, Reading("question", "Asks about on-call.", None), answer=answer
+    )
+    await session.commit()
+    key = f"reply:message:{t.reply.id}"
+    r = await client.post("/api/act", json={"verb": "send_answer", "ref": key})
+    assert r.status_code == 200, r.text
+    await session.refresh(answer)
+    assert answer.due_at == ends
+    await session.refresh(c)
+    assert c.next_step is not None
+    assert (c.next_step.kind, c.next_step.label, c.next_step.at) == ("send", "Answer to Maya", ends)
+    assert c.next_step.until_reply is False
+    assert r.json()["answer"]["held"] == "quiet_hours"
+
+
 async def test_taking_over_and_marking_a_hand_off_handled(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
@@ -342,6 +373,16 @@ async def test_taking_over_and_marking_a_hand_off_handled(
     assert r.status_code == 200
     assert r.json()["stage"] == "handed_off"
     assert r.json()["can_resolve"] is False
+    # Marked handled, the reply that handed her over offers nothing more to do.
+    [reply] = (
+        await client.get("/api/cards", params={"ref": f"reply:message:{t2.reply.id}"})
+    ).json()
+    assert reply["state"] != "open"
+    assert (reply["can_take_over"], reply["can_not_now"], reply["can_send_answer"]) == (
+        False,
+        False,
+        False,
+    )
 
 
 async def test_a_linkedin_reply_is_pasted_in(

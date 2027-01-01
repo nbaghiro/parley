@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import candidates, searches, sending
 from app.activities import search as search_acts
-from app.activity import tokens_today
+from app.activity import record, tokens_today
 from app.agents import credits, scorer, work
 from app.agents.fake import FakeLLM
 from app.agents.roles import PLANNER
@@ -135,6 +135,33 @@ async def test_find_more_searches_even_with_an_import_waiting(
     await imported_more(session, setup)
     await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
     assert await credits.spent(session, setup.search.id) == spent
+
+
+async def test_find_more_asked_while_an_import_is_scored_searches_next_round(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    fake_people.set_mode(setup.user.id, "on")
+    await imported(session, setup, 60)
+
+    async def ask(other: AsyncSession, search: Search) -> None:
+        await record(
+            other,
+            user_id=search.user_id,
+            actor="parley",
+            verb="search.find_more",
+            search_id=search.id,
+            data={"hints": []},
+        )
+
+    # The recruiter clicks Find more after the first batch, while the rest are still scored.
+    in_another_tab(monkeypatch, work, "_run", ask)
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:0")
+    assert await credits.spent(session, setup.search.id) == 0
+
+    await imported_more(session, setup)
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
+    assert await credits.spent(session, setup.search.id) > 0
 
 
 async def imported_more(session: AsyncSession, setup: outreach.Setup) -> None:

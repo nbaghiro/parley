@@ -2,8 +2,9 @@
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import AsyncClient
@@ -15,7 +16,7 @@ from app.agents import credits
 from app.agents.roles import PLANNER
 from app.agents.runtime import RunInputs
 from app.demo import PAYMENTS_JD, payments_brief
-from app.shapes import SearchRules, Section, Verdict
+from app.shapes import QuietHours, SearchRules, Section, Verdict
 from app.signals import RecordingClient
 from app.tables import Activity, Decision, Search, User
 from tests import outreach
@@ -496,6 +497,57 @@ async def test_approving_a_discarded_message_says_it_was_discarded(
     status, body = await act(client, "approve", f"draft:message:{m.id}")
     assert status == 409
     assert body["detail"]["message"] == "This message was discarded, so it can't be approved."
+
+
+async def test_an_intro_approved_in_quiet_hours_shows_when_they_end(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """The card says when it goes from the moment it's approved, not only once the send check
+    has run and held it."""
+    quiet, ends = outreach.quiet_now()
+    setup = await outreach.ready(session, make_user, quiet_hours=quiet)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup)
+    m = await outreach.message(session, setup, c)
+    status, body = await act(client, "approve", f"draft:message:{m.id}")
+    assert status == 200, body
+    await session.refresh(m)
+    assert m.due_at == ends
+    # The person sheet says the same before their workflow looks again.
+    await session.refresh(c)
+    assert c.next_step is not None
+    assert (c.next_step.kind, c.next_step.at) == ("send", ends)
+    assert (body["held"], body["due_at"]) == (
+        "quiet_hours",
+        ends.isoformat().replace("+00:00", "Z"),
+    )
+
+
+async def test_an_intro_held_by_the_daily_limit_goes_when_quiet_hours_end_the_next_morning(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """Midnight falls inside overnight quiet hours, so the day's limit holds the intro until
+    they end, and the card says that time."""
+    toronto = ZoneInfo("America/Toronto")
+    quiet = QuietHours(**{"from": "19:00", "to": "08:00", "tz": "America/Toronto"})
+    setup = await outreach.ready(session, make_user, daily_limit=1, quiet_hours=quiet)
+    sign_in(client, setup.user)
+    earlier = await outreach.candidate(session, setup, name="Dan Ray")
+    await outreach.message(
+        session, setup, earlier, status="sent", sent_at=datetime.now(UTC), thread_id="t-1"
+    )
+    c = await outreach.candidate(session, setup)
+    m = await outreach.message(session, setup, c)
+    status, body = await act(client, "approve", f"draft:message:{m.id}")
+    assert status == 200, body
+    tomorrow = datetime.now(toronto).date() + timedelta(days=1)
+    morning = datetime.combine(tomorrow, time(8), tzinfo=toronto).astimezone(UTC)
+    await session.refresh(m)
+    assert m.due_at == morning
+    assert (body["held"], body["due_at"]) == (
+        "daily_limit",
+        morning.isoformat().replace("+00:00", "Z"),
+    )
 
 
 async def test_a_suggestion_overtaken_by_a_newer_change_is_withdrawn(

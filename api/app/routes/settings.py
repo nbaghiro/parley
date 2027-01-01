@@ -7,11 +7,11 @@ default that searches inherit (autonomy, target, sequence, answers, hand-off tri
 reaches each open search that doesn't override it as if the search's own rule changed
 (`app.searches.defaults_changed`): its workflow is told, stale suggestions are withdrawn, and
 tighter autonomy puts emails the gate approved alone back for review. The mailbox settings
-(daily limit, quiet hours) are read at send time, so a change to them wakes every candidate
-workflow holding an approved email, which looks again at when it may send. A new `brief_at` or
-time zone moves the recruiter's daily schedule. A change to the exclusions withdraws what's
-waiting for anyone they now rule out (`app.people.leave_out`), and lifting one lists the people
-it had stopped on a `resume` card in Needs you (`app.people.ask_to_resume`).
+(daily limit, quiet hours) are read at send time, so a change to them times every approved
+email that's waiting again (`app.sending.due`) and wakes its workflow to look again. A new
+`brief_at` or time zone moves the recruiter's daily schedule. A change to the exclusions
+withdraws what's waiting for anyone they now rule out (`app.people.leave_out`), and lifting one
+lists the people it had stopped on a `resume` card in Needs you (`app.people.ask_to_resume`).
 
 `GET /api/settings/usage` answers what Ground rules shows beside the rules: emails sent today
 against the daily limit, and whether it's quiet hours now (and until when).
@@ -21,13 +21,14 @@ no sends and no new work until it's resumed. Resuming wakes the workflows of eve
 and of everyone still in a sequence, so they carry on straight away.
 """
 
+import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app import people, searches, signals
+from app import people, searches, sending, signals
 from app.activity import record
 from app.auth import CurrentUser
 from app.checks import quiet_until, sends_today
@@ -95,18 +96,27 @@ async def update_settings(body: RulesChange, user: CurrentUser, session: Session
     if inherited:
         await searches.defaults_changed(session, user, open_, old, inherited)
     if {"daily_limit", "quiet_hours"} & set(changed):
-        # Sends a limit held have a due_at in the future; the workflow only retries those.
+        # Sends a limit held have a due_at in the future. Each is timed again under the new
+        # limits, and its workflow looks again.
+        now = datetime.now(UTC)
         held = await session.scalars(
-            select(Message.candidate_id)
+            select(Message)
             .where(
                 Message.user_id == user.id,
                 Message.direction == "out",
                 Message.status == "approved",
-                Message.due_at > datetime.now(UTC),
+                Message.due_at > now,
             )
-            .distinct()
+            .order_by(Message.id)
+            .with_for_update()
         )
-        for candidate_id in held.all():
+        woken: set[uuid.UUID] = set()
+        for m in held.all():
+            ctx = await sending.context(session, m)
+            if ctx is not None:
+                m.due_at = await sending.due(session, ctx, now)
+            woken.add(m.candidate_id)
+        for candidate_id in sorted(woken):
             signals.queue(session, signals.candidate_workflow(candidate_id), "rules_changed")
     return new
 

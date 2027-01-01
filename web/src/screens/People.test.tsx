@@ -7,6 +7,7 @@ import { cardStore } from "@/lib/cards";
 import { resetSearches } from "@/lib/searches";
 import { AVERY, failure, fakeApi, type FakeHandler } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
+import { must } from "@/test/must";
 
 let restore: (() => void)[] = [];
 
@@ -96,6 +97,43 @@ describe("People", () => {
         });
         expect(await screen.findByText('No one matches "Zed".')).toBeTruthy();
         expect(calls.some((c) => c.url.includes("q=Zed"))).toBe(true);
+    });
+
+    it("keeps the stage counts on the tabs while the next stage loads", async () => {
+        let hold: (() => void) | undefined;
+        start((_body, url) => {
+            const page = {
+                body: {
+                    people: [row("c1", "Maya Okafor", "new")],
+                    counts: COUNTS,
+                    total: 2,
+                    before: null,
+                },
+            };
+            if (!url.searchParams.get("stage")) return page;
+            return new Promise((resolve) => {
+                hold = () => {
+                    resolve(page);
+                };
+            });
+        });
+        await screen.findByText("Maya Okafor");
+        const tabs = () =>
+            within(screen.getByRole("tablist", { name: "Stages" }))
+                .getAllByRole("tab")
+                .map((t) => t.textContent);
+        const before = tabs();
+        expect(before).toContain("Everyone2");
+        expect(before).toContain("Contacted1");
+
+        fireEvent.click(screen.getByRole("tab", { name: /^Contacted/ }));
+        expect(await screen.findByLabelText("Loading people")).toBeTruthy();
+        expect(tabs()).toEqual(before);
+        await act(async () => {
+            must(hold)();
+            await Promise.resolve();
+        });
+        await screen.findByText("Maya Okafor");
     });
 
     it("keeps the older people it paged in when the list is read again", async () => {

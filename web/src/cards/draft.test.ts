@@ -261,6 +261,17 @@ describe("labels", () => {
                 NOW,
             ).text,
         ).toBe("Approved. It's paused, so it waits until you resume. Cancel stops it.");
+        // Held with its time already passed: the check runs again shortly, so the reason stays.
+        expect(
+            draftStatusLine(
+                draft({
+                    status: "approved",
+                    due_at: new Date(2026, 10, 28, 8).toISOString(),
+                    held: "quiet_hours",
+                }),
+                NOW,
+            ).text,
+        ).toBe("Approved. It's within your quiet hours. Cancel stops it.");
         // Something that would stop it now comes before when it's due.
         expect(
             draftStatusLine(

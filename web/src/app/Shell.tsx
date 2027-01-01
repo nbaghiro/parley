@@ -14,6 +14,7 @@ import { navigate, type Route } from "@/lib/router";
 import { needsOf, useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";
 import { ShellContext } from "@/lib/shell";
+import { Link } from "@/ui/Link";
 import { Sidebar } from "@/ui/Sidebar";
 import { cx } from "@/ui/cx";
 
@@ -81,6 +82,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
             searches={searches.searches}
             searchesStatus={searches.status}
             needs={needsOf(searches)}
+            paused={Boolean(me.user.paused_at)}
             user={{ name: me.user.name, email: me.user.email, image: me.user.image }}
             onNavigate={
                 mobile
@@ -105,6 +107,19 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
                 <div className="max-md:hidden">{sidebar(false)}</div>
                 <main className="relative flex min-w-0 flex-col overflow-hidden bg-bg">
                     <GmailReturn skip={route.name === "settings" || route.name === "rules"} />
+                    {me.user.paused_at && (route.name === "today" || route.name === "needs") ? (
+                        <p
+                            role="status"
+                            data-testid="paused-note"
+                            className="m-0 flex-none border-b border-line bg-hl px-6 py-2 text-[13px] text-hl-ink max-sm:px-4"
+                        >
+                            Everything is paused, so nothing sends. Resume it on{" "}
+                            <Link to="/rules" className="font-medium underline">
+                                Ground rules
+                            </Link>
+                            .
+                        </p>
+                    ) : null}
                     {children}
                 </main>
             </div>

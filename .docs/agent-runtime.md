@@ -159,14 +159,21 @@ For each step:
    sheet and in the People list, rather than the time Parley looks again. Changing the sequence
    wakes everyone whose sequence is still running, so a step they wait for moves to its new
    day; a sequence that already finished isn't started again. A step that hasn't gone is
-   cancelled (its decision withdrawn) when its place in the sequence is gone or now holds a
-   different step, and the step now in its place is written afresh. A `rules_changed` signal
+   cancelled (its decision withdrawn) when its place in the sequence is gone or the step there
+   now goes on another channel, and the step now in its place is written afresh; a new label
+   alone keeps a draft or an approved message as it is. An email approved while quiet hours or
+   the day's limit hold it is due when they end, so the card and the person sheet name that
+   time, and changing the limits times it again. The daily limit holds it until midnight, or
+   until quiet hours end when midnight falls inside them. A `rules_changed` signal
    (the limits changed, or Gmail was connected again) or a `resume` retries a send the limits,
    Gmail or a pause held, without a second grace period, since the grace period ran before it
    was held, and only while that message stays approved: one cancelled and approved again
    waits for its time and grace period like any other.
 5. **Grace period.** Wait a short grace period (configurable, a few minutes in production),
-   during which `cancel` stops the send.
+   during which `cancel` stops the send. It runs from when the workflow first sees the email
+   approved (an edit starts it again), so an email approved for a later time (its day, quiet
+   hours, the day's limit) goes at that time: the grace period is over by then, and `cancel`
+   stops it until it goes.
 6. **Send** (an activity), with the checks in `data-model.md` section 4.3 and the two-phase send.
 7. **Wait for a reply** until the next step's day, or a `reply_received` signal.
 

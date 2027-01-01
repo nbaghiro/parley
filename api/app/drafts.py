@@ -244,10 +244,17 @@ async def gate(
             message_id=message.id,
         )
     message.status = "approved"
+    show_send(candidate, person, message, label)
+    return None
+
+
+def show_send(candidate: Candidate, person: Person, message: Message, label: str) -> None:
+    """The person's next step once `message` is approved, set with the approval so the person
+    sheet shows it before their workflow looks again and keeps it up to date."""
     candidate.next_step = NextStep(
         kind="send",
         label=f"{label} to {first_name(person.name)}",
         at=message.due_at or datetime.now(UTC),
         message_id=str(message.id),
+        until_reply=outreach.step_number(message.key) is not None,
     )
-    return None

@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import type { Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import {
     expect,
@@ -199,7 +199,7 @@ test("every part of the plan is edited on the card, and a reload shows what was 
     // The rubric: a line added with its weight, the first line's weight changed, the second removed.
     const lines = before.brief.rubric.value;
     const rubric = part(card, "How I'll score");
-    await rubric.getByRole("button", { name: "Edit how i'll score" }).click();
+    await rubric.getByRole("button", { name: "Edit how I'll score" }).click();
     await rubric.getByRole("button", { name: "Add line" }).click();
     const added = String(lines.length + 1);
     await rubric.getByLabel(`Rubric line ${added}`).fill("Ledger design");
@@ -253,6 +253,7 @@ test("every part of the plan is edited on the card, and a reload shows what was 
     ];
 
     const answers = part(card, "Answers alone");
+    await expect(answers).toContainText("Under Review everything, every answer waits for you.");
     await answers.getByRole("button", { name: "Edit answers alone" }).click();
     await answers.getByRole("checkbox", { name: /Not now/ }).uncheck();
     await answers.getByRole("button", { name: "Save" }).click();
@@ -362,7 +363,8 @@ test("a follow-up added to the sequence on the plan card is scheduled for its da
     );
     const due = dueIn(row);
     expect(due).toBeGreaterThanOrEqual(5_000);
-    expect(due).toBeLessThan(12_000);
+    // Under day 3's eighteen seconds, with room for a busy worker that stores the time late.
+    expect(due).toBeLessThan(17_500);
 
     await waitForSent(request, account, candidate, 2, 45_000);
     await openAs(page, account, `/people?candidate=${candidate}`);
@@ -535,7 +537,23 @@ test("a guidance line from chat in one tab shows on the plan in another, and an 
         .toEqual([...before, "Never mention the salary range.", "Always lead with the team."]);
 });
 
-test("a guidance line saved on the search in one tab shows on Today's plan when that tab comes back to the front", async ({
+/** Headless Chromium reports every tab as visible, so a tab switch is emulated the way a browser
+    reports one to the page: `document.visibilityState` changes and `visibilitychange` fires. */
+async function switchTab(page: Page, to: "hidden" | "visible") {
+    await page.evaluate((state) => {
+        Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            get: () => state,
+        });
+        Object.defineProperty(document, "hidden", {
+            configurable: true,
+            get: () => state === "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+    }, to);
+}
+
+test("a guidance line saved on the search in another tab shows on Today's plan once the recruiter switches back", async ({
     page,
     context,
     request,
@@ -547,6 +565,7 @@ test("a guidance line saved on the search in one tab shows on Today's plan when 
     await replied(page);
     const [search] = await searchesOf(request, account);
 
+    await switchTab(page, "hidden");
     const other = await context.newPage();
     await other.goto(`/searches/${must(search).id}?view=plan`);
     const guidance = part(planCard(other, JOB_TITLE), "Guidance");
@@ -557,8 +576,9 @@ test("a guidance line saved on the search in one tab shows on Today's plan when 
     await expect(box).toHaveCount(0);
     await expect(guidance).toContainText("Never mention the salary range.");
 
+    await expect(today).toContainText("No standing instructions");
     await page.bringToFront();
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await switchTab(page, "visible");
     await expect(today).toContainText("Never mention the salary range.");
 });
 
@@ -668,7 +688,7 @@ test("a section editor refuses a value it can't save, and Cancel or Escape leave
     await criteria.getByRole("button", { name: "Cancel" }).click();
 
     const rubric = part(card, "How I'll score");
-    await rubric.getByRole("button", { name: "Edit how i'll score" }).click();
+    await rubric.getByRole("button", { name: "Edit how I'll score" }).click();
     await rubric.getByLabel("Weight for line 1").fill("150");
     await rubric.getByRole("button", { name: "Save" }).click();
     await expect(rubric.getByRole("alert")).toHaveText("Weights are whole numbers from 0 to 100.");

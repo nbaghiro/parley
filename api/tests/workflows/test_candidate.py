@@ -25,6 +25,7 @@ from app import (
     searches,
     sending,
     signals,
+    status,
 )
 from app.activity import RUN_FINISHED, tokens_today
 from app.agents.classify import classify
@@ -52,7 +53,7 @@ from app.tables import (
     User,
 )
 from app.workflows.base import AFTER_FAILURE
-from app.workflows.shared import NextStepIn, Timing
+from app.workflows.shared import NextStepIn, Timing, until
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import eventually, run_tool, sign_in
@@ -217,6 +218,7 @@ async def test_review_everything_asks_before_each_step(
         "at": None,
         "message_id": None,
         "decision_id": None,
+        "until_reply": True,
     }
     await flow.keep("candidate-draft-send-follow-up", wf(c))
 
@@ -542,6 +544,49 @@ async def test_quiet_hours_hold_a_send_until_they_end(
     await flow.keep("candidate-held-by-quiet-hours", wf(c))
 
 
+async def test_an_intro_you_approve_in_quiet_hours_goes_when_they_end_without_a_second_wait(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    """Its grace period ran out long before quiet hours end, so it goes at the time the card
+    and the person's next step show, not a grace period after it."""
+    tz = "America/Toronto"
+    now = datetime.now(UTC).astimezone(ZoneInfo(tz))
+    start = (now - timedelta(hours=1)).strftime("%H:%M")
+    end = (now + timedelta(hours=3)).strftime("%H:%M")
+    quiet = QuietHours(**{"from": start, "to": end, "tz": tz})
+    setup = await outreach.ready(session, make_user, autonomy="intros", quiet_hours=quiet)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup, stage="new")
+    await candidates.propose(
+        session, setup.user, setup.search, c, await outreach.person_of(session, c)
+    )
+    await session.commit()
+    asked = await one_open(c, "person")
+    r = await client.post(
+        "/api/decisions/resolve", json={"decision_ids": [str(asked.id)], "answer": "approve"}
+    )
+    assert r.status_code == 200, r.text
+    await one_open(c, "message")
+    intro = await message(c, "step:0")
+    assert intro is not None
+    await press(client, "approve", draft_key(intro))
+    approved_intro = await message(c, "step:0")
+    assert approved_intro is not None
+    assert approved_intro.due_at is not None
+    step = await eventually(
+        lambda: next_step(c),
+        lambda s: s is not None and s["kind"] == "send" and s["at"] is not None,
+    )
+    assert step is not None
+    assert datetime.fromisoformat(step["at"]) == approved_intro.due_at
+    assert approved_intro.due_at.astimezone(ZoneInfo(tz)).strftime("%H:%M") == end
+
+    await flow.skip(until(datetime.now(UTC), approved_intro.due_at) - timedelta(seconds=30))
+    assert sent_to("maya@") == 0
+    await flow.skip(timedelta(seconds=45))
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+
+
 async def test_ending_quiet_hours_sends_what_they_held(
     session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
@@ -648,6 +693,24 @@ async def test_interest_is_handed_off_posted_and_emailed(
     await flow.keep("candidate-reply-handed-off", wf(c))
 
 
+async def test_a_hand_off_for_a_rule_names_the_rule_not_interest(
+    session: AsyncSession, flow: Flow, make_user: MakeUser
+) -> None:
+    setup, c = await contacted(session, flow, make_user)
+    await reply(session, setup, c, "What's the salary range for this one?")
+    d = await one_open(c, "handoff")
+    turn = await eventually(
+        lambda: fetch(select(Turn).where(Turn.key == f"handoff:{d.id}")), lambda t: t is not None
+    )
+    assert turn is not None
+    assert turn.body == "Maya Okafor asks about pay, so Parley handed them to you."
+    await eventually(recruiter_emails, lambda n: n == 1)
+    [email] = [s for s in FakeGmail.sent if "avery@example.com" in s.to]
+    assert email.message["Subject"] == (
+        "Maya Okafor asks about pay (Senior Backend Engineer, Payments)"
+    )
+
+
 async def recruiter_emails() -> int:
     return sent_to("avery@example.com")
 
@@ -669,7 +732,12 @@ async def test_a_question_waits_for_the_recruiter_then_the_answer_goes(
 
     await reply_card.send_answer(session, setup.user, Ref("message", str(got.id)), {})
     await flow_send(session)
-    await waiting_on(c, "send")
+    step = await waiting_on(c, "send")
+    # An answer to her reply goes whatever she says next, so the line promises no "unless".
+    shown = NextStep.model_validate(step)
+    assert (shown.label, shown.until_reply) == ("Answer to Maya", False)
+    assert status.step_line(shown, "Maya Okafor", "UTC").startswith("Answer to Maya sends ")
+    assert "unless" not in status.step_line(shown, "Maya Okafor", "UTC")
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, f"answer:{got.id}"), lambda s: s == "sent")
     assert sent_to("maya@") == 2
@@ -1689,3 +1757,35 @@ async def test_a_reply_that_cant_be_read_after_a_hand_off_is_left_to_you(
         card = await reply_card.load(s, user, Ref("message", str(got.id)))
     assert card.state == "open"
     await waiting_on(c, "wait_you")
+
+
+async def test_a_waiting_follow_up_taken_out_of_the_sequence_stops_waiting_for_you(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    """Send now drafts the follow-up and, under Review everything, it waits for approval. Taking
+    it out of the sequence cancels it, and the person's next step no longer waits for you."""
+    later = Step(day=30, channel="email", label="Follow-up")
+    setup = await outreach.ready(
+        session, make_user, autonomy="everything", sequence=[outreach.SEQUENCE[0], later]
+    )
+    sign_in(client, setup.user)
+    c = await approved(session, flow, setup)
+    await one_open(c, "message")
+    intro = await message(c, "step:0")
+    assert intro is not None
+    await approve_draft(session, setup.user, intro)
+    await waiting_on(c, "send")
+    await flow.skip(GRACE)
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    await waiting_on(c, "wait_reply")
+    await press(client, "send_now", person_key(c))
+    await one_open(c, "message")
+    await waiting_on(c, "wait_you")
+
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    await searches.set_rules(session, search, {"sequence": [outreach.SEQUENCE[0]]}, actor="you")
+    await flow.send(session)
+    await eventually(lambda: status_of(c, "step:1"), lambda s: s == "cancelled")
+    await eventually(lambda: next_step(c), lambda s: s is not None and s["kind"] != "wait_you")
+    assert sent_to("maya@") == 1

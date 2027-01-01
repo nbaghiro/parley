@@ -1861,6 +1861,11 @@ export interface components {
             label: string;
             /** Message Id */
             message_id: string | null;
+            /**
+             * Until Reply
+             * @default true
+             */
+            until_reply: boolean;
         };
         /**
          * Origin

@@ -330,7 +330,7 @@ async def _score_the_rest(
             commit_steps=True,
             inputs=RunInputs(
                 round=key,
-                searched=True,
+                searched=ctx.inputs.searched,
                 searched_before=True,
                 scored=dict(ctx.inputs.scored),
                 proposals=list(ctx.inputs.proposals),

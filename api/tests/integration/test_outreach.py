@@ -1,7 +1,8 @@
 """Drafting a step and its gate, the draft card, the send checks and the two-phase send."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import AsyncClient
@@ -12,7 +13,7 @@ from app import checks, decisions, drafts, sending
 from app import outreach as steps
 from app.providers.fake_outreach import FakeGmail
 from app.refusals import ActionRefused
-from app.shapes import Exclude, Footer, QuietHours
+from app.shapes import Exclude, Footer, NextStep, QuietHours
 from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, User
 from tests import outreach
@@ -320,6 +321,21 @@ async def test_two_phase_send(session: AsyncSession, make_user: MakeUser) -> Non
     assert person.last_contacted_at is not None
 
 
+async def test_a_sent_email_is_no_longer_the_persons_next_step(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    m = await outreach.message(session, setup, c, status="approved")
+    c.next_step = NextStep(kind="send", label="Intro to Maya", message_id=str(m.id))
+    prepared = await sending.prepare(session, m.id)
+    await session.commit()
+    assert await sending.deliver(session, m.id, fresh=prepared.fresh)
+    await session.commit()
+    await session.refresh(c)
+    assert c.next_step == NextStep(kind="none")
+
+
 async def test_a_send_that_died_finds_its_email_in_sent(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
@@ -350,7 +366,7 @@ async def test_checks_that_wait_and_checks_that_cancel(
     setup = await outreach.ready(
         session,
         make_user,
-        quiet_hours=QuietHours(**{"from": "00:00", "to": "23:59", "tz": "UTC"}),
+        quiet_hours=outreach.quiet_now()[0],
         exclude=Exclude(companies=["Fernpay"]),
     )
     quiet = await outreach.candidate(session, setup)
@@ -520,6 +536,23 @@ async def test_the_daily_limit_counts_sends_under_way(
     assert held.outcome == "held"
     assert held.check is not None
     assert held.check.name == "daily_limit"
+
+
+async def test_the_daily_limit_waits_past_midnight_for_quiet_hours_to_end(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    quiet = QuietHours(**{"from": "19:00", "to": "08:00", "tz": "America/Toronto"})
+    setup = await outreach.ready(session, make_user, daily_limit=1, quiet_hours=quiet)
+    a = await outreach.candidate(session, setup)
+    b = await outreach.candidate(session, setup, name="Dan Ray")
+    await outreach.message(session, setup, a, status="sent", sent_at=datetime.now(UTC))
+    second = await outreach.message(session, setup, b, status="approved")
+    held = await sending.prepare(session, second.id)
+    assert held.check is not None
+    assert held.check.name == "daily_limit"
+    toronto = ZoneInfo("America/Toronto")
+    tomorrow = datetime.now(toronto).date() + timedelta(days=1)
+    assert held.check.retry_at == datetime.combine(tomorrow, time(8), tzinfo=toronto)
 
 
 async def test_a_follow_up_waits_for_its_day(session: AsyncSession, make_user: MakeUser) -> None:

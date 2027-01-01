@@ -11,7 +11,7 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Message, Person, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import resolve, sign_in
+from tests.helpers import card, resolve, sign_in
 from tests.integration.test_outreach import draft
 
 
@@ -159,6 +159,29 @@ async def test_changing_the_mailbox_limits_wakes_held_sends(
     assert signal.workflow_id == f"candidate:{candidate.id}"
 
 
+async def test_ending_quiet_hours_brings_an_intro_approved_in_them_forward(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+) -> None:
+    """Approved in quiet hours, the intro waits for them to end. Ending them in Ground rules
+    moves it to now and wakes its workflow."""
+    quiet, _ = outreach.quiet_now()
+    setup = await outreach.ready(session, make_user, quiet_hours=quiet)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup)
+    m = await outreach.message(session, setup, c)
+    await cards.act(session, setup.user, "approve", f"draft:message:{m.id}", {})
+    await session.commit()
+    assert m.due_at is not None
+    assert m.due_at > datetime.now(UTC) + timedelta(minutes=1)
+
+    await _put(client, quiet_hours={"from": "00:00", "to": "00:00", "tz": "UTC"})
+    await session.refresh(m)
+    assert m.due_at is not None
+    assert m.due_at <= datetime.now(UTC)
+    [signal] = sent.named("rules_changed")
+    assert signal.workflow_id == f"candidate:{c.id}"
+
+
 async def test_resuming_everything_wakes_the_workflows(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
 ) -> None:
@@ -172,6 +195,29 @@ async def test_resuming_everything_wakes_the_workflows(
     # Resuming when nothing is paused wakes nothing.
     await client.post("/api/settings/resume")
     assert len(sent.named("resume")) == 2
+
+
+async def test_pausing_everything_reads_as_paused_on_each_search_and_person(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    search, _ = await _held_send(session, user)
+    await client.post("/api/settings/pause")
+    [summary] = (await client.get("/api/searches")).json()
+    one = (await client.get(f"/api/searches/{search.id}")).json()
+    assert summary["status_line"].startswith("Paused · ")
+    assert "next send" not in summary["status_line"]
+    assert one["status_line"] == summary["status_line"]
+    [row] = (await client.get("/api/people")).json()["people"]
+    assert row["paused"] is True
+    assert (await card(client, row["card_key"]))["paused"] is True
+
+    await client.post("/api/settings/resume")
+    [summary] = (await client.get("/api/searches")).json()
+    assert summary["status_line"].startswith("Running · ")
+    [row] = (await client.get("/api/people")).json()["people"]
+    assert row["paused"] is False
 
 
 async def _put(client: AsyncClient, **changes: object) -> None:

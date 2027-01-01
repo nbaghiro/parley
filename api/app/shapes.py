@@ -333,6 +333,9 @@ class NextStep(Shape):
     at: datetime | None = None
     message_id: str | None = None
     decision_id: str | None = None
+    # A send a reply stops (a step in the sequence), as against an answer or a closing note.
+    # True by default so a step stored before this field reads as it did.
+    until_reply: bool = True
 
 
 class PersonPayload(Shape):
@@ -352,6 +355,8 @@ class ReplyPayload(Shape):
 
 class HandoffPayload(Shape):
     why: str = ""
+    # The hand-off rule the reply matched ("asks about pay"); empty when it was interest.
+    rule: str = ""
 
 
 class ProposalPayload(Shape):

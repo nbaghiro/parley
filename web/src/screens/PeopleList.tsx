@@ -30,7 +30,15 @@ interface Ready {
     more: "idle" | "loading" | "failed";
 }
 
-type State = { status: "loading" } | { status: "failed"; error: unknown } | Ready;
+/** A new stage or name loads with the last counts kept, so the tabs don't drop to zero meanwhile. */
+type State =
+    | { status: "loading"; counts: PeoplePage["counts"] }
+    | { status: "failed"; error: unknown }
+    | Ready;
+
+function countsOf(state: State): PeoplePage["counts"] {
+    return state.status === "failed" ? {} : state.counts;
+}
 
 /** Rows come newest first, by when the person joined the search. */
 function olderThan(row: PeopleRow, than: PeopleRow): boolean {
@@ -67,7 +75,7 @@ export function PeopleList({
     filter: StageFilter;
     onFilter: (next: StageFilter) => void;
 }) {
-    const [state, setState] = useState<State>({ status: "loading" });
+    const [state, setState] = useState<State>({ status: "loading", counts: {} });
     const [query, setQuery] = useState("");
     const [applied, setApplied] = useState("");
     // Only the newest read of the first page is applied, and Show more for an earlier query is dropped.
@@ -79,11 +87,13 @@ export function PeopleList({
     const load = useCallback(
         async (quiet: boolean) => {
             const request = ++latest.current;
-            if (!quiet) setState({ status: "loading" });
+            if (!quiet) setState((s) => ({ status: "loading", counts: countsOf(s) }));
             try {
                 const page = await listPeople({ search: searchId, stage, q: applied, limit: PAGE });
                 if (request !== latest.current) return;
-                setState((s) => withFirstPage(quiet ? s : { status: "loading" }, page));
+                setState((s) =>
+                    withFirstPage(quiet ? s : { status: "loading", counts: countsOf(s) }, page),
+                );
             } catch (error) {
                 if (request !== latest.current) return;
                 setState((s) => (quiet && s.status === "ready" ? s : { status: "failed", error }));
@@ -141,7 +151,7 @@ export function PeopleList({
         }
     }
 
-    const counts = state.status === "ready" ? state.counts : {};
+    const counts = countsOf(state);
     const rows = state.status === "ready" ? state.rows : [];
     const before = state.status === "ready" ? state.before : null;
     const all = Object.values(counts).reduce((sum, n) => sum + n, 0);

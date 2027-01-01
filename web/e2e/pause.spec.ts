@@ -137,6 +137,52 @@ test("Pause everything in Ground rules holds every send, and Resume everything c
     });
 });
 
+test("while everything is paused, the search, the sidebar, the person and Today say so, and Resume everything brings Running back", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const c = await contactedCandidate(request, { sequence: LATER_FOLLOW_UP });
+    await openAs(page, c.account);
+    await sidebar(page).getByRole("link", { name: "Ground rules" }).click();
+    const card = page.getByRole("region", { name: "Pause everything" });
+    await card.getByRole("button", { name: "Pause everything" }).click();
+    await expect(card.getByTestId("pause-state")).toHaveText(/^Everything is paused\./);
+
+    const searchLink = sidebar(page).getByRole("link", { name: c.search.title });
+    await expect(searchLink).toContainText("Paused");
+    await searchLink.click();
+    await expectStatus(page, /^Paused · /);
+
+    await page.goto("/people");
+    // The workflow may have looked again since ("Paused"), or not yet ("Paused. Waiting…").
+    await expect(
+        page
+            .getByRole("main")
+            .getByRole("button", { name: c.name })
+            .getByText(/^Paused(\. |$)/),
+    ).toBeVisible();
+    await page.goto(`/people?candidate=${c.candidateId}`);
+    await expect(personSheet(page).getByTestId("next-step")).toHaveText(/^Paused\./);
+
+    for (const path of ["/", "/needs"]) {
+        await page.goto(path);
+        const note = page.getByTestId("paused-note");
+        await expect(note).toHaveText(
+            "Everything is paused, so nothing sends. Resume it on Ground rules.",
+        );
+    }
+    await page.getByTestId("paused-note").getByRole("link", { name: "Ground rules" }).click();
+    await card.getByRole("button", { name: "Resume everything" }).click();
+    await expect(card.getByTestId("pause-state")).toHaveText(
+        /^Parley is working within these rules\./,
+    );
+    await expect(page.getByTestId("paused-note")).toHaveCount(0);
+    await expect(searchLink).toContainText("Running");
+    await searchLink.click();
+    await expectStatus(page, /^Running · /);
+});
+
 test("closing a search stops its sequences and suggests a closing note for people in conversation", async ({
     page,
     request,

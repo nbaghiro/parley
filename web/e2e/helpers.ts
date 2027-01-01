@@ -441,6 +441,17 @@ export function quietAroundNow(tz = TORONTO) {
     };
 }
 
+/** Quiet hours from an hour ago until the minute boundary one to two minutes from now in `tz`,
+    so a send they hold goes within the test. */
+export function quietEndingSoon(tz = TORONTO) {
+    const now = Date.now();
+    return {
+        from: clockIn(new Date(now - 3600_000), tz),
+        to: clockIn(new Date(now + 120_000), tz),
+        tz,
+    };
+}
+
 /** Changes the account's rules through PUT /api/settings, as Ground rules saves them. */
 export async function changeRules(
     request: APIRequestContext,

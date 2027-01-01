@@ -276,6 +276,8 @@ test("a description pasted on Today becomes a draft search whose own thread open
     await send(page, JOB_DESCRIPTION);
     await expect(planCard(page, JOB_TITLE)).toBeVisible({ timeout: 20_000 });
     await replied(page);
+    // The first send turns the greeting into the conversation, and the caret stays in the composer.
+    await expect(page.getByLabel("Message Parley")).toBeFocused();
 
     const link = sidebar(page)
         .getByRole("navigation", { name: "Searches" })

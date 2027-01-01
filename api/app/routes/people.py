@@ -50,6 +50,7 @@ class PeopleRow(BaseModel):
     fit: int | None
     next_step: NextStep | None
     next_step_line: str
+    # They're paused, or everything is.
     paused: bool
     do_not_contact: DoNotContact | None
     card_key: str
@@ -160,7 +161,7 @@ async def list_people(
                 fit=c.fit,
                 next_step=step,
                 next_step_line=status.step_line(step, p.name, tz),
-                paused=c.paused_at is not None,
+                paused=c.paused_at is not None or user.paused_at is not None,
                 do_not_contact=p.do_not_contact,
                 card_key=key_of(person_card.TYPE, person_card.ref_of(c)),
                 created_at=c.created_at,

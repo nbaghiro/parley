@@ -1,5 +1,6 @@
 /* Where focus goes when a card's editor opens and closes. Opening moves it into the editor's
-   main box; closing returns it to the card, so its keyboard shortcuts keep working.
+   main box, with the caret after the text so typing adds to it; closing returns it to the card,
+   so its keyboard shortcuts keep working.
 
    The move happens in a layout effect, as the editor is committed, rather than on a later frame.
    A focus moved a frame later lands after whatever the recruiter did in between: a quick click
@@ -22,7 +23,10 @@ export function useEditFocus(
         const target = next.current;
         next.current = null;
         if (target === "box") {
-            box.current?.focus();
+            const el = box.current;
+            el?.focus();
+            if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)
+                el.setSelectionRange(el.value.length, el.value.length);
         } else if (target === "frame") {
             const active = document.activeElement;
             if (!active || active === document.body || frame.current?.contains(active))

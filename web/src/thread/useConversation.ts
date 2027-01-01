@@ -210,9 +210,15 @@ export function useConversation(searchId: string | null, options: ConversationOp
                     const now = current.current;
                     // A send that started meanwhile reads the thread itself when it's done.
                     if (now.sending) return;
+                    // The next tick can land before React renders this one, so what's shown is
+                    // recorded now and the same turns aren't reported twice.
+                    const shown = (next: Partial<ConversationState>) => {
+                        current.current = { ...now, ...next };
+                    };
                     if (now.outgoing) {
                         if (withoutOutgoing(page.turns, now.outgoing).length === page.turns.length)
                             return;
+                        shown({ turns: mergeLatest(now.turns, page.turns), outgoing: null });
                         setState((st) => ({
                             ...st,
                             turns: mergeLatest(st.turns, page.turns),
@@ -223,6 +229,7 @@ export function useConversation(searchId: string | null, options: ConversationOp
                     }
                     const fresh = changes(now.turns, page.turns);
                     if (fresh.length === 0) return;
+                    shown({ turns: mergeLatest(now.turns, page.turns) });
                     setState((st) => ({
                         ...st,
                         turns: mergeLatest(st.turns, page.turns),

@@ -232,6 +232,26 @@ describe("Today", () => {
         });
     });
 
+    it("doesn't point at what's waiting when the needs card says nothing is", async () => {
+        const empty: CardOut = { ...NEEDS, total: 0, groups: [] };
+        setup(
+            routes({
+                "GET /api/today": {
+                    body: todayOf([], {
+                        brief_due_at: new Date(Date.now() - 60_000).toISOString(),
+                    }),
+                },
+                "GET /api/cards": { body: [empty] },
+            }),
+            [],
+        );
+        const needs = await screen.findByRole("region", { name: "Needs you" });
+        await within(needs).findByText("Nothing waiting");
+        expect(screen.getByTestId("today-summary").textContent).toBe(
+            "There's no summary yet today.",
+        );
+    });
+
     it("shows only the summary the API names, never another Parley message from today", async () => {
         const chat = { ...BRIEF, id: "p2", body: "Here is an ordinary answer.", cards: [] };
         setup(routes({ "GET /api/today": { body: todayOf([]) } }), [chat]);

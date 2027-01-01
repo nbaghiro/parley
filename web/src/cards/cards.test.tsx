@@ -121,7 +121,7 @@ describe("PlanCard", () => {
 
     it("edits the rubric, criteria and sequence as lists", async () => {
         const { act } = renderCard(fixture("Plan, draft"));
-        fireEvent.click(screen.getByRole("button", { name: "Edit how i'll score" }));
+        fireEvent.click(screen.getByRole("button", { name: "Edit how I'll score" }));
         fireEvent.click(screen.getByRole("button", { name: "Remove line 4" }));
         fireEvent.click(screen.getByRole("button", { name: "Add line" }));
         fireEvent.change(screen.getByLabelText("Rubric line 4"), {
@@ -554,8 +554,9 @@ describe("the next step on a person", () => {
                 at: "2026-12-03T14:00:00Z",
                 message_id: "m2",
                 decision_id: null,
+                until_reply: true,
             },
-            next_step_line: "Follow-up sends Thu 9:00 unless Maya replies",
+            next_step_line: "Follow-up to Maya sends Thu 9:00 AM unless Maya replies",
         };
         renderCard(card, (verb) =>
             Promise.resolve({
@@ -566,7 +567,9 @@ describe("the next step on a person", () => {
             }),
         );
         const next = screen.getByTestId("next-step");
-        expect(next.textContent).toContain("Follow-up sends Thu 9:00 unless Maya replies");
+        expect(next.textContent).toContain(
+            "Follow-up to Maya sends Thu 9:00 AM unless Maya replies",
+        );
         expect(within(next).getByRole("button", { name: "Send now" })).toBeTruthy();
         expect(within(next).getByRole("button", { name: "Take over" })).toBeTruthy();
         fireEvent.click(within(next).getByRole("button", { name: "Pause" }));

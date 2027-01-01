@@ -59,6 +59,7 @@ from app.providers.gmail import Gmail, GmailError, Sent, gmail_client, refresh_t
 from app.providers.millionverifier import EmailVerifier, email_verifier
 from app.providers.people import ProviderError
 from app.settings import get_settings
+from app.shapes import NextStep
 from app.stage import set_stage
 from app.tables import (
     Activity,
@@ -119,6 +120,23 @@ async def context(session: AsyncSession, message: Message) -> Context | None:
     if found is None:
         return None
     return await checks.context(session, message, found[0], found[1], found[2], found[3])
+
+
+async def due(session: AsyncSession, ctx: Context, now: datetime) -> datetime:
+    """When an approved email goes: its step's time, or later when quiet hours or the day's
+    limit already hold it, so the card, the person's next step and the workflow's wait agree.
+    A pause isn't a time: resuming sends at once."""
+    number = outreach.step_number(ctx.message.key)
+    info = outreach.step_info(ctx.rules.sequence, number) if number is not None else None
+    at = await outreach.due_for(session, ctx.candidate.id, info, now) if info else now
+    check, _ = await checks.send_checks(session, ctx, now)
+    if check is not None and check.name in TIMED and check.retry_at is not None:
+        return max(at, check.retry_at)
+    return at
+
+
+# The send checks that hold an email until a time that's known now.
+TIMED = ("quiet_hours", "daily_limit")
 
 
 async def fail(
@@ -320,6 +338,9 @@ async def _record_sent(
         m.thread_id = thread_id
     ctx.person.last_contacted_at = at
     engaged(ctx.person)
+    step = ctx.candidate.next_step
+    if step is not None and step.message_id == str(m.id):
+        ctx.candidate.next_step = NextStep(kind="none")
     await record(
         session,
         user_id=ctx.user.id,

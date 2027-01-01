@@ -64,9 +64,10 @@ class PersonCard(CardData):
     # Never contact: why, or null.
     do_not_contact: DoNotContact | None
     next_step: NextStep | None
-    # The next step in words, in the recruiter's time zone: "Follow-up sends Thu 9:00 unless
-    # Priya replies".
+    # The next step in words, in the recruiter's time zone: "Follow-up to Priya sends Thu 9:00 AM
+    # unless Priya replies".
     next_step_line: str
+    # They're paused, or everything is.
     paused: bool
     # The approved email waiting to go (its day or the grace period), which `cancel` stops.
     waiting_message_id: str | None
@@ -194,7 +195,7 @@ async def card(session: AsyncSession, user: User, c: Candidate, p: Person, s: Se
         do_not_contact=p.do_not_contact,
         next_step=step,
         next_step_line=status.step_line(step, p.name, tz),
-        paused=c.paused_at is not None,
+        paused=c.paused_at is not None or user.paused_at is not None,
         waiting_message_id=str(waiting.id) if waiting else None,
         decision_id=str(chosen.id) if chosen else None,
         handoff_why=str(handoff_d.payload.get("why") or "") if handoff_d else None,
@@ -222,12 +223,9 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> PersonCard:
 
 async def _decide(session: AsyncSession, user: User, ref: Ref, choice: candidates.Choice) -> None:
     c, p, s = await _owned(session, user, ref)
-    why = {
-        "approve": "Approved from their profile",
-        "skip": "Skipped from their profile",
-        "undo": "Moved back from their profile",
-    }[choice]
-    await candidates.decide(session, s, [(c, p)], choice, actor="you", why=why)
+    # The person card is decided from the sheet, Needs you and Approve all alike, so the
+    # activity line names no place.
+    await candidates.decide(session, s, [(c, p)], choice, actor="you")
 
 
 async def approve(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:

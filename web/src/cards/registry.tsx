@@ -1,7 +1,7 @@
 /* The card registry: one component per card type, keyed on `type`. A type the API can't build yet,
    or one this bundle doesn't know (a tab left open across a deploy), renders as a link. */
 
-import { useContext } from "react";
+import { useContext, useEffect } from "react";
 
 import { cardKey } from "@/lib/api/conversation";
 import { describeError } from "@/lib/api/http";
@@ -56,6 +56,10 @@ export function CardView({ card, act }: CardProps) {
     return <UnknownCard cardType={type} cardRef={ref} />;
 }
 
+/** How often a reply card Parley is still reading is read again. A reading can land without
+    changing anything else on screen (a hand-off, a decline), so nothing else would reload it. */
+const READING_POLL_MS = 3000;
+
 /** A card in the thread by its ref: loads its data, shows loading and failure, and runs its
     actions through POST /api/act. */
 export function ThreadCard({
@@ -69,6 +73,17 @@ export function ThreadCard({
 }) {
     const { state, retry, act } = useCard(cardKey(type, cardRef), store);
     const events = useContext(CardEventsContext);
+    const reading =
+        state.status === "ready" && state.card.type === "reply" && state.card.state === "reading";
+    useEffect(() => {
+        if (!reading) return;
+        const timer = setInterval(() => {
+            if (document.visibilityState === "visible") retry();
+        }, READING_POLL_MS);
+        return () => {
+            clearInterval(timer);
+        };
+    }, [reading, retry]);
 
     if (state.status === "loading") {
         return (

@@ -108,6 +108,8 @@ describe("CardStore", () => {
         const store = new CardStore(load);
         store.put(plan());
         store.put({ ...plan(), key: "file:file:k1" });
+        store.show("plan:search:s1");
+        store.show("file:file:k1");
         store.refresh((key) => key.startsWith("plan:"));
         const flushing = store.flush();
         expect(load).toHaveBeenCalledWith(["plan:search:s1"]);
@@ -148,10 +150,11 @@ describe("a card another tab changed", () => {
         expect(store.get("plan:search:s1")).toMatchObject({ card: { status: "running" } });
     });
 
-    it("reads every held card again when the tab comes back to the front", async () => {
+    it("reads the cards on screen again when the tab comes back to the front", async () => {
         const load = vi.fn(() => Promise.resolve([plan("running")]));
         const store = new CardStore(load);
         store.put(plan());
+        store.show("plan:search:s1");
         const stop = refreshWhenShown(store);
         window.dispatchEvent(new Event("focus"));
         await store.flush();
@@ -161,6 +164,46 @@ describe("a card another tab changed", () => {
         window.dispatchEvent(new Event("focus"));
         await store.flush();
         expect(load).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("cards on and off screen", () => {
+    const keyed = (key: string): CardOut => ({ ...plan(), key });
+    const echo = () =>
+        vi.fn((keys: readonly string[]) => Promise.resolve(keys.map((key) => keyed(key))));
+
+    it("reloads only the mounted cards when the tab comes back, and the rest when they mount again", async () => {
+        const load = echo();
+        const store = new CardStore(load);
+        const keys = Array.from({ length: 60 }, (_, i) => `plan:search:s${String(i)}`);
+        for (const key of keys) store.put(keyed(key));
+        const hidden = store.show(must(keys[3]));
+        hidden();
+        for (const key of keys.slice(0, 3)) store.show(key);
+        const stop = refreshWhenShown(store);
+        window.dispatchEvent(new Event("focus"));
+        await store.flush();
+        stop();
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(load).toHaveBeenCalledWith(keys.slice(0, 3));
+        store.request(must(keys[3]));
+        expect(store.get(must(keys[3])).status).toBe("ready");
+        await store.flush();
+        expect(load).toHaveBeenLastCalledWith([keys[3]]);
+        store.request(must(keys[4]));
+        store.request(must(keys[4]));
+        await store.flush();
+        expect(load).toHaveBeenCalledTimes(3);
+    });
+
+    it("splits more than 50 cards requested together into batches the API accepts", async () => {
+        const load = echo();
+        const store = new CardStore(load);
+        const keys = Array.from({ length: 60 }, (_, i) => `plan:search:s${String(i)}`);
+        for (const key of keys) store.request(key);
+        await store.flush();
+        expect(load.mock.calls.map(([refs]) => refs.length)).toEqual([50, 10]);
+        expect(keys.every((key) => store.get(key).status === "ready")).toBe(true);
     });
 });
 

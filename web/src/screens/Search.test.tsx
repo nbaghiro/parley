@@ -220,6 +220,30 @@ describe("the search conversation", () => {
         expect(screen.getByRole("heading", { level: 1, name: SEARCH.title })).toBeTruthy();
     });
 
+    it("suggests a fit line from the one the search has now", async () => {
+        const line = { ...SEARCH.brief.line, value: 50 };
+        setup(
+            routes({
+                "GET /api/searches/s1": {
+                    body: { ...SEARCH, status: "running", brief: { ...SEARCH.brief, line } },
+                },
+            }),
+        );
+        open();
+        expect(
+            await screen.findByRole("button", { name: "Lower the fit line to 45" }),
+        ).toBeTruthy();
+        expect(screen.queryByRole("button", { name: /fit line to 75/ })).toBeNull();
+    });
+
+    it("suggests raising a draft's fit line by five", async () => {
+        setup();
+        open();
+        expect(
+            await screen.findByRole("button", { name: "Raise the fit line to 85" }),
+        ).toBeTruthy();
+    });
+
     it("streams a reply in, then shows what the API stored", async () => {
         let page = 0;
         const api = setup(
@@ -379,6 +403,45 @@ describe("the search conversation", () => {
         await openMenu();
         fireEvent.click(screen.getByRole("tab", { name: "Thread" }));
         expect(await screen.findByRole("log", { name: "Conversation" })).toBeTruthy();
+    });
+
+    it("marks the default in the autonomy picker, and Use my default clears the search's own level", async () => {
+        const own: Schema<"SearchOut"> = {
+            ...RUNNING,
+            rules: { ...RUNNING.rules, autonomy: "autopilot" },
+            effective: { ...EFFECTIVE, autonomy: "autopilot" },
+        };
+        const api = setup(
+            routes({
+                "GET /api/searches/s1": { body: own },
+                "PATCH /api/searches/s1": { body: RUNNING },
+            }),
+        );
+        open();
+        await openMenu();
+        const picker = await screen.findByLabelText<HTMLSelectElement>("Autonomy for this search");
+        expect(Array.from(picker.options, (o) => o.textContent)).toEqual([
+            "Review everything",
+            "Approve intros (your default)",
+            "Autopilot",
+            "Use my default",
+        ]);
+        expect(picker.value).toBe("autopilot");
+
+        fireEvent.change(picker, { target: { value: "default" } });
+        await waitFor(() => {
+            expect(api.calls.find((c) => c.method === "PATCH")?.body).toEqual({
+                rules: { autonomy: null },
+            });
+        });
+        await waitFor(() => {
+            expect(picker.value).toBe("intros");
+        });
+        expect(Array.from(picker.options, (o) => o.textContent)).toEqual([
+            "Review everything",
+            "Approve intros (your default)",
+            "Autopilot",
+        ]);
     });
 
     it("keeps a pause on screen when an older read of the search lands after it", async () => {

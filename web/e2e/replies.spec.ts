@@ -18,6 +18,7 @@ import {
     personSheet,
     replyCard,
     sentTo,
+    sidebar,
     turnsOf,
     waitForCandidate,
     waitForDecisions,
@@ -151,6 +152,14 @@ test("any other question waits as a reply decision; Send answer sends it", async
     await expect
         .poll(async () => (await openDecisions(request, account, { kind: "reply" })).length)
         .toBe(0);
+
+    // Activity says each thing once: the intro went, they replied, the answer went.
+    await sidebar(page).getByRole("link", { name: "Activity", exact: true }).click();
+    const main = page.getByRole("main");
+    await expect(main.getByRole("button", { name: `Sent the answer to ${name}` })).toBeVisible();
+    for (const line of [`Sent the intro to ${name}`, `${name} replied`])
+        await expect(main.getByRole("button", { name: line, exact: true })).toHaveCount(1);
+    await expect(main).not.toContainText(`${name} was contacted`);
 });
 
 test("not now is answered alone and a check-in is scheduled while a step is left", async ({
@@ -251,6 +260,11 @@ test("an opt-out puts the person on the never-contact list, confirms it once, an
     await expect(personSheet(page).getByTestId("next-step")).toContainText(
         "Unsubscribed. Parley won't contact them again.",
     );
+
+    await openAs(page, account, "/activity");
+    const main = page.getByRole("main");
+    await expect(main).toContainText(`${name} asked not to be contacted again`);
+    await expect(main).not.toContainText("opted_out");
 });
 
 test("interest becomes a hand-off: Needs you, an update in the thread, an email to the recruiter, then Mark handled", async ({

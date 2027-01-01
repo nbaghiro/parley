@@ -1,5 +1,5 @@
 /* Under the person in the sheet: what's waiting on the recruiter for them (the reply card for
-   their latest reply and any drafts), the other searches they're in, one timeline of everything
+   their latest reply while it needs them, and any drafts), the other searches they're in, one timeline of everything
    sent, received and scheduled across searches, and a way to add a reply they sent on LinkedIn,
    which Parley can't read. The person and the timeline are read again after any action and every
    few seconds while the sheet is open, so a send or a reply shows up without a reload. */
@@ -11,7 +11,8 @@ import { STAGE_LABELS } from "@/cards/people";
 import { CardEventsContext, type CardEvents } from "@/cards/types";
 import { describeError } from "@/lib/api/http";
 import { getPerson, getTimeline, type PersonDetail, type TimelineItem } from "@/lib/api/people";
-import { cardStore } from "@/lib/cards";
+import { cardKey } from "@/lib/api/conversation";
+import { cardStore, useCard } from "@/lib/cards";
 import { openCandidate } from "@/lib/candidate";
 import { firstName } from "@/lib/format";
 import {
@@ -145,23 +146,15 @@ export function PersonTimeline({
 
     return (
         <CardEventsContext.Provider value={events}>
-            {reply || drafts.length ? (
-                <section aria-label="Waiting on you" className="border-t border-line py-4">
-                    <h3 className="m-0 mb-1 text-[12.5px] font-medium text-faint">
-                        Waiting on you
-                    </h3>
-                    {reply ? (
-                        <ThreadCard type="reply" cardRef={`message:${reply.message.id}`} />
-                    ) : null}
-                    {drafts.map((d) => (
-                        <ThreadCard
-                            key={d.message.id}
-                            type="draft"
-                            cardRef={`message:${d.message.id}`}
-                        />
-                    ))}
-                </section>
-            ) : null}
+            {reply ? (
+                <WaitingWithReply
+                    key={reply.message.id}
+                    replyRef={`message:${reply.message.id}`}
+                    drafts={drafts}
+                />
+            ) : (
+                <Waiting reply={null} drafts={drafts} />
+            )}
 
             {others.length ? (
                 <section aria-label="Other searches" className="border-t border-line py-4">
@@ -217,6 +210,48 @@ export function PersonTimeline({
                 <LogReply allowed={canLogReply} name={first} onLogReply={onLogReply} />
             </section>
         </CardEventsContext.Provider>
+    );
+}
+
+/** How often a reply Parley is still reading is read again, so it shows here once it's the
+    recruiter's to act on. */
+const READING_POLL_MS = 3000;
+
+/** The latest reply waits on the recruiter only while it has an open decision, or Parley gave up
+    reading it. Answered, handed-off, declined and closed replies are history, in the timeline.
+    A reply acted on here stays until the sheet reloads, so its card can say what happened. */
+function WaitingWithReply({ replyRef, drafts }: { replyRef: string; drafts: TimelineItem[] }) {
+    const { state, retry } = useCard(cardKey("reply", replyRef));
+    const card = state.status === "ready" && state.card.type === "reply" ? state.card : null;
+    const reading = card?.state === "reading";
+    const open =
+        card !== null &&
+        card.state === "open" &&
+        (card.decision_id !== null || card.intent === null);
+    const [shown, setShown] = useState(false);
+    if (open && !shown) setShown(true);
+    useEffect(() => {
+        if (!reading) return;
+        const timer = setInterval(() => {
+            if (document.visibilityState === "visible") retry();
+        }, READING_POLL_MS);
+        return () => {
+            clearInterval(timer);
+        };
+    }, [reading, retry]);
+    return <Waiting reply={open || shown ? replyRef : null} drafts={drafts} />;
+}
+
+function Waiting({ reply, drafts }: { reply: string | null; drafts: TimelineItem[] }) {
+    if (!reply && !drafts.length) return null;
+    return (
+        <section aria-label="Waiting on you" className="border-t border-line py-4">
+            <h3 className="m-0 mb-1 text-[12.5px] font-medium text-faint">Waiting on you</h3>
+            {reply ? <ThreadCard type="reply" cardRef={reply} /> : null}
+            {drafts.map((d) => (
+                <ThreadCard key={d.message.id} type="draft" cardRef={`message:${d.message.id}`} />
+            ))}
+        </section>
     );
 }
 

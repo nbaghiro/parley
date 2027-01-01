@@ -69,6 +69,8 @@ class CandidateWorkflow(Woken):
 
     @workflow.signal(name="edit")
     def edit(self, args: object = None) -> None:
+        # Changed text gets a fresh grace period.
+        self._input.approved_id = None
         self._signal()
 
     @workflow.signal(name="send_now")
@@ -160,6 +162,8 @@ class CandidateWorkflow(Woken):
             # The held send was cancelled, edited back to a draft or has gone: approved again
             # later, it waits for its time and grace period like any other.
             self._input.held_id = None
+        if v.pending is None or v.pending.status != "approved":
+            self._input.approved_id = None
         first = first_name(v.name)
         if v.pending is not None and v.pending.status == "sending":
             # An attempt Gmail never confirmed: settle it before anything else, even when the
@@ -334,21 +338,38 @@ class CandidateWorkflow(Woken):
             return False
 
         label = f"{p.label} to {first}"
+        step = p.key.startswith("step:")
         early = self._input.send_now
         retry = self._input.retry_send and self._input.held_id == p.id
         self._input.retry_send = False
         if not early:
             now = workflow.now()
+            if self._input.approved_id != p.id or self._input.approved_seen is None:
+                self._input.approved_id, self._input.approved_seen = p.id, now
             if p.due_at is not None and now < p.due_at and not retry:
-                await self._show(NextStep(kind="send", label=label, at=p.due_at, message_id=p.id))
+                await self._show(
+                    NextStep(
+                        kind="send", label=label, at=p.due_at, message_id=p.id, until_reply=step
+                    )
+                )
                 await self._wait(until(now, p.due_at))
                 return False
-            # A held send already had its grace period before it was held.
-            if timing.grace > timedelta(0) and not retry:
+            # The grace period runs from the approval, so an email held for a later time (its
+            # day, quiet hours) goes at that time. A held send had its grace period already.
+            grace = timing.grace
+            if workflow.patched("candidate-grace-from-approval"):
+                grace = until(now, self._input.approved_seen + timing.grace)
+            if grace > timedelta(0) and not retry:
                 await self._show(
-                    NextStep(kind="send", label=label, at=now + timing.grace, message_id=p.id)
+                    NextStep(
+                        kind="send",
+                        label=label,
+                        at=now + grace,
+                        message_id=p.id,
+                        until_reply=step,
+                    )
                 )
-                if await self._wait(timing.grace):
+                if await self._wait(grace):
                     # Cancelled, edited or stopped: look again before anything goes.
                     return False
         self._input.send_now = False
@@ -369,6 +390,8 @@ class CandidateWorkflow(Woken):
                 # Resuming sends it at once; the time is only when Parley looks again.
                 await self._show(NextStep(kind="none", label="Paused"))
             else:
-                await self._show(NextStep(kind="send", label=label, at=at, message_id=p.id))
+                await self._show(
+                    NextStep(kind="send", label=label, at=at, message_id=p.id, until_reply=step)
+                )
             await self._wait(until(workflow.now(), at))
         return False

@@ -23,7 +23,7 @@ Identify the core roles and the jobs they come to do. Build a small working tabl
 
 Trace each critical journey from the real UI, API or public SDK through authorization, domain logic, storage, workers and integrations, then back to what the user sees. Identify which component owns each decision, which data survives a restart, and where a request can be lost, duplicated or observed by the wrong person.
 
-## 3. Round one — normal use and product correctness
+## 3. Round one: normal use and product correctness
 
 Walk the product as a new user, a returning user, a collaborator with different permissions and an operator supporting a failed job. Use realistic data and connect features into complete journeys.
 
@@ -56,7 +56,7 @@ Audit the suite against the journey table. Identify which behaviors are exercise
 - Keep focused integration and unit tests for contracts, parsers, algorithms, state transitions and edge cases that broad flows cannot localize efficiently. Remove a duplicate only after mapping every distinct assertion, failure mode and platform variation to retained coverage.
 - Use isolated fixtures, deterministic time where supported and bounded waits for observable conditions. Repeat high-risk races. Investigate flakes and clean up resources even when a test fails.
 
-## 6. Round two — challenge the repaired system
+## 6. Round two: challenge the repaired system
 
 Start again from the user journeys with fresh inputs. Review the updated implementation as a whole, including unchanged callers. Pick the highest-impact places where two features interact.
 

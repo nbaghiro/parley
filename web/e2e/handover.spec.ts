@@ -8,8 +8,12 @@ import {
     contactedCandidate,
     deliver,
     draftCard,
+    eventually,
+    gmailSent,
+    parleyTurns,
     firstName,
     openAs,
+    personCard,
     personSheet,
     readyRecruiter,
     replyCard,
@@ -53,7 +57,12 @@ test("Take over on a reply card hands the conversation over and sends no answer"
     await deliver(request, account, candidateId, "What does on-call look like for this team?");
     await waitForDecisions(request, account, "reply", 1, { candidate: candidateId });
 
-    await openAs(page, account, "/needs?tab=replies");
+    // While the question waits, the person sheet holds the reply card under Waiting on you.
+    await openAs(page, account, `/people?candidate=${candidateId}`);
+    const waiting = personSheet(page).getByRole("region", { name: "Waiting on you" });
+    await expect(replyCard(waiting, name)).toBeVisible();
+
+    await page.goto("/needs?tab=replies");
     const card = replyCard(page, name);
     await card.getByRole("button", { name: "Take over", exact: true }).click();
     await expect(card).toContainText("Take over from Parley?");
@@ -63,6 +72,87 @@ test("Take over on a reply card hands the conversation over and sends no answer"
         .poll(async () => (await candidateRow(request, account, search.id, candidateId)).stage)
         .toBe("handed_off");
     expect(await sentTo(request, account, candidateId)).toHaveLength(1);
+
+    // Once taken over, the reply is history: it's in the timeline, and nothing waits on the recruiter.
+    await page.goto(`/people?candidate=${candidateId}`);
+    const sheet = personSheet(page);
+    await expect(
+        sheet
+            .getByRole("list", { name: "Sent, received and scheduled" })
+            .getByRole("listitem")
+            .filter({ hasText: "Replied" }),
+    ).toHaveCount(1);
+    await expect(sheet.getByRole("region", { name: "Waiting on you" })).toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: "Take over", exact: true })).toHaveCount(0);
+
+    // Activity says it once.
+    await page.goto("/activity");
+    await expect(
+        page.getByRole("main").getByRole("button", {
+            name: `Took over the conversation with ${name}`,
+            exact: true,
+        }),
+    ).toHaveCount(1);
+});
+
+test("a hand-off marked handled leaves the person sheet with nothing waiting and no reply actions", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request);
+    await deliver(request, account, candidateId, "Sounds good, I'm interested. Happy to talk.");
+    await waitForDecisions(request, account, "handoff", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=handoffs");
+    const card = personCard(page, name);
+    await card.getByRole("button", { name: "Mark handled" }).click();
+    await expect(card.getByRole("status")).toHaveText(`Marked handled. ${name} is off Needs you.`);
+    await expect
+        .poll(async () => (await candidateRow(request, account, search.id, candidateId)).stage)
+        .toBe("handed_off");
+
+    await page.goto(`/people?candidate=${candidateId}`);
+    const sheet = personSheet(page);
+    await expect(
+        sheet
+            .getByRole("list", { name: "Sent, received and scheduled" })
+            .getByRole("listitem")
+            .filter({ hasText: "Replied" }),
+    ).toHaveCount(1);
+    await expect(sheet.getByRole("region", { name: "Waiting on you" })).toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: "Take over", exact: true })).toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: "Not now", exact: true })).toHaveCount(0);
+
+    // Activity says it was marked handled, not that the recruiter took over.
+    await page.goto("/activity");
+    const main = page.getByRole("main");
+    await expect(main).toContainText(`Marked the hand-off of ${name} handled`);
+    await expect(main).not.toContainText("Took over");
+});
+
+test("a question about pay is handed over naming the rule, in the thread and in the email to the recruiter", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request);
+    await deliver(request, account, candidateId, "What's the salary range for this one?");
+    await waitForDecisions(request, account, "handoff", 1, { candidate: candidateId });
+    const notes = await eventually(
+        async () => (await gmailSent(request, account)).filter((e) => e.to === account.email),
+        (found) => found.length === 1,
+        20_000,
+        "the recruiter emailed",
+    );
+    expect(must(notes[0]).subject).toBe(`${name} asks about pay (${search.title})`);
+
+    await openAs(page, account, `/searches/${search.id}`);
+    const update = parleyTurns(page, "update").filter({ has: personCard(page, name) });
+    await expect(update.first()).toContainText(
+        `${name} asks about pay, so Parley handed them to you.`,
+    );
+    await expect(update.first()).not.toContainText("ready to talk");
 });
 
 test("a LinkedIn step waits for the recruiter: Copy and open puts the note on the clipboard and opens the profile, I sent it records it, and a LinkedIn reply is answered and marked sent there", async ({

@@ -25,7 +25,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import checks, decisions, replies
+from app import checks, decisions, drafts, replies, sending
 from app.activity import record
 from app.cards.base import Args, CardData, Ref, key_of, ref_uuid, text_arg
 from app.cards.draft import DraftStatus, held_by
@@ -249,7 +249,8 @@ async def send_answer(session: AsyncSession, user: User, ref: Ref, args: Args) -
         await mark_sent(session, ctx)
     else:
         answer.status = "approved"
-        answer.due_at = datetime.now(UTC)
+        answer.due_at = await sending.due(session, ctx, datetime.now(UTC))
+        drafts.show_send(t.candidate, t.person, answer, "Answer")
         await record(
             session,
             user_id=user.id,

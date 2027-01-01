@@ -13,6 +13,7 @@ import {
     readyRecruiter,
     resolve,
     reviewItems,
+    sentTo,
     personCard,
     personSheet,
     replyCard,
@@ -205,6 +206,73 @@ test("E edits the message in focus in Needs you, and Ctrl+Enter saves it", async
                 )?.body,
         )
         .toContain("a short note about a backend role");
+});
+
+test("from the keyboard alone, J, E, typing, Ctrl+Enter and then A once the changes are saved approve the message with what was typed", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const [person] = await sourced(request, account, search.id);
+    const candidateId = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=drafts");
+    const card = draftCard(page, must(person).person_name);
+    await expect(card).toBeVisible();
+    await page.keyboard.press("j");
+    await expect(card).toBeFocused();
+    await page.keyboard.press("e");
+    const body = card.getByRole("form", { name: "Edit draft" }).getByLabel("Message");
+    await expect(body).toBeFocused();
+    const before = await body.inputValue();
+    await page.keyboard.type(" Talk soon.");
+    await expect(body).toHaveValue(`${before} Talk soon.`);
+    await page.keyboard.press("Control+Enter");
+    await expect(card.getByText("Your changes are saved.")).toBeVisible();
+    await page.keyboard.press("a");
+
+    await expect(card.getByTestId("draft-status")).toHaveText(/^Approved\./);
+    const intro = async () =>
+        (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0");
+    await expect.poll(async () => (await intro())?.status).toMatch(/^(approved|sending|sent)$/);
+    expect((await intro())?.body).toBe(`${before} Talk soon.`);
+});
+
+test("typing in the subject after Enter saves the edit never approves the message", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const [person] = await sourced(request, account, search.id);
+    const candidateId = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=drafts");
+    const card = draftCard(page, must(person).person_name);
+    await expect(card).toBeVisible();
+    await page.keyboard.press("e");
+    const subject = card.getByRole("form", { name: "Edit draft" }).getByLabel("Subject");
+    await subject.click();
+    await page.keyboard.type(" (update)");
+    // Slow the real save down so the recruiter is still typing while it's in flight.
+    await page.route("**/api/act", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await route.continue();
+    });
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(" and a call");
+
+    await expect(card.getByText("Your changes are saved.")).toBeVisible();
+    await expect(card.getByTestId("draft-status")).not.toHaveText(/Approved/, { timeout: 3000 });
+    const intro = (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0");
+    expect(intro?.status).toBe("draft");
+    expect(intro?.subject).toMatch(/ \(update\)$/);
+    expect(await sentTo(request, account, candidateId)).toHaveLength(0);
 });
 
 test("A marks the hand-off in focus handled, then A sends the answer on the reply in focus", async ({

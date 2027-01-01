@@ -291,7 +291,7 @@ async def decide(
     choice: Choice,
     *,
     actor: Actor,
-    why: str,
+    why: str = "",
     run_id: uuid.UUID | None = None,
 ) -> int:
     """Approve, skip or undo every candidate, all or none. Returns how many changed. Raises

@@ -66,6 +66,13 @@ describe("the timeline", () => {
         expect(statusLine(must(ITEMS[5]).message, now)).toBe("Cancelled");
     });
 
+    it("says an approved email whose time has come is sending soon, not a time already past", () => {
+        const now = new Date(2026, 10, 20, 9, 0);
+        const approved = must(ITEMS[3]).message;
+        const due = new Date(2026, 10, 20, 8, 58).toISOString();
+        expect(statusLine({ ...approved, due_at: due }, now)).toBe("Approved, sending soon");
+    });
+
     it("says an approved email a pause holds is paused, not when it sends", () => {
         const now = new Date(2026, 10, 20, 9, 0);
         const approved = must(ITEMS[3]).message;

@@ -28,6 +28,7 @@ from app.shapes import (
     SEARCH_RULE_KEYS,
     Brief,
     By,
+    NextStep,
     ProposalPayload,
     Rules,
     SearchRules,
@@ -306,9 +307,9 @@ async def _wake_sequences(
     """The sequence changed: everyone whose sequence is still running looks again, so a step
     they're waiting for moves to its new day. A finished sequence isn't started again.
 
-    A step that hasn't gone is cancelled when its place in the sequence is gone or now holds a
-    different step (another channel or label, as when an earlier step was taken out), so it
-    neither waits in Needs you nor goes as the wrong step."""
+    A step that hasn't gone is cancelled when its place in the sequence is gone or the step
+    there now goes on another channel, so it neither waits in Needs you nor goes on the wrong
+    channel. A new label alone keeps it: its words and channel are as they were approved."""
 
     def kept(number: int | None) -> bool:
         if number is None:
@@ -316,7 +317,7 @@ async def _wake_sequences(
         old, new = outreach.step_info(before, number), outreach.step_info(after, number)
         if new is None:
             return False
-        return old is None or (old.channel, old.label) == (new.channel, new.label)
+        return old is None or old.channel == new.channel
 
     waiting = await _unsent(session, search, outreach.steps_only())
     gone = [(m, p) for m, p in waiting if not kept(outreach.step_number(m.key))]
@@ -537,10 +538,15 @@ async def _cancel(
     sequence: list[Step],
     run_id: uuid.UUID | None = None,
 ) -> None:
-    """Cancel these messages, withdraw the decisions about them, and say why."""
+    """Cancel these messages, withdraw the decisions about them, and say why. A next step about
+    one of them ends here too, so the person's line doesn't wait for their workflow to look."""
     for m, p in rows:
         m.status = "cancelled"
         await decisions.withdraw_for(session, user_id=search.user_id, message_id=m.id)
+        candidate = await session.get(Candidate, m.candidate_id)
+        step = candidate.next_step if candidate is not None else None
+        if candidate is not None and step is not None and step.message_id == str(m.id):
+            candidate.next_step = NextStep(kind="none")
         await record(
             session,
             user_id=search.user_id,

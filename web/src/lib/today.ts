@@ -107,19 +107,24 @@ export function zoneCity(tz: string): string {
 
 /** The line shown when there's no summary yet today. The time is `brief_at` on the recruiter's
     clock, and whether it has passed comes from the API's `brief_due_at`. When the browser is in
-    another zone, the line names the recruiter's. */
+    another zone, the line names the recruiter's. It points at what's waiting only when something
+    is. */
 export function noSummaryLine(
-    today: Pick<TodayState, "brief_at" | "brief_due_at" | "tz">,
+    today: Pick<TodayState, "brief_at" | "brief_due_at" | "tz" | "needs_total">,
     now: Date,
     zone: string | null = browserZone(),
 ): string {
     const due = new Date(today.brief_due_at);
     const time = clockLabel(today.brief_at);
+    const waiting = today.needs_total > 0;
     if (time && !Number.isNaN(due.getTime()) && now < due) {
         const where = zone && zone !== today.tz ? ` ${zoneCity(today.tz)} time` : "";
-        return `Your summary of the day arrives at ${time}${where}. Until then, here's what's waiting.`;
+        const arrives = `Your summary of the day arrives at ${time}${where}.`;
+        return waiting ? `${arrives} Until then, here's what's waiting.` : arrives;
     }
-    return "There's no summary yet today. Here's what's waiting.";
+    return waiting
+        ? "There's no summary yet today. Here's what's waiting."
+        : "There's no summary yet today.";
 }
 
 /** "Saturday, November 28" for the API's `date` ("2026-11-28"), the recruiter's day. */

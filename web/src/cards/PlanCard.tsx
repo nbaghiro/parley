@@ -233,7 +233,7 @@ function PlanSection({
                     </div>
                     {canEdit ? (
                         <IconButton
-                            label={`Edit ${title.toLowerCase()}`}
+                            label={editLabel(title)}
                             onClick={onEdit}
                             className="-mt-1 size-7"
                         >
@@ -244,6 +244,11 @@ function PlanSection({
             )}
         </section>
     );
+}
+
+/** "Edit how I'll score": only the first letter drops to lower case. */
+function editLabel(title: string): string {
+    return `Edit ${title.charAt(0).toLowerCase()}${title.slice(1)}`;
 }
 
 function Chips({
@@ -402,14 +407,24 @@ function SectionView({ sectionKey, plan }: { sectionKey: PlanPart; plan: Plan })
                 </div>
             );
         case "answers":
-            return rules.answers.length ? (
-                <Chips
-                    items={ANSWER_INTENTS.filter((i) => rules.answers.includes(i.id)).map(
-                        (i) => i.label,
+            // The replies code answers nothing alone under Review everything (app/replies.py).
+            return (
+                <div>
+                    {rules.autonomy === "everything" ? (
+                        <div className="mb-1.5 text-xs text-faint">
+                            Under Review everything, every answer waits for you.
+                        </div>
+                    ) : null}
+                    {rules.answers.length ? (
+                        <Chips
+                            items={ANSWER_INTENTS.filter((i) => rules.answers.includes(i.id)).map(
+                                (i) => i.label,
+                            )}
+                        />
+                    ) : (
+                        <Empty>Every reply comes to you.</Empty>
                     )}
-                />
-            ) : (
-                <Empty>Every reply comes to you.</Empty>
+                </div>
             );
         case "handoff":
             return rules.handoff.length ? (
@@ -482,7 +497,7 @@ function SectionEditor({
 
     return (
         <form
-            aria-label={`Edit ${title.toLowerCase()}`}
+            aria-label={editLabel(title)}
             onSubmit={(e) => {
                 e.preventDefault();
                 submit().catch(() => undefined);

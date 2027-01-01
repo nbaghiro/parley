@@ -1,6 +1,6 @@
 """The "what happens next" lines: a search's status line and a candidate's next step, in the
-recruiter's time zone ("Running · 18 in outreach · next send tomorrow 9:00", "Follow-up sends
-Thu 9:00 unless Priya replies")."""
+recruiter's time zone ("Running · 18 in outreach · next send tomorrow 9:00 AM", "Follow-up to
+Priya sends Thu 9:00 AM unless Priya replies")."""
 
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
@@ -9,15 +9,22 @@ from app.shapes import NextStep
 from app.tables import ClosedReason, SearchStatus
 
 
+def clock_label(at: datetime, tz: str) -> str:
+    """`9:00 AM`: the time of day in `tz` on the 12-hour clock."""
+    local = at.astimezone(ZoneInfo(tz))
+    return f"{local.hour % 12 or 12}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
+
+
 def when(at: datetime, tz: str, now: datetime | None = None) -> str:
-    """`today 9:00`, `tomorrow 9:00`, `Thu 9:00` within the week, `Dec 14 9:00` after it.
-    A moment already past reads as `now`."""
+    """`today 9:00 AM`, `tomorrow 9:00 AM`, `Thu 9:00 AM` within the week, `Dec 14 9:00 AM`
+    after it, on the 12-hour clock the rest of the app uses. A moment already past reads as
+    `now`."""
     zone = ZoneInfo(tz)
     current = (now or datetime.now(UTC)).astimezone(zone)
     local = at.astimezone(zone)
     if local <= current:
         return "now"
-    clock = f"{local.hour}:{local.minute:02d}"
+    clock = clock_label(at, tz)
     days = (local.date() - current.date()).days
     if days == 0:
         return f"today {clock}"
@@ -55,7 +62,7 @@ def step_line(step: NextStep | None, name: str, tz: str, now: datetime | None = 
     label = step.label or "Next message"
     if step.kind == "send":
         line = f"{label} sends {at}" if at else f"{label} is ready to send"
-        return line if label == "Answer" else f"{line} unless {first} replies"
+        return f"{line} unless {first} replies" if step.until_reply else line
     if step.kind == "wait_reply":
         return f"Waiting for {first}'s reply until {at}" if at else f"Waiting for {first}'s reply"
     return f"Checking in with {first} {at}" if at else f"Checking in with {first} later"

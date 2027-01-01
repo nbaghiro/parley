@@ -1,12 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CardOut } from "@/lib/api/conversation";
+import type { CardOf, CardOut } from "@/lib/api/conversation";
 import { ApiError } from "@/lib/api/http";
+import { CardStore } from "@/lib/cards";
 import { FIXTURES, fakeAct, fixtureOf } from "@/test/cards";
 import { must } from "@/test/must";
 
-import { CardView } from "./registry";
+import { CardView, ThreadCard } from "./registry";
 
 afterEach(cleanup);
 
@@ -199,5 +200,39 @@ describe("ReplyCard, no answer drafted", () => {
         });
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
         expect(await screen.findByRole("button", { name: "Send answer" })).toBeTruthy();
+    });
+});
+
+describe("a reply Parley is still reading", () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("reads the card again until the reading lands, then offers the actions", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const open = fixture("Reply, with an answer drafted");
+        if (open.type !== "reply") throw new Error(open.type);
+        const reading: CardOf<"reply"> = {
+            ...open,
+            state: "reading",
+            intent: null,
+            summary: "",
+            answer: null,
+            can_send_answer: false,
+            can_edit_answer: false,
+            can_take_over: false,
+            can_not_now: false,
+        };
+        let landed = false;
+        const load = vi.fn(() => Promise.resolve([landed ? open : reading]));
+        render(<ThreadCard type="reply" cardRef={open.ref} store={new CardStore(load)} />);
+        expect(await screen.findByText(/Parley is reading Fatima's reply/)).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+        landed = true;
+        vi.advanceTimersByTime(5000);
+        expect(await screen.findByRole("button", { name: "Take over" })).toBeTruthy();
+        const reads = load.mock.calls.length;
+        vi.advanceTimersByTime(20000);
+        expect(load.mock.calls.length).toBe(reads);
     });
 });

@@ -15,9 +15,9 @@ from temporalio.exceptions import ActivityError
 
 from app.workflows.base import AGENT, AGENT_RETRY, QUICK, QUICK_RETRY
 
-# The digest's retries outlast `sending.LOOK_AGAIN` (about 4.5 minutes against 3), so a note
-# Gmail took without answering is looked for in Sent until it's found or given up, never sent
-# twice.
+# The digest's retries outlast `sending.LOOK_AGAIN` (the last attempt starts about 6.5
+# minutes in, against 3), so a note Gmail took without answering is looked for in Sent until
+# it's found or given up, never sent twice.
 DIGEST_RETRY = RetryPolicy(
     initial_interval=timedelta(seconds=5), maximum_interval=timedelta(minutes=2), maximum_attempts=8
 )

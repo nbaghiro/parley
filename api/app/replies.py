@@ -137,6 +137,10 @@ async def state_of(
     got = decision.answer or {} if decision is not None and decision.status == "resolved" else {}
     if got.get("take_over"):
         return "taken_over"
+    if c.stage == "handed_off":
+        # Taken over or marked handled elsewhere (the hand-off, the person sheet): the
+        # recruiter has the conversation now.
+        return "taken_over"
     if await superseded(session, reply):
         return "closed"
     if decision is not None and decision.status == "resolved":
@@ -448,7 +452,7 @@ async def handed_over(session: AsyncSession, c: Candidate) -> bool:
     )
 
 
-async def hand_off(session: AsyncSession, t: Thread, *, why: str) -> Decision:
+async def hand_off(session: AsyncSession, t: Thread, *, why: str, rule: str = "") -> Decision:
     """Hand the conversation to the recruiter: a `handoff` decision (the one already open for
     the candidate, if any), and any answer waiting is cancelled so Parley doesn't answer for
     them."""
@@ -471,7 +475,7 @@ async def hand_off(session: AsyncSession, t: Thread, *, why: str) -> Decision:
         key=f"handoff:{t.reply.id}",
         search_id=t.search.id,
         candidate_id=t.candidate.id,
-        payload={"why": why},
+        payload={"why": why, "rule": rule},
         label="Handed to you",
     )
 
@@ -629,7 +633,7 @@ async def apply_reading(
         if reading.intent == "interested" and "interested" in MOVES[c.stage]:
             await set_stage(session, c, "interested", actor="parley", why="Interested", name=p.name)
         why = f"{first} {reading.handoff}" if reading.handoff else reading.summary or "Interested"
-        await hand_off(session, t, why=why)
+        await hand_off(session, t, why=why, rule=reading.handoff or "")
         return "handed_off"
     if await superseded(session, reply):
         if answer is not None and answer.status in ("draft", "failed"):

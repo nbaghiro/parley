@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, checks, decisions, outreach, signals
+from app import candidates, checks, decisions, drafts, outreach, sending, signals
 from app.activity import record
 from app.cards.base import Args, CardData, Ref, key_of, ref_uuid, text_arg
 from app.checks import Context
@@ -230,9 +230,8 @@ async def approve(session: AsyncSession, user: User, ref: Ref, args: Args) -> No
     if reason:
         raise ActionRefused(reason)
     m.status = "approved"
-    number = outreach.step_number(m.key)
-    info = outreach.step_info(ctx.rules.sequence, number) if number is not None else None
-    m.due_at = await outreach.due_for(session, m.candidate_id, info) if info else datetime.now(UTC)
+    m.due_at = await sending.due(session, ctx, datetime.now(UTC))
+    drafts.show_send(ctx.candidate, ctx.person, m, outreach.label_of(m, ctx.rules.sequence))
     await record(
         session,
         user_id=user.id,

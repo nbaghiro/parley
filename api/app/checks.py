@@ -43,7 +43,7 @@ from app.activity import day_start
 from app.people import excluded
 from app.shapes import Rules, effective_rules
 from app.stage import IN_CONVERSATION
-from app.status import first_name
+from app.status import clock_label, first_name
 from app.tables import Candidate, Connection, Message, Person, PersonEmail, Search, Stage, User
 
 CheckName = Literal[
@@ -124,8 +124,9 @@ def next_day(tz: str, now: datetime) -> datetime:
     return datetime.combine(local.date() + timedelta(days=1), clock(0), tzinfo=zone).astimezone(UTC)
 
 
-def _clock_label(at: datetime, tz: str) -> str:
-    return at.astimezone(ZoneInfo(tz)).strftime("%H:%M")
+def _after_quiet_hours(rules: Rules, at: datetime) -> datetime:
+    """`at`, or when quiet hours end if `at` falls inside them."""
+    return quiet_until(rules, at) or at
 
 
 async def sends_today(session: AsyncSession, user_id: uuid.UUID, tz: str, now: datetime) -> int:
@@ -293,7 +294,7 @@ async def send_checks(
                 "daily_limit",
                 f"You've reached today's limit of {rules.daily_limit} {emails}, so this goes "
                 "tomorrow.",
-                next_day(tz, now),
+                _after_quiet_hours(rules, next_day(tz, now)),
             ),
             None,
         )
@@ -302,7 +303,7 @@ async def send_checks(
         return (
             Check(
                 "quiet_hours",
-                f"It's within your quiet hours, so this goes at {_clock_label(ends, tz)}.",
+                f"It's within your quiet hours, so this goes at {clock_label(ends, tz)}.",
                 ends,
             ),
             None,

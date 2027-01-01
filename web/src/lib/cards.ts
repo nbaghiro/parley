@@ -28,6 +28,9 @@ function stateOf(card: CardOut): CardState {
 
 const LOADING: CardState = { status: "loading" };
 
+/** The most refs GET /api/cards takes in one call (`MAX_REFS` in api/app/routes/cards.py). */
+const BATCH = 50;
+
 export class CardStore {
     private states = new Map<string, CardState>();
     private listeners = new Set<() => void>();
@@ -38,6 +41,10 @@ export class CardStore {
     /** Bumped per key each time an action's card lands, so a read that was already on its way
       (and may have been answered before the action) doesn't overwrite the newer card. */
     private versions = new Map<string, number>();
+    /** How many mounted cards show each key. A refresh reloads only these; the rest are marked
+      stale and load again when they next mount. */
+    private shown = new Map<string, number>();
+    private stale = new Set<string>();
 
     constructor(
         private load: Loader = getCards,
@@ -60,10 +67,22 @@ export class CardStore {
         });
     }
 
-    /** Ask for a ref. Already loaded or loading refs are left alone unless `force` is set. */
+    /** Count a mounted card showing `key` until the returned cleanup runs. */
+    show(key: string): () => void {
+        this.shown.set(key, (this.shown.get(key) ?? 0) + 1);
+        return () => {
+            const left = (this.shown.get(key) ?? 1) - 1;
+            if (left > 0) this.shown.set(key, left);
+            else this.shown.delete(key);
+        };
+    }
+
+    /** Ask for a ref. Already loaded or loading refs are left alone unless `force` is set or a
+      refresh marked them stale while they were off screen. */
     request(ref: string, force = false): void {
         const current = this.states.get(ref);
-        if (!force && current && current.status !== "failed") return;
+        if (!force && current && current.status !== "failed" && !this.stale.has(ref)) return;
+        this.stale.delete(ref);
         if (current?.status !== "ready") this.set(ref, LOADING);
         this.queued.add(ref);
         this.timer ??= setTimeout(() => {
@@ -71,13 +90,18 @@ export class CardStore {
         }, 0);
     }
 
-    /** Load everything queued in one request. */
+    /** Load everything queued, in as few requests as the API's limit allows. */
     async flush(): Promise<void> {
         if (this.timer) clearTimeout(this.timer);
         this.timer = null;
         const refs = [...this.queued];
         this.queued.clear();
-        if (refs.length === 0) return;
+        const batches = [];
+        for (let i = 0; i < refs.length; i += BATCH) batches.push(refs.slice(i, i + BATCH));
+        await Promise.all(batches.map((batch) => this.loadBatch(batch)));
+    }
+
+    private async loadBatch(refs: readonly string[]): Promise<void> {
         const epoch = this.epoch;
         const asked = new Map(refs.map((ref) => [ref, this.version(ref)]));
         const unchanged = (ref: string) =>
@@ -105,6 +129,7 @@ export class CardStore {
 
     private land(key: string, card: CardOut): void {
         this.versions.set(key, this.version(key) + 1);
+        this.stale.delete(key);
         this.set(key, stateOf(card));
     }
 
@@ -128,16 +153,21 @@ export class CardStore {
         this.land(card.key, card);
     }
 
-    /** Reload every card this store holds that `match` picks, after something outside a card
-      changed them. */
+    /** Reload the mounted cards that `match` picks, after something outside a card changed
+      them. Picked cards that aren't on screen load again when they next mount. */
     refresh(match: (key: string) => boolean = () => true): void {
-        for (const key of this.states.keys()) if (match(key)) this.request(key, true);
+        for (const key of this.states.keys()) {
+            if (!match(key)) continue;
+            if (this.shown.has(key)) this.request(key, true);
+            else this.stale.add(key);
+        }
     }
 
     reset(): void {
         this.epoch++;
         this.states.clear();
         this.versions.clear();
+        this.stale.clear();
         this.queued.clear();
         if (this.timer) clearTimeout(this.timer);
         this.timer = null;
@@ -150,7 +180,7 @@ export class CardStore {
 /** The store the app uses. Sign-out resets it. */
 export const cardStore = new CardStore();
 
-/** Reload every card the store holds when the tab comes back to the front, so a change made
+/** Reload the cards on screen when the tab comes back to the front, so a change made
     in another tab shows before the recruiter edits on top of it. Returns the cleanup. */
 export function refreshWhenShown(store: CardStore = cardStore): () => void {
     const shown = () => {
@@ -179,6 +209,7 @@ export function useCard(
     );
     useEffect(() => {
         store.request(key);
+        return store.show(key);
     }, [store, key]);
     const retry = useCallback(() => {
         store.request(key, true);

@@ -11,8 +11,8 @@ and whenever it isn't sure.
 ## Principles
 
 1. **Everything running shows its next step.** Every search and every candidate has one line
-   saying what happens next and when, for example "Follow-up 2 sends Thursday 9:00 unless Priya
-   replies", with Pause, Send now and Edit beside it.
+   saying what happens next and when, for example "Follow-up 2 to Priya sends Thu 9:00 AM unless
+   Priya replies", with Pause, Send now and Edit beside it.
 2. **One place for everything that needs the recruiter.** Every decision from every search lands
    in Needs you as a card. Acting on the card lets the waiting work continue.
 3. **Parley reports, the recruiter doesn't watch.** Work done within the rules appears in the
@@ -69,7 +69,7 @@ The Focus layout stays: a sidebar, one 720px column and cards.
   composer. Sending anything turns it into the Today conversation.
 - **Needs you**: every open decision.
 - **Searches**: each search has a header with its status line ("Running · 18 in outreach · next
-  send tomorrow 9:00"), a pipeline strip (Found, Approved, Contacted, Replied, Interested,
+  send tomorrow 9:00 AM"), a pipeline strip (Found, Approved, Contacted, Replied, Interested,
   Handed off) and its autonomy level. Below is the thread with Parley about the role, where
   Parley also posts on its own when something is worth knowing. Two more views sit behind a small
   switch: Pipeline (people by stage) and Plan (brief, rubric, sequence and the search's rules).

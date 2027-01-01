@@ -23,6 +23,8 @@ interface SidebarProps {
     searches: SearchSummary[];
     searchesStatus: "loading" | "ready" | "failed";
     needs: number;
+    /** Pause everything is on: every running search shows as paused. */
+    paused: boolean;
     user: { name: string; email: string; image?: string | null };
     /** Called after any link is followed, so the phone drawer can close. */
     onNavigate?: () => void;
@@ -141,6 +143,7 @@ export function Sidebar({
     searches,
     searchesStatus,
     needs,
+    paused,
     user,
     onNavigate,
 }: SidebarProps) {
@@ -235,7 +238,13 @@ export function Sidebar({
                             <Item
                                 key={s.id}
                                 to={`/searches/${encodeURIComponent(s.id)}`}
-                                icon={<SearchDot status={s.status} />}
+                                icon={
+                                    <SearchDot
+                                        status={
+                                            paused && s.status === "running" ? "paused" : s.status
+                                        }
+                                    />
+                                }
                                 label={s.title}
                                 right={
                                     <Count

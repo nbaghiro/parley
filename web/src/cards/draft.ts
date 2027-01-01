@@ -152,13 +152,14 @@ export function draftStatusLine(
         // The time a pause holds it until is only when Parley looks again.
         if (d.held === "paused")
             return { text: `Approved. ${PAUSED} Cancel stops it.`, tone: "neutral" };
+        const why = d.held ? HELD_REASONS[d.held] : undefined;
         if (d.due_at && new Date(d.due_at).getTime() > now.getTime()) {
-            const why = d.held ? HELD_REASONS[d.held] : undefined;
             return {
                 text: `Approved.${why ? ` ${why}` : ""} Sends ${atPhrase(whenLabel(d.due_at, now))}. Cancel stops it.`,
                 tone: "good",
             };
         }
+        if (why) return { text: `Approved. ${why} Cancel stops it.`, tone: "good" };
         return {
             text: "Approved. Sending after a short grace period. Cancel stops it.",
             tone: "good",

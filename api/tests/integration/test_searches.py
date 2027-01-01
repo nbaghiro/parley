@@ -4,7 +4,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import decisions, signals
+from app import decisions, searches, signals
 from app.demo import payments_brief
 from app.shapes import NextStep
 from app.signals import RecordingClient
@@ -320,3 +320,64 @@ async def test_the_status_line_names_the_next_send(
     assert one["status_line"].startswith("Running · 1 in outreach · next send tomorrow ")
     [row] = (await client.get("/api/searches")).json()
     assert row["status_line"] == one["status_line"]
+
+
+async def test_renaming_a_step_keeps_what_waits_for_it_and_a_new_channel_cancels_it(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """A label is only a name: an approved follow-up and a draft both stay as they are. Moving
+    the step to LinkedIn cancels them, since neither was written for that channel."""
+    setup = await outreach.ready(session, make_user)
+    maya = await outreach.candidate(session, setup, stage="contacted")
+    sam = await outreach.candidate(
+        session, setup, name="Sam Reyes", stage="contacted", company="Orbit"
+    )
+    approved = await outreach.message(session, setup, maya, status="approved", key="step:1")
+    draft = await outreach.message(session, setup, sam, status="draft", key="step:1")
+    intro, follow_up = outreach.SEQUENCE
+    renamed = follow_up.model_copy(update={"label": "Check-in"})
+    await searches.set_rules(session, setup.search, {"sequence": [intro, renamed]}, actor="you")
+    await session.commit()
+    await session.refresh(approved)
+    await session.refresh(draft)
+    assert (approved.status, draft.status) == ("approved", "draft")
+
+    moved = renamed.model_copy(update={"channel": "linkedin"})
+    await searches.set_rules(session, setup.search, {"sequence": [intro, moved]}, actor="you")
+    await session.commit()
+    await session.refresh(approved)
+    await session.refresh(draft)
+    assert (approved.status, draft.status) == ("cancelled", "cancelled")
+
+
+async def test_a_follow_up_taken_out_of_the_sequence_stops_waiting_for_you_at_once(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """The follow-up waits for approval, so the person's next step is "Waiting for you". Taking
+    the step out cancels it and clears that line in the same change, so the person sheet never
+    shows a wait for a draft that's gone, even before their workflow looks again."""
+    setup = await outreach.ready(session, make_user, autonomy="everything")
+    c = await outreach.candidate(session, setup, stage="contacted")
+    draft = await outreach.message(session, setup, c, status="draft", key="step:1")
+    await decisions.ask(
+        session,
+        user_id=setup.user.id,
+        kind="message",
+        workflow_id=signals.candidate_workflow(c.id),
+        key="message:step:1:1",
+        search_id=setup.search.id,
+        candidate_id=c.id,
+        message_id=draft.id,
+    )
+    await session.commit()
+    await session.refresh(c)
+    assert c.next_step is not None
+    assert c.next_step.kind == "wait_you"
+
+    intro, _ = outreach.SEQUENCE
+    await searches.set_rules(session, setup.search, {"sequence": [intro]}, actor="you")
+    await session.commit()
+    await session.refresh(draft)
+    await session.refresh(c)
+    assert draft.status == "cancelled"
+    assert c.next_step == NextStep(kind="none")

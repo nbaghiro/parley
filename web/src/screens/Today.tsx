@@ -9,7 +9,15 @@
    tab is visible, and anything new reads /api/today and the counting cards again, so a brief
    written while the page is open shows without a reload. */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    useSyncExternalStore,
+} from "react";
 import { Popover } from "radix-ui";
 
 import { ThreadCard } from "@/cards/registry";
@@ -91,6 +99,15 @@ export function Today({ now: fixedNow }: { now?: Date }) {
         convo.sending || convo.outgoing !== null,
     );
     const summary = today?.summary ?? null;
+    // The needs card on the page is read again after every action, so its count is the latest.
+    const needsKey = today?.needs_key ?? null;
+    const needsCard = useSyncExternalStore(cardStore.subscribe, () =>
+        needsKey ? cardStore.get(needsKey) : null,
+    );
+    const waiting =
+        needsCard?.status === "ready" && needsCard.card.type === "needs"
+            ? needsCard.card.total
+            : (today?.needs_total ?? 0);
 
     const submit = useCallback(
         async (body: string, files = attachments.ready) => {
@@ -138,6 +155,16 @@ export function Today({ now: fixedNow }: { now?: Date }) {
         const el = scroller.current;
         if (mode === "thread" && el && pinned.current) el.scrollTop = el.scrollHeight;
     }, [mode, convo.turns, convo.reply, convo.outgoing]);
+
+    // The first send swaps the greeting's composer for the thread's. Focus was in the one that
+    // went, so it moves to the new one rather than dropping to the page.
+    const lastMode = useRef(mode);
+    useLayoutEffect(() => {
+        const was = lastMode.current;
+        lastMode.current = mode;
+        if (was === "prompt" && mode === "thread" && document.activeElement === document.body)
+            composer.current?.focus();
+    }, [mode]);
 
     const composerProps = {
         value: draft,
@@ -233,7 +260,7 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                                 </div>
                             ) : today ? (
                                 <p className="m-0 text-[14px] text-mute">
-                                    {noSummaryLine(today, now)}
+                                    {noSummaryLine({ ...today, needs_total: waiting }, now)}
                                 </p>
                             ) : null}
                         </div>

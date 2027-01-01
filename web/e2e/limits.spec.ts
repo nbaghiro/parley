@@ -2,13 +2,18 @@ import {
     expect,
     test,
     candidateRow,
+    changeRules,
+    contactedCandidate,
+    deliver,
     draftCard,
     eventually,
     messagesOf,
     openAs,
     outboxOf,
     personSheet,
+    replyCard,
     quietAroundNow,
+    quietEndingSoon,
     readyRecruiter,
     resolve,
     sentTo,
@@ -17,7 +22,7 @@ import {
     waitForDecisions,
     waitForSent,
     holds,
-    type PeopleRow,
+    heldForLater,
 } from "./helpers";
 import { must } from "../src/test/must";
 
@@ -25,12 +30,6 @@ import { must } from "../src/test/must";
    wait on the real clock (TIME_SCALE doesn't shorten them), so an approved email stays approved
    with the time it will go, and nothing reaches Gmail, not even with Send now. Changing the
    limits in Ground rules wakes the held sends, which go once the new rules allow them. */
-
-/** A send the limits hold: due well past the four-second grace period, on the real clock. */
-function heldForLater(row: PeopleRow): boolean {
-    const at = row.next_step?.kind === "send" ? row.next_step.at : null;
-    return at !== null && Date.parse(at) > Date.now() + 10 * 60_000;
-}
 
 test("an intro approved in quiet hours waits, Send now doesn't override them, and ending them in Ground rules sends it", async ({
     page,
@@ -83,6 +82,107 @@ test("an intro approved in quiet hours waits, Send now doesn't override them, an
     await page.getByRole("button", { name: "Save changes" }).first().click();
     await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
     await waitForSent(request, account, candidate, 1, 20_000);
+});
+
+test.describe("in the recruiter's time zone", () => {
+    // The card reads the time in the browser's zone and the sheet in the recruiter's.
+    test.use({ timezoneId: "America/Toronto" });
+
+    test("an intro approved in Needs you during quiet hours names when they end, the same time as the person sheet", async ({
+        page,
+        request,
+    }) => {
+        test.slow();
+        const { account, search } = await readyRecruiter(request, { quiet: quietAroundNow() });
+        const [person] = await sourced(request, account, search.id);
+        const name = must(person).person_name;
+        const candidate = must(must(person).candidate_id);
+        await resolve(request, account, must(person).id, "approve");
+        await waitForDecisions(request, account, "message", 1, { candidate });
+
+        await openAs(page, account, "/needs?tab=drafts");
+        const card = draftCard(page, name);
+        await card.getByRole("button", { name: "Approve and send" }).click();
+        const status = card.getByTestId("draft-status");
+        await expect(status).toContainText(/^Approved\. It's within your quiet hours\. Sends /);
+        const clock = /\d{1,2}:\d{2} [AP]M/;
+        const onCard = must(clock.exec(await status.innerText()))[0];
+
+        await page.goto(`/people?candidate=${candidate}`);
+        await expect(personSheet(page).getByTestId("next-step")).toContainText(
+            new RegExp(`^Intro to \\S+ sends (today|tomorrow) ${onCard} unless`),
+        );
+        expect(await sentTo(request, account, candidate)).toHaveLength(0);
+    });
+
+    test("an answer sent in quiet hours names when they end on its card, the timeline and the person's next step", async ({
+        page,
+        request,
+    }) => {
+        test.slow();
+        const { account, candidateId, name } = await contactedCandidate(request);
+        await changeRules(request, account, (rules) => ({
+            ...rules,
+            quiet_hours: quietAroundNow(),
+        }));
+        await deliver(
+            request,
+            account,
+            candidateId,
+            "What does the on-call rotation look like on this team?",
+        );
+        await waitForDecisions(request, account, "reply", 1, { candidate: candidateId });
+
+        await openAs(page, account, "/needs?tab=replies");
+        const card = replyCard(page, name);
+        await card.getByRole("button", { name: "Send answer" }).click();
+        const status = card.getByTestId("reply-status");
+        await expect(status).toContainText(/^Approved\. It's within your quiet hours\. Sends /);
+        const clock = /\d{1,2}:\d{2} [AP]M/;
+        const onCard = must(clock.exec(await status.innerText()))[0];
+
+        await page.goto(`/people?candidate=${candidateId}`);
+        const sheet = personSheet(page);
+        await expect(sheet.getByTestId("next-step")).toContainText(
+            new RegExp(`^Answer to \\S+ sends (today|tomorrow) ${onCard}(?! unless)`),
+        );
+        const timeline = sheet.getByRole("list", { name: "Sent, received and scheduled" });
+        await expect(timeline).toContainText(`Sends `);
+        await expect(timeline).toContainText(onCard);
+        expect(await sentTo(request, account, candidateId)).toHaveLength(1);
+    });
+
+    test("an intro approved in quiet hours goes at the time its card shows, not a grace period after it", async ({
+        page,
+        request,
+    }) => {
+        test.setTimeout(240_000);
+        const quiet = quietEndingSoon();
+        const { account, search } = await readyRecruiter(request, { quiet });
+        const [person] = await sourced(request, account, search.id);
+        const candidate = must(must(person).candidate_id);
+        await resolve(request, account, must(person).id, "approve");
+        await waitForDecisions(request, account, "message", 1, { candidate });
+
+        await openAs(page, account, "/needs?tab=drafts");
+        const card = draftCard(page, must(person).person_name);
+        await card.getByRole("button", { name: "Approve and send" }).click();
+        const hour = Number(quiet.to.slice(0, 2));
+        const shown = `${String(hour % 12 || 12)}:${quiet.to.slice(3)} ${hour < 12 ? "AM" : "PM"}`;
+        await expect(card.getByTestId("draft-status")).toContainText(
+            new RegExp(`quiet hours\\. Sends (tomorrow )?at ${shown}\\. Cancel stops it\\.`),
+        );
+
+        await waitForSent(request, account, candidate, 1, 180_000);
+        const intro = must(
+            (await messagesOf(request, account, candidate)).find((m) => m.key === "step:0"),
+        );
+        const due = Date.parse(must(intro.due_at));
+        const sent = Date.parse(must(intro.sent_at));
+        // The grace period is four seconds here: an intro that waited it out again would be later.
+        expect(sent - due).toBeGreaterThanOrEqual(0);
+        expect(sent - due).toBeLessThan(3_000);
+    });
 });
 
 test("the daily limit holds the next intro once today's sends are used, and raising it sends it", async ({

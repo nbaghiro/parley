@@ -1,5 +1,5 @@
 /* The person card (d2's candidate sheet): one person in one search, with the next-step line
-   ("Follow-up 2 sends Thu 9:00 unless Priya replies") and its controls (Pause or Resume, Send
+   ("Follow-up 2 to Priya sends Thu 9:00 AM unless Priya replies") and its controls (Pause or Resume, Send
    now, Cancel during the grace period, Edit, Take over), their fit and the evidence for each
    rubric line, their career, how to reach them and where they came from, with Approve and Skip
    while the stage allows it. In the thread it sits in a card frame; in the person sheet the same
@@ -326,7 +326,7 @@ export function PersonCard({ card: person, act }: CardProps<Person>) {
     );
 }
 
-/** "Follow-up 2 sends Thu 9:00 unless Priya replies", with what the recruiter can do about it. */
+/** "Follow-up 2 to Priya sends Thu 9:00 AM unless Priya replies", with what the recruiter can do about it. */
 function NextStepBar({
     person,
     busy,

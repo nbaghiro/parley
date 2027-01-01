@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Turn } from "@/lib/api/conversation";
 import { failure, fakeApi } from "@/test/fakeApi";
@@ -20,6 +20,14 @@ function turn(id: string, minute: number, speaker: Turn["speaker"] = "parley"): 
 }
 
 let restore: () => void = () => undefined;
+/** Wait on real timers until `done` holds, for tests that fake setInterval (which waitFor
+    polls on). */
+async function until(done: () => boolean): Promise<void> {
+    for (let waited = 0; !done(); waited += 5) {
+        if (waited > 2000) throw new Error("timed out");
+        await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    }
+}
 afterEach(() => {
     restore();
 });
@@ -81,20 +89,22 @@ describe("useConversation", () => {
             },
         });
         restore = api.restore;
+        // Polls run only when the test moves the clock, so none can stand in before it looks.
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            const { result } = renderHook(() => useConversation("s1", { pollMs: 20 }));
+            await until(() => result.current.state.status === "ready");
+            await act(() => result.current.send("Turn t2"));
+            expect(result.current.state.sending).toBe(false);
+            expect(result.current.state.outgoing?.body).toBe("Turn t2");
 
-        const { result } = renderHook(() => useConversation("s1", { pollMs: 20 }));
-        await waitFor(() => {
-            expect(result.current.state.status).toBe("ready");
-        });
-        await act(() => result.current.send("Turn t2"));
-        expect(result.current.state.sending).toBe(false);
-        expect(result.current.state.outgoing?.body).toBe("Turn t2");
-
-        await waitFor(() => {
-            expect(result.current.state.outgoing).toBeNull();
-        });
-        expect(result.current.state.turns.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
-        expect(result.current.state.reply).toBeNull();
+            vi.advanceTimersByTime(20);
+            await until(() => result.current.state.outgoing === null);
+            expect(result.current.state.turns.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
+            expect(result.current.state.reply).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("fills in a Parley turn that was still being written when the thread was read", async () => {
@@ -125,5 +135,40 @@ describe("useConversation", () => {
         });
         expect(result.current.state.turns[1]?.cards).toEqual([{ type: "plan", ref: "search:s1" }]);
         expect(arrived).toEqual(["t2"]);
+    });
+
+    it("reports a turn that filled in once, even when the next poll lands before the screen catches up", async () => {
+        let latest = [turn("t1", 1, "you"), { ...turn("t2", 2), body: "" }];
+        let reads = 0;
+        const api = fakeApi({
+            "GET /api/turns": () => {
+                reads++;
+                return { body: { turns: latest, before: null } };
+            },
+        });
+        restore = api.restore;
+        const arrived: string[] = [];
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            const { result } = renderHook(() =>
+                useConversation("s1", {
+                    pollMs: 20,
+                    onArrived: (turns) => arrived.push(...turns.map((t) => t.id)),
+                }),
+            );
+            await until(() => result.current.state.status === "ready");
+            latest = [turn("t1", 1, "you"), turn("t2", 2)];
+            // Two polls back to back, settling only microtasks, so React hasn't rendered the
+            // first one's turns when the second compares against what's shown.
+            for (const expected of [2, 3]) {
+                vi.advanceTimersByTime(20);
+                while (reads < expected) await Promise.resolve();
+                for (let i = 0; i < 50; i++) await Promise.resolve();
+            }
+            await until(() => result.current.state.turns[1]?.body === "Turn t2");
+            expect(arrived).toEqual(["t2"]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

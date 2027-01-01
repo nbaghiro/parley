@@ -194,6 +194,8 @@ async def describe(session: AsyncSession, rows: Sequence[Activity]) -> dict[uuid
 
 
 def _stage_text(row: Activity, name: str, to: str) -> str | None:
+    """None for contacted and replied, and for handed off by you: the send, the reply, Take
+    over and Mark handled each have their own line."""
     you = row.actor == "you"
     words = {
         "approved": f"Approved {name}",
@@ -202,10 +204,8 @@ def _stage_text(row: Activity, name: str, to: str) -> str | None:
         "restarted": f"Picked up {name} again after an exclusion was lifted",
         "skipped": f"Skipped {name}",
         "new": f"Moved {name} back to review",
-        "contacted": f"{name} was contacted",
-        "replied": f"{name} replied",
         "interested": f"{name} is interested",
-        "handed_off": f"Took over the conversation with {name}" if you else f"Handed {name} to you",
+        "handed_off": None if you else f"Handed {name} to you",
         "declined": f"Declined {name}" if you else f"{name} declined",
     }
     return words.get(to)

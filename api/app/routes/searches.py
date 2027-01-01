@@ -9,7 +9,7 @@ A draft starts from its plan card (`POST /api/act {verb: start}`). After that,
 `cancelled`. `PATCH {rules}` changes the search's own rules (autonomy, target, sequence,
 answers, hand-off triggers); a key set to null goes back to the recruiter's default.
 
-Each search carries its status line ("Running · 18 in outreach · next send tomorrow 9:00"),
+Each search carries its status line ("Running · 18 in outreach · next send tomorrow 9:00 AM"),
 worked out in the recruiter's time zone, and its pipeline counts by stage.
 
 A move that isn't allowed answers 409 `action_refused` with a message that can be shown as it is.
@@ -142,8 +142,10 @@ def _soonest(steps: list[NextStep]) -> NextStep | None:
 
 
 def _line(user: User, search: Search, pipeline: Pipeline, steps: list[NextStep], needs: int) -> str:
+    # Pause everything holds every running search, so it reads as paused.
+    paused = search.status == "running" and user.paused_at is not None
     return status.search_line(
-        status=search.status,
+        status="paused" if paused else search.status,
         closed_reason=search.closed_reason,
         in_outreach=pipeline.in_outreach,
         next_send=status.soonest(steps),

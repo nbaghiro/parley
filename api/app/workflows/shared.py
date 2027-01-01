@@ -71,6 +71,10 @@ class CandidateInput(BaseModel):
     send_now: bool = False
     retry_send: bool = False
     held_id: str | None = None
+    # The approved email the workflow is sending (`approved_id`) and when it first saw it
+    # approved: its grace period runs from then, so one held for a later time goes at that time.
+    approved_id: str | None = None
+    approved_seen: datetime | None = None
 
 
 class SearchInput(BaseModel):

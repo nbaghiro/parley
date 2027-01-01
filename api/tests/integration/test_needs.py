@@ -156,6 +156,8 @@ async def test_activity_reads_as_what_happened(
         ("You", "Paused Senior Backend Engineer, Payments"),
         ("You", "Approved Maya Okafor"),
     ]
+    # The text already says why someone is on never contact; the stored code isn't shown.
+    assert page["entries"][0]["why"] is None
     one = (await client.get("/api/activity", params={"candidate": str(maya.id)})).json()
     assert [e["text"] for e in one["entries"]] == ["Approved Maya Okafor"]
     two = (await client.get("/api/activity", params={"limit": 2})).json()
@@ -165,6 +167,22 @@ async def test_activity_reads_as_what_happened(
     assert [e["text"] for e in rest["entries"]] == ["Approved Maya Okafor"]
     decisions_only = (await client.get("/api/activity", params={"decisions": True})).json()
     assert len(decisions_only["entries"]) == 3
+
+
+async def test_taking_over_reads_once_in_activity(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """Take over writes its own line, so the stage change under it adds none."""
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    maya = await outreach.candidate(session, setup, stage="replied")
+    r = await client.post(
+        "/api/act", json={"verb": "take_over", "ref": f"person:candidate:{maya.id}"}
+    )
+    assert r.status_code == 200, r.text
+    page = (await client.get("/api/activity")).json()
+    took = [e for e in page["entries"] if e["text"].startswith("Took over")]
+    assert [e["text"] for e in took] == ["Took over the conversation with Maya Okafor"]
 
 
 async def test_activity_pages_past_rows_with_no_wording(

@@ -26,7 +26,7 @@ from app.cards import person as person_card
 from app.db import get_sessionmaker
 from app.people import excluded
 from app.settings import get_settings
-from app.shapes import CardRef, effective_rules
+from app.shapes import CardRef, HandoffPayload, effective_rules
 from app.stage import MOVES, set_stage
 from app.status import first_name
 from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
@@ -503,9 +503,15 @@ async def announce_handoff(candidate_id: str) -> None:
         d = await decisions.open_one(session, user_id=u.id, kind="handoff", candidate_id=c.id)
         if d is None:
             return
-        why = str((d.payload or {}).get("why") or "").strip()
-        line = f"{p.name} is ready to talk to you, so Parley handed them over."
-        body = f"{line} {why}." if why and not why.endswith(".") else f"{line} {why}".strip()
+        payload = HandoffPayload.model_validate(d.payload or {})
+        why = payload.why.strip()
+        if payload.rule:
+            body = f"{p.name} {payload.rule}, so Parley handed them to you."
+            subject = f"{p.name} {payload.rule} ({s.title})"
+        else:
+            line = f"{p.name} is ready to talk to you, so Parley handed them over."
+            body = f"{line} {why}." if why and not why.endswith(".") else f"{line} {why}".strip()
+            subject = f"{p.name} is ready to talk ({s.title})"
         await post(
             session,
             user_id=u.id,
@@ -519,7 +525,7 @@ async def announce_handoff(candidate_id: str) -> None:
             session,
             u,
             key=f"handoff:{d.id}",
-            subject=f"{p.name} is ready to talk ({s.title})",
+            subject=subject,
             body=(
                 f"{body}\n\nParley won't write to {first_name(p.name)} again. Reply to them "
                 f"yourself, then mark the hand-off handled in Needs you:\n{link}\n"

@@ -23,8 +23,8 @@ import {
     waitForCandidate,
     waitForDecisions,
     waitForSent,
-    type PeopleRow,
     type SeededAccount,
+    heldForLater,
 } from "./helpers";
 import { must } from "../src/test/must";
 
@@ -46,12 +46,6 @@ interface Held {
     candidate: string;
     name: string;
     personId: string;
-}
-
-/** A send the limits hold: due well past the four-second grace period, on the real clock. */
-function heldForLater(row: PeopleRow): boolean {
-    const at = row.next_step?.kind === "send" ? row.next_step.at : null;
-    return at !== null && Date.parse(at) > Date.now() + 10 * 60_000;
 }
 
 /** A recruiter whose first person's intro is approved and held by quiet hours. */

@@ -81,7 +81,10 @@ export function statusLine(m: TimelineMessage, now: Date = new Date(), held = fa
             return `Sent ${shortDate(m.sent_at ?? m.created_at, now)}`;
         case "approved":
             if (held) return "Approved, paused";
-            return m.due_at ? `Sends ${whenLabel(m.due_at, now)}` : "Approved, sending soon";
+            // Once its time has come it goes after the grace period, which the next step names.
+            return m.due_at && Date.parse(m.due_at) > now.getTime()
+                ? `Sends ${whenLabel(m.due_at, now)}`
+                : "Approved, sending soon";
         case "sending":
             return "Sending";
         case "draft":
