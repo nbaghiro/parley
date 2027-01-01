@@ -629,7 +629,10 @@ const RETRIES: {
             await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
             await page.getByRole("list", { name: "People" }).getByRole("button").first().click();
         },
-        loaded: (page) => personSheet(page).getByRole("heading", { level: 2 }),
+        loaded: (page) =>
+            personSheet(page)
+                .getByRole("heading", { level: 2 })
+                .filter({ hasNotText: /^Person$/ }),
     },
     {
         what: "the person sheet's timeline",
