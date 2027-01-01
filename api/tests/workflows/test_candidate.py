@@ -418,9 +418,9 @@ async def test_pausing_a_person_holds_the_send_until_resumed(
     assert sent_to("maya@") == 0
 
     await press(client, "resume", person_key(c))
-    await waiting_on(c, "send")
     await flow.skip(GRACE)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    assert sent_to("maya@") == 1
 
 
 async def test_pausing_the_search_holds_every_send(
