@@ -423,6 +423,28 @@ async def test_pausing_a_person_holds_the_send_until_resumed(
     assert sent_to("maya@") == 1
 
 
+async def test_an_intro_approved_while_paused_goes_at_once_on_resume_after_its_grace_period(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    setup = await outreach.ready(session, make_user, autonomy="everything")
+    sign_in(client, setup.user)
+    c = await approved(session, flow, setup)
+    await one_open(c, "message")
+    await press(client, "pause", person_key(c))
+    await eventually(lambda: next_step(c), lambda s: s is not None and s["label"] == "Paused")
+    intro = await message(c, "step:0")
+    assert intro is not None
+    await press(client, "approve", draft_key(intro))
+    await flow_send(session)
+    await flow.skip(2 * DAY)
+    assert sent_to("maya@") == 0
+
+    # Its grace period ran while paused, as it does for a send the pause held later.
+    await press(client, "resume", person_key(c))
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    assert sent_to("maya@") == 1
+
+
 async def test_pausing_the_search_holds_every_send(
     session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:

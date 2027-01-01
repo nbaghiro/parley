@@ -585,8 +585,7 @@ async def test_a_pause_sent_while_the_draft_is_written_holds_the_send(
 
     await person_card.resume(session, setup.user, Ref("candidate", str(c.id)), {})
     await flow.send(session)
-    await waiting_on(c, "send")
-    await flow.skip(GRACE)
+    # Its grace period ran while paused, so it goes at once.
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
     assert sent_to("maya@") == 1
 

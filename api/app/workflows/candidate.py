@@ -227,6 +227,15 @@ class CandidateWorkflow(Woken):
 
         if v.paused:
             self._input.send_now = False
+            p = v.pending
+            if (
+                p is not None
+                and p.status == "approved"
+                and self._input.approved_id != p.id
+                and workflow.patched("candidate-grace-counts-while-paused")
+            ):
+                # The grace period runs while paused too, so Resume after it sends at once.
+                self._input.approved_id, self._input.approved_seen = p.id, workflow.now()
             await self._show(NextStep(kind="none", label="Paused"))
             await self._recheck()
             return False
