@@ -50,7 +50,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, Operation
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import crypto, replies, signals
+from app import crypto, replies, sending, signals
 from app.activity import record
 from app.db import get_sessionmaker
 from app.people import stop_contact
@@ -62,7 +62,6 @@ from app.providers.gmail import (
     gmail_client,
     refresh_token_of,
 )
-from app.sending import mark_connection_failed
 from app.tables import Candidate, Connection, Message, Person, PersonEmail
 
 log = logging.getLogger("parley.mail")
@@ -371,6 +370,7 @@ async def record_reply(session: AsyncSession, user_id: uuid.UUID, item: Reply) -
         # A savepoint, so a duplicate that raced past the check above unwinds alone. The unique
         # index, not the check, is what makes recording safe under concurrency.
         async with session.begin_nested():
+            await _proven(session, user_id, item.refs, thread_id=item.thread_id)
             return await replies.record_reply(
                 session,
                 candidate=c,
@@ -396,6 +396,25 @@ def _sent_email(user_id: uuid.UUID) -> list[ColumnElement[bool]]:
     ]
 
 
+async def _proven(
+    session: AsyncSession, user_id: uuid.UUID, refs: Sequence[uuid.UUID], *, thread_id: str | None
+) -> None:
+    """A reply or a bounce naming an email still `sending` proves Gmail took it: record it as
+    sent (`sending.proven_sent`) before acting on what came back."""
+    if not refs:
+        return
+    waiting = await session.scalars(
+        select(Message.id).where(
+            Message.user_id == user_id,
+            Message.direction == "out",
+            Message.status == "sending",
+            Message.id.in_(refs),
+        )
+    )
+    for message_id in waiting.all():
+        await sending.proven_sent(session, message_id, thread_id=thread_id)
+
+
 async def record_bounce(session: AsyncSession, user_id: uuid.UUID, item: Bounce) -> list[Person]:
     """A bounce or a complaint. A bounced address is marked `invalid`, and Parley carries on at
     the person's next usable address; only once every address they have is invalid do they go
@@ -413,6 +432,7 @@ async def record_bounce(session: AsyncSession, user_id: uuid.UUID, item: Bounce)
     )
     named: list[Person] = []
     if item.refs:
+        await _proven(session, user_id, item.refs, thread_id=None)
         named = list((await session.scalars(owned.where(Message.id.in_(item.refs)))).unique())
     on_thread = bool(item.thread_id) and item.thread_id in await sent_threads(session, user_id)
     if not named and not on_thread:
@@ -489,7 +509,7 @@ async def sent_threads(session: AsyncSession, user_id: uuid.UUID) -> set[str]:
 
 async def _failed(session: AsyncSession, connection: Connection, error: str, *, auth: bool) -> None:
     if auth:
-        await mark_connection_failed(session, connection, error)
+        await sending.mark_connection_failed(session, connection, error)
         await session.commit()
 
 

@@ -278,11 +278,46 @@ def _attempt_of(external_id: str | None) -> tuple[str | None, str | None]:
 async def _recorded(
     session: AsyncSession, ctx: Context, connection: Connection, sent: Sent, at: datetime
 ) -> None:
+    ctx.message.external_id = sent.id
+    await _record_sent(session, ctx, at=at, thread_id=sent.thread_id, sender=connection.handle)
+
+
+async def proven_sent(
+    session: AsyncSession, message_id: uuid.UUID, *, thread_id: str | None = None
+) -> bool:
+    """Something came back for an email still `sending` (a reply or a bounce naming it), so
+    Gmail took it even though its answer was lost: it's recorded as sent at the attempt's time,
+    on the reply's thread when there is one. The retry then finds it sent and never sends it
+    again, and the person's reply or bounce doesn't leave it cancelled. True when it changed."""
+    m = await session.get(Message, message_id)
+    if m is None:
+        return False
+    await session.refresh(m, with_for_update=True)
+    if m.status != "sending" or m.direction != "out":
+        return False
+    ctx = await context(session, m)
+    if ctx is None:
+        return False
+    _, mailbox = _attempt_of(m.external_id)
+    await _record_sent(
+        session, ctx, at=m.due_at or datetime.now(UTC), thread_id=thread_id, sender=mailbox
+    )
+    return True
+
+
+async def _record_sent(
+    session: AsyncSession,
+    ctx: Context,
+    *,
+    at: datetime,
+    thread_id: str | None,
+    sender: str | None,
+) -> None:
     m = ctx.message
     m.status = "sent"
     m.sent_at = at
-    m.external_id = sent.id
-    m.thread_id = sent.thread_id
+    if thread_id:
+        m.thread_id = thread_id
     ctx.person.last_contacted_at = at
     engaged(ctx.person)
     await record(
@@ -297,7 +332,7 @@ async def _recorded(
             "channel": "email",
             "label": outreach.label_of(m, ctx.rules.sequence),
             "to": m.address,
-            "from": connection.handle,
+            "from": sender,
         },
     )
     if ctx.candidate.stage == "approved":

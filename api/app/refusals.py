@@ -12,3 +12,8 @@ class ActionRefused(Exception):
 
 class BadArgs(Exception):
     """The action's arguments are missing or invalid; the message says which."""
+
+
+class Changed(Exception):
+    """A card edit was opened before another tab or Parley changed the same part; the message
+    says so, and the web app shows the latest value so the recruiter can make the change again."""

@@ -55,6 +55,19 @@ test("the footer and the summary time save, and Ground rules' fields are left as
     await expect(page).toHaveURL(/\/settings$/);
 });
 
+test("a footer edit that only adds spaces leaves Save changes disabled", async ({
+    page,
+    request,
+}) => {
+    await signedInAt(page, request, "new", "/settings");
+    const name = page.getByLabel("Name", { exact: true });
+    await expect(name).toHaveValue(/\S/);
+    await name.fill(`${await name.inputValue()}  `);
+    await expect(name).toHaveValue(/\S {2}$/);
+    await expect(page.getByText("You have unsaved changes.")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save changes" }).first()).toBeDisabled();
+});
+
 test("a save on Settings in an older tab keeps the daily limit Ground rules saved in another", async ({
     page,
     context,

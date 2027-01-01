@@ -40,6 +40,7 @@ import { must } from "../src/test/must";
 
 const PDF_FIXTURE = fileURLToPath(new URL("./fixtures/job-description.pdf", import.meta.url));
 const SCAN_FIXTURE = fileURLToPath(new URL("./fixtures/scan.pdf", import.meta.url));
+const CHANGED_NOTE = "This part of the plan changed after you opened it. Here's the latest.";
 
 test("a pasted description becomes a plan, edited in chat and on the card, then started", async ({
     page,
@@ -534,6 +535,74 @@ test("a guidance line from chat in one tab shows on the plan in another, and an 
         .toEqual([...before, "Never mention the salary range.", "Always lead with the team."]);
 });
 
+test("a guidance line saved on the search in one tab shows on Today's plan when that tab comes back to the front", async ({
+    page,
+    context,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "new");
+    await send(page, JOB_DESCRIPTION);
+    const today = part(planCard(page, JOB_TITLE), "Guidance");
+    await expect(today).toContainText("No standing instructions", { timeout: 20_000 });
+    await replied(page);
+    const [search] = await searchesOf(request, account);
+
+    const other = await context.newPage();
+    await other.goto(`/searches/${must(search).id}?view=plan`);
+    const guidance = part(planCard(other, JOB_TITLE), "Guidance");
+    await guidance.getByRole("button", { name: "Edit guidance" }).click();
+    const box = guidance.getByLabel("Standing instructions for Parley's writing");
+    await box.fill("Never mention the salary range.");
+    await guidance.getByRole("button", { name: "Save" }).click();
+    await expect(box).toHaveCount(0);
+    await expect(guidance).toContainText("Never mention the salary range.");
+
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(today).toContainText("Never mention the salary range.");
+});
+
+test("a plan editor opened before another tab saved the same part shows the latest, so both changes are kept", async ({
+    page,
+    context,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "drafting", "/");
+    const [summary] = await searchesOf(request, account);
+    const id = must(summary).id;
+    const before = (await searchOf(request, account, id)).brief.guidance.value;
+    await page.goto(`/searches/${id}?view=plan`);
+    const mine = part(planCard(page, must(summary).title), "Guidance");
+    await mine.getByRole("button", { name: "Edit guidance" }).click();
+    const box = mine.getByLabel("Standing instructions for Parley's writing");
+    const opened = await box.inputValue();
+
+    const other = await context.newPage();
+    await other.goto(`/searches/${id}?view=plan`);
+    const theirs = part(planCard(other, must(summary).title), "Guidance");
+    await theirs.getByRole("button", { name: "Edit guidance" }).click();
+    const theirBox = theirs.getByLabel("Standing instructions for Parley's writing");
+    await theirBox.fill(`${await theirBox.inputValue()}\nNever mention the salary range.`);
+    await theirs.getByRole("button", { name: "Save" }).click();
+    await expect(theirBox).toHaveCount(0);
+    await expect(theirs).toContainText("Never mention the salary range.");
+
+    await page.bringToFront();
+    await box.fill(`${opened}\nAlways lead with the team.`);
+    await mine.getByRole("button", { name: "Save" }).click();
+    await expect(mine.getByRole("alert")).toHaveText(CHANGED_NOTE);
+    await expect(mine).toContainText("Never mention the salary range.");
+    await expect(box).toHaveValue(/Always lead with the team\.$/);
+    await box.fill(`${await box.inputValue()}\nNever mention the salary range.`);
+    await mine.getByRole("button", { name: "Save" }).click();
+    await expect(box).toHaveCount(0);
+    await expect(mine).toContainText("Never mention the salary range.");
+    await expect(mine).toContainText("Always lead with the team.");
+    await expect
+        .poll(async () => (await searchOf(request, account, id)).brief.guidance.value)
+        .toEqual([...before, "Always lead with the team.", "Never mention the salary range."]);
+});
+
 test("a plan section opened while Parley is still replying stays open with what was typed", async ({
     page,
     request,
@@ -555,8 +624,16 @@ test("a plan section opened while Parley is still replying stays open with what 
     await expect(busy).toHaveCount(0);
 
     const line = part(planCard(page, must(summary).title).last(), "Fit line");
-    await expect(line.getByLabel("Propose people scoring at or above")).toHaveValue("77");
+    const input = line.getByLabel("Propose people scoring at or above");
+    await expect(input).toHaveValue("77");
+    // Parley raised the line after the editor opened, so the first save shows what it set and
+    // keeps what was typed; the second goes on top of it.
     await line.getByRole("button", { name: "Save" }).click();
+    await expect(line.getByRole("alert")).toHaveText(CHANGED_NOTE);
+    await expect(line).toContainText("82");
+    await expect(input).toHaveValue("77");
+    await line.getByRole("button", { name: "Save" }).click();
+    await expect(input).toHaveCount(0);
     await expect(line).toContainText("77");
     expect((await searchOf(request, account, id)).brief.line.value).toBe(77);
 });

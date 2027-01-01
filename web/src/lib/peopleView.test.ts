@@ -27,6 +27,9 @@ describe("the people view", () => {
         };
         expect(rowStatus(row)).toBe("Follow-up sends Thu 9:00");
         expect(rowStatus({ ...row, paused: true })).toBe("Paused. Follow-up sends Thu 9:00");
+        // The workflow's own "Paused" step isn't said twice for a person pause.
+        expect(rowStatus({ ...row, paused: true, next_step_line: "Paused" })).toBe("Paused");
+        expect(rowStatus({ ...row, next_step_line: "Paused" })).toBe("Paused");
         expect(rowStatus({ ...row, do_not_contact: "opted_out" })).toBe("Never contact");
         expect(rowStatus({ ...row, search_status: "closed" })).toBe("Search closed");
         expect(roleOf({ title: "Staff Engineer", company: "Lumen Pay" })).toBe(

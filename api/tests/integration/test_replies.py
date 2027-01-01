@@ -2,13 +2,14 @@
 mailbox recording replies and bounces from Gmail."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import mail, replies, signals
+from app import candidates, mail, replies, sending, signals
 from app.db import get_sessionmaker
 from app.providers import fake_outreach
 from app.refusals import ActionRefused
@@ -20,6 +21,8 @@ from app.tables import Activity, Candidate, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import queued_for_rows, sign_in
+
+Cancel = Callable[[AsyncSession, Candidate], Awaitable[None]]
 
 
 async def thread(session: AsyncSession, setup: outreach.Setup, c: Candidate) -> Thread:
@@ -523,3 +526,201 @@ async def test_a_reply_to_an_email_gmail_never_confirmed_is_still_recorded(
     row = await session.get(Message, result.replies[0])
     assert row is not None
     assert row.candidate_id == c.id
+
+
+async def test_a_reply_parley_hasnt_read_offers_nothing_until_it_has(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """Until the reading lands, the card says Parley is reading the reply and every button is
+    off, so a choice made now can't be overtaken by the reading a moment later."""
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    key = f"reply:message:{t.reply.id}"
+    [card] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert card["state"] == "reading"
+    assert not any(card[k] for k in card if k.startswith("can_"))
+    for verb, args in (
+        ("not_now", {}),
+        ("take_over", {}),
+        ("edit_answer", {"body": "Mine."}),
+        ("send_answer", {"body": "Mine."}),
+    ):
+        r = await client.post("/api/act", json={"verb": verb, "ref": key, "args": args})
+        assert r.status_code == 409, (verb, r.text)
+    assert await session.scalar(select(func.count()).select_from(Decision)) == 0
+    assert await session.scalar(select(func.count()).where(Message.direction == "out")) == 0
+
+
+async def test_a_reading_that_lands_after_you_took_over_answers_nothing(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """The recruiter takes over from the person sheet while Parley reads the reply. The reading
+    still notes what the reply says, but the answer the Writer drafted is cancelled and nothing
+    is approved or handed off."""
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    sign_in(client, setup.user)
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    answer = await replies.save_answer(
+        session, t, subject_line=None, body="Thanks, may I check back?", author="parley"
+    )
+    await session.commit()
+    r = await client.post("/api/act", json={"verb": "take_over", "ref": f"person:candidate:{c.id}"})
+    assert r.status_code == 200, r.text
+
+    for intent in ("not_now", "interested"):
+        sure = Reading(intent, "Not now.", None, confident=True)
+        assert await replies.apply_reading(session, user, t, sure, answer=answer) == "noted"
+    await session.commit()
+    await session.refresh(answer)
+    await session.refresh(c)
+    assert answer.status == "cancelled"
+    assert c.stage == "handed_off"
+    assert t.reply.intent == "interested"
+    kinds = (await session.scalars(select(Decision.kind).where(Decision.status == "open"))).all()
+    assert kinds == []
+
+
+async def test_a_reading_that_lands_after_you_closed_the_reply_answers_nothing(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """The reply was closed with Not now before the reading was stored (the reading retried
+    after the recruiter answered its question): the confident answer doesn't go."""
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    sign_in(client, setup.user)
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    c = await outreach.candidate(session, setup, stage="replied")
+    t = await thread(session, setup, c)
+    await replies.ask_about_reply(session, t, Reading("question", "", None), None)
+    await session.commit()
+    key = f"reply:message:{t.reply.id}"
+    r = await client.post("/api/act", json={"verb": "not_now", "ref": key})
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "not_now"
+
+    answer = await replies.save_answer(
+        session, t, subject_line=None, body="Thanks, may I check back?", author="parley"
+    )
+    sure = Reading("not_now", "Not now.", None, confident=True)
+    assert await replies.apply_reading(session, user, t, sure, answer=answer) == "noted"
+    await session.commit()
+    assert answer.status == "cancelled"
+    [card] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert card["state"] == "not_now"
+    approved = await session.scalar(select(func.count()).where(Message.status == "approved"))
+    assert approved == 0
+
+
+async def test_a_reply_to_an_email_gmail_never_confirmed_marks_it_sent(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """The reply proves the intro went: it's recorded as sent on the reply's thread, so the
+    retry that looks for it in a lagging Sent folder finds it sent instead of cancelling it."""
+    setup = await outreach.ready(
+        session, make_user, gmail_token="fake-refresh-lost-answer-sent-lags"
+    )
+    c = await outreach.candidate(session, setup, stage="approved")
+    intro = await outreach.message(session, setup, c, status="sending")
+    attempted = intro.due_at
+    assert setup.connection is not None
+    start = await mail.sync(setup.connection.id)
+
+    person = await outreach.person_of(session, c)
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Sounds good."
+    )
+    fake_outreach.deliver("avery@example.com", raw, thread_id="thread-parley-never-saw")
+    result = await mail.sync(setup.connection.id, since=start.history_id)
+    assert len(result.replies) == 1
+    await session.refresh(intro)
+    await session.refresh(c)
+    assert (intro.status, intro.thread_id, intro.sent_at) == (
+        "sent",
+        "thread-parley-never-saw",
+        attempted,
+    )
+    assert c.stage == "replied"
+    # The send's retry finds it sent and sends nothing.
+    assert await sending.deliver(session, intro.id)
+    await session.refresh(intro)
+    assert intro.status == "sent"
+    assert fake_outreach.FakeGmail.attempts == []
+
+
+async def test_a_bounce_for_an_email_gmail_never_confirmed_still_counts(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """A bounce naming an email still `sending` marks the address invalid like any other, so
+    the follow-up doesn't go to it, and the email counts as sent."""
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    c = await outreach.candidate(session, setup, stage="approved")
+    intro = await outreach.message(session, setup, c, status="sending")
+    assert setup.connection is not None
+    start = await mail.sync(setup.connection.id)
+
+    person = await outreach.person_of(session, c)
+    bounced = inbox_mail(
+        "bounce", candidate=person, sent=intro, mailbox="avery@example.com", body=""
+    )
+    fake_outreach.deliver("avery@example.com", bounced, thread_id="thread-of-the-bounce")
+    result = await mail.sync(setup.connection.id, since=start.history_id)
+    assert result.bounces == 1
+    await session.refresh(person)
+    await session.refresh(intro)
+    await session.refresh(c)
+    assert [e.status for e in person.emails] == ["invalid"]
+    assert person.do_not_contact == "bounced"
+    assert c.stage == "declined"
+    assert intro.status == "sent"
+    follow_up = await outreach.message(session, setup, c, status="approved", key="step:1")
+    assert (await send_now(session, follow_up.id)).outcome == "cancelled"
+    assert fake_outreach.FakeGmail.sent == []
+
+
+async def test_a_cancel_waiting_on_a_send_doesnt_undo_it(
+    make_user: MakeUser, session: AsyncSession
+) -> None:
+    """Take over cancels what hasn't gone, and so does a newer reply for the answer to an
+    earlier one. A send that took the email first keeps it: the cancel waits for the send's
+    lock, and then leaves the row alone."""
+    setup = await outreach.ready(session, make_user)
+    taken = await outreach.candidate(session, setup, stage="contacted")
+    follow_up = await outreach.message(session, setup, taken, status="approved", key="step:1")
+    wrote = await outreach.candidate(session, setup, name="Dan Ray", stage="replied")
+    t = await thread(session, setup, wrote)
+    answer = await replies.save_answer(
+        session, t, subject_line=None, body="One week in six.", author="parley"
+    )
+    answer.status = "approved"
+    await session.commit()
+
+    async def take_over(other: AsyncSession, c: Candidate) -> None:
+        await candidates.drop_unsent(other, c, why="You took over")
+
+    async def write_again(other: AsyncSession, c: Candidate) -> None:
+        person = await outreach.person_of(other, c)
+        await replies.record_reply(other, candidate=c, person=person, channel="email", body="Also?")
+
+    for held, c, cancel in ((follow_up, taken, take_over), (answer, wrote, write_again)):
+        async with get_sessionmaker()() as sender:
+            assert (await sending.prepare(sender, held.id)).outcome == "ready"
+
+            async def meanwhile(c: Candidate = c, cancel: Cancel = cancel) -> None:
+                async with get_sessionmaker()() as other:
+                    fresh = await other.get(Candidate, c.id)
+                    assert fresh is not None
+                    await cancel(other, fresh)
+                    await other.commit()
+
+            task = asyncio.create_task(meanwhile())
+            await asyncio.sleep(0.5)
+            assert not task.done()
+            await sender.commit()
+            await task
+        status = await session.scalar(select(Message.status).where(Message.id == held.id))
+        assert status == "sending"

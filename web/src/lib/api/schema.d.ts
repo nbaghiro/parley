@@ -2444,7 +2444,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "open" | "answered" | "taken_over" | "not_now" | "closed";
+            state: "reading" | "open" | "answered" | "taken_over" | "not_now" | "closed";
             /** Subject */
             subject: string;
             /** Summary */

@@ -18,6 +18,8 @@ let counter = 0;
 /** The most files one message takes (`MAX_FILES` in api/app/routes/chat.py). */
 const MAX_ATTACHMENTS = 5;
 
+const tooMany = (name: string) => `${name} wasn't attached. A message takes up to five files.`;
+
 export function useAttachments(upload: (file: File) => Promise<Upload> = uploadFile) {
     const [items, setItems] = useState<Attachment[]>([]);
     const current = useRef(items);
@@ -31,10 +33,7 @@ export function useAttachments(upload: (file: File) => Promise<Upload> = uploadF
             for (const file of files) {
                 counter += 1;
                 const id = `a${String(counter)}`;
-                const problem =
-                    kept >= MAX_ATTACHMENTS
-                        ? `${file.name} wasn't attached. A message takes up to five files.`
-                        : uploadProblem(file);
+                const problem = kept >= MAX_ATTACHMENTS ? tooMany(file.name) : uploadProblem(file);
                 if (problem) {
                     setItems((all) => [
                         ...all,
@@ -51,7 +50,7 @@ export function useAttachments(upload: (file: File) => Promise<Upload> = uploadF
                     (result) => {
                         setItems((all) =>
                             all.map((a) =>
-                                a.id === id
+                                a.id === id && a.status === "uploading"
                                     ? {
                                           id,
                                           status: "ready",
@@ -66,7 +65,7 @@ export function useAttachments(upload: (file: File) => Promise<Upload> = uploadF
                     (error: unknown) => {
                         setItems((all) =>
                             all.map((a) =>
-                                a.id === id
+                                a.id === id && a.status === "uploading"
                                     ? {
                                           id,
                                           name: a.name,
@@ -87,12 +86,31 @@ export function useAttachments(upload: (file: File) => Promise<Upload> = uploadF
     const remove = useCallback((id: string) => {
         setItems((all) => all.filter((a) => a.id !== id));
     }, []);
-    /** Empty the list for a send, and get back a way to put it back if the send is refused. */
+    /** Empty the list for a send, and get back a way to put it back if the send is refused. The
+        files taken come back first; one attached meanwhile that would make more than five is
+        marked as not attached. */
     const take = useCallback(() => {
         const taken = current.current;
         setItems([]);
         return () => {
-            setItems((all) => [...taken, ...all]);
+            setItems((all) => {
+                let kept = taken.filter((a) => a.status !== "failed").length;
+                const after = all.map((a): Attachment => {
+                    if (a.status === "failed") return a;
+                    if (kept < MAX_ATTACHMENTS) {
+                        kept += 1;
+                        return a;
+                    }
+                    return {
+                        id: a.id,
+                        name: a.name,
+                        pagesLabel: a.pagesLabel,
+                        status: "failed",
+                        error: tooMany(a.name),
+                    };
+                });
+                return [...taken, ...after];
+            });
         };
     }, []);
 

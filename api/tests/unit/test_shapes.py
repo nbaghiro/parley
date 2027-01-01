@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -13,6 +14,7 @@ from app.shapes import (
     Origin,
     Profile,
     Rules,
+    RulesChange,
     SearchRules,
     Step,
     Verdict,
@@ -185,3 +187,20 @@ def test_card_refs_name_a_known_type() -> None:
     assert CardRef(type="proposal", ref="decision:1").type == "proposal"
     with pytest.raises(ValidationError):
         CardRef.model_validate({"type": "notice", "ref": "log:1"})
+
+
+def _bounds(schema: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in schema.items() if k not in ("default", "title")}
+
+
+@pytest.mark.parametrize("change", [RulesChange, SearchRules])
+def test_partial_rules_take_the_same_fields_and_bounds_as_the_rules(
+    change: type[RulesChange] | type[SearchRules],
+) -> None:
+    rules = Rules.model_json_schema()["properties"]
+    partial = change.model_json_schema()["properties"]
+    if change is RulesChange:
+        assert set(partial) == set(rules)
+    for key, schema in partial.items():
+        assert schema["default"] is None, key
+        assert schema["anyOf"] == [_bounds(rules[key]), {"type": "null"}], key

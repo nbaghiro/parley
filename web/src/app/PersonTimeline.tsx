@@ -15,6 +15,7 @@ import { cardStore } from "@/lib/cards";
 import { openCandidate } from "@/lib/candidate";
 import { firstName } from "@/lib/format";
 import {
+    heldByPause,
     historyLine,
     historyWho,
     latestReply,
@@ -22,6 +23,7 @@ import {
     timeOf,
     waitingDrafts,
 } from "@/lib/outreach";
+import { useSession } from "@/lib/session";
 import { Button } from "@/ui/Button";
 import { inputClass } from "@/ui/Field";
 import { Icon } from "@/ui/Icon";
@@ -53,6 +55,7 @@ export function PersonTimeline({
     // Only the newest read is applied, so a poll that started before an action can't undo it.
     const latest = useRef(0);
     const seen = useRef<string | null>(null);
+    const accountPaused = Boolean(useSession().me?.user.paused_at);
 
     const load = useCallback(async () => {
         const request = ++latest.current;
@@ -206,6 +209,7 @@ export function PersonTimeline({
                                 item={i}
                                 first={first}
                                 showSearch={manySearches}
+                                held={heldByPause(i.message, person.candidates, accountPaused)}
                             />
                         ))}
                     </ol>
@@ -220,10 +224,12 @@ function TimelineRow({
     item,
     first,
     showSearch,
+    held,
 }: {
     item: TimelineItem;
     first: string;
     showSearch: boolean;
+    held: boolean;
 }) {
     const [open, setOpen] = useState(false);
     const m = item.message;
@@ -255,7 +261,7 @@ function TimelineRow({
                         m.status === "failed" ? "text-bad" : "text-faint",
                     )}
                 >
-                    {statusLine(m)}
+                    {statusLine(m, new Date(), held)}
                 </span>
             </button>
             {open ? (

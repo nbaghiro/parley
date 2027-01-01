@@ -107,6 +107,10 @@ async def score(
         spend=partial(ctx.spend, counts_toward_run=False),
         run_id=ctx.run_id,
     )
+    # The model took a while: the line, autonomy and exclusions may have changed meanwhile.
+    await ctx.session.flush()
+    await ctx.session.refresh(search)
+    await ctx.session.refresh(ctx.user)
     scored = ctx.inputs.scored
     for c, p in rows:
         if c.fit is not None:
@@ -279,7 +283,7 @@ async def import_people(ctx: RunContext, args: ImportInput) -> JsonObject:
     batch = await score(ctx, search, added) if added else scorer.Batch([])
     waiting = max(0, len(added) - len(batch.results))
     if waiting and search.status == "running":
-        # The search's workflow scores the rest on its next round.
+        # The search's workflow scores the rest in a round of its own, which doesn't search.
         signals.queue(ctx.session, signals.search_workflow(search.id), "find_more")
     view = _score_view(batch)
     return {

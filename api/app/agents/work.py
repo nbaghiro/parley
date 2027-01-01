@@ -30,7 +30,7 @@ from typing import get_args
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import addresses, outreach, replies, scoring, signals, turns
+from app import addresses, candidates, outreach, replies, scoring, signals, turns
 from app.activity import RUN_FINISHED, record, tokens_today
 from app.agents import card_text, scorer
 from app.agents.classify import classify
@@ -48,6 +48,7 @@ from app.agents.runtime import (
     run_agent,
 )
 from app.cards import people as people_card
+from app.cards import person as person_card
 from app.cards import proposal as proposal_card
 from app.db import get_sessionmaker
 from app.people import excluded
@@ -249,26 +250,76 @@ async def earlier_attempts(session: AsyncSession, search: Search, key: str) -> E
     return found
 
 
-# How long a round keeps scoring batches, well inside the round activity's 15 minutes.
+async def asked_for_more(session: AsyncSession, search: Search) -> bool:
+    """Whether the recruiter asked for more people (Find more) since the search last searched a
+    provider."""
+    asked = await session.scalar(
+        select(func.max(Activity.created_at)).where(
+            Activity.search_id == search.id, Activity.verb == "search.find_more"
+        )
+    )
+    if asked is None:
+        return False
+    searched = await session.scalar(
+        select(func.max(Activity.created_at)).where(
+            Activity.search_id == search.id,
+            Activity.verb == RUN_FINISHED,
+            Activity.data["searched"].astext == "true",
+        )
+    )
+    return searched is None or asked > searched
+
+
+async def may_search(session: AsyncSession, user: User, search: Search, waiting: int) -> bool:
+    """Whether a round may pay for a people search. Scoring people already in the search (an
+    import, or a round that ran out of time) isn't asking for more: a round searches when the
+    recruiter asked for more, or when the pipeline is below its target and there isn't a full
+    batch still waiting to be scored."""
+    if await asked_for_more(session, search):
+        return True
+    target = effective_rules(user.rules, search.rules).target
+    return waiting < scorer.BATCH and await candidates.in_outreach(session, search.id) < target
+
+
+async def still_running(session: AsyncSession, search: Search, user: User) -> bool:
+    """Re-reads the search and the recruiter, so each batch works to the rules as they are now.
+    False once the search isn't running or the recruiter paused everything."""
+    await session.flush()
+    fresh = await session.get(Search, search.id, populate_existing=True)
+    who = await session.get(User, user.id, populate_existing=True)
+    return (
+        fresh is not None
+        and fresh.status == "running"
+        and who is not None
+        and who.paused_at is None
+    )
+
+
+# How long a round keeps starting batches, from its start. The round activity's timeout
+# (`app.workflows.search.ROUND`, 15 minutes) leaves room for the batch in flight.
 SCORING_TIME = timedelta(minutes=10)
 
 
 async def _score_the_rest(
-    ctx: RunContext, search: Search, model: AgentLLM, key: str | None
+    ctx: RunContext, search: Search, model: AgentLLM, key: str | None, until: float
 ) -> RunContext:
     """A round scores everyone still waiting, a batch per Sourcer run, rather than leaving a
-    large import for the next round a day later. It stops when nobody is left, when the day's
-    tokens are spent, or when a batch scores nobody (the model failed, or the brief has no
-    rubric). Past `SCORING_TIME` it asks for another round, so the activity stays inside its
-    timeout. Returns the last run's context, which carries the round's outcomes."""
+    large import for the next round a day later. It stops when nobody is left, when the search
+    stops running or everything is paused, when the day's tokens are spent, or when a batch
+    scores nobody (the model failed, or the brief has no rubric). When the next batch wouldn't
+    start and finish before `until`, it asks for another round, which only scores. Returns the
+    last run's context, which carries the round's outcomes."""
     session = ctx.session
     tz = ctx.user.rules.quiet_hours.tz
-    until = time.monotonic() + SCORING_TIME.total_seconds()
+    longest = 0.0
     before = await unscored(session, search, scorer.BATCH)
     while before and await tokens_today(session, ctx.user.id, tz) < get_settings().daily_tokens:
-        if time.monotonic() > until:
+        if not await still_running(session, search, ctx.user):
+            break
+        if time.monotonic() + longest > until:
             signals.queue(session, signals.search_workflow(search.id), "find_more")
             break
+        started = time.monotonic()
         ctx = RunContext(
             session=session,
             user=ctx.user,
@@ -286,6 +337,7 @@ async def _score_the_rest(
             ),
         )
         await _run(ctx, SOURCER, search, source_trigger(search, [], [str(c.id) for c in before]))
+        longest = max(longest, time.monotonic() - started)
         after = await unscored(session, search, scorer.BATCH)
         if {c.id for c in after} == {c.id for c in before}:
             break
@@ -302,6 +354,7 @@ async def source_round(
     People Data Labs again when that attempt already had (the credits were spent and are on
     its ledger row). It scores whoever that attempt added and left unscored, and its update
     counts the people the earlier attempt proposed too."""
+    until = time.monotonic() + SCORING_TIME.total_seconds()
     model = llm or llm_for("source")
     async with get_sessionmaker()() as session:
         search = await session.get(Search, search_id)
@@ -315,7 +368,13 @@ async def source_round(
             return None
         earlier = await earlier_attempts(session, search, key) if key else Earlier()
         waiting = await unscored(session, search, scorer.BATCH)
-        connected = ["People Data Labs"] if people_search(user) and not earlier.searched else []
+        connected = (
+            ["People Data Labs"]
+            if people_search(user)
+            and not earlier.searched
+            and await may_search(session, user, search, len(waiting))
+            else []
+        )
         unposted = earlier.scored or earlier.proposals
         if not connected and not waiting and not unposted:
             return None
@@ -338,7 +397,7 @@ async def source_round(
         if connected or waiting:
             trigger = source_trigger(search, connected, [str(c.id) for c in waiting])
             await _run(ctx, SOURCER, search, trigger)
-            ctx = await _score_the_rest(ctx, search, model, key)
+            ctx = await _score_the_rest(ctx, search, model, key, until)
         posted = await post_round(session, ctx, search, key)
         await session.commit()
         await signals.deliver(session)
@@ -665,8 +724,11 @@ async def read_reply(
             log.warning("reading reply %s failed: %s", reply_id, e)
             if quiet:
                 # The recruiter owns this conversation, so there's nothing to ask them: the
-                # reading is retried until it works, in case it's an opt-out.
-                raise
+                # reading is retried in case it's an opt-out, a few times, and then it's left
+                # to them with a line in the thread.
+                if not await _gave_up_reading(session, t):
+                    raise
+                return None
             await replies.ask_about_reply(
                 session,
                 t,
@@ -719,6 +781,51 @@ async def read_reply(
         await session.commit()
         await signals.deliver(session)
         return outcome
+
+
+async def _gave_up_reading(session: AsyncSession, t: Thread) -> bool:
+    """Note a failed quiet reading. After `replies.READ_ATTEMPTS` of them, Parley stops
+    trying and says so in the search's thread. True when it has given up."""
+    reply, c = t.reply, t.candidate
+    data = {"reply_id": str(reply.id), "name": t.person.name}
+    failed = await replies.failed_readings(session, reply) + 1
+    if failed < replies.READ_ATTEMPTS:
+        await record(
+            session,
+            user_id=c.user_id,
+            actor="parley",
+            verb=replies.READ_FAILED,
+            search_id=t.search.id,
+            candidate_id=c.id,
+            data=data,
+        )
+        await session.commit()
+        return False
+    if not await replies.gave_up_reading(session, reply):
+        await record(
+            session,
+            user_id=c.user_id,
+            actor="parley",
+            verb=replies.UNREADABLE,
+            search_id=t.search.id,
+            candidate_id=c.id,
+            data=data,
+        )
+        await turns.write_turn(
+            session,
+            user_id=c.user_id,
+            search_id=t.search.id,
+            speaker="parley",
+            kind="update",
+            body=(
+                f"Parley couldn't read {t.person.name}'s latest reply, so it hasn't acted on it. "
+                "Please read it yourself."
+            ),
+            cards=[CardRef(type="person", ref=person_card.ref_of(c))],
+            key=f"unreadable:{reply.id}",
+        )
+        await session.commit()
+    return True
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { CandidateSheet } from "@/app/CandidateSheet";
 import { CommandPalette } from "@/app/CommandPalette";
 import { GmailReturn } from "@/app/GmailReturn";
+import { refreshWhenShown } from "@/lib/cards";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { readFlag, writeFlag } from "@/lib/prefs";
 import { navigate, type Route } from "@/lib/router";
@@ -32,6 +33,8 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
             return !was;
         });
     }, []);
+
+    useEffect(() => refreshWhenShown(), []);
 
     // ⌘K (Ctrl+K) toggles the command panel; N starts a new search from anywhere outside a text
     // field (plan 3.3).

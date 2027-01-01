@@ -410,6 +410,12 @@ export function waitsOnRecruiter(row: PeopleRow): boolean {
     return row.next_step?.kind === "wait_you";
 }
 
+/** Whether an approved send is held until well after now (quiet hours, the daily limit). */
+export function heldForLater(row: PeopleRow): boolean {
+    const at = row.next_step?.kind === "send" ? row.next_step.at : null;
+    return at !== null && Date.parse(at) > Date.now() + 10 * 60_000;
+}
+
 const TORONTO = "America/Toronto";
 
 /** The same start and end: no quiet hours, so a send goes as soon as it's due. */

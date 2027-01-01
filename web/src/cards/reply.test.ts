@@ -43,8 +43,8 @@ describe("replyCan", () => {
         });
     });
 
-    it("allows nothing once handled, whatever the API says", () => {
-        for (const state of ["answered", "taken_over", "not_now", "closed"] as const) {
+    it("allows nothing while Parley reads it or once handled, whatever the API says", () => {
+        for (const state of ["reading", "answered", "taken_over", "not_now", "closed"] as const) {
             expect(replyCan({ ...OPEN, state })).toEqual({
                 send: false,
                 edit: false,
@@ -67,6 +67,7 @@ describe("labels", () => {
     it("is amber only while open", () => {
         expect(replyNeedsYou(r)).toBe(true);
         expect(replyNeedsYou({ ...r, state: "answered" })).toBe(false);
+        expect(replyNeedsYou({ ...r, state: "reading" })).toBe(false);
     });
 
     it("colours the intent", () => {
@@ -80,6 +81,9 @@ describe("labels", () => {
             text: "Parley stopped the follow-ups to Fatima. The answer waits for you.",
             tone: "need",
         });
+        expect(
+            replyStatusLine({ ...r, state: "reading", intent: null, answer: null }, NOW),
+        ).toEqual({ text: "Parley is reading Fatima's reply.", tone: "neutral" });
         expect(replyStatusLine({ ...r, answer: null }, NOW).text).toBe(
             "Parley didn't draft an answer. Write one here, or take over and reply to Fatima yourself.",
         );

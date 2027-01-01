@@ -2,9 +2,9 @@
 
 Ref: `message:<id>`, the inbound message. Data: the candidate, the channel, when it arrived, the
 subject and body, the intent and a one-line summary (from the `reply` decision, empty until
-Parley has read it), the answer (or null), the reply's state (`open`, `answered`, `taken_over`,
-`not_now`, `closed`; see `app.replies`), `problem` (why the answer can't go as things stand)
-and which actions are open now.
+Parley has read it), the answer (or null), the reply's state (`reading`, `open`, `answered`,
+`taken_over`, `not_now`, `closed`; see `app.replies`), `problem` (why the answer can't go as
+things stand) and which actions are open now. While Parley is reading the reply, none are.
 
 Actions:
 
@@ -170,6 +170,7 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> ReplyCard:
 
 
 STATE_WORDS = {
+    "reading": "Parley is still reading this reply. Try again in a moment.",
     "answered": "This reply has already been answered.",
     "taken_over": "You took this conversation over, so Parley won't answer it.",
     "not_now": "This reply was closed without an answer.",
@@ -206,7 +207,8 @@ async def _resolve(session: AsyncSession, t: Thread, answer: Json) -> None:
     if d is not None and d.status == "open":
         await decisions.resolve(session, d, answer)
     elif d is None:
-        # Nobody asked yet (Parley hadn't read it): record the recruiter's call all the same.
+        # Parley read it without asking (it only noted it): record the recruiter's call all the
+        # same.
         made = await replies.ask_about_reply(
             session,
             t,
@@ -266,8 +268,8 @@ async def take_over(session: AsyncSession, user: User, ref: Ref, args: Args) -> 
     if c.stage == "declined":
         raise ActionRefused(f"{p.name} is declined, so there's nothing to take over.")
     answer = await replies.answer_for(session, t.reply)
-    if answer is not None and answer.status in ("draft", "failed", "approved"):
-        answer.status = "cancelled"
+    if answer is not None:
+        await replies.cancel_unsent(session, answer)
     await _resolve(session, t, {"take_over": True})
     if "handed_off" in MOVES[c.stage]:
         await set_stage(session, c, "handed_off", actor="you", why="You took over", name=p.name)
@@ -285,8 +287,8 @@ async def take_over(session: AsyncSession, user: User, ref: Ref, args: Args) -> 
 async def not_now(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
     t = await _open(session, user, ref)
     answer = await replies.answer_for(session, t.reply)
-    if answer is not None and answer.status in ("draft", "failed"):
-        answer.status = "cancelled"
+    if answer is not None:
+        await replies.cancel_unsent(session, answer, ("draft", "failed"))
     await _resolve(session, t, {"send": False})
 
 

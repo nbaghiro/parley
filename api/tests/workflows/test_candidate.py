@@ -27,6 +27,7 @@ from app import (
     signals,
 )
 from app.activity import RUN_FINISHED, tokens_today
+from app.agents.classify import classify
 from app.agents.roles import REWRITE
 from app.agents.runtime import RunInputs
 from app.cards import draft as draft_card
@@ -38,7 +39,7 @@ from app.providers import gmail
 from app.providers.fake_outreach import FakeGmail
 from app.refusals import ActionRefused
 from app.routes.connections import connect_gmail
-from app.shapes import CardRef, NextStep, QuietHours
+from app.shapes import CardRef, NextStep, QuietHours, Step
 from app.tables import (
     Activity,
     Candidate,
@@ -50,6 +51,7 @@ from app.tables import (
     Turn,
     User,
 )
+from app.workflows.base import AFTER_FAILURE
 from app.workflows.shared import NextStepIn, Timing
 from tests import outreach
 from tests.conftest import MakeUser
@@ -425,20 +427,20 @@ async def test_pausing_the_search_holds_every_send(
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
     sign_in(client, setup.user)
     c = await approved(session, flow, setup)
-    await waiting_on(c, "send")
+    assert await resting(flow, c) == GRACE
     url = f"/api/searches/{setup.search.id}"
     assert (await client.post(f"{url}/pause")).status_code == 200
-    # Pausing a search doesn't signal its candidates: the send's own checks hold it, and the
-    # workflow looks again shortly after.
+    # Pausing a search doesn't signal its candidates: the send's own checks hold it when the
+    # grace period ends, and the workflow looks again shortly after.
     await flow.skip(GRACE)
     await flow.skip(timedelta(minutes=15))
     await eventually(lambda: next_step(c), lambda s: s is not None and s["label"] == "Paused")
     assert sent_to("maya@") == 0
     assert (await client.post(f"{url}/resume")).status_code == 200
-    # Resuming wakes the candidates, so the send goes after its grace period, not the recheck.
-    await waiting_on(c, "send")
-    await flow.skip(GRACE)
+    # Resuming wakes the candidates, and the held send goes at once: its grace period already
+    # ran before the pause held it.
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    assert sent_to("maya@") == 1
 
 
 async def test_a_send_held_by_a_pause_says_paused_not_a_time(
@@ -1568,3 +1570,122 @@ async def test_connecting_gmail_sends_an_email_held_for_it_at_once(
     await flow_send(session)
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
     assert sent_to("maya@") == 1
+
+
+async def test_closing_the_search_cancels_what_hasnt_gone(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    """An intro waiting out its grace period and one waiting for approval are both cancelled,
+    with the reason on the trail, so nothing reads as about to send from a closed search."""
+    setup = await outreach.ready(session, make_user, autonomy="intros")
+    sign_in(client, setup.user)
+    waiting = await approved(session, flow, setup)
+    asked = await approved(session, flow, setup, name="Owen Grant", company="Ledgerly")
+    await one_open(waiting, "message")
+    await one_open(asked, "message")
+    intro = await message(waiting, "step:0")
+    assert intro is not None
+    await approve_draft(session, setup.user, intro)
+    await waiting_on(waiting, "send")
+
+    r = await client.post(f"/api/searches/{setup.search.id}/close", json={"reason": "filled"})
+    assert r.status_code == 200, r.text
+    await flow.finished(wf(waiting))
+    await flow.finished(wf(asked))
+    assert await status_of(waiting, "step:0") == "cancelled"
+    assert await status_of(asked, "step:0") == "cancelled"
+    assert await open_decisions(asked, "message") == []
+    whys = await fetch_all(
+        select(Activity.data["why"].astext).where(Activity.verb == "message.cancelled")
+    )
+    assert whys == ["Search closed", "Search closed"]
+    await flow.skip(GRACE)
+    assert sent_to("maya@") == 0
+
+
+async def test_a_step_taken_out_of_the_sequence_leaves_needs_you(
+    session: AsyncSession, flow: Flow, make_user: MakeUser
+) -> None:
+    """Under Review everything the follow-up waits for approval. Taking it out of the sequence
+    cancels the draft and withdraws its decision, and the step that moves into its place (here
+    a LinkedIn note) is written afresh rather than sent as the old email."""
+    note = Step(day=4, channel="linkedin", label="Note")
+    setup = await outreach.ready(
+        session, make_user, autonomy="everything", sequence=[*outreach.SEQUENCE, note]
+    )
+    c = await approved(session, flow, setup)
+    await one_open(c, "message")
+    intro = await message(c, "step:0")
+    assert intro is not None
+    await approve_draft(session, setup.user, intro)
+    await waiting_on(c, "send")
+    await flow.skip(GRACE)
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    await waiting_on(c, "wait_reply")
+    await flow.skip(4 * DAY + timedelta(hours=1))
+    follow_up = await one_open(c, "message")
+    drafted = await message(c, "step:1")
+    assert drafted is not None
+    assert (drafted.channel, follow_up.message_id) == ("email", drafted.id)
+
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    await searches.set_rules(
+        session, search, {"sequence": [outreach.SEQUENCE[0], note]}, actor="you"
+    )
+    await flow.send(session)
+    fresh = await eventually(
+        lambda: fetch_all(select(Decision).where(Decision.id == follow_up.id)),
+        lambda d: d[0].status == "withdrawn",
+    )
+    assert fresh
+    why = await fetch(
+        select(Activity.data["why"].astext).where(Activity.verb == "message.cancelled")
+    )
+    assert why == "Taken out of the sequence"
+    rewritten = await eventually(
+        lambda: message(c, "step:1"),
+        lambda m: m is not None and m.status == "draft" and m.channel == "linkedin",
+    )
+    assert rewritten is not None
+    asked = await one_open(c, "message")
+    assert asked.message_id == rewritten.id
+    assert sent_to("maya@") == 1
+
+
+async def test_a_reply_that_cant_be_read_after_a_hand_off_is_left_to_you(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the conversation handed off there's nobody to ask, so a reading that keeps
+    failing is tried a few times, then Parley stops and says so in the search's thread."""
+    calls: list[str] = []
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(str(kwargs.get("reply", "")))
+        return await classify(*args, **kwargs)
+
+    monkeypatch.setattr("app.agents.work.classify", counted)
+    setup, c = await contacted(session, flow, make_user)
+    await reply(session, setup, c, "Sounds good, I'm interested. When can we talk")
+    await one_open(c, "handoff")
+    got = await reply(session, setup, c, "simulate an error. Where is the role based?")
+    line = await eventually(
+        lambda: fetch(select(Turn).where(Turn.body.contains("couldn't read"))),
+        lambda t: t is not None,
+        seconds=90,
+    )
+    assert line is not None
+    assert line.body == (
+        "Parley couldn't read Maya Okafor's latest reply, so it hasn't acted on it. "
+        "Please read it yourself."
+    )
+    await flow.skip(AFTER_FAILURE * 3)
+    await flow.settle(wf(c))
+    tries = [r for r in calls if r.startswith("simulate an error")]
+    assert len(tries) == replies.READ_ATTEMPTS
+    async with get_sessionmaker()() as s:
+        user = await s.get(User, setup.user.id)
+        assert user is not None
+        card = await reply_card.load(s, user, Ref("message", str(got.id)))
+    assert card.state == "open"
+    await waiting_on(c, "wait_you")

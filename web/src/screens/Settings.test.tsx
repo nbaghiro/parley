@@ -78,6 +78,27 @@ describe("Settings", () => {
         expect(screen.getByRole("button", { name: "Delete account" })).toBeTruthy();
     });
 
+    it("sends the recruiter to sign in when deleting fails because the session had expired", async () => {
+        start(
+            routes({
+                "DELETE /api/me": {
+                    status: 401,
+                    body: { detail: { code: "unauthenticated", message: "Sign in again." } },
+                },
+            }),
+        );
+        await screen.findByRole("heading", { name: "Settings" });
+        fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+        fireEvent.change(screen.getByLabelText(`Type ${AVERY.user.email} to confirm`), {
+            target: { value: AVERY.user.email },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
+        await waitFor(() => {
+            expect(window.location.pathname).toBe("/signin");
+        });
+        expect(window.location.search).toBe(`?next=${encodeURIComponent("/settings")}`);
+    });
+
     it("says when connections can't be loaded, and asks for no provider keys", async () => {
         start(routes({ "GET /api/connections": { status: 500, body: { detail: "boom" } } }));
         // The Gmail card offers Try again.

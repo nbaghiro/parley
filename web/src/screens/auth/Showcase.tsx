@@ -132,7 +132,7 @@ function Handoff() {
                 className="sc-row m-0 mt-3 pl-9 text-[12.5px] text-mute"
                 style={{ animationDelay: "0.5s" }}
             >
-                Follow-ups to Diego are paused while you reply.
+                Parley stopped the follow-ups to Diego. The answer waits for you.
             </p>
         </>
     );

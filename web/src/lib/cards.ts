@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { act as postAct, getCards, type CardOut } from "@/lib/api/conversation";
+import { errorCode } from "@/lib/api/http";
 
 type CardState =
     | { status: "loading" }
@@ -107,9 +108,17 @@ export class CardStore {
         this.set(key, stateOf(card));
     }
 
-    /** Run an action and put the refreshed card in place. Rejects with the API's error. */
+    /** Run an action and put the refreshed card in place. Rejects with the API's error. An
+      edit refused because another tab or Parley changed that part first (`changed`) reads the
+      card again, so the latest value shows. */
     async act(key: string, verb: string, args: Record<string, unknown> = {}): Promise<CardOut> {
-        const card = await this.actor(verb, key, args);
+        let card: CardOut;
+        try {
+            card = await this.actor(verb, key, args);
+        } catch (error) {
+            if (errorCode(error) === "changed") this.request(key, true);
+            throw error;
+        }
         this.land(key, card);
         return card;
     }
@@ -140,6 +149,20 @@ export class CardStore {
 
 /** The store the app uses. Sign-out resets it. */
 export const cardStore = new CardStore();
+
+/** Reload every card the store holds when the tab comes back to the front, so a change made
+    in another tab shows before the recruiter edits on top of it. Returns the cleanup. */
+export function refreshWhenShown(store: CardStore = cardStore): () => void {
+    const shown = () => {
+        if (document.visibilityState !== "hidden") store.refresh();
+    };
+    window.addEventListener("focus", shown);
+    document.addEventListener("visibilitychange", shown);
+    return () => {
+        window.removeEventListener("focus", shown);
+        document.removeEventListener("visibilitychange", shown);
+    };
+}
 
 export function useCard(
     key: string,

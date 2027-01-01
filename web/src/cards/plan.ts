@@ -109,6 +109,16 @@ export function draftOf(key: PlanPart, plan: Pick<Plan, "brief" | "effective">):
     }
 }
 
+/** What an editor opened from, sent with its save so the API refuses it (409 `changed`) when
+    another tab has changed the part since: a brief section's stamp, or the rule as shown. */
+export function seenArgs(
+    key: PlanPart,
+    plan: Pick<Plan, "brief" | "effective">,
+): Record<string, unknown> {
+    if (isRuleKey(key)) return { was: { [key]: plan.effective[key] } };
+    return { at: plan.brief[key].at };
+}
+
 /** Whether the search sets this rule itself, rather than using the recruiter's default. */
 export function overrides(plan: Pick<Plan, "rules">, key: RuleKey): boolean {
     return plan.rules[key] !== null;

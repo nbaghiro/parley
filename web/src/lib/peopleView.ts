@@ -61,12 +61,18 @@ export function roleOf(row: Pick<PeopleRow, "title" | "company">): string {
     return row.title && row.company ? `${row.title} at ${row.company}` : row.title || row.company;
 }
 
+/** A paused person's line: "Paused." before what comes next, or `idle` when the next step is
+    the pause itself (the workflow shows "Paused" while any pause holds a send). */
+export function pausedLine(line: string, idle: string): string {
+    return line && line !== "Paused" ? `Paused. ${line}` : idle;
+}
+
 /** The line under a person: why nothing happens, or what happens next. */
 export function rowStatus(
     row: Pick<PeopleRow, "do_not_contact" | "paused" | "next_step_line" | "search_status">,
 ): string {
     if (row.do_not_contact) return "Never contact";
     if (row.search_status === "closed") return "Search closed";
-    if (row.paused) return row.next_step_line ? `Paused. ${row.next_step_line}` : "Paused";
+    if (row.paused) return pausedLine(row.next_step_line, "Paused");
     return row.next_step_line;
 }

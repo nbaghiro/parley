@@ -693,10 +693,9 @@ async def test_pausing_everything_holds_a_send_until_resumed(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
     """Pausing the whole account sends the workflows no signal. The send activity finds the
-    pause when the grace period ends and holds the message for a while (`PAUSE_RETRY`,
-    which becomes the message's due time), and the next step says Paused rather than that
-    time. After a resume the message goes once that hold is over, after a grace period, and
-    once only.
+    pause when the grace period ends and holds the message for a while (`PAUSE_RETRY`, which
+    becomes the message's due time), and the next step says Paused rather than that time.
+    Resuming sends it at once, since its grace period already ran, and once only.
 
     Each skip goes exactly as far as the timer the workflow has settled on, so it never lands
     while a workflow task is open or before the timer it's meant to end."""
@@ -730,26 +729,16 @@ async def test_pausing_everything_holds_a_send_until_resumed(
         select(Message.due_at).where(Message.candidate_id == c.id, Message.key == "step:0")
     )
     assert held_until is not None
-    held = {"at": held_until.isoformat()}
+    assert held_until - await flow.env.get_current_time() <= PAUSE_RETRY
 
     await session.refresh(user)
     await settings_routes.resume_everything(user, session)
     await flow.send(session)
-    # The hold ends, and the send waits one more grace period.
-    await flow.settle(workflow_id)
-    hold = ahead(held, await flow.env.get_current_time())
-    assert timedelta(0) < hold <= PAUSE_RETRY
-    await flow.skip(hold)
-    last = await eventually(
-        lambda: next_step(c),
-        lambda s: (
-            s is not None and s["kind"] == "send" and datetime.fromisoformat(s["at"]) != held_until
-        ),
-    )
-    await flow.settle(workflow_id)
-    assert sent_to("maya@") == 0
-    await flow.skip(ahead(last, await flow.env.get_current_time()))
+    # No time passes: the send goes on the resume, with no second grace period.
     await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    await flow.settle(workflow_id)
+    assert sent_to("maya@") == 1
+    await flow.skip(PAUSE_RETRY + GRACE)
     assert sent_to("maya@") == 1
 
 

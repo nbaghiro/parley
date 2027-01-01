@@ -26,8 +26,10 @@ import {
     waitForSent,
     expectStatus,
     finished,
+    heldForLater,
     holds,
     messagesOf,
+    quietAroundNow,
 } from "./helpers";
 import { must } from "../src/test/must";
 
@@ -38,6 +40,10 @@ import { must } from "../src/test/must";
 const SEQUENCE = [
     { day: 0, channel: "email" as const, label: "Intro" },
     { day: 2, channel: "email" as const, label: "Follow-up" },
+];
+const LATER_FOLLOW_UP = [
+    { day: 0, channel: "email" as const, label: "Intro" },
+    { day: 30, channel: "email" as const, label: "Follow-up" },
 ];
 // Day 2 is twelve seconds after the intro under TIME_SCALE, and the follow-up's grace period
 // four more; this is a little past both.
@@ -221,9 +227,28 @@ test("an intro approved while everything is paused says it's paused, not when it
                     ?.status,
         )
         .toBe("approved");
-    await page.goto(`/people?candidate=${candidateId}`);
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        (r) => r.next_step?.label === "Paused",
+        30_000,
+        "the approved intro held by the pause",
+    );
+    await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+    const row = page
+        .getByRole("list", { name: "People" })
+        .getByRole("button", { name: new RegExp(`^${name}`) });
+    await expect(row).toContainText("Paused");
+    await expect(row).not.toContainText("Nothing planned");
+    await row.click();
     const sheet = personSheet(page);
+    await expect(sheet.getByTestId("next-step")).toHaveText(/^Paused/);
     await expect(sheet.getByTestId("next-step")).not.toContainText("sends");
+    const timeline = sheet.getByRole("list", { name: "Sent, received and scheduled" });
+    await expect(timeline).toContainText("Approved, paused");
+    await expect(timeline).not.toContainText("Sends");
     await sheet.getByRole("button", { name: "Edit" }).click();
     await expect(draftCard(sheet, name).getByTestId("draft-status")).toHaveText(
         "Approved. It's paused, so it waits until you resume. Cancel stops it.",
@@ -241,7 +266,10 @@ test("accepting the closing note sends it once to each person in conversation, l
     request,
 }) => {
     test.slow();
-    const c = await contactedCandidate(request, { sequence: SEQUENCE });
+    // The follow-up is a month out (three minutes under TIME_SCALE), so the only email left to
+    // go once the search closes is the closing note. With a day-2 follow-up it could go before
+    // the close, while the second person is set up.
+    const c = await contactedCandidate(request, { sequence: LATER_FOLLOW_UP });
     const other = await anotherContacted(request, c);
 
     await openAs(page, c.account, `/people?candidate=${other.candidateId}`);
@@ -288,4 +316,112 @@ test("accepting the closing note sends it once to each person in conversation, l
     expect(
         (await messagesOf(request, c.account, other.candidateId)).map((m) => m.key),
     ).not.toContain("closing");
+});
+
+test("an intro a pause held goes as soon as you press Resume everything", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { quiet: quietAroundNow() });
+    const [person] = await sourced(request, account, search.id);
+    const candidateId = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    const [intro] = await waitForDecisions(request, account, "message", 1, {
+        candidate: candidateId,
+    });
+    await resolve(request, account, must(intro).id, "approve");
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        heldForLater,
+        30_000,
+        "the intro held by quiet hours",
+    );
+
+    await openAs(page, account, "/rules");
+    const pause = page.getByRole("region", { name: "Pause everything" });
+    await pause.getByRole("button", { name: "Pause everything" }).click();
+    await expect(pause.getByTestId("pause-state")).toHaveText(/^Everything is paused\./);
+    // Ending quiet hours tries the send again, and now the pause holds it.
+    await page.getByLabel("Don't send between").fill("00:00");
+    await page.getByLabel("and", { exact: true }).fill("00:00");
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        (r) => r.next_step?.label === "Paused",
+        30_000,
+        "the intro held by the pause",
+    );
+    expect(await sentTo(request, account, candidateId)).toHaveLength(0);
+
+    // Its grace period ran before it was held, so it doesn't wait for another.
+    await pause.getByRole("button", { name: "Resume everything" }).click();
+    await expect(pause.getByTestId("pause-state")).toHaveText(
+        /^Parley is working within these rules\./,
+    );
+    await waitForSent(request, account, candidateId, 1, 15_000);
+});
+
+test("closing a search cancels an intro waiting for quiet hours, and the person sheet shows it", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { quiet: quietAroundNow() });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidateId = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    const [intro] = await waitForDecisions(request, account, "message", 1, {
+        candidate: candidateId,
+    });
+    await resolve(request, account, must(intro).id, "approve");
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        heldForLater,
+        30_000,
+        "the intro held by quiet hours",
+    );
+
+    await openAs(page, account, `/searches/${search.id}`);
+    await (await openSearchMenu(page)).getByRole("button", { name: "Close" }).click();
+    await page
+        .getByRole("dialog", { name: "Close this search" })
+        .getByRole("button", { name: "The role is filled" })
+        .click();
+    await expectStatus(page, /^Closed/);
+    await closeSearchMenu(page);
+
+    await page.goto(`/people?candidate=${candidateId}`);
+    const sheet = personSheet(page);
+    await expect(sheet.getByRole("heading", { name, level: 2 })).toBeVisible();
+    const timeline = sheet.getByRole("list", { name: "Sent, received and scheduled" });
+    await expect(timeline).toContainText("Cancelled");
+    await expect(timeline).not.toContainText("Sends");
+    expect(
+        (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0")?.status,
+    ).toBe("cancelled");
+
+    // Ending quiet hours sends nothing from the closed search.
+    await page.goto("/rules");
+    await page.getByLabel("Don't send between").fill("00:00");
+    await page.getByLabel("and", { exact: true }).fill("00:00");
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
+    await holds(
+        () => sentTo(request, account, candidateId),
+        (rows) => rows.length === 0,
+        Date.now() + 6_000,
+        "nothing sent from the closed search",
+    );
 });

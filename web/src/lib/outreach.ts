@@ -1,7 +1,7 @@
 /* A person's timeline across searches, from `GET /api/people/{id}/timeline`: everything sent,
    received and scheduled, oldest first, and what's still waiting on the recruiter. */
 
-import type { TimelineItem } from "@/lib/api/people";
+import type { PersonDetail, TimelineItem } from "@/lib/api/people";
 
 type TimelineMessage = TimelineItem["message"];
 
@@ -55,14 +55,32 @@ export function historyWho(
     return m.author === "you" ? "You" : "Parley";
 }
 
-/** Where a message stands, in a few words: "Sent Nov 20", "Sends Thu 9:00 AM", "Draft". */
-export function statusLine(m: TimelineMessage, now: Date = new Date()): string {
+/** Whether a pause holds an approved email: the person's, their search's or the whole account's.
+    The time it carries then is only when Parley looks again. */
+export function heldByPause(
+    m: Pick<TimelineMessage, "status" | "candidate_id">,
+    candidates: readonly Pick<
+        PersonDetail["candidates"][number],
+        "candidate_id" | "paused" | "search_status"
+    >[],
+    accountPaused: boolean,
+): boolean {
+    if (m.status !== "approved") return false;
+    if (accountPaused) return true;
+    const c = candidates.find((c) => c.candidate_id === m.candidate_id);
+    return c !== undefined && (c.paused || c.search_status === "paused");
+}
+
+/** Where a message stands, in a few words: "Sent Nov 20", "Sends Thu 9:00 AM", "Draft". `held`
+    is set when a pause holds it (`heldByPause`). */
+export function statusLine(m: TimelineMessage, now: Date = new Date(), held = false): string {
     switch (m.status) {
         case "received":
             return `Replied ${shortDate(m.sent_at ?? m.created_at, now)}`;
         case "sent":
             return `Sent ${shortDate(m.sent_at ?? m.created_at, now)}`;
         case "approved":
+            if (held) return "Approved, paused";
             return m.due_at ? `Sends ${whenLabel(m.due_at, now)}` : "Approved, sending soon";
         case "sending":
             return "Sending";

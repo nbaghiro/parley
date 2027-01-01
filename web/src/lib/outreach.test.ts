@@ -8,6 +8,7 @@ import {
     historyWho,
     latestReply,
     shortDate,
+    heldByPause,
     statusLine,
     waitingDrafts,
 } from "./outreach";
@@ -63,6 +64,23 @@ describe("the timeline", () => {
         expect(statusLine(must(ITEMS[3]).message, now)).toMatch(/^Sends Sat /);
         expect(statusLine(must(ITEMS[4]).message, now)).toBe("Didn't send");
         expect(statusLine(must(ITEMS[5]).message, now)).toBe("Cancelled");
+    });
+
+    it("says an approved email a pause holds is paused, not when it sends", () => {
+        const now = new Date(2026, 10, 20, 9, 0);
+        const approved = must(ITEMS[3]).message;
+        const held = (over: { paused?: boolean; search_status?: "running" | "paused" }) =>
+            heldByPause(
+                approved,
+                [{ candidate_id: "c1", paused: false, search_status: "running", ...over }],
+                false,
+            );
+        expect(held({})).toBe(false);
+        expect(held({ paused: true })).toBe(true);
+        expect(held({ search_status: "paused" })).toBe(true);
+        expect(heldByPause(approved, [], true)).toBe(true);
+        expect(heldByPause(must(ITEMS[0]).message, [], true)).toBe(false);
+        expect(statusLine(approved, now, true)).toBe("Approved, paused");
     });
 });
 

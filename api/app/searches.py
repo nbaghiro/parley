@@ -15,14 +15,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import decisions, drafts, signals
+from app import decisions, drafts, outreach, signals
 from app.activity import record
 from app.candidates import rescore, withdraw_below
 from app.people import close_search_clock
-from app.refusals import ActionRefused, BadArgs
+from app.refusals import ActionRefused, BadArgs, Changed
 from app.shapes import (
     EDITABLE,
     SEARCH_RULE_KEYS,
@@ -31,10 +31,12 @@ from app.shapes import (
     ProposalPayload,
     Rules,
     SearchRules,
+    Step,
+    effective_rules,
     search_rules_dump,
 )
 from app.stage import IN_OUTREACH
-from app.tables import Actor, Candidate, ClosedReason, Decision, Message, Search, User
+from app.tables import Actor, Candidate, ClosedReason, Decision, Message, Person, Search, User
 
 
 async def owned(session: AsyncSession, user: User, search_id: uuid.UUID) -> Search | None:
@@ -144,6 +146,34 @@ async def edit_section(
     return brief
 
 
+CHANGED = "This part of the plan changed after you opened it. Here's the latest."
+
+
+async def unchanged_section(
+    session: AsyncSession, search: Search, section: str, at: datetime | None
+) -> None:
+    """Refuse a card edit opened from a section another tab or Parley has set since: `at` is
+    the section's stamp the editor opened with. Holds the row, so the edit that follows in the
+    same transaction can't be overtaken either."""
+    if section not in EDITABLE:
+        raise BadArgs(f"{section!r} isn't a section that can be edited.")
+    await lock(session, search)
+    current = getattr(search.brief, section)
+    if current.at != at:
+        raise Changed(CHANGED)
+
+
+async def unchanged_rules(
+    session: AsyncSession, search: Search, user: User, seen: Mapping[str, object]
+) -> None:
+    """Refuse a card rules edit opened from values that have moved since: `seen` holds each
+    rule as the editor showed it (the search's own value, or the default it followed)."""
+    await lock(session, search)
+    current = effective_rules(user.rules, search.rules).model_dump(mode="json", by_alias=True)
+    if any(current.get(key) != value for key, value in seen.items()):
+        raise Changed(CHANGED)
+
+
 # The brief sections fits are scored against.
 SCORED = ("rubric", "line")
 
@@ -204,7 +234,15 @@ async def set_rules(
     if "credits" in changed:
         await _restart_waiting_intros(session, search)
     if "sequence" in changed:
-        await _wake_sequences(session, search)
+        owner = await session.get(User, search.user_id)
+        assert owner is not None
+        await _wake_sequences(
+            session,
+            search,
+            effective_rules(owner.rules, before).sequence,
+            effective_rules(owner.rules, rules).sequence,
+            actor=actor,
+        )
     return rules
 
 
@@ -247,13 +285,42 @@ async def defaults_changed(
         if "credits" in inherited and user.rules.credits > before.credits:
             await _restart_waiting_intros(session, search)
         if "sequence" in inherited:
-            await _wake_sequences(session, search)
+            await _wake_sequences(
+                session,
+                search,
+                effective_rules(before, search.rules).sequence,
+                effective_rules(user.rules, search.rules).sequence,
+                actor="you",
+            )
     await drafts.regate(session, user, regated)
 
 
-async def _wake_sequences(session: AsyncSession, search: Search) -> None:
+# Why a step that hasn't gone was cancelled when the sequence changed. It isn't a discard: the
+# step now in its place is written afresh (`activities.candidate`).
+STEP_GONE = "Taken out of the sequence"
+
+
+async def _wake_sequences(
+    session: AsyncSession, search: Search, before: list[Step], after: list[Step], *, actor: Actor
+) -> None:
     """The sequence changed: everyone whose sequence is still running looks again, so a step
-    they're waiting for moves to its new day. A finished sequence isn't started again."""
+    they're waiting for moves to its new day. A finished sequence isn't started again.
+
+    A step that hasn't gone is cancelled when its place in the sequence is gone or now holds a
+    different step (another channel or label, as when an earlier step was taken out), so it
+    neither waits in Needs you nor goes as the wrong step."""
+
+    def kept(number: int | None) -> bool:
+        if number is None:
+            return True
+        old, new = outreach.step_info(before, number), outreach.step_info(after, number)
+        if new is None:
+            return False
+        return old is None or (old.channel, old.label) == (new.channel, new.label)
+
+    waiting = await _unsent(session, search, outreach.steps_only())
+    gone = [(m, p) for m, p in waiting if not kept(outreach.step_number(m.key))]
+    await _cancel(session, search, gone, actor=actor, why=STEP_GONE, sequence=before)
     running = await session.scalars(
         select(Candidate.id).where(
             Candidate.search_id == search.id, Candidate.stage.in_(IN_OUTREACH)
@@ -423,4 +490,69 @@ async def close(
     for candidate_id in active:
         signals.queue(
             session, signals.candidate_workflow(candidate_id), "stop", {"why": "Search closed"}
+        )
+    # Nothing more goes from a closed search but its final notes.
+    unsent = [(m, p) for m, p in await _unsent(session, search) if not outreach.is_final_note(m)]
+    user = await session.get(User, search.user_id)
+    assert user is not None
+    await _cancel(
+        session,
+        search,
+        unsent,
+        actor=actor,
+        why="Search closed",
+        sequence=effective_rules(user.rules, search.rules).sequence,
+        run_id=run_id,
+    )
+
+
+async def _unsent(
+    session: AsyncSession, search: Search, *where: ColumnElement[bool]
+) -> list[tuple[Message, Person]]:
+    """The search's outbound messages that haven't gone, held. One a send has already taken
+    (`sending`) isn't among them, even if it took it while this waited for the lock."""
+    rows = await session.execute(
+        select(Message, Person)
+        .join(Candidate, Candidate.id == Message.candidate_id)
+        .join(Person, Person.id == Candidate.person_id)
+        .where(
+            Candidate.search_id == search.id,
+            Message.direction == "out",
+            Message.status.in_(outreach.PENDING),
+            *where,
+        )
+        .order_by(Message.id)
+        .with_for_update(of=Message)
+    )
+    return [(m, p) for m, p in rows.all()]
+
+
+async def _cancel(
+    session: AsyncSession,
+    search: Search,
+    rows: Sequence[tuple[Message, Person]],
+    *,
+    actor: Actor,
+    why: str,
+    sequence: list[Step],
+    run_id: uuid.UUID | None = None,
+) -> None:
+    """Cancel these messages, withdraw the decisions about them, and say why."""
+    for m, p in rows:
+        m.status = "cancelled"
+        await decisions.withdraw_for(session, user_id=search.user_id, message_id=m.id)
+        await record(
+            session,
+            user_id=search.user_id,
+            actor=actor,
+            verb="message.cancelled",
+            search_id=search.id,
+            candidate_id=m.candidate_id,
+            data={
+                "message_id": str(m.id),
+                "label": outreach.label_of(m, sequence),
+                "name": p.name,
+                "why": why,
+            },
+            run_id=run_id,
         )

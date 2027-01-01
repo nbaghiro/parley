@@ -45,8 +45,10 @@ def join_words(items: list[str], shown: int | None = None) -> str:
 def step_line(step: NextStep | None, name: str, tz: str, now: datetime | None = None) -> str:
     """One candidate's next step, for the person sheet and the People list."""
     first = first_name(name)
-    if step is None or step.kind == "none":
+    if step is None:
         return "Nothing planned"
+    if step.kind == "none":
+        return step.label or "Nothing planned"
     if step.kind == "wait_you":
         return step.label or "Waiting for you"
     at = when(step.at, tz, now) if step.at else ""

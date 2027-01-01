@@ -2,7 +2,8 @@
    the API's sign-in routes (.docs/neon-auth-plan.md, section 4). Local builds with the dev
    adapter show the same screens on top of the dev issuer, with the demo accounts behind a
    shortcut on sign-in and sign-up. Settings links to the reset page to change the password, so
-   it stays open to a recruiter who is signed in, and leads back to Settings. The three pages share one layout and two steps:
+   it stays open to a recruiter who is signed in, and leads back to Settings. The three pages
+   share one layout and two steps:
 
    - the form: email and password for sign-in, with Google, "Email me a code instead" and
      "Forgot password?"; name, email and a new password for sign-up; the email alone for a reset.

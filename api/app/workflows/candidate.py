@@ -17,12 +17,12 @@ thing that's next:
 Every signal only wakes the loop: the workflow re-reads Postgres, so a duplicate or late
 signal finds nothing new. `send_now` is the exception that carries meaning: it skips the wait
 for the next send and its grace period, and it's dropped once nothing is left to send early.
-`rules_changed` (the daily limit or quiet hours changed, or Gmail was connected again) also
-does, for a send held by those limits or by Gmail only, while it stays approved: it's tried
-again straight away. Both flags live in the input, so they survive
-continue-as-new. What the workflow waits for is mirrored into `candidate.next_step`. A finished
-workflow is started again by the next reply (`app.temporal`), so a person who writes back weeks
-later is still read.
+`rules_changed` (the daily limit or quiet hours changed, or Gmail was connected again) and
+`resume` also do, for a send held by the limits, Gmail or a pause, while it stays approved: it's
+tried again straight away, since its grace period ran before it was held. Both flags live in
+the input, so they survive continue-as-new. What the workflow waits for is mirrored into
+`candidate.next_step`. A finished workflow is started again by the next reply (`app.temporal`),
+so a person who writes back weeks later is still read.
 """
 
 from datetime import timedelta
@@ -98,6 +98,9 @@ class CandidateWorkflow(Woken):
 
     @workflow.signal(name="resume")
     def resume(self, args: object = None) -> None:
+        # A send a pause held had its grace period before it was held: it goes at once.
+        if self._input.held_id is not None and workflow.patched("candidate-resume-sends-held"):
+            self._input.retry_send = True
         self._signal()
 
     @workflow.signal(name="rules_changed")
@@ -363,7 +366,7 @@ class CandidateWorkflow(Woken):
                 return False
             self._input.held_id = p.id
             if result.check == "paused":
-                # Resuming wakes the loop; the time is only when Parley looks again.
+                # Resuming sends it at once; the time is only when Parley looks again.
                 await self._show(NextStep(kind="none", label="Paused"))
             else:
                 await self._show(NextStep(kind="send", label=label, at=at, message_id=p.id))

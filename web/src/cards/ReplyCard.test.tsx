@@ -127,6 +127,28 @@ describe("ReplyCard", () => {
         expect(screen.getByRole("button", { name: "Send answer" })).toBeTruthy();
     });
 
+    it("has no actions while Parley is still reading the reply", () => {
+        const reading: CardOut = {
+            ...fixtureOf("Reply, with an answer drafted", "reply"),
+            state: "reading",
+            intent: null,
+            summary: "",
+            answer: null,
+            decision_id: null,
+        };
+        renderCard(reading);
+        const card = screen.getByRole("region", { name: TITLE });
+        expect(card.getAttribute("data-need")).toBeNull();
+        expect(
+            within(card)
+                .queryAllByRole("button")
+                .filter((b) => b.textContent !== "Open timeline"),
+        ).toHaveLength(0);
+        expect(within(card).getByTestId("reply-status").textContent).toBe(
+            "Parley is reading Fatima's reply.",
+        );
+    });
+
     it("has no actions once answered or opted out", () => {
         const actions = (card: HTMLElement) =>
             within(card)

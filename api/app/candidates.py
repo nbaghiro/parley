@@ -363,13 +363,17 @@ async def _ask_again(
 async def drop_unsent(session: AsyncSession, c: Candidate, *, why: str) -> int:
     """A candidate moved back from approved keeps nothing waiting to go: drafts and approved
     messages are cancelled, their decisions withdrawn and the workflow stopped."""
+    # Held, so a send that moved one to `sending` first keeps it: the lock waits for that send,
+    # and the row then no longer matches.
     waiting = (
         await session.scalars(
-            select(Message).where(
+            select(Message)
+            .where(
                 Message.candidate_id == c.id,
                 Message.direction == "out",
                 Message.status.in_(("draft", "approved", "failed")),
             )
+            .with_for_update()
         )
     ).all()
     for m in waiting:

@@ -326,6 +326,61 @@ async def test_setting_a_searchs_rules_on_the_plan_card(
     assert body["detail"]["code"] == "bad_args"
 
 
+async def test_a_plan_edit_opened_before_another_tab_saved_is_refused_with_the_latest(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    search = await payments_search(session, user)
+    key = f"plan:search:{search.id}"
+    [opened] = (await client.get("/api/cards", params={"ref": key})).json()
+    seen = opened["brief"]["guidance"]["at"]
+
+    status, card = await act(
+        client,
+        "edit_section",
+        key,
+        section="guidance",
+        value=["Never mention the salary range."],
+        at=seen,
+    )
+    assert status == 200, card
+    status, body = await act(
+        client,
+        "edit_section",
+        key,
+        section="guidance",
+        value=["Always lead with the team."],
+        at=seen,
+    )
+    assert status == 409
+    assert body["detail"] == {
+        "code": "changed",
+        "message": "This part of the plan changed after you opened it. Here's the latest.",
+    }
+    both = ["Never mention the salary range.", "Always lead with the team."]
+    latest = card["brief"]["guidance"]["at"]
+    status, card = await act(client, "edit_section", key, section="guidance", value=both, at=latest)
+    assert status == 200, card
+    assert card["brief"]["guidance"]["value"] == both
+
+    seen_autonomy = card["effective"]["autonomy"]
+    status, card = await act(
+        client, "set_rules", key, autonomy="autopilot", was={"autonomy": seen_autonomy}
+    )
+    assert status == 200, card
+    status, body = await act(
+        client, "set_rules", key, autonomy="everything", was={"autonomy": seen_autonomy}
+    )
+    assert status == 409
+    assert body["detail"]["code"] == "changed"
+    status, card = await act(
+        client, "set_rules", key, autonomy="everything", was={"autonomy": "autopilot"}
+    )
+    assert status == 200, card
+    assert card["rules"]["autonomy"] == "everything"
+
+
 async def test_proposal_cards_accept_and_dismiss(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
 ) -> None:

@@ -41,6 +41,8 @@ def test_step_lines() -> None:
     assert step_line(check, "Priya Raman", TZ, NOW) == "Checking in with Priya tomorrow 9:00"
     assert step_line(None, "Priya Raman", TZ, NOW) == "Nothing planned"
     assert step_line(NextStep(kind="none"), "Priya", TZ, NOW) == "Nothing planned"
+    # A send held by a pause (the person's, the search's or the whole account's) says so.
+    assert step_line(NextStep(kind="none", label="Paused"), "Priya", TZ, NOW) == "Paused"
 
 
 def line(

@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.checks import CheckName
 from app.shapes import Channel, DecisionKind, NextStep
 from app.tables import SearchStatus, Stage
 
@@ -146,8 +147,8 @@ class SendResult(BaseModel):
     outcome: Literal["sent", "held", "cancelled", "failed", "gone"]
     retry_at: datetime | None = None
     reason: str = ""
-    # The send check that held or stopped it (`app.checks.CheckName`), if one did.
-    check: str = ""
+    # The send check that held or stopped it, if one did.
+    check: CheckName | Literal[""] = ""
 
 
 class LookIn(BaseModel):

@@ -202,6 +202,7 @@ async def draft_step(
     else:
         message = existing
         message.status = "draft"
+        message.channel = channel
     message.subject = subject_text
     message.body = body_text
     message.due_at = await outreach.due_for(session, candidate.id, info)

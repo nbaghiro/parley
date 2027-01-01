@@ -208,3 +208,15 @@ async def test_a_day_for_a_recruiter_who_is_gone_does_nothing(flow: Flow, db: st
     """A schedule left behind by a deleted account starts a day for nobody: every job finds no
     recruiter and the day ends without a failure."""
     assert await run_day(flow, User(id=uuid.uuid4())) == []
+
+
+async def test_a_digest_gmail_never_confirmed_is_looked_for_then_given_up_once(
+    session: AsyncSession, flow: Flow, make_user: MakeUser
+) -> None:
+    """Gmail times out on the digest and it never shows in Sent. The retries keep looking until
+    `LOOK_AGAIN` has passed, then give up quietly: the day's jobs all finish, and the digest
+    was handed to Gmail once."""
+    setup = await outreach.ready(session, make_user, gmail_token="fake-refresh-timeout")
+    assert await run_day(flow, setup.user) == []
+    assert len([a for a in FakeGmail.attempts if a == "avery@example.com"]) == 1
+    assert await count(select(func.count()).where(Activity.verb == "recruiter.emailed")) == 0

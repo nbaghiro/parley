@@ -26,8 +26,8 @@ export function answerOf(r: Pick<Reply, "answer">): Reply["answer"] {
     return answer && (answer.body || answer.status !== "draft") ? answer : null;
 }
 
-/** What the API allows while the reply is open. Once it's answered, taken over or closed,
-    nothing more happens on the card. */
+/** What the API allows while the reply is open. While Parley is still reading it, and once
+    it's answered, taken over or closed, nothing happens on the card. */
 export function replyCan(
     r: Pick<
         Reply,
@@ -84,6 +84,8 @@ export function replyStatusLine(
 ): { text: string; tone: "good" | "bad" | "neutral" | "need" } {
     const name = firstName(r.candidate.name) || r.candidate.name;
     const answer = answerOf(r);
+    if (r.state === "reading")
+        return { text: `Parley is reading ${name}'s reply.`, tone: "neutral" };
     if (r.state === "taken_over") {
         return {
             text: `You took over. Parley stopped follow-ups to ${name} and won't answer for you.`,

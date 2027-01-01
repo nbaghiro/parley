@@ -13,6 +13,8 @@ import {
     readyRecruiter,
     resolve,
     searchOf,
+    searchesOf,
+    sidebar,
     sourced,
 } from "./helpers";
 
@@ -37,10 +39,12 @@ test("Ground rules edits save: autonomy, target, answers and hand-off", async ({
     await page.getByLabel("Keep about").fill("12");
     await page.getByRole("checkbox", { name: /Not now/ }).uncheck();
     await page.getByLabel("Hand-off rule 1").fill("asks about equity");
-    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await page.getByRole("button", { name: "Save changes" }).click();
+    // The note appears beside the button at the foot of the page, where the recruiter is.
     await expect(
-        page.getByRole("status").filter({ hasText: "Your rules are saved." }).first(),
-    ).toBeVisible();
+        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+    ).toBeInViewport();
+    await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
 
     const rules = await ok(apiAs(request, account).GET("/api/settings"));
     expect(rules.autonomy).toBe("autopilot");
@@ -56,6 +60,43 @@ test("Ground rules edits save: autonomy, target, answers and hand-off", async ({
             .getByRole("radio", { name: /Autopilot/ }),
     ).toHaveAttribute("aria-checked", "true");
     await expect(page.getByLabel("Keep about")).toHaveValue("12");
+});
+
+test("a new default autonomy on Ground rules shows on the plan of a search that follows it, without a reload", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "drafting");
+    const [summary] = await searchesOf(request, account);
+    const title = must(summary).title;
+    await openAs(page, account, `/searches/${must(summary).id}?view=plan`);
+    const autonomy = planCard(page, title)
+        .last()
+        .getByRole("region", { name: "Autonomy", exact: true });
+    await expect(autonomy).toContainText("Your default");
+    await expect(autonomy).toContainText("Approve intros");
+
+    await sidebar(page).getByRole("link", { name: "Ground rules" }).click();
+    await expect(
+        page.getByText("Every search uses this unless its plan says otherwise"),
+    ).toBeVisible();
+    await page
+        .getByRole("radiogroup", { name: "Autonomy" })
+        .getByRole("radio", { name: /Autopilot/ })
+        .click();
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(
+        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+    ).toBeInViewport();
+
+    await sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: title })
+        .click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+    await expect(autonomy).toContainText("Autopilot");
+    await expect(autonomy).not.toContainText("Approve intros");
+    await expect(page.getByText("Autopilot: you approve only exceptions")).toBeVisible();
 });
 
 test("the never-contact list takes an address, shows opt-outs, and gives an address back", async ({

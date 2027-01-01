@@ -88,6 +88,14 @@ def recruiter_message_id(user_id: uuid.UUID, key: str, sender: str) -> str:
     return outreach.header_id(uuid.uuid5(uuid.NAMESPACE_URL, f"{user_id}:{key}"), sender)
 
 
+def _attempt_time() -> datetime:
+    """When this try runs: a retried activity's own scheduled time, which is the workflow's
+    clock, so `LOOK_AGAIN` is measured the way its retries are spaced."""
+    if activity.in_activity() and activity.info().attempt > 1:
+        return activity.info().current_attempt_scheduled_time
+    return datetime.now(UTC)
+
+
 async def email_recruiter(
     session: AsyncSession, user: User, *, key: str, subject: str, body: str
 ) -> bool:
@@ -97,7 +105,8 @@ async def email_recruiter(
 
     Two-phase like outreach: a `recruiter.emailing` row is committed before Gmail is called.
     When a retry finds it, Sent is searched for the note's Message-ID, and the note is never
-    sent again. A failed search, or a miss soon after the attempt, raises to be retried."""
+    sent again. A failed search, or a miss soon after the attempt, raises to be retried, and a
+    miss `LOOK_AGAIN` after it gives up."""
     if await _keyed(session, user.id, "recruiter.emailed", key):
         return True
     connection = await session.scalar(
@@ -127,7 +136,7 @@ async def email_recruiter(
             return await _sent(session, user, key)
         # Gmail's search can trail a send, so a miss soon after the attempt is looked at again.
         # Still missing `LOOK_AGAIN` later, it's given up rather than risk a second note.
-        if datetime.now(UTC) - tried_at < sending.LOOK_AGAIN:
+        if _attempt_time() - tried_at < sending.LOOK_AGAIN:
             raise NotInSentYet("The note isn't in Sent yet; looking again.")
         log.warning("a note to the recruiter (%s) may not have gone: it isn't in Sent", key)
         return False

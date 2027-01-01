@@ -106,7 +106,9 @@ Keeps the pipeline at its target.
   with no verdict counts as missed, and a verdict for a line the rubric no longer has is
   ignored, so editing the rubric or the bar changes them without scoring anyone again.
 - `pause`: stop sourcing until `resume`.
-- `close`: signal every running candidate workflow to stop, create a `proposal` decision for a
+- `close`: signal every running candidate workflow to stop (the search's messages that haven't
+  gone are cancelled with the reason "Search closed", and their decisions withdrawn; the closing
+  notes and opt-out confirmations aren't), create a `proposal` decision for a
   closing note to people mid-conversation, set the retention clock, and finish. Accepting the
   proposal writes a fixed closing note (keyed `closing`) to each of them by email, approved by
   that answer, and starts their candidate workflows again to send it. A person the recruiter
@@ -153,11 +155,15 @@ For each step:
    wait; `pause` holds it. Send now is refused when nothing is waiting or due, and the workflow
    drops it once nothing is left to send early, or once the step it drafted waits for the
    recruiter (what they approve then goes at its own time, after its grace period). A send held
-   by a pause shows `Paused` rather than the time Parley looks again. Changing the sequence
+   by a pause (the person's, the search's or the whole account's) shows `Paused` on the person
+   sheet and in the People list, rather than the time Parley looks again. Changing the sequence
    wakes everyone whose sequence is still running, so a step they wait for moves to its new
-   day; a sequence that already finished isn't started again. A `rules_changed` signal (the limits changed, or
-   Gmail was connected again) retries only a send the limits or Gmail held, without a second
-   grace period, and only while that message stays approved: one cancelled and approved again
+   day; a sequence that already finished isn't started again. A step that hasn't gone is
+   cancelled (its decision withdrawn) when its place in the sequence is gone or now holds a
+   different step, and the step now in its place is written afresh. A `rules_changed` signal
+   (the limits changed, or Gmail was connected again) or a `resume` retries a send the limits,
+   Gmail or a pause held, without a second grace period, since the grace period ran before it
+   was held, and only while that message stays approved: one cancelled and approved again
    waits for its time and grace period like any other.
 5. **Grace period.** Wait a short grace period (configurable, a few minutes in production),
    during which `cancel` stops the send.
@@ -203,7 +209,13 @@ declined, or the search closed) is still classified before the workflow finishes
 an opt-out or a decline is recorded, and nothing is drafted or asked. The same holds while a
 hand-off waits for the recruiter: a reply goes on the person's timeline, with no answer, no
 second hand-off and no second email. A quiet reply the model can't read is retried rather than
-asked about.
+asked about, three times at most: then Parley leaves it to the recruiter with a line in the
+search's thread.
+
+Until a reply is read, its card says Parley is reading it and offers no actions. The reading is
+stored with the reply and the candidate held: if the recruiter settled the reply (or took the
+person over, or they were declined) while it was being read, it counts as quiet, and the answer
+the Writer drafted is cancelled rather than approved.
 
 Reading a reply is `candidate.read_reply`, a structured call at effort `low`
 (`api/app/agents/classify.py`). When the model can't read it, the reply becomes a `reply`
@@ -525,6 +537,13 @@ waiting, searches People Data Labs with the brief's titles, locations and must-h
 it found and posts the proposed people in the search's conversation. Each score is one
 structured call that returns `met`, `partial` or `missed` with evidence for every rubric line
 (`api/app/agents/scorer.py`). Without `PDL_API_KEY` a round only scores imported people.
+
+A round scores a large import a batch at a time for up to 10 minutes, re-reading the search and
+the recruiter's rules before each batch, and stops when the search is paused or closed or
+everything is paused. If people are still waiting after that, it asks for another round, which
+only scores. Scoring people already in the search isn't asking for more: a round searches People
+Data Labs only after the recruiter's Find more, or when the pipeline is below its target and no
+full batch of 25 is waiting to be scored.
 
 | Tool | Effects | Does |
 |---|---|---|

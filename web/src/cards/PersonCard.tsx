@@ -27,6 +27,7 @@ import type { CardOf } from "@/lib/api/conversation";
 import { describeError } from "@/lib/api/http";
 import { openCandidate } from "@/lib/candidate";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
+import { pausedLine } from "@/lib/peopleView";
 import { Avatar } from "@/ui/Avatar";
 import { Button, IconButton } from "@/ui/Button";
 import { Card } from "@/ui/Card";
@@ -342,7 +343,7 @@ function NextStepBar({
     const line =
         blocked ||
         (person.paused
-            ? `Paused. ${person.next_step_line || "Nothing runs until you resume."}`
+            ? pausedLine(person.next_step_line, "Paused. Nothing runs until you resume.")
             : person.next_step_line);
     const kind = person.next_step?.kind;
     const controls =

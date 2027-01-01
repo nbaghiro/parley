@@ -17,7 +17,7 @@ from app.db import dispose_engine
 from app.decisions import DecisionRefused
 from app.errors import DATABASE_ERRORS, database_unavailable, refused
 from app.observability import RequestLog, configure_errors, configure_logging, internal_error
-from app.refusals import ActionRefused, BadArgs, CardNotFound
+from app.refusals import ActionRefused, BadArgs, CardNotFound, Changed
 from app.routes import (
     act,
     activity,
@@ -125,6 +125,7 @@ def create_app() -> FastAPI:
         CardNotFound, refused(404, "not_found", "That card couldn't be found.")
     )
     app.add_exception_handler(BadArgs, refused(422, "bad_args"))
+    app.add_exception_handler(Changed, refused(409, "changed"))
     for refusal in (ActionRefused, StageError, DecisionRefused):
         app.add_exception_handler(refusal, refused(409, "action_refused"))
     app.add_exception_handler(Exception, internal_error)

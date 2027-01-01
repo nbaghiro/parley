@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { getSettings, saveSettings, type RulesChange } from "@/lib/api/endpoints";
 import { ApiError, describeError } from "@/lib/api/http";
+import { cardStore } from "@/lib/cards";
 import {
     cleanRules,
     rulesErrorsFrom,
@@ -110,6 +111,8 @@ export function useRulesForm({ owns, checks, notes }: RulesFormOptions) {
             setForm(saved);
             setLimitText(String(saved.daily_limit));
             setRules(saved);
+            // Plan cards show the rules a search follows, and most follow these defaults.
+            cardStore.refresh((key) => key.startsWith("plan:"));
             setResult({ tone: "good", text: notes.saved });
             return true;
         } catch (error) {

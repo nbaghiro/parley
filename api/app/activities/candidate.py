@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from app import decisions, outreach, replies, sending, signals
+from app import decisions, outreach, replies, searches, sending, signals
 from app.activities.common import email_recruiter, post, uid
 from app.activity import GUARDED, record
 from app.agents import guard, work
@@ -100,6 +100,24 @@ async def _stopped_at(session: AsyncSession, c: Candidate, step: Message) -> boo
     again, or an exclusion that stopped them was lifted) is written afresh."""
     if step.status != "cancelled":
         return False
+    drafted = await session.scalar(
+        select(func.max(Activity.created_at)).where(
+            Activity.candidate_id == c.id,
+            Activity.verb == "message.drafted",
+            Activity.data["message_id"].astext == str(step.id),
+        )
+    )
+    changed = await session.scalar(
+        select(func.max(Activity.created_at)).where(
+            Activity.candidate_id == c.id,
+            Activity.verb == "message.cancelled",
+            Activity.data["message_id"].astext == str(step.id),
+            Activity.data["why"].astext == searches.STEP_GONE,
+        )
+    )
+    if changed is not None and (drafted is None or changed >= drafted):
+        # Cancelled because the sequence changed under it: the step now in its place is written.
+        return False
     since = await session.scalar(
         select(func.max(Activity.created_at)).where(
             Activity.candidate_id == c.id,
@@ -108,13 +126,6 @@ async def _stopped_at(session: AsyncSession, c: Candidate, step: Message) -> boo
     )
     if since is None:
         return True
-    drafted = await session.scalar(
-        select(func.max(Activity.created_at)).where(
-            Activity.candidate_id == c.id,
-            Activity.verb == "message.drafted",
-            Activity.data["message_id"].astext == str(step.id),
-        )
-    )
     return (drafted or step.created_at) >= since
 
 
@@ -168,6 +179,12 @@ async def look(inp: LookIn) -> CandidateView:
             Decision.workflow_id == signals.candidate_workflow(c.id),
             Decision.key == func.concat("reply:", cast(Message.id, Text)),
         )
+        # A reply Parley gave up reading is the recruiter's to read.
+        given_up = exists().where(
+            Activity.candidate_id == c.id,
+            Activity.verb == replies.UNREADABLE,
+            Activity.data["reply_id"].astext == cast(Message.id, Text),
+        )
         unread = await session.scalar(
             select(Message.id)
             .where(
@@ -175,6 +192,7 @@ async def look(inp: LookIn) -> CandidateView:
                 Message.direction == "in",
                 Message.intent.is_(None),
                 ~asked,
+                ~given_up,
             )
             .order_by(Message.created_at, Message.id)
             .limit(1)

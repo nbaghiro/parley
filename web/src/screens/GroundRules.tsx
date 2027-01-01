@@ -140,20 +140,18 @@ export function GroundRules() {
                         Ground rules
                     </h1>
                     <p className="m-0 mb-2 max-w-[60ch] text-[15px] text-mute">
-                        These are the defaults every search starts from. A search can change its
-                        autonomy, target, sequence and hand-offs on its own plan. Parley reads them
-                        before every action, and a change applies from the next one.
+                        These are the defaults every search follows. A search can set its own
+                        autonomy, target, sequence, answers, hand-offs and credits on its plan.
+                        Parley reads them before every action, and a change applies from the next
+                        one.
                     </p>
-
-                    {rules.result ? (
-                        <div className="mt-4">
-                            <FormNote tone={rules.result.tone}>{rules.result.text}</FormNote>
-                        </div>
-                    ) : null}
 
                     <PauseEverything />
 
-                    <Section title="Autonomy" sub="The default for new searches">
+                    <Section
+                        title="Autonomy"
+                        sub="Every search uses this unless its plan says otherwise"
+                    >
                         <AutonomyPicker
                             label="Autonomy"
                             value={form.autonomy}
@@ -475,7 +473,10 @@ export function GroundRules() {
                         ) : null}
                     </Section>
 
-                    <div className="mt-8 flex items-center justify-end gap-3">
+                    <div className="mt-8 flex items-center justify-end gap-3 max-md:flex-wrap">
+                        {rules.result ? (
+                            <FormNote tone={rules.result.tone}>{rules.result.text}</FormNote>
+                        ) : null}
                         {rules.dirty ? (
                             <span className="text-[12.5px] text-faint">
                                 You have unsaved changes.

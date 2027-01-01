@@ -94,8 +94,9 @@ async def source_round(inp: SourceIn) -> str | None:
 @activity.defn(name="search.rescore")
 async def rescore(search_id: str) -> int:
     """The rubric or the fit line changed, or Autopilot has room for people it kept back: every
-    fit is recomputed, and people at the line who were never proposed are proposed (or approved,
-    on Autopilot, up to the target)."""
+    fit is recomputed, the open asks about people now below the line are withdrawn, and people
+    at the line who were never proposed are proposed (or approved, on Autopilot, up to the
+    target)."""
     async with get_sessionmaker()() as session:
         found = (
             await session.execute(
@@ -108,6 +109,8 @@ async def rescore(search_id: str) -> int:
             return 0
         search, user = found
         await candidates.rescore(session, search)
+        # An ask a round made as the line went up, after the edit's own clean-up ran.
+        await candidates.withdraw_below(session, search)
         rows = await _unproposed(session, user, search)
         moved = 0
         for c, p in rows:

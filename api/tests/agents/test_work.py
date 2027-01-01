@@ -1,21 +1,30 @@
 """The agents' work outside chat, on the scripted FakeLLM and the fake providers: a sourcing
 round, drafting a step, reading a reply, and importing people in chat."""
 
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import sending
+from app import candidates, searches, sending
+from app.activities import search as search_acts
 from app.activity import tokens_today
-from app.agents import work
+from app.agents import credits, scorer, work
 from app.agents.fake import FakeLLM
+from app.agents.roles import PLANNER
+from app.db import get_sessionmaker
 from app.providers import fake_people
 from app.providers.fake_outreach import FakeGmail
+from app.shapes import Verdict
 from app.signals import RecordingClient
-from app.tables import Activity, Candidate, Decision, Message, Person, Turn
+from app.tables import Activity, Candidate, Decision, Message, Person, Search, Turn, User
+from app.workflows import search as search_workflow
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import send, sign_in
+from tests.helpers import run_tool, send, sign_in
 
 
 async def test_a_sourcing_round_finds_scores_and_proposes(
@@ -54,25 +63,218 @@ async def test_a_paused_search_isnt_sourced(session: AsyncSession, make_user: Ma
     assert await session.scalar(select(func.count()).select_from(Candidate)) == 0
 
 
+async def imported(session: AsyncSession, setup: outreach.Setup, n: int) -> None:
+    """`n` people an import added to the search and left unscored."""
+    for i in range(n):
+        await outreach.candidate(
+            session,
+            setup,
+            name=f"Person Number{i}",
+            stage="new",
+            company=f"Company {i}",
+            verified=None,
+            verdicts=[],
+        )
+
+
 async def test_a_round_scores_everyone_an_import_left_waiting(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user)
-    for n in range(60):
-        await outreach.candidate(
-            session,
-            setup,
-            name=f"Person Number{n}",
-            stage="new",
-            company=f"Company {n}",
-            verified=None,
-            verdicts=[],
-        )
+    await imported(session, setup, 60)
     await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
     waiting = await session.scalar(
         select(func.count()).select_from(Candidate).where(Candidate.fit.is_(None))
     )
     assert waiting == 0
+
+
+async def test_scoring_an_import_over_two_rounds_never_searches_people_data_labs(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    fake_people.set_mode(setup.user.id, "on")
+    await imported(session, setup, 60)
+    # Out of scoring time after one batch, so the round asks for another to score the rest.
+    monkeypatch.setattr(work, "SCORING_TIME", timedelta(0))
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:0")
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
+
+    assert await credits.spent(session, setup.search.id) == 0
+    people = (await session.scalars(select(Person))).all()
+    assert len(people) == 60
+    assert (
+        await session.scalar(
+            select(func.count()).select_from(Candidate).where(Candidate.fit.is_(None))
+        )
+        == 60 - 2 * scorer.BATCH
+    )
+
+
+async def test_find_more_searches_even_with_an_import_waiting(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    fake_people.set_mode(setup.user.id, "on")
+    await imported(session, setup, 30)
+    _, _, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "find_more",
+        {"search_id": str(setup.search.id), "hints": []},
+        role=PLANNER,
+    )
+    assert not failed
+    await session.commit()
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:0")
+    assert await credits.spent(session, setup.search.id) > 0
+
+    # That ask is answered: the next round only scores.
+    spent = await credits.spent(session, setup.search.id)
+    await imported_more(session, setup)
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
+    assert await credits.spent(session, setup.search.id) == spent
+
+
+async def imported_more(session: AsyncSession, setup: outreach.Setup) -> None:
+    for i in range(scorer.BATCH):
+        await outreach.candidate(
+            session,
+            setup,
+            name=f"Later Person{i}",
+            stage="new",
+            company=f"Later Company {i}",
+            verified=None,
+            verdicts=[],
+        )
+
+
+def test_a_round_stops_scoring_with_time_left_for_a_batch_before_its_timeout() -> None:
+    margin = search_workflow.ROUND - work.SCORING_TIME
+    assert margin >= timedelta(minutes=5)
+
+
+def in_another_tab(
+    monkeypatch: pytest.MonkeyPatch,
+    module: object,
+    name: str,
+    change: Callable[[AsyncSession, Search], Awaitable[None]],
+) -> list[int]:
+    """Wraps `module.name` so that, once its first call returns, `change` runs on the round's
+    search in another session, as the recruiter would in another tab. Returns a list that
+    counts the calls."""
+    calls: list[int] = []
+    real = getattr(module, name)
+
+    async def wrapped(*args: object, **kwargs: object) -> object:
+        out = await real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:
+            async with get_sessionmaker()() as other:
+                search = await other.scalar(select(Search))
+                assert search is not None
+                await change(other, search)
+                await other.commit()
+        return out
+
+    monkeypatch.setattr(module, name, wrapped)
+    return calls
+
+
+async def raise_line(other: AsyncSession, search: Search) -> None:
+    await searches.edit_section(other, search, "line", 97, by="you")
+
+
+async def test_raising_the_line_while_an_import_is_scored_leaves_nobody_under_it_in_needs_you(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    await searches.edit_section(session, setup.search, "line", 60, by="you")
+    await session.commit()
+    await imported(session, setup, 60)
+
+    # The line goes up while the first batch is with the model.
+    in_another_tab(monkeypatch, scorer, "score_all", raise_line)
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:0")
+
+    fits = (await session.scalars(select(Candidate.fit))).all()
+    assert len(fits) == 60
+    assert all(fit is not None and 60 <= fit < 97 for fit in fits)
+    assert (
+        await session.scalar(
+            select(func.count())
+            .select_from(Decision)
+            .where(Decision.kind == "person", Decision.status == "open")
+        )
+        == 0
+    )
+
+
+async def test_on_autopilot_nobody_under_a_line_raised_mid_round_is_approved(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = await outreach.ready(session, make_user, autonomy="autopilot")
+    await searches.edit_section(session, setup.search, "line", 60, by="you")
+    await session.commit()
+    await imported(session, setup, 30)
+
+    in_another_tab(monkeypatch, scorer, "score_all", raise_line)
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:0")
+
+    stages = (await session.scalars(select(Candidate.stage))).all()
+    assert stages == ["new"] * 30
+
+
+@pytest.mark.parametrize("what", ["search", "account"])
+async def test_pausing_while_an_import_is_scored_stops_the_round(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    await imported(session, setup, 60)
+
+    async def pause(other: AsyncSession, search: Search) -> None:
+        if what == "search":
+            await searches.pause(other, search, actor="you")
+            return
+        user = await other.get(User, search.user_id)
+        assert user is not None
+        user.paused_at = datetime.now(UTC)
+
+    runs = in_another_tab(monkeypatch, work, "_run", pause)
+    await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:0")
+
+    assert len(runs) == 1
+    assert (
+        await session.scalar(
+            select(func.count()).select_from(Candidate).where(Candidate.fit.is_(None))
+        )
+        == 60 - scorer.BATCH
+    )
+
+
+async def test_a_rescore_withdraws_asks_left_under_the_current_line(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    # Everything met but the location: a fit of 85.
+    verdicts = [*outreach.VERDICTS[:3], Verdict(line="Location fit", result="missed", evidence="")]
+    c = await outreach.candidate(session, setup, stage="new", verdicts=verdicts)
+    assert c.fit == 85
+    person = await outreach.person_of(session, c)
+    assert await candidates.propose(session, setup.user, setup.search, c, person) == "asked"
+    # An ask a round made just as the line went up, after the edit's own clean-up ran.
+    brief = setup.search.brief
+    setup.search.brief = brief.model_copy(
+        update={"line": brief.line.model_copy(update={"value": 97})}
+    )
+    await session.commit()
+
+    assert await search_acts.rescore(str(setup.search.id)) == 0
+    d = await session.scalar(select(Decision).where(Decision.candidate_id == c.id))
+    assert d is not None
+    await session.refresh(d)
+    assert d.status == "withdrawn"
 
 
 async def test_writing_a_step_drafts_it_and_asks(

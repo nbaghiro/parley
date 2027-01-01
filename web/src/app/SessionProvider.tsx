@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { getMe, type Me } from "@/lib/api/endpoints";
 import {
     isAuthUnavailable,
+    isUnauthorized,
     isUnreachable,
     setTokenSource,
     setUnauthorizedHandler,
@@ -73,12 +74,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const end = useCallback(async (to: string, before?: () => Promise<void>) => {
         if (leaving.current) return;
         leaving.current = true;
+        let destination = to;
         if (before) {
             try {
                 await before();
             } catch (error) {
-                leaving.current = false;
-                throw error;
+                if (!isUnauthorized(error)) {
+                    leaving.current = false;
+                    throw error;
+                }
+                // The session had already ended, and the 401 handler was held back meanwhile.
+                destination = signInPath(window.location.pathname + window.location.search);
             }
         }
         try {
@@ -90,7 +96,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         cardStore.reset();
         setMe(null);
         setStatus("anon");
-        navigate(to, { replace: true });
+        navigate(destination, { replace: true });
     }, []);
 
     useEffect(() => {

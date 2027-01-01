@@ -27,9 +27,11 @@ approved and waiting out its grace period (`supersede`, when the newer reply is 
 again when it's read). An earlier reply that's read after a newer one arrived still counts as
 an opt-out, a decline or a hand-off; a question or a not-now in it is only noted.
 
-**A reply's state**, in the words the reply card uses: `open` (waiting on the recruiter),
-`answered` (the answer is approved or sent), `taken_over`, `not_now` (closed without an
-answer) or `closed` (declined, opted out, or superseded by a newer reply).
+**A reply's state**, in the words the reply card uses: `reading` (Parley hasn't read it yet, so
+nothing can be done with it), `open` (waiting on the recruiter), `answered` (the answer is
+approved or sent), `taken_over`, `not_now` (closed without an answer) or `closed` (declined,
+opted out, or superseded by a newer reply). A reading that keeps failing is given up after
+`READ_ATTEMPTS`, and the reply is left to the recruiter (`gave_up_reading`).
 """
 
 import uuid
@@ -37,7 +39,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import addresses, decisions, outreach, signals
@@ -47,9 +49,9 @@ from app.refusals import ActionRefused, BadArgs
 from app.shapes import By, Channel, Intent, NextStep, Rules, effective_rules
 from app.stage import CONTACTED, MOVES, set_stage
 from app.status import first_name
-from app.tables import Actor, Candidate, Decision, Message, Person, Search, User
+from app.tables import Activity, Actor, Candidate, Decision, Message, Person, Search, User
 
-ReplyState = Literal["open", "answered", "taken_over", "not_now", "closed"]
+ReplyState = Literal["reading", "open", "answered", "taken_over", "not_now", "closed"]
 REPLY_MAX = 10_000
 SUBJECT_MAX = 200
 BODY_MAX = 10_000
@@ -100,6 +102,18 @@ async def answer_for(session: AsyncSession, reply: Message) -> Message | None:
     )
 
 
+async def cancel_unsent(
+    session: AsyncSession, m: Message, unsent: tuple[str, ...] = ("draft", "failed", "approved")
+) -> bool:
+    """Cancel a message that hasn't gone, holding its row first: a send that took it in the
+    meantime (`sending` or `sent`) is left alone. True when it was cancelled."""
+    await session.refresh(m, with_for_update=True)
+    if m.status not in unsent:
+        return False
+    m.status = "cancelled"
+    return True
+
+
 async def reply_decision(session: AsyncSession, reply: Message) -> Decision | None:
     """The newest `reply` decision about this reply, whatever its status."""
     return await session.scalar(
@@ -131,7 +145,39 @@ async def state_of(
         return "closed"
     if c.stage == "declined" or reply.intent in ("decline", "opt_out"):
         return "closed"
+    if reply.intent is None and decision is None and not await gave_up_reading(session, reply):
+        return "reading"
     return "open"
+
+
+# A reading that failed, and the one after which Parley stops trying (`READ_ATTEMPTS` of them).
+READ_FAILED = "reply.read_failed"
+UNREADABLE = "reply.unreadable"
+READ_ATTEMPTS = 3
+
+
+async def gave_up_reading(session: AsyncSession, reply: Message) -> bool:
+    found = await session.scalar(
+        select(Activity.id)
+        .where(
+            Activity.candidate_id == reply.candidate_id,
+            Activity.verb == UNREADABLE,
+            Activity.data["reply_id"].astext == str(reply.id),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def failed_readings(session: AsyncSession, reply: Message) -> int:
+    found = await session.scalar(
+        select(func.count()).where(
+            Activity.candidate_id == reply.candidate_id,
+            Activity.verb == READ_FAILED,
+            Activity.data["reply_id"].astext == str(reply.id),
+        )
+    )
+    return int(found or 0)
 
 
 async def stop_follow_ups(session: AsyncSession, c: Candidate) -> int:
@@ -182,8 +228,9 @@ async def supersede(session: AsyncSession, c: Candidate, newer: Message, person:
     ).all()
     for reply in earlier:
         answer = await answer_for(session, reply)
-        if answer is not None and answer.status in ("draft", "failed", "approved"):
-            if answer.status == "approved":
+        if answer is not None:
+            was = answer.status
+            if await cancel_unsent(session, answer) and was == "approved":
                 await record(
                     session,
                     user_id=c.user_id,
@@ -198,7 +245,6 @@ async def supersede(session: AsyncSession, c: Candidate, newer: Message, person:
                         "why": f"{first_name(person.name)} wrote again before it went",
                     },
                 )
-            answer.status = "cancelled"
         d = await reply_decision(session, reply)
         if d is not None:
             await decisions.withdraw(session, d)
@@ -407,8 +453,8 @@ async def hand_off(session: AsyncSession, t: Thread, *, why: str) -> Decision:
     the candidate, if any), and any answer waiting is cancelled so Parley doesn't answer for
     them."""
     answer = await answer_for(session, t.reply)
-    if answer is not None and answer.status in ("draft", "failed", "approved"):
-        answer.status = "cancelled"
+    if answer is not None:
+        await cancel_unsent(session, answer)
     d = await reply_decision(session, t.reply)
     if d is not None:
         await decisions.withdraw(session, d)
@@ -533,8 +579,24 @@ async def apply_reading(
     `quiet` is for a reply that arrives after Parley stopped working with the person (handed
     off, taken over, declined, or the search closed): an opt-out or a decline is still
     recorded, and anything else is only noted, since the recruiter is the one talking to them.
-    A question or a not-now the person wrote again after is only noted too."""
+    A question or a not-now the person wrote again after is only noted too.
+
+    The reply and the candidate are held and read again first: if the recruiter already closed
+    the reply (Not now, Take over, or an answer of their own) or the person was handed off or
+    declined while Parley was reading, the reading counts as `quiet`, and the answer the Writer
+    drafted is cancelled."""
     reply, c, p = t.reply, t.candidate, t.person
+    await session.flush()
+    await session.refresh(t.search, with_for_update={"key_share": True})
+    await session.refresh(reply, with_for_update=True)
+    await session.refresh(c, with_for_update=True)
+    decided = await reply_decision(session, reply)
+    if (
+        (decided is not None and decided.status == "resolved")
+        or c.stage in ("handed_off", "declined")
+        or t.search.status == "closed"
+    ):
+        quiet = True
     reply.intent = reading.intent
     rules = effective_rules(user.rules, t.search.rules)
     await record(
@@ -560,6 +622,8 @@ async def apply_reading(
             )
         return "declined"
     if quiet:
+        if answer is not None and answer.status in ("draft", "failed"):
+            answer.status = "cancelled"
         return "noted"
     if reading.handoff or reading.intent == "interested":
         if reading.intent == "interested" and "interested" in MOVES[c.stage]:

@@ -274,7 +274,8 @@ export function ReplyVideo() {
                             <div className="pd-foot">
                                 <span className="pd-foot-note vd-swap">
                                     <span className={sent ? "off" : ""}>
-                                        Follow-ups to Jordan are paused while you reply.
+                                        Parley stopped the follow-ups to Jordan. The answer waits
+                                        for you.
                                     </span>
                                     <span className={sent ? "vd-sentline" : "vd-sentline off"}>
                                         <I name="check" />

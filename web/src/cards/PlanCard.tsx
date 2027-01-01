@@ -8,7 +8,7 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import type { CardOf } from "@/lib/api/conversation";
-import { describeError } from "@/lib/api/http";
+import { describeError, errorCode } from "@/lib/api/http";
 import { AUTONOMY_LABELS, ANSWER_INTENTS, numberOr, sequenceSummary } from "@/lib/rules";
 import { Button, IconButton } from "@/ui/Button";
 import { Card, CardFooter } from "@/ui/Card";
@@ -31,6 +31,7 @@ import {
     planSubtitle,
     rubricTotal,
     sectionProblem,
+    seenArgs,
     weightWidth,
     type Criteria,
     type PartDraft,
@@ -95,7 +96,7 @@ export function PlanCard({ card: plan, act }: CardProps<Plan>) {
                     onDone={() => {
                         setEditing(null);
                     }}
-                    save={(value) => act("edit_section", { section: key, value })}
+                    save={(value, seen) => act("edit_section", { section: key, value, ...seen })}
                 />
             ))}
             <h4 className="m-0 border-t border-line bg-soft px-5 py-2 text-xs font-medium text-mute">
@@ -114,7 +115,7 @@ export function PlanCard({ card: plan, act }: CardProps<Plan>) {
                     onDone={() => {
                         setEditing(null);
                     }}
-                    save={(value) => act("set_rules", { [key]: value })}
+                    save={(value, seen) => act("set_rules", { [key]: value, ...seen })}
                     onReset={
                         overrides(plan, key) && canEdit && editing === null
                             ? () => act("set_rules", { [key]: null })
@@ -170,7 +171,7 @@ function PlanSection({
     canEdit: boolean;
     onEdit: () => void;
     onDone: () => void;
-    save: (value: unknown) => Promise<unknown>;
+    save: (value: unknown, seen: Record<string, unknown>) => Promise<unknown>;
     /** Puts the recruiter's default back, for a rule this search overrides. */
     onReset?: () => Promise<unknown>;
 }) {
@@ -438,11 +439,17 @@ function SectionEditor({
     plan: Plan;
     title: string;
     onDone: () => void;
-    save: (value: unknown) => Promise<unknown>;
+    save: (value: unknown, seen: Record<string, unknown>) => Promise<unknown>;
 }) {
     const [draft, setDraft] = useState<PartDraft>(() => draftOf(sectionKey, plan));
+    const [seen, setSeen] = useState(() => seenArgs(sectionKey, plan));
+    // The part changed after the editor opened (another tab, or Parley): the latest shows above
+    // what the recruiter typed, and the next save goes on top of it.
+    const [overtaken, setOvertaken] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const latest = seenArgs(sectionKey, plan);
+    if (overtaken && JSON.stringify(latest) !== JSON.stringify(seen)) setSeen(latest);
 
     async function submit() {
         const problem = sectionProblem(draft);
@@ -453,9 +460,10 @@ function SectionEditor({
         setError(null);
         setBusy(true);
         try {
-            await save(cleanSection(draft));
+            await save(cleanSection(draft), seen);
             onDone();
         } catch (e) {
+            if (errorCode(e) === "changed") setOvertaken(true);
             setError(describeError(e, "That change couldn't be saved. Try again."));
             setBusy(false);
         }
@@ -483,6 +491,12 @@ function SectionEditor({
             noValidate
             className="flex min-w-0 flex-col gap-3"
         >
+            {overtaken ? (
+                <div className="rounded-[10px] border border-line bg-soft px-3 py-2.5">
+                    <div className="mb-1.5 text-xs text-faint">Latest</div>
+                    <SectionView sectionKey={sectionKey} plan={plan} />
+                </div>
+            ) : null}
             <EditorFields draft={draft} onChange={setDraft} />
             {error ? (
                 <p role="alert" className="m-0 text-[12.5px] text-bad">

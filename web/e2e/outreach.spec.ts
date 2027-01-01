@@ -344,3 +344,57 @@ test("an email step after a LinkedIn note the recruiter sent goes once, on its d
         "the follow-up sent once",
     );
 });
+
+test("taking a waiting follow-up out of the sequence takes its draft out of Needs you", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request, {
+        autonomy: "everything",
+        sequence: [
+            { day: 0, channel: "email", label: "Intro" },
+            { day: 30, channel: "email", label: "Follow-up" },
+        ],
+    });
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        (r) => r.next_step?.kind === "wait_reply",
+        30_000,
+        "waiting for a reply",
+    );
+
+    // Send now drafts the follow-up, and under Review everything it waits for approval.
+    await openAs(page, account, `/people?candidate=${candidateId}`);
+    const sheet = personSheet(page);
+    await sheet.getByRole("button", { name: "Send now" }).click();
+    await expect(sheet.getByRole("status")).toHaveText("Sending now.");
+    await waitForDecisions(request, account, "message", 1, { candidate: candidateId });
+    await page.goto("/needs?tab=drafts");
+    await expect(draftCard(page, name)).toBeVisible();
+
+    await page.goto(`/searches/${search.id}?view=plan`);
+    const sequence = planCard(page, search.title).getByRole("region", {
+        name: "Sequence",
+        exact: true,
+    });
+    await sequence.getByRole("button", { name: "Edit sequence" }).click();
+    await sequence.getByRole("button", { name: "Remove step 2" }).click();
+    await sequence.getByRole("button", { name: "Save" }).click();
+    await expect(sequence).not.toContainText("Follow-up");
+
+    await expect
+        .poll(async () => (await openDecisions(request, account, { kind: "message" })).length)
+        .toBe(0);
+    await page.goto("/needs?tab=drafts");
+    await expect(draftCard(page, name)).toHaveCount(0);
+    await page.goto(`/people?candidate=${candidateId}`);
+    await expect(personSheet(page).getByTestId("next-step")).not.toContainText("Waiting for you");
+    expect(
+        (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:1")?.status,
+    ).toBe("cancelled");
+    expect(await sentTo(request, account, candidateId)).toHaveLength(1);
+});
