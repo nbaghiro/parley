@@ -120,6 +120,47 @@ test("pausing a search holds every send in it, and Resume carries on", async ({
     });
 });
 
+test("pausing a search shows each of its people as paused, and Resume shows when the follow-up goes again", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const c = await contactedCandidate(request, { sequence: LATER_FOLLOW_UP });
+    const first = c.name.split(" ")[0] ?? c.name;
+    const row = () =>
+        page
+            .getByRole("list", { name: "People" })
+            .getByRole("button", { name: new RegExp(`^${c.name}`) });
+    await openAs(page, c.account);
+    await sidebar(page).getByRole("link", { name: c.search.title }).click();
+    await (await openSearchMenu(page)).getByRole("button", { name: "Pause" }).click();
+    await expectStatus(page, /^Paused/);
+
+    // The follow-up is 30 days out, so the workflow hasn't looked again: the row and the sheet
+    // say Paused from the search alone.
+    expect((await candidateRow(request, c.account, c.search.id, c.candidateId)).paused).toBe(true);
+    await page.goto("/people");
+    await expect(row().getByText(/^Paused(\. |$)/)).toBeVisible();
+    await row().click();
+    await expect(personSheet(page).getByTestId("next-step")).toContainText(/^Paused\./);
+
+    await page.goto(`/searches/${c.search.id}`);
+    await (await openSearchMenu(page)).getByRole("button", { name: "Resume" }).click();
+    await expectStatus(page, /^Running/);
+    await waitForCandidate(
+        request,
+        c.account,
+        c.search.id,
+        c.candidateId,
+        (r) => !r.paused && r.next_step?.kind === "wait_reply",
+        30_000,
+        "the follow-up waiting again",
+    );
+    await page.goto("/people");
+    await expect(row()).toContainText(`Waiting for ${first}'s reply until`);
+    await expect(row().getByText(/^Paused/)).toHaveCount(0);
+});
+
 test("a paused search's plan card offers Resume, as the header menu does", async ({
     page,
     request,

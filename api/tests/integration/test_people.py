@@ -734,6 +734,7 @@ async def test_pause_resume_and_send_now_on_one_person(
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     maya = await outreach.candidate(session, setup, stage="contacted")
+    await outreach.message(session, setup, maya, status="sent", sent_at=datetime.now(UTC))
     act = _person_action(client, maya)
 
     r = await act("pause")
@@ -748,6 +749,36 @@ async def test_pause_resume_and_send_now_on_one_person(
     assert r.json()["can_send_now"] is True
     assert (await act("send_now")).status_code == 200
     assert (await act("archive")).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("autonomy", "offered"), [("everything", False), ("intros", False), ("autopilot", True)]
+)
+async def test_just_approved_reads_as_the_intro_being_written(
+    client: AsyncClient,
+    make_user: MakeUser,
+    session: AsyncSession,
+    autonomy: str,
+    offered: bool,
+) -> None:
+    """Right after Approve the intro is being written. When the recruiter approves it first,
+    Send now has nothing to act on until it's written, so it isn't offered."""
+    setup = await outreach.ready(session, make_user, autonomy=autonomy)
+    sign_in(client, setup.user)
+    maya = await outreach.candidate(session, setup, stage="new")
+    r = await _person_action(client, maya)("approve")
+    assert r.status_code == 200, r.text
+    card = r.json()
+    assert card["stage"] == "approved"
+    assert card["next_step_line"] == "Writing the intro"
+    assert card["can_send_now"] is offered
+    [row] = (await client.get("/api/people")).json()["people"]
+    assert row["next_step_line"] == "Writing the intro"
+    if not offered:
+        refused = await _person_action(client, maya)("send_now")
+        assert refused.status_code == 409
+        message = refused.json()["detail"]["message"]
+        assert message == "There's nothing waiting to go to Maya Okafor."
 
 
 async def test_cancel_in_the_grace_period_puts_the_email_back_to_approve(

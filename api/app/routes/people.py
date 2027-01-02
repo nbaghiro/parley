@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from sqlalchemy import ColumnElement, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import scoring, status
+from app import candidates, scoring, status
 from app.auth import CurrentUser
 from app.cards import person as person_card
 from app.cards.base import key_of
@@ -50,7 +50,7 @@ class PeopleRow(BaseModel):
     fit: int | None
     next_step: NextStep | None
     next_step_line: str
-    # They're paused, or everything is.
+    # They're paused, their search is, or everything is (`candidates.is_paused`).
     paused: bool
     do_not_contact: DoNotContact | None
     card_key: str
@@ -173,7 +173,7 @@ async def list_people(
                 next_step_line=status.step_line(
                     step, p.name, tz, proposed=_proposed(user, c, p, s)
                 ),
-                paused=c.paused_at is not None or user.paused_at is not None,
+                paused=candidates.is_paused(user, s, c),
                 do_not_contact=p.do_not_contact,
                 card_key=key_of(person_card.TYPE, person_card.ref_of(c)),
                 created_at=c.created_at,

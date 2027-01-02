@@ -52,6 +52,9 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
     const [note, setNote] = useState<GmailOutcome | null>(() => gmailOutcome(location.search));
 
     const backFromGoogle = location.search.has("gmail");
+    // Back from Google, what the session said about Gmail predates the callback, so the card
+    // waits for the list rather than show a status the note beside it contradicts.
+    const [returned] = useState(backFromGoogle);
     useEffect(() => {
         if (backFromGoogle) navigate(withoutGmailParam(location.href), { replace: true });
     }, [backFromGoogle, location.href]);
@@ -125,7 +128,10 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
         }
     }
 
-    const line = gmailLine(connection);
+    const settling = returned && loading;
+    const line = settling
+        ? { text: "Checking Gmail…", tone: "neutral" as const }
+        : gmailLine(connection);
     const failed = connection?.status === "failed";
 
     return (
@@ -156,7 +162,7 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
                         </p>
                     </div>
                     <div className="flex items-center gap-1.5">
-                        {!connection || failed ? (
+                        {settling ? null : !connection || failed ? (
                             <Button
                                 ref={connectButton}
                                 variant="primary"
@@ -176,7 +182,7 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
                                       : "Connect Gmail"}
                             </Button>
                         ) : null}
-                        {connection && !confirm ? (
+                        {connection && !confirm && !settling ? (
                             <Button
                                 ref={disconnectButton}
                                 variant="ghost"

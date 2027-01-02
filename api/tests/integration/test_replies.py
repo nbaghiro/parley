@@ -10,7 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, mail, replies, sending, signals
+from app import candidates, mail, people, replies, sending, signals
 from app.db import get_sessionmaker
 from app.providers import fake_outreach
 from app.providers.fake_outreach import FakeGmail
@@ -805,3 +805,42 @@ async def test_a_cancel_waiting_on_a_send_doesnt_undo_it(
             await task
         status = await session.scalar(select(Message.status).where(Message.id == held.id))
         assert status == "sending"
+
+
+async def test_activity_gives_a_reply_one_line_and_a_never_contact_entry_no_repeat(
+    client: AsyncClient, session: AsyncSession, make_user: MakeUser
+) -> None:
+    """An opt-out reads as the reply and the decline that says why. Reading the reply and the
+    never-contact entry made in the same change add nothing to those, so they aren't listed.
+    An entry that declined nobody (they'd already declined) keeps its line."""
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    maya = await outreach.candidate(session, setup, stage="contacted")
+    person = await outreach.person_of(session, maya)
+    row = await replies.record_reply(
+        session, candidate=maya, person=person, channel="email", body="Please stop emailing me."
+    )
+    await session.commit()
+    t = await replies.owned_reply(session, setup.user, row.id)
+    assert t is not None
+    reading = Reading("opt_out", "Asks to stop.", None)
+    assert await replies.apply_reading(session, user, t, reading) == "opted_out"
+    await session.commit()
+
+    dan = await outreach.candidate(session, setup, name="Dan Ray", stage="declined")
+    await people.stop_contact(
+        session, await outreach.person_of(session, dan), "bounced", actor="system", why="Bounced"
+    )
+    await session.commit()
+
+    entries = (await client.get("/api/activity")).json()["entries"]
+    lines = [(e["text"], e["why"]) for e in entries]
+    assert [line for line in lines if "Maya" in line[0]] == [
+        ("Maya Okafor declined", "Asked not to be contacted"),
+        ("Maya Okafor replied", None),
+    ]
+    assert [line for line in lines if "Dan" in line[0]] == [
+        ("Dan Ray has an address that bounced", None)
+    ]

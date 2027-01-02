@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from app import decisions, outreach, replies, searches, sending, signals
+from app import candidates, decisions, outreach, replies, searches, sending, signals
 from app.activities.common import email_recruiter, post, uid
 from app.activity import GUARDED, record
 from app.agents import guard, work
@@ -248,7 +248,7 @@ async def look(inp: LookIn) -> CandidateView:
             name=p.name,
             stage=c.stage,
             search_status=s.status,
-            paused=u.paused_at is not None or s.status == "paused" or c.paused_at is not None,
+            paused=candidates.is_paused(u, s, c),
             # An excluded person is done with like one on the never-contact list.
             do_not_contact=p.do_not_contact is not None or excluded(rules, p) is not None,
             taken_over=taken_over is not None,

@@ -28,6 +28,7 @@ from app import (
     candidates,
     checks,
     decisions,
+    drafts,
     outreach,
     replies,
     scoring,
@@ -78,7 +79,7 @@ class PersonCard(CardData):
     # The next step in words, in the recruiter's time zone: "Follow-up to Priya sends Thu 9:00 AM
     # unless Priya replies".
     next_step_line: str
-    # They're paused, or everything is.
+    # They're paused, their search is, or everything is (`candidates.is_paused`).
     paused: bool
     # The approved email waiting to go (its day or the grace period), which `cancel` stops.
     waiting_message_id: str | None
@@ -136,7 +137,9 @@ async def something_to_send(
     session: AsyncSession, c: Candidate, s: Search, user: User, waiting: Message | None
 ) -> bool:
     """Whether Send now has anything to act on: an approved email waiting, a sequence step
-    not yet drafted, or the check-in a "not now" reply asked for."""
+    not yet drafted, or the check-in a "not now" reply asked for. The intro is drafted as soon
+    as someone is approved, so when the recruiter approves it first (Review everything, Approve
+    intros, or a LinkedIn intro) there's nothing to bring forward until it's written."""
     if waiting is not None:
         return True
     if c.stage in ("approved", "contacted"):
@@ -150,7 +153,14 @@ async def something_to_send(
             )
             .limit(1)
         )
-        return held is None and await outreach.sent_steps(session, c.id) < len(rules.sequence)
+        if held is not None:
+            return False
+        n = await outreach.sent_steps(session, c.id)
+        if n >= len(rules.sequence):
+            return False
+        if n > 0:
+            return True
+        return rules.sequence[0].channel == "email" and drafts.gate_for(rules, 0) == "approve"
     if c.stage == "replied":
         latest = await session.scalar(
             select(Message.intent)
@@ -206,7 +216,7 @@ async def card(session: AsyncSession, user: User, c: Candidate, p: Person, s: Se
         do_not_contact=p.do_not_contact,
         next_step=step,
         next_step_line=status.step_line(step, p.name, tz),
-        paused=c.paused_at is not None or user.paused_at is not None,
+        paused=candidates.is_paused(user, s, c),
         waiting_message_id=str(waiting.id) if waiting else None,
         decision_id=str(chosen.id) if chosen else None,
         handoff_why=str(handoff_d.payload.get("why") or "") if handoff_d else None,

@@ -219,6 +219,23 @@ async def test_pausing_everything_reads_as_paused_on_each_search_and_person(
     assert row["paused"] is False
 
 
+async def test_pausing_a_search_reads_as_paused_on_each_of_its_people(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    search, _ = await _held_send(session, user)
+    assert (await client.post(f"/api/searches/{search.id}/pause")).status_code == 200
+    [row] = (await client.get("/api/people")).json()["people"]
+    assert row["paused"] is True
+    assert (await card(client, row["card_key"]))["paused"] is True
+
+    assert (await client.post(f"/api/searches/{search.id}/resume")).status_code == 200
+    [row] = (await client.get("/api/people")).json()["people"]
+    assert row["paused"] is False
+    assert (await card(client, row["card_key"]))["paused"] is False
+
+
 async def _put(client: AsyncClient, **changes: object) -> None:
     rules = (await client.get("/api/settings")).json()
     r = await client.put("/api/settings", json={**rules, **changes})

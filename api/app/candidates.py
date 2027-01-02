@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import decisions, scoring, signals
 from app.people import engaged, excluded
 from app.refusals import ActionRefused, BadArgs, CardNotFound
-from app.shapes import Brief, Verdict, effective_rules
+from app.shapes import Brief, NextStep, Verdict, effective_rules
 from app.stage import IN_OUTREACH, set_stage
 from app.tables import Actor, Candidate, Decision, Json, Message, Person, Search, Stage, User
 
@@ -41,6 +41,8 @@ FROM: dict[Choice, frozenset[Stage]] = {
     "skip": frozenset({"new", "approved"}),
     "undo": frozenset({"approved", "skipped"}),
 }
+# The next step of someone just approved, before their workflow's first look.
+WRITING_INTRO = "Writing the intro"
 STAGE_WORDS: dict[Stage, str] = {
     "new": "waiting for a decision",
     "approved": "approved",
@@ -59,6 +61,14 @@ def parse_id(raw: object) -> uuid.UUID:
         return uuid.UUID(str(raw))
     except ValueError:
         raise CardNotFound from None
+
+
+def is_paused(user: User, search: Search, candidate: Candidate) -> bool:
+    """Nothing runs for this candidate: everything is paused, their search is, or they are. The
+    candidate workflow, the person sheet and the People list all read it from here."""
+    return (
+        user.paused_at is not None or search.status == "paused" or candidate.paused_at is not None
+    )
 
 
 async def owned(
@@ -274,12 +284,14 @@ async def approve(
     why: str,
     run_id: uuid.UUID | None = None,
 ) -> bool:
-    """Approve one candidate and start their workflow."""
+    """Approve one candidate and start their workflow. Until the workflow says what it's
+    waiting for, the next step reads as the intro being written, which is its first move."""
     changed = await set_stage(
         session, candidate, "approved", actor=actor, why=why, name=person.name, run_id=run_id
     )
     if changed:
         engaged(person)
+        candidate.next_step = NextStep(kind="none", label=WRITING_INTRO)
         signals.start_candidate(session, candidate.id)
     return changed
 

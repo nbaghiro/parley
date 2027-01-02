@@ -167,18 +167,29 @@ def _people(n: int) -> str:
 
 
 async def describe(session: AsyncSession, rows: Sequence[Activity]) -> dict[uuid.UUID, str | None]:
-    """The recruiter's words for each row, by row id; None for a row with no wording. Names
-    and titles are looked up once per page."""
+    """The recruiter's words for each row, by row id; None for a row with no wording, or one
+    whose news another row on the page already carries. Names and titles are looked up once per
+    page."""
     c_ids = {r.candidate_id for r in rows if r.candidate_id}
     s_ids = {r.search_id for r in rows if r.search_id}
     names: dict[uuid.UUID, str] = {}
+    person_of: dict[uuid.UUID, uuid.UUID] = {}
     if c_ids:
-        found = await session.execute(
-            select(Candidate.id, Person.name)
+        people = await session.execute(
+            select(Candidate.id, Person.name, Person.id)
             .join(Person, Person.id == Candidate.person_id)
             .where(Candidate.id.in_(c_ids))
         )
-        names = dict(found.all())
+        for cid, name, pid in people.all():
+            names[cid] = name
+            person_of[cid] = pid
+    # A never-contact entry that declined someone in the same change: the decline line says
+    # why, so the entry's own line would repeat it.
+    declined = {
+        (str(person_of[r.candidate_id]), r.created_at)
+        for r in rows
+        if r.verb == "candidate.declined" and r.candidate_id in person_of
+    }
     titles: dict[uuid.UUID, str] = {}
     if s_ids:
         found = await session.execute(select(Search.id, Search.title).where(Search.id.in_(s_ids)))
@@ -189,6 +200,12 @@ async def describe(session: AsyncSession, rows: Sequence[Activity]) -> dict[uuid
             names.get(row.candidate_id, "") if row.candidate_id else ""
         )
         title = titles.get(row.search_id, "") if row.search_id else ""
+        if (
+            row.verb == "person.do_not_contact"
+            and (str(row.data.get("person_id")), row.created_at) in declined
+        ):
+            out[row.id] = None
+            continue
         out[row.id] = text_for(row, name or "a candidate", title or "a search")
     return out
 
@@ -240,7 +257,8 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
         ),
         "message.failed": f"Held back the {label} to {name}",
         "message.received": f"{name} replied",
-        "reply.read": f"Read {name}'s reply",
+        # The reply has its own line ("Maya replied"), and what Parley did about it has one.
+        "reply.read": None,
         "reply.taken_over": f"Took over the conversation with {name}",
         "handoff.handled": f"Marked the hand-off of {name} handled",
         "search.created": f"Created {title}",

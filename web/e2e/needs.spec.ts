@@ -45,6 +45,12 @@ test("a sourcing round asks about people; one is approved, one skipped, and the 
     await expect(one).toBeVisible();
     await one.getByRole("button", { name: "Approve", exact: true }).click();
     await expect(one.getByRole("status")).toHaveText(`Approved ${must(first).person_name}.`);
+    // The intro is being written, or already waits for the recruiter under Approve intros, so
+    // there's nothing for Send now to act on.
+    await expect(one.getByTestId("next-step")).toContainText(
+        /^(Writing the intro|Waiting for you)/,
+    );
+    await expect(one.getByRole("button", { name: "Send now" })).toHaveCount(0);
 
     const two = personCard(page, must(second).person_name);
     await two.getByRole("button", { name: "Skip", exact: true }).click();

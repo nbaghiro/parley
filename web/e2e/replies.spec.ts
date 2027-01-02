@@ -276,9 +276,18 @@ test("an opt-out puts the person on the never-contact list, confirms it once, an
         "Unsubscribed. Parley won't contact them again.",
     );
 
+    // One line for the reply and one for the decline that says why. Reading the reply and the
+    // never-contact entry made with the decline would only repeat them.
     await openAs(page, account, "/activity");
     const main = page.getByRole("main");
-    await expect(main).toContainText(`${name} asked not to be contacted again`);
+    const lines = main.getByRole("listitem");
+    await expect(lines.filter({ hasText: `${name} declined` })).toHaveCount(1);
+    await expect(lines.filter({ hasText: `${name} declined` })).toContainText(
+        "Asked not to be contacted",
+    );
+    await expect(lines.filter({ hasText: `${name} replied` })).toHaveCount(1);
+    await expect(main).not.toContainText(`Read ${name}'s reply`);
+    await expect(main).not.toContainText(`${name} asked not to be contacted again`);
     await expect(main).not.toContainText("opted_out");
 });
 

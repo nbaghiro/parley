@@ -44,7 +44,7 @@ from sqlalchemy import ColumnElement, Select, Text, cast, func, or_, select, tex
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from app import outreach, signals
+from app import candidates, outreach, signals
 from app.db import get_sessionmaker
 from app.settings import get_settings
 from app.stage import IN_OUTREACH
@@ -97,7 +97,8 @@ def _searches() -> Ids:
 
 def _working() -> Ids:
     # A finished candidate workflow leaves next_step at "none"; one that never started left it
-    # empty (SQL null, or JSON null in rows written before the column stored None as null).
+    # empty (SQL null, or JSON null in rows written before the column stored None as null), or
+    # as Approve left it ("Writing the intro", until the workflow's first look).
     kind = func.coalesce(Candidate.next_step["kind"].astext, "")
     return (
         select(Candidate.id)
@@ -105,7 +106,10 @@ def _working() -> Ids:
         .where(
             Candidate.stage.in_(IN_OUTREACH),
             Search.status.in_(OPEN),
-            or_(kind != "none", Candidate.next_step["label"].astext == "Paused"),
+            or_(
+                kind != "none",
+                Candidate.next_step["label"].astext.in_(("Paused", candidates.WRITING_INTRO)),
+            ),
             _live(Candidate.user_id),
         )
     )

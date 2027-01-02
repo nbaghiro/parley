@@ -54,9 +54,9 @@ async def test_starts_searches_candidates_and_mailboxes_that_should_run(
 async def test_a_candidate_whose_next_step_was_cleared_is_started_again(
     session: AsyncSession, make_user: MakeUser, sent: RecordingClient
 ) -> None:
-    """Moving someone back from approved clears their next step. Approved again with the start
-    lost, the worker starts them. A row written before the column stored None as SQL null holds
-    JSON null instead, and is started too."""
+    """Moving someone back from approved clears their next step, and approving them again
+    shows the intro being written. With the start lost, the worker starts them. A row written
+    before the column stored None as SQL null holds JSON null instead, and is started too."""
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup, name="Maya Okafor")
     p = await outreach.person_of(session, c)
@@ -67,7 +67,8 @@ async def test_a_candidate_whose_next_step_was_cleared_is_started_again(
         text("update candidate set next_step = 'null'::jsonb where id = :id"), {"id": legacy.id}
     )
     await session.commit()
-    assert c.next_step is None
+    assert c.next_step is not None
+    assert (c.next_step.kind, c.next_step.label) == ("none", candidates.WRITING_INTRO)
 
     await reconcile.reconcile()
 
