@@ -1,1 +1,1 @@
-"""Adapters for external services (plan section 9). Tests fake every one of them."""
+"""Adapters for external services (`.docs/integrations.md`). Tests fake every one of them."""

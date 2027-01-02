@@ -1,5 +1,5 @@
-/* The people card (plan 5, d2's candidate card): scored people with a one-line reason each,
-   select some or all, then approve or skip them together. A name opens the candidate sheet.
+/* The people card (product.md, Cards; d2's candidate card): scored people with a one-line reason
+   each, select some or all, then approve or skip them together. A name opens the candidate sheet.
    After a decision, the status line offers Undo, which moves the same people back to waiting.
 
    Keyboard, once a row has focus: J or the down arrow and K or the up arrow move between rows,

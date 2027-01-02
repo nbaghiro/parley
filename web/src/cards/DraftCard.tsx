@@ -1,4 +1,4 @@
-/* The draft card (plan 5, M4; d2's draftCard): a message Parley wrote, waiting for the
+/* The draft card (product.md, Cards; d2's draftCard): a message Parley wrote, waiting for the
    recruiter. An email is approved here and the worker sends it from Gmail once the send checks
    pass. A LinkedIn note is never sent by Parley: Copy and open puts the note on the clipboard and
    opens the person's profile, the recruiter sends it there, then marks it sent. An InMail works

@@ -1,9 +1,8 @@
 # Testing
 
 How Parley is tested: the tiers, how to run each and what each costs, the product flows and the
-spec that proves each one, the workflow histories, and how the live tier stays away from real
-people. The plan these tiers come from, and the results of the round that built them, are in
-`testing-plan.md`.
+spec that proves each one, the workflow histories, how the live tier stays away from real
+people, and how review rounds are run.
 
 ## The tiers
 
@@ -256,14 +255,10 @@ CI and the pre-commit hook both check them.
   `PDL_API_KEY` and `NEON_API_KEY` from the repository's Actions secrets. A job whose secrets
   are missing is skipped with a notice when the run was started by hand, and fails on the
   nightly schedule so a lost secret is seen. Gmail, Findymail and MillionVerifier stay fake. The
-  live journey spends up to 10 PDL credits a run against a free plan of 100 a month, so the
-  nightly run includes it only when the repository variable `LIVE_E2E_NIGHTLY` is `true`.
+  live journey spends up to 10 PDL credits a run, so the nightly run includes it only when the
+  repository variable `LIVE_E2E_NIGHTLY` is `true`. Each secret is set only on the steps that use
+  it, so the dependency installs, which run third-party code, can't read them.
 - **`flake.yml`** runs nightly (Flakiness, below).
-
-The first push ended in `startup_failure` during a GitHub Actions incident that afternoon. The
-first real run, on 2026-12-08, passed six of nine jobs. The other three found a schema whose
-enum order depended on the Python version, a workflow test whose count could trail a send in
-flight, and an e2e wait too short for CI's runners. All three are fixed.
 
 ## Coverage
 
@@ -335,7 +330,7 @@ API:
 |---|---|---|
 | `app/agents/profiles.py` | 52% | the model reading a pasted profile when the parser can't |
 | `app/e2e.py` | 60% | prepares the e2e database; run by `make e2e` |
-| `app/temporal.py` | 64% | the Temporal client and the signal path; plan section 3.4 |
+| `app/temporal.py` | 64% | the Temporal client and the signal path (Workflows, below) |
 | `app/routes/dev.py` | 65% | development-only routes, refused in production |
 | `app/agents/tools/planner.py` | 70% | the largest uncovered block by count |
 | `app/cards/reply.py` | 73% | the reply card's actions |
@@ -362,10 +357,10 @@ Most of the functions still uncovered (107 of 192 at that gate) are the `() => u
 passes to `.catch` after an action whose own handler already shows the error. They run only when
 that promise fails, so a click the specs make still leaves them at 0.
 
-### What this round added
+### Where coverage matters most
 
-The plan says to start with code that sends mail, spends credits or touches another
-recruiter's data:
+New tests start with code that sends mail, spends credits or touches another recruiter's data.
+These suites cover it:
 
 - `api/tests/integration/test_sending.py`: every way Gmail can refuse a send (daily and rate
   limits, an outage, a revoked grant, no answer, a rejected message), a grant that can't be
@@ -405,7 +400,7 @@ the real activities, against Postgres, FakeLLM and the fake providers: 208 tests
   running workflow, and a deleted account; state carried across continue-as-new by the
   candidate, search and mailbox workflows.
 
-What the tests hold the code to, and where it differs from the plan:
+What the tests hold the code to:
 
 - **A signal Temporal can't take is dropped, not delivered later.** `TemporalClient.send` tries
   three times on UNAVAILABLE, DEADLINE_EXCEEDED or RESOURCE_EXHAUSTED, then `signals.deliver`
@@ -416,8 +411,7 @@ What the tests hold the code to, and where it differs from the plan:
   next re-read of Postgres (`RECHECK`, six hours), and reconcile, hourly in the worker, starts a
   workflow whose start was dropped and wakes a search whose Find more was dropped (the request
   is stored with the search, so the round still runs, once). A dropped `send_now` or
-  `rules_changed` loses its meaning: the send goes at its usual time. The plan expected delivery once Temporal is back; the test
-  asserts what the code does.
+  `rules_changed` loses its meaning: the send goes at its usual time.
 - **A raised credit allowance isn't a workflow signal.** `searches.set_rules` restarts approved
   people's sequences and signals `rules_changed` to the search.
 - **Activities have no heartbeats.** A worker that dies is noticed when the activity's
@@ -472,20 +466,14 @@ every time) in the job summary, and fails the job. It also fails when Playwright
 running a test, such as a web server that didn't start or a spec that didn't load. Playwright
 never retries, in CI or locally, so a test that passes only on a second try fails the run.
 
-On 2026-12-07 the e2e suite ran three times over (543 passed, 0 failed) and the workflow tests
-three times (103 passed each time), with no flaky test. Earlier that day one full workflow run in
-about eight failed: when a signal and a time skip overlapped, Temporal's time-skipping server
-logged "invalid history builder state" and the skip timed out. The tests now wait until the
-workflow has handled what it was sent (`Flow.settle` in `api/tests/workflows/conftest.py`)
-before skipping time.
-
-On 2026-12-28, with the machine's load average between 40 and 140 on 12 cores, a full API run
-hung twice. A skip still landed while a workflow task was open, because only the workflow being
-waited on had settled, and a worker's shutdown waited forever on a poll the test server never
-answered. `Flow.skip` now settles every workflow the test started or signalled first (the
-client notes each one), and the fixture's teardown stops the test server when the worker hasn't
-stopped within 30 s, which ends the poll. `faulthandler_timeout` in `api/pyproject.toml` prints
-every thread's stack for a test still running after five minutes, so a hang in CI says where.
+Two rules in the workflow tests keep Temporal's time-skipping server steady. When a signal and
+a time skip overlap, the server can log "invalid history builder state" and the skip times out,
+so `Flow.skip` (`api/tests/workflows/conftest.py`) first settles every workflow the test started
+or signalled, waiting until each has handled what it was sent (the client notes each one). And
+a worker's shutdown can wait forever on a poll the test server never answers, so the fixture's
+teardown stops the test server when the worker hasn't stopped within 30 s.
+`faulthandler_timeout` in `api/pyproject.toml` prints every thread's stack for a test still
+running after five minutes, so a hang in CI says where.
 
 ## Migrations
 
@@ -552,7 +540,7 @@ for Neon Auth (every code is 000000), not Neon itself. Real Neon Auth is checked
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
 | Sign-up and verify | `neon/signin.spec.ts` "a new recruiter signs up with a password and the emailed code, and lands on Today", "signing up with an address that has an account goes to sign in, with the address kept"; `auth.spec.ts` "a new address signs up and lands on Today" | `integration/test_sign_in.py` test_sign_up_verify_and_use_the_session | 6 (stand-in), 7 (`neon-check`), 8 |
-| Password sign-in, a wrong password | `neon/signin.spec.ts` "a recruiter signs in with their password and returns to the page they asked for", "a wrong password and an unknown address get the same answer, and the right password still works" | `test_sign_in.py` test_sign_in_with_a_password, test_a_wrong_password_and_an_unknown_address_answer_alike; lockout and the per-address limit are integration only | 6 |
+| Password sign-in, a wrong password | `neon/signin.spec.ts` "a recruiter signs in with their password and returns to the page they asked for", "a wrong password and an unknown address get the same answer, and the right password still works" | `test_sign_in.py` test_sign_in_with_a_password, test_a_wrong_password_and_an_unknown_address_answer_alike; the per-IP and per-address limits are integration only | 6 |
 | Code sign-in | `neon/signin.spec.ts` "a recruiter signs in with an emailed code instead, after a wrong one" and the two tests after it | `test_sign_in.py` test_sign_in_with_a_code | 6 |
 | Password reset | `neon/signin.spec.ts` "Forgot password sets a new one with a code and signs in, and the old password stops working" | `test_sign_in.py` test_a_reset_signs_in_and_ends_the_other_sessions (a second browser signed out is integration only) | 6 |
 | Google | `neon/signin.spec.ts` "Continue with Google leaves the page and comes back signed in to the page asked for", "cancelling Google comes back to sign in and says so" | `test_sign_in.py` Google tests; real Google is never exercised | 6 |
@@ -641,7 +629,7 @@ checklist goes once all three are. Quiet hours and the daily limit are on Ground
 
 - The real Neon Auth flow through the UI runs only in the hosted check; locally the `neon`
   project uses the stand-in.
-- A second open browser signed out by a password reset, per-account lockout, and a check-in
+- A second open browser signed out by a password reset, the sign-in rate limits, and a check-in
   going out on its own timer (rather than with Send now) are proven at the integration or
   workflow tier only.
 - A rejected People Data Labs key isn't shown to the recruiter, by design: it's Parley's key, so
@@ -710,8 +698,7 @@ Drafting runs in a throwaway `parley_eval_test` database with the email provider
 summary is printed and the full results go to `api/evals/results/`, which isn't committed.
 `ARGS="--llm fake"` runs the harness without calling a model, which is what the backend tests
 do. The profiles, replies and judgements are invented stand-ins, so scoring agreement and kappa
-measure the model against our guess for now (`plan.md` section 15, "Deferred during the
-build").
+measure the model against our guess for now (`plan.md`, Open work).
 
 ### Keeping the live tier away from real people
 
@@ -737,21 +724,18 @@ contacted has to hold in code, not only in configuration.
 - **Spending is capped.** The journey sets the search's allowance to 10 credits, and
   `api/app/pdl_credits.py` refuses to start below 20 credits left in either PDL pool.
 
-On 2026-12-07:
+What a run cost on 2026-12-07, on one MacBook:
 
 | Check | Result | Cost |
 |---|---|---|
 | `make neon-check` | 35 of 35 passed | Free (Neon `dev`, throwaway users removed) |
 | `make smoke-llm` | 8 of 8 passed, Claude Opus 5.5 and Gemini 3.5 Flash Lite | 3,511 Claude and 1,645 Gemini tokens |
-| `make e2e-live`, first run | 6 passed, then "Approve and send" timed out | 8 PDL search credits |
-| `make e2e-live`, after the fix | 11 of 11 passed in 2.4 minutes; Gmail step skipped (not set up) | 8 PDL search credits; 326,307 tokens across the 13 agent runs |
+| `make e2e-live` | 11 of 11 passed in 2.4 minutes; Gmail step skipped (not set up) | 8 PDL search credits; 326,307 tokens across the 13 agent runs |
 | `make eval ARGS="--limit 1"` | briefs 10/10, scoring 10/10, drafts 10/10, replies 1/1 | Not printed by the eval |
 
-The first live run failed because the spec never turned off quiet hours. The default is 19:00 to
-08:00 Toronto time and the run was in the evening there, so the approved intro was held until
-08:00 and the send step timed out. The fake-tier journey already turns quiet hours off; the live
-spec now does the same in its first step. PDL went from 36 search credits to 20 over the two
-runs, so the next run is the last the guard allows this month.
+The live spec turns quiet hours off in its first step, as the fake journey does, so a run in the
+evening doesn't hold the approved intro until morning. The PDL plan and its credits are in `pdl.md`
+(Log).
 
 ## Hosted smoke
 
@@ -786,3 +770,49 @@ cd web && PARLEY_ENV_DIR=/tmp/prodenv npx vite build --outDir /tmp/parley-dist -
 API_URL=http://localhost:8033 PARLEY_ENV_DIR=/tmp/prodenv npx vite preview --outDir /tmp/parley-dist --port 8035
 make hosted-check URL=http://localhost:8035 HOSTED_AUTH=stand-in
 ```
+
+## Rules
+
+- **No test emails a real person.** Every tier uses fake providers except the opt-in live Gmail
+  step, which can only reach `LIVE_TEST_INBOX`.
+- **No secret in a log**, a file under version control, a CI log or a test report.
+- **Every product surface has Playwright coverage against the real API and Postgres**: the
+  public site, every sign-in path, every screen, every card type and each of its actions, the
+  candidate sheet, Settings and Ground rules, keyboard shortcuts, empty, loading and error
+  states, and both themes where the screen follows the theme. A change isn't done until the
+  surfaces it adds or changes are covered (Product flows, above).
+- **`page.route` only injects failures**, holds a request back to show a loading state, or stubs
+  a third-party page. `scripts/check-e2e-mocks.mjs` fails a `route.fulfill` that answers 2xx with
+  a JSON body made up in a spec; a deliberate exception says `e2e-mocks: allow` and why.
+- **Fix the code under test when a test finds a bug.** Change a test only when it encodes
+  behaviour we meant to change, and say so in the commit.
+- **Neon: the `dev` branch only**, except the hosted check, which uses `main` for its own
+  throwaway user. Never another project in the Galleo org.
+
+## Review rounds
+
+A full review of the project runs at least two rounds of review, fixes and verification, then a
+cleanup pass and the final checks, against the tiers above.
+
+1. **Baseline.** Read `CLAUDE.md`, `product.md`, `plan.md` and the doc for each area, run
+   `make confirm`, and note existing failures and timings.
+2. **Round one: normal use.** Walk the product as a new recruiter, a returning one and an
+   operator supporting a failed job. Start from a job description: review the plan, source and
+   score candidates, inspect a draft, approve it, deliver through the fake mailbox and process a
+   reply, under each autonomy level. Check the person's timeline, Needs you, the mailbox records
+   and the scheduled follow-ups agree.
+3. **Round two: challenge the repaired system.** Race two approvals, disconnect Gmail before a
+   send, lose a send's answer, restart the worker, and deliver a duplicate reply. Check that a
+   reply or opt-out stops the right follow-ups, a second recruiter can't see the first one's
+   data, quiet hours and the daily limit survive retries, and an upgrade mid-workflow still
+   replays. Use the product's own rules to decide what should happen.
+4. **Each finding** is reproduced through the product where possible and confirmed in code,
+   stored rows or workflow history; gets the smallest realistic regression test, shown to fail
+   first; and is fixed where the rule lives, with a neighbouring success case and a negative
+   case run after. Data loss, cross-account exposure, duplicate or unauthorised sends and
+   blocked journeys come first.
+5. **Cleanup** follows `CLAUDE.md`'s coding rules and keeps behaviour the same. The final run is
+   `make confirm`, with coverage compared before and after and the floors kept or raised.
+
+The report leads with release blockers, then what each round found and fixed by user impact,
+the checks run with their pass, fail and skip counts, and what remains unverified.

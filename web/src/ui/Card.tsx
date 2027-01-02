@@ -1,5 +1,5 @@
-/* The card frame every thread card sits in (plan 5): header, body rows and a footer. The `need`
-   variant gets the amber edge and header, used only for things waiting on the recruiter. */
+/* The card frame every thread card sits in (product.md, Cards): header, body rows and a footer. The
+   `need` variant gets the amber edge and header, used only for things waiting on the recruiter. */
 
 import type { HTMLAttributes, ReactNode, Ref } from "react";
 

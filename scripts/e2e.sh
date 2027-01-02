@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The end-to-end stack (agent-runtime.md section 6): `make e2e` runs the Playwright specs against
+# The end-to-end stack (agents.md section 6): `make e2e` runs the Playwright specs against
 # it, and `make e2e-stack` starts it and waits, for `npx playwright test --ui` or poking at it by
 # hand.
 #

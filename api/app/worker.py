@@ -2,7 +2,7 @@
 
 It hosts every workflow and activity on the Temporal task queue (`app.temporal.build_worker`):
 the search, candidate, mailbox and day workflows decide what runs next, and their activities do
-the database writes, Gmail, people providers and model calls (`.docs/agent-runtime.md`).
+the database writes, Gmail, people providers and model calls (`.docs/agents.md`).
 
 Before anything else it waits until the database is at the migrations' head (`wait_for_schema`):
 on Render the API's pre-deploy step runs `alembic upgrade head`, and the worker, built from the

@@ -1,7 +1,7 @@
 """Check that the API's Neon Auth provider still works against the `dev` branch.
 
 The API talks to Neon Auth (Better Auth, run by Neon) itself, through `app.identity.Neon`
-(`.docs/neon-auth-plan.md`). Better Auth's endpoints aren't a published contract, so this script
+(`.docs/auth.md`). Better Auth's endpoints aren't a published contract, so this script
 drives that provider through everything the routes ask of it, on a throwaway address: sign-up,
 the unverified and wrong-password answers the sign-up route tells apart, verifying by code,
 password and code sign-in, a password reset, reading and renewing a session, the JWT checked with
@@ -27,7 +27,7 @@ that the script deletes at the end. Session tokens, JWTs, passwords and the conn
 never printed.
 
 Neon calls need network access, so run it outside any sandbox. The exit status is 1 when any
-check fails. Whether a reset ends older sessions depends on a Neon Auth setting (plan section 5),
+check fails. Whether a reset ends older sessions depends on a Neon Auth setting (auth.md section 5),
 so it's reported as a note rather than a check.
 """
 

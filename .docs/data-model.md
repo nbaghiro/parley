@@ -5,9 +5,10 @@ our discussion of the same date: Parley runs each search end to end, the recruit
 much it does alone, and everything that needs the recruiter collects in Needs you. Agents run on
 Temporal, in Python.
 
-It's built: the baseline migration `api/migrations/versions/20261201_0001_baseline.py` creates
-these tables, and `api/app/tables.py` and `api/app/shapes.py` match this doc. It replaces section 4
-of `plan.md`. Section 8 lists what changed from the MVP's schema.
+It's built: the baseline migration `api/migrations/versions/20261201_0001_baseline.py` created
+these tables and later migrations changed them (`person_email` came with 0006), and
+`api/app/tables.py` and `api/app/shapes.py` match this doc. Section 8 lists what changed from the
+MVP's schema.
 
 ## 1. Where things live
 
@@ -92,7 +93,7 @@ Parley has no table for passwords or sessions. Neon Auth keeps them in the `neon
 the branch `NEON_AUTH_URL` points at, and `auth_id` is the id of the account there. The browser
 holds Neon's session token in the API's first-party `parley_session` cookie; the API exchanges it
 with Neon for a short-lived JWT, which it verifies and caches in memory until a minute before it
-expires ([`neon-auth-plan.md`](neon-auth-plan.md) section 4). A session lasts seven days and
+expires ([`auth.md`](auth.md) section 4). A session lasts seven days and
 renews while it's used. The first verified sign-in creates the `user` row, and later requests copy
 the email from the JWT onto it.
 
@@ -327,12 +328,12 @@ create unique index on turn (user_id, key) where key is not null;
 ```
 
 A `summary` turn folds the older turns of a long conversation into a few paragraphs for the
-model's context (`agent-runtime.md` section 3.2). The web app doesn't show it.
+model's context (`agents.md` section 3.2). The web app doesn't show it.
 
 An `update` turn is something Parley posts on its own, such as "Found 14 people overnight, 5
 above your line" or a hand-off card. Every turn, whatever its kind, is written through one
 function that takes the thread's lock, and background workflows reach it through the
-`post_update` activity (`agent-runtime.md` section 3.4). Each update has an idempotency key, kept
+`post_update` activity (`agents.md` section 3.4). Each update has an idempotency key, kept
 in `key`, unique per recruiter.
 
 The web app styles updates apart from replies to the recruiter, and the model's context marks
@@ -849,7 +850,8 @@ to be confirmed (decision 4 in its section 6).
 ## 8. Changes from the MVP's schema
 
 The MVP had seven tables (`user`, `connection`, `search`, `candidate`, `message`, `log`,
-`block`). The baseline migration replaced them with the nine above:
+`block`). The baseline migration replaced them with nine tables, and 0006 added `person_email`
+for the tenth:
 
 | MVP | Now |
 |---|---|
@@ -875,6 +877,6 @@ of changes.
 - **Calendar connection.** The `calendar` provider is reserved for call booking, which follows
   launch.
 - **Provider-side work not built yet.** No cache of provider responses, and PDL's
-  subject-request opt-outs aren't acted on (see `plan.md` section 15).
+  subject-request opt-outs aren't acted on (`pdl.md` section 8).
 - **Teams.** Everything is scoped by `user_id`. Teams would add an organisation to `user` and
   change the scoping, which this model doesn't do yet.

@@ -77,7 +77,7 @@ faulthandler_timeout = 300
 filterwarnings = ["error"]
 markers = ["migrations: the migration tier (tests/migrations), run by make test-migrations"]
 
-# Coverage for `make test-api` (.docs/testing-plan.md section 3.3). Branch coverage over app/,
+# Coverage for `make test-api` (.docs/testing.md, Coverage). Branch coverage over app/,
 # leaving out the entry points the unit tier can't reach: the live model smoke test runs only as
 # `make smoke-llm`, and the worker's main and the schema export are booted by `make image-check`
 # and `make gen-api`. SQLAlchemy's async engine runs queries in greenlets, so coverage follows

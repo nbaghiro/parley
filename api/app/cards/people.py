@@ -1,4 +1,4 @@
-"""The `people` card (plan section 5): a search's candidates as a scored list.
+"""The `people` card (`.docs/product.md`, Cards): a search's candidates as a scored list.
 
 Ref: `search:<id>[:<filter>[:<limit>]]`, for example `search:0193...:proposed`. Filters:
 

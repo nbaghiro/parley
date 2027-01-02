@@ -6,7 +6,7 @@ handles replies, with the recruiter choosing how much it does without asking.
 
 `README.md` covers running it, and `.docs/README.md` lists the design docs. The ones to read
 before changing behaviour are `.docs/data-model.md` (the tables and the send checks),
-`.docs/agent-runtime.md` (workflows, agents and tools) and `.docs/testing.md` (the test tiers).
+`.docs/agents.md` (workflows, agents and tools) and `.docs/testing.md` (the test tiers).
 
 ## Layout
 

@@ -1,4 +1,4 @@
-"""Who someone is: the conversation with Neon Auth, held by the API (`.docs/neon-auth-plan.md`).
+"""Who someone is: the conversation with Neon Auth, held by the API (`.docs/auth.md`).
 
 Neon Auth (Better Auth, run by Neon) keeps every account: addresses, passwords, codes, Google
 links and sessions. Parley never stores a password. The browser talks only to the API's own
@@ -514,7 +514,7 @@ class Neon:
         if token is None:
             return False
         resp = await self._call("POST", "delete-user", body={}, cookies={NEON_SESSION: token})
-        # Neon answers 404: the endpoint isn't enabled (plan section 9).
+        # Neon answers 404: the endpoint isn't enabled (`.docs/auth.md` section 9).
         return resp.status_code == 200
 
     async def rename(self, token: str, name: str) -> None:

@@ -55,7 +55,7 @@ const TARGET_MAX = 200;
 /** The API refuses more too (`Rules.daily_limit` in api/app/shapes.py). */
 const DAILY_LIMIT_MAX = 200;
 
-/** Canada and the US (plan section 1), in the order a recruiter would scan them. */
+/** Canada and the US (product.md, Decisions), in the order a recruiter would scan them. */
 export const TIME_ZONES: readonly { id: string; label: string }[] = [
     { id: "America/St_Johns", label: "Newfoundland" },
     { id: "America/Halifax", label: "Atlantic" },

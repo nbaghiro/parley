@@ -1,4 +1,4 @@
-"""Parley's turn in a chat (`.docs/agent-runtime.md` section 3.1).
+"""Parley's turn in a chat (`.docs/agents.md` section 3.1).
 
 `POST /api/chat` saves the recruiter's turn and starts `reply` as a background task that feeds a
 queue; the route streams the queue as server-sent events. The run lives in its own task, so a

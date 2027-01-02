@@ -1,4 +1,4 @@
-"""The mailbox workflow's activity (`.docs/agent-runtime.md` section 2.3): read one Gmail
+"""The mailbox workflow's activity (`.docs/agents.md` section 2.3): read one Gmail
 account's history since the last history id, or catch up when the connection now holds another
 address than the one that id belongs to. Each reply on a Parley thread is recorded and its
 candidate's workflow gets `reply_received`; bounces put the person on the never-contact list."""

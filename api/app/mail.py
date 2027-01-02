@@ -1,4 +1,4 @@
-"""The mailbox (`.docs/agent-runtime.md` section 2.3): read a connected Gmail for replies and
+"""The mailbox (`.docs/agents.md` section 2.3): read a connected Gmail for replies and
 bounces.
 
 `sync(connection_id, since=history_id)` is one look at the mailbox, run by the mailbox workflow

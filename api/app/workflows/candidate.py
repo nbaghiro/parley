@@ -1,5 +1,5 @@
 """`CandidateWorkflow` (`candidate:{id}`): one person's sequence in one search, from approval to
-a final stage (`.docs/agent-runtime.md` section 2.2).
+a final stage (`.docs/agents.md` section 2.2).
 
 Each turn of the loop reads the candidate from Postgres (`candidate.look`) and does the one
 thing that's next:

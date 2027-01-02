@@ -1,4 +1,4 @@
-"""Reading a profile the parsers in `app.imports` couldn't (plan section 13, M3).
+"""Reading a profile the parsers in `app.imports` couldn't (`.docs/agents.md` section 4.1).
 
 LinkedIn's pages and PDFs change, and a recruiter may paste a profile from somewhere else. When
 the deterministic parser finds no name, or a name but no title and no career, the import asks

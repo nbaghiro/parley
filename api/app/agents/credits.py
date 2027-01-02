@@ -1,4 +1,4 @@
-"""Provider credits per search (`.docs/agent-runtime.md` section 4.5).
+"""Provider credits per search (`.docs/agents.md` section 4.5).
 
 Tools with the `spend` effect (searching people, enriching a profile, finding or verifying an
 email) charge the run (`RunContext.charge`), and the run's `run.finished` row records what it

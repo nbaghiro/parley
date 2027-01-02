@@ -1,4 +1,4 @@
-"""The search workflow's activities (`.docs/agent-runtime.md` section 2.1)."""
+"""The search workflow's activities (`.docs/agents.md` section 2.1)."""
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

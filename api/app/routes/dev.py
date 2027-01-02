@@ -1,4 +1,4 @@
-"""The development issuer (plan section 13, M1a): sign in without Neon Auth.
+"""The development issuer (`.docs/auth.md` section 1): sign in without Neon Auth.
 
 Every route here answers 404 unless `AUTH_DEV_ISSUER=true`, which production refuses at
 startup. They're always mounted, so the OpenAPI schema and the web app's generated types

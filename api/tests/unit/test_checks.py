@@ -1,5 +1,5 @@
 """The time-based send checks, the block list's values, the email as rendered, and unsubscribe
-tokens (plan section 8)."""
+tokens (`.docs/data-model.md` section 4.4)."""
 
 import uuid
 from datetime import UTC, datetime

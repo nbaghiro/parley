@@ -1,6 +1,6 @@
-/* The needs card (plan 5, d2's morning brief): a count and one line each for what's waiting,
-   with Start review and an Open per line. It takes the amber edge while anything waits. Both
-   buttons go to Needs you; the web never posts `open` (see needs.ts). */
+/* The needs card (product.md, Cards; d2's morning brief): a count and one line each for what's
+   waiting, with Start review and an Open per line. It takes the amber edge while anything waits.
+   Both buttons go to Needs you; the web never posts `open` (see needs.ts). */
 
 import type { CardOf } from "@/lib/api/conversation";
 import { navigate } from "@/lib/router";

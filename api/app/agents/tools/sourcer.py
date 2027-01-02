@@ -1,4 +1,4 @@
-"""The Sourcer's tools (`.docs/agent-runtime.md` section 4.2): search, add, import, enrich and
+"""The Sourcer's tools (`.docs/agents.md` section 4.2): search, add, import, enrich and
 score people.
 
 Each tool is a thin wrapper over the domain functions (`app.people`, `app.candidates`,

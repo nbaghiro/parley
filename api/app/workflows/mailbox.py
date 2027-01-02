@@ -1,5 +1,5 @@
 """`MailboxWorkflow` (`mailbox:{connection_id}`): watches one Gmail account while the
-connection is healthy (`.docs/agent-runtime.md` section 2.3).
+connection is healthy (`.docs/agents.md` section 2.3).
 
 Every poll interval it reads Gmail's history since the last history id (`mailbox.sync`), which
 records replies and bounces and signals the candidates' workflows. When the token fails, the

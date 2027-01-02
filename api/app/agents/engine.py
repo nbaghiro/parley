@@ -1,4 +1,4 @@
-"""The agent loop as a pure state machine (`.docs/agent-runtime.md` section 4).
+"""The agent loop as a pure state machine (`.docs/agents.md` section 4).
 
 The neutral conversation model (`UserText`, `AssistantTurn`, `ToolResults`) and the loop's rules
 live here, with no I/O: `step(state, input, limits)` takes what just happened and returns the

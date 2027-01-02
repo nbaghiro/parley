@@ -1,8 +1,8 @@
 # How recruiting and outreach products use Apollo (research notes, 7 December 2026)
 
 Scope: how recruiting products, and the enrichment and outreach tools recruiters use beside
-them, connect to Apollo.io. These notes extend `apollo.md` in this folder and feed the "How
-competitors use Apollo" section of `.docs/apollo.md`. Already known and not repeated here:
+them, connect to Apollo.io. These notes extend `apollo.md` in this folder, and
+`.docs/integrations.md` section 7 summarises them. Already known and not repeated here:
 Apollo's Data Reseller Program and "Reseller" key type, the OAuth partner route for mutual
 customers, Firecrawl as a confirmed reseller, Clay's bring-your-own-account Apollo actions, and
 the internal-use-only standard API terms.

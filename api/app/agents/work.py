@@ -1,5 +1,5 @@
 """The agents' work outside chat, as functions a workflow activity calls
-(`.docs/agent-runtime.md` section 2):
+(`.docs/agents.md` section 2):
 
 - `source_round(search_id)`: the Sourcer finds and scores people for one round; each new
   candidate at or above the fit line is asked about or approved (`app.candidates.propose`).

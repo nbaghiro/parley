@@ -1,4 +1,4 @@
-"""The People Data Labs adapter, against `respx` (plan section 12), the query built from a
+"""The People Data Labs adapter, against `respx` (`.docs/testing.md`), the query built from a
 brief, and the in-process fake used by tests and `make e2e`. Nothing calls a provider."""
 
 import asyncio

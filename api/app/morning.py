@@ -1,4 +1,4 @@
-"""The morning brief (`.docs/agent-runtime.md` section 2.4): written once a day per recruiter,
+"""The morning brief (`.docs/agents.md` section 2.4): written once a day per recruiter,
 and what Today reads back.
 
 Each recruiter's daily schedule starts the day workflow at their `brief_at` in their time zone,

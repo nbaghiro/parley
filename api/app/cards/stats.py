@@ -1,4 +1,4 @@
-"""The `stats` card (plan section 5): the funnel, the reply rate and a 12-day trend.
+"""The `stats` card (`.docs/product.md`, Cards): the funnel, the reply rate and a 12-day trend.
 
 Ref: `search:<id>` for one search, or `user:<id>` for the recruiter's open searches together,
 which also lists each search on a row of its own (the Today table in the design). The numbers

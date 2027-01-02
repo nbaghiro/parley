@@ -1,4 +1,4 @@
-"""The Planner's tools (`.docs/agent-runtime.md` section 4.1).
+"""The Planner's tools (`.docs/agents.md` section 4.1).
 
 The Planner acts for the recruiter: each tool is a thin wrapper over the functions the API's
 buttons call (`app.searches`, `app.cards`), so asking in chat has the same effect as pressing

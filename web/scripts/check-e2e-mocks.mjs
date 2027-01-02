@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Keeps the end-to-end specs on the real stack (plan section 12). `route.fulfill` may only
+/* Keeps the end-to-end specs on the real stack (.docs/testing.md, Rules). `route.fulfill` may only
    inject a failure (a 4xx or 5xx), stub a third-party page such as linkedin.com (HTML), or edit a
    real answer it fetched first (`{ response, ... }`). A 2xx JSON body made up in a spec would be
    product data the API never returned, so it fails `npm run lint`.

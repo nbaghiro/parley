@@ -1,4 +1,4 @@
-"""Each request in `.docs/agent-runtime.md` section 3.3, end to end through `POST /api/chat`
+"""Each request in `.docs/agents.md` section 3.3, end to end through `POST /api/chat`
 with the scripted Planner: what chat asks for has the same effect as the button."""
 
 import uuid

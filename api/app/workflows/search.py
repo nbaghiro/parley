@@ -1,5 +1,5 @@
 """`SearchWorkflow` (`search:{id}`): keeps a running search's pipeline at its target, from Start
-to Close (`.docs/agent-runtime.md` section 2.1).
+to Close (`.docs/agents.md` section 2.1).
 
 Each turn of the loop reads the search (`search.look`):
 

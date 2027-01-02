@@ -1,4 +1,4 @@
-"""The candidate workflow's activities (`.docs/agent-runtime.md` section 2.2).
+"""The candidate workflow's activities (`.docs/agents.md` section 2.2).
 
 `look` reads everything the workflow decides on, in one go, so the workflow never keeps state
 Postgres doesn't have. The rest act, each idempotent through a key: drafts are keyed

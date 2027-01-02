@@ -1,4 +1,4 @@
-"""People search on Parley's own People Data Labs key (`.docs/connections.md` section 3).
+"""People search on Parley's own People Data Labs key (`.docs/integrations.md` section 3).
 
 The adapter (`app.providers.pdl`, ported from Sourcewell's `ext/pdl.py`) speaks a small
 contract:
@@ -33,7 +33,7 @@ NAMES: dict[str, str] = {
     "gmail": "Gmail",
 }
 
-# Parley works in Canada and the United States (plan section 1).
+# Parley works in Canada and the United States (`.docs/product.md`, Decisions).
 COUNTRIES = ("canada", "united states")
 
 

@@ -16,14 +16,14 @@ import {
     type Schemas,
 } from "./helpers";
 
-/* Gmail on the real stack (plan 9, M4). Connecting starts with GET /api/connections/gmail/start,
-   which answers with the consent URL. The e2e API runs with fake providers and no Google client,
-   so its consent URL goes straight to the web app's /connect/gmail with a fake code, the way
-   Google would after the recruiter allows access. That page posts the code and state to
-   POST /api/connections/gmail/callback with the recruiter's sign-in; the API checks the state was
-   started by the same recruiter, seals the fake token and answers where to go, which is the page
-   the connection started from with ?gmail=connected. Disconnecting removes the connection.
-   Nothing here reaches Google. */
+/* Gmail on the real stack (integrations.md section 4). Connecting starts with GET
+   /api/connections/gmail/start, which answers with the consent URL. The e2e API runs with fake
+   providers and no Google client, so its consent URL goes straight to the web app's /connect/gmail
+   with a fake code, the way Google would after the recruiter allows access. That page posts the
+   code and state to POST /api/connections/gmail/callback with the recruiter's sign-in; the API
+   checks the state was started by the same recruiter, seals the fake token and answers where to go,
+   which is the page the connection started from with ?gmail=connected. Disconnecting removes the
+   connection. Nothing here reaches Google. */
 
 const CALLBACK = "/api/connections/gmail/callback";
 

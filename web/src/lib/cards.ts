@@ -1,7 +1,7 @@
-/* Card data, shared by every place a card appears (plan 5: the same card shows in the thread,
-   on Today, on Needs you and in the sheet). Each ref is fetched once through GET /api/cards,
-   batched across the cards that mount together, and an action's refreshed card replaces it
-   everywhere at once. Cards are kept by key (`plan:search:0193...`). */
+/* Card data, shared by every place a card appears (product.md, Cards: the same card shows in the
+   thread, on Today, on Needs you and in the sheet). Each ref is fetched once through GET
+   /api/cards, batched across the cards that mount together, and an action's refreshed card replaces
+   it everywhere at once. Cards are kept by key (`plan:search:0193...`). */
 
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 

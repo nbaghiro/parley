@@ -1,4 +1,4 @@
-"""The Writer's tools (`.docs/agent-runtime.md` section 4.3): read the thread, find and verify
+"""The Writer's tools (`.docs/agents.md` section 4.3): read the thread, find and verify
 email addresses, draft the next message, answer a reply, and read a reply's intent.
 
 Each is a thin wrapper over the domain functions (`app.outreach`, `app.drafts`,

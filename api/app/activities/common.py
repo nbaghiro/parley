@@ -1,6 +1,6 @@
 """Activities every workflow uses, and the helpers behind them.
 
-- `post_update`: Parley posts in a thread on its own (`.docs/agent-runtime.md` section 3.4),
+- `post_update`: Parley posts in a thread on its own (`.docs/agents.md` section 3.4),
   through `app.turns.write_turn`, keyed so a retried activity posts once.
 - `set_next_step`: mirrors what a candidate workflow is waiting for into
   `candidate.next_step`, the line the web app shows.

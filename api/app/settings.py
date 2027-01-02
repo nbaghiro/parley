@@ -160,11 +160,11 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     findymail_api_key: str = ""
     # People Data Labs, the people search every recruiter's searches run on
-    # (`.docs/connections.md` section 3). Unset, sourcing only scores imported people.
+    # (`.docs/integrations.md` section 3). Unset, sourcing only scores imported people.
     pdl_api_key: str = ""
     millionverifier_api_key: str = ""
 
-    # Neon Auth (plan section 13, M1a). The API verifies the JWTs Neon issues for a session
+    # Neon Auth (`.docs/auth.md`). The API verifies the JWTs Neon issues for a session
     # cookie against `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the
     # default is the `dev` branch of the `parley` Neon project, and production points at `main`.
     neon_auth_url: str = NEON_DEV_AUTH_URL
@@ -280,14 +280,14 @@ class Settings(BaseSettings):
 
     # Tokens one recruiter's agent runs may spend per day, in their time zone, summed from the
     # `run.finished` activity rows. Past it, agent work pauses until tomorrow and the chat says
-    # so (`.docs/agent-runtime.md` section 4.5).
+    # so (`.docs/agents.md` section 4.5).
     daily_tokens: int = Field(2_000_000, ge=1)
     # A chat thread's context is folded into a summary turn once its turns pass this many
     # tokens (estimated), keeping the newest `fold_keep` turns as they are.
     fold_tokens: int = Field(12_000, ge=200)
     fold_keep: int = Field(6, ge=2, le=40)
 
-    # Temporal (`.docs/agent-runtime.md`): the dev server from docker compose locally, Temporal
+    # Temporal (`.docs/agents.md`): the dev server from docker compose locally, Temporal
     # Cloud in production, where TEMPORAL_API_KEY turns on TLS and API-key auth.
     temporal_address: str = "localhost:8036"
     temporal_namespace: str = "default"

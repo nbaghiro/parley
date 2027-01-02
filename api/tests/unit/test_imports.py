@@ -1,4 +1,4 @@
-"""The import parsers on samples shaped like what LinkedIn produces (plan section 12).
+"""The import parsers on samples shaped like what LinkedIn produces (`.docs/testing.md`).
 
 The samples in tests/fixtures/imports/ are invented people in LinkedIn's real layouts: the text
 pypdf extracts from the profile PDF, a profile page copied from the browser (with the repeated

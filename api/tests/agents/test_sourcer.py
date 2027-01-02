@@ -3,8 +3,8 @@
 Every record a search returns and every enrichment that matches is charged to the search, so
 these tests pin down what is charged, what is not (a failed lookup, a refusal, a lookup that
 finds nothing), how the remaining allowance caps a search, and that a recruiter can never
-enrich, and so spend credits on, another recruiter's candidate (`.docs/testing-plan.md`
-section 3.3). People Data Labs is the in-process fake, switched on per recruiter.
+enrich, and so spend credits on, another recruiter's candidate (`.docs/testing.md`,
+Coverage). People Data Labs is the in-process fake, switched on per recruiter.
 """
 
 import asyncio

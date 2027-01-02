@@ -1,5 +1,5 @@
 """A faked Neon Auth server for `respx`, shaped by what `scripts/neon_auth_check.py` recorded
-against the `dev` branch (`.docs/neon-auth-plan.md`, section 9).
+against the `dev` branch (`.docs/auth.md`, section 9).
 
 It keeps accounts, codes and sessions in memory and answers the Better Auth endpoints
 `app.identity.Neon` calls, with Neon's status codes, error codes and cookies: the session in

@@ -1,7 +1,7 @@
-/* The candidate sheet (plan 3.2: 560px from the right, d2's .sheet): a modal panel over the
-   thread with a scrim behind it. Radix's dialog keeps focus inside; it has no trigger to give
-   focus back to, so `onClosed` does that. Escape and a click on the scrim close it. On a phone it
-   covers the page. */
+/* The candidate sheet (product.md, Design system: 560px from the right, d2's .sheet): a modal panel
+   over the thread with a scrim behind it. Radix's dialog keeps focus inside; it has no trigger to
+   give focus back to, so `onClosed` does that. Escape and a click on the scrim close it. On a phone
+   it covers the page. */
 
 import type { ReactNode } from "react";
 import { Dialog } from "radix-ui";

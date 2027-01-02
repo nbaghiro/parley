@@ -1,5 +1,5 @@
-/* The file card (plan 5, d2's attachment): the file's name, its page count and its first lines.
-   Open runs the card's `open` action, which returns the whole extracted text. */
+/* The file card (product.md, Cards; d2's attachment): the file's name, its page count and its first
+   lines. Open runs the card's `open` action, which returns the whole extracted text. */
 
 import { useState, type ReactNode } from "react";
 

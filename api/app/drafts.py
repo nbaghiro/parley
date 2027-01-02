@@ -1,5 +1,5 @@
 """Drafting a step of a person's sequence, and the approval gate after it
-(`.docs/agent-runtime.md` section 2.2, steps 1 and 2).
+(`.docs/agents.md` section 2.2, steps 1 and 2).
 
 `draft_step` writes the message for step `n`, keyed `step:{n}`, so a retried draft finds the
 row it wrote before rather than adding another. `gate` then decides whether the recruiter

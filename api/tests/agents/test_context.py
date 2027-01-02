@@ -1,4 +1,4 @@
-"""The context Parley sees in a chat turn (`.docs/agent-runtime.md` section 3.2): its fixed
+"""The context Parley sees in a chat turn (`.docs/agents.md` section 3.2): its fixed
 order, what the subject holds, how the conversation is rendered, and the summary fold."""
 
 from datetime import UTC, datetime, timedelta

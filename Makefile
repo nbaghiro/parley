@@ -251,15 +251,15 @@ e2e-stack:
 	./scripts/e2e.sh --stack
 
 # Opt-in and live: drives app/identity.py's Neon provider against Neon Auth on the dev branch
-# (.docs/neon-auth-plan.md section 9). ARGS="--json PATH" writes the checks and notes.
+# (.docs/auth.md section 9). ARGS="--json PATH" writes the checks and notes.
 neon-check:
 	cd api && $(UV) run python ../scripts/neon_auth_check.py $(ARGS)
 
 seed:
 	cd api && $(UV) run python -m app.demo
 
-# By hand, before changing a prompt, the model or an effort level (plan section 12). Needs
-# ANTHROPIC_API_KEY (or GEMINI_API_KEY with ARGS="--llm gemini") unless ARGS="--llm fake";
+# By hand, before changing a prompt, the model or an effort level (.docs/testing.md, The eval set).
+# Needs ANTHROPIC_API_KEY (or GEMINI_API_KEY with ARGS="--llm gemini") unless ARGS="--llm fake";
 # drafting uses a throwaway parley_eval_test database.
 eval:
 	cd api && $(UV) run python -m app.evals $(ARGS)

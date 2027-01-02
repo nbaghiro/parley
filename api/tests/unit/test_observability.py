@@ -1,4 +1,5 @@
-"""Structured logs, request ids and error reporting (`app.observability`, plan section 13, M6)."""
+"""Structured logs, request ids and error reporting (`app.observability`, `.docs/agents.md` section
+7)."""
 
 import base64
 import io

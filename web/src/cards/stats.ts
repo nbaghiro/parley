@@ -1,4 +1,4 @@
-/* The stats card (plan 5, M6): the funnel, the reply rate and a 12-day trend, for one search
+/* The stats card (product.md, Cards): the funnel, the reply rate and a 12-day trend, for one search
    (`stats:search:<id>`) or for every open search the recruiter runs (`stats:user:<id>`), which
    adds a row per search. No actions. */
 

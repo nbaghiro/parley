@@ -1,4 +1,4 @@
-"""Findymail: find a candidate's email address (plan section 9). A platform key,
+"""Findymail: find a candidate's email address (`.docs/integrations.md` section 3). A platform key,
 `FINDYMAIL_API_KEY`. Whether its terms allow this embedded use is under review: its pricing
 page allows embedding on credit plans, but its acceptable use policy bans use for a third
 party's benefit (`.docs/research/email-data/`).

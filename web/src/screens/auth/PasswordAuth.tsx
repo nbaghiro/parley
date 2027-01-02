@@ -1,5 +1,5 @@
 /* Signing in (/signin), signing up (/signup) and resetting a password (/reset-password), through
-   the API's sign-in routes (.docs/neon-auth-plan.md, section 4). Local builds with the dev
+   the API's sign-in routes (.docs/auth.md, section 4). Local builds with the dev
    adapter show the same screens on top of the dev issuer, with the demo accounts behind a
    shortcut on sign-in and sign-up. Settings links to the reset page to change the password, so
    it stays open to a recruiter who is signed in, and leads back to Settings. The three pages

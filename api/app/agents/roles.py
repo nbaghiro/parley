@@ -1,4 +1,4 @@
-"""One tool registry and the roles that draw from it (`.docs/agent-runtime.md` section 4).
+"""One tool registry and the roles that draw from it (`.docs/agents.md` section 4).
 
 Every tool is defined once, in `app.agents.tools.planner`, `.sourcer` or `.writer`, and lands in
 `REGISTRY` by name. A role is a prompt and an allow-list of tool names: the Planner (Parley in

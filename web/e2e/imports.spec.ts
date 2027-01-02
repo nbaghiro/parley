@@ -32,16 +32,17 @@ import {
 } from "./helpers";
 import { must } from "../src/test/helpers";
 
-/* Adding people to a live search (plan 2, M3) on the real stack, from the search's composer: a
-   pasted LinkedIn profile, LinkedIn profile URLs (with and without a people search to fill them
-   in), a LinkedIn "Save to PDF" profile, and CSV exports from LinkedIn Recruiter, Sales Navigator
-   and the connections export. The Planner hands each to import_candidates (FakeLLM scripts that
-   turn), which scores the people and shows them on a people card of everyone waiting ("N new
-   people"). Then the ways an import comes to nothing: a CSV with no columns Parley knows, text
-   that isn't a profile, the same person twice, and a closed search. And what credits change: a
-   paste of URLs fills in only as many profiles as the search has credits for, and a CSV, which
-   costs none, still imports once they're spent. A file larger than one scoring batch is scored in
-   full by the search's workflow, and someone already in another search stays one person.
+/* Adding people to a live search (product.md, A search over its life) on the real stack, from the
+   search's composer: a pasted LinkedIn profile, LinkedIn profile URLs (with and without a people
+   search to fill them in), a LinkedIn "Save to PDF" profile, and CSV exports from LinkedIn
+   Recruiter, Sales Navigator and the connections export. The Planner hands each to
+   import_candidates (FakeLLM scripts that turn), which scores the people and shows them on a people
+   card of everyone waiting ("N new people"). Then the ways an import comes to nothing: a CSV with
+   no columns Parley knows, text that isn't a profile, the same person twice, and a closed search.
+   And what credits change: a paste of URLs fills in only as many profiles as the search has credits
+   for, and a CSV, which costs none, still imports once they're spent. A file larger than one
+   scoring batch is scored in full by the search's workflow, and someone already in another search
+   stays one person.
 
    The `started` demo account has a live Payments search with nobody in it yet, so every person on
    the card came from the import under test. */

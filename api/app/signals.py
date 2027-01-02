@@ -1,4 +1,4 @@
-"""Telling workflows what changed, after the change is committed (`.docs/agent-runtime.md`).
+"""Telling workflows what changed, after the change is committed (`.docs/agents.md`).
 
 The API and the domain code change Postgres first. A workflow that should act on the change is
 told afterwards: `queue(...)` records a signal (or a start) on the session, and once the

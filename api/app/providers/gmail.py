@@ -1,4 +1,5 @@
-"""Gmail: the recruiter's own mailbox, for sending approved email (plan sections 8 and 9).
+"""Gmail: the recruiter's own mailbox, for sending approved email (`.docs/integrations.md` section
+4).
 
 Connecting is Google's OAuth consent screen, a grant of its own, separate from signing in. The
 scopes are `gmail.send` and `gmail.readonly` (the mailbox workflow reads replies and bounces

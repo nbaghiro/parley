@@ -57,7 +57,7 @@ the work. Locally Temporal is the dev server from `docker-compose.yml`, in the `
 namespace on the `parley` task queue. It keeps its state in memory, so after restarting the
 container, restart the worker too: as it starts, it sets each recruiter's daily schedule and
 starts any workflow that should be running. Without a worker the API still works, but nothing
-is sourced, drafted or sent. [`.docs/agent-runtime.md`](.docs/agent-runtime.md) describes each
+is sourced, drafted or sent. [`.docs/agents.md`](.docs/agents.md) describes each
 workflow.
 
 ### Ports
@@ -84,7 +84,7 @@ local `SECRET_KEY`, plain http URLs, `LLM=fake` or `FAKE_PROVIDERS`.
 The switches that matter most locally:
 
 - `LLM` picks the model provider for every agent role: `anthropic`, `gemini` or `fake` (the
-  scripted FakeLLM, which needs no key). `.docs/agent-runtime.md` section 5 covers the per-role
+  scripted FakeLLM, which needs no key). `.docs/agents.md` section 5 covers the per-role
   overrides and the model names.
 - `FAKE_PROVIDERS=true` swaps Gmail, People Data Labs, Findymail and MillionVerifier for
   in-process fakes. `.docs/testing.md` ("The fakes") lists their modes.
@@ -115,7 +115,7 @@ Postgres. Deleting an account, and clearing a password set before an address was
 need `NEON_AUTH_DATABASE_URL` set to the `dev` branch's connection string; the comment above it
 in `.env.example` says how to get one. It carries a password, so it goes in `.env` only.
 
-`.docs/neon-auth-plan.md` has the sign-in design and the protocol notes.
+`.docs/auth.md` has the sign-in design and the protocol notes.
 
 ## Tests
 
@@ -174,5 +174,5 @@ make revision m="add table"  # autogenerate a migration from app/tables.py
 
 [`.docs/README.md`](.docs/README.md) indexes the docs. Before changing behaviour, read
 [`data-model.md`](.docs/data-model.md) (the tables and the send checks),
-[`agent-runtime.md`](.docs/agent-runtime.md) (workflows, agents, cards and tools) and
+[`agents.md`](.docs/agents.md) (workflows, agents, cards and tools) and
 [`testing.md`](.docs/testing.md) (the test tiers).

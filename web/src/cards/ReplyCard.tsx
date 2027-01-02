@@ -1,9 +1,9 @@
-/* The reply card (plan 5, M5; d2's reply card and reply draft): a candidate's reply, what Parley
-   read in it, and the answer it drafted. Sending approves the answer, and the worker sends it
-   on the same thread once the send checks pass. A reply that came on LinkedIn is answered on
-   LinkedIn, which Parley can't send on: the recruiter copies the answer, sends it there, and
-   marks it sent. Taking over stops Parley from answering or following up with this person;
-   "Not now" closes the reply without an answer.
+/* The reply card (product.md, Cards; d2's reply card and reply draft): a candidate's reply, what
+   Parley read in it, and the answer it drafted. Sending approves the answer, and the worker sends
+   it on the same thread once the send checks pass. A reply that came on LinkedIn is answered on
+   LinkedIn, which Parley can't send on: the recruiter copies the answer, sends it there, and marks
+   it sent. Taking over stops Parley from answering or following up with this person; "Not now"
+   closes the reply without an answer.
 
    Keyboard, while the card has focus: A sends the answer (marks it sent, on LinkedIn), E edits
    it, O opens the person's timeline. While editing, Ctrl+Enter (Cmd+Enter on a Mac) saves and Escape cancels. */

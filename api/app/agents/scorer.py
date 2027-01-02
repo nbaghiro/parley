@@ -1,4 +1,4 @@
-"""Scoring candidates against the rubric (`.docs/agent-runtime.md` section 4.4).
+"""Scoring candidates against the rubric (`.docs/agents.md` section 4.4).
 
 One structured-output request per candidate (`output_config.format`, effort `medium`) returns a
 verdict for every rubric line: `met`, `partial` or `missed`, with the evidence from the profile.

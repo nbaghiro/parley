@@ -1,6 +1,6 @@
-/* The stats card (plan 5, d2's pipeline card and the morning brief's table): the funnel as bars,
-   the reply rate in the header, and replies per day over the last 12 days. The recruiter-wide
-   card adds a row per search that opens it. No actions. */
+/* The stats card (product.md, Cards; d2's pipeline card and the morning brief's table): the funnel
+   as bars, the reply rate in the header, and replies per day over the last 12 days. The
+   recruiter-wide card adds a row per search that opens it. No actions. */
 
 import type { CardOf } from "@/lib/api/conversation";
 import { navigate } from "@/lib/router";

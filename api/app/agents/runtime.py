@@ -1,4 +1,4 @@
-"""The agent runtime (`.docs/agent-runtime.md` section 4).
+"""The agent runtime (`.docs/agents.md` section 4).
 
 A *run* is one role (Planner, Sourcer or Writer) working on one trigger: the model gets the
 role's tools, the runtime executes each tool it asks for, sends the results back in one user

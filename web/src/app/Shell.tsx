@@ -38,7 +38,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
     useEffect(() => refreshWhenShown(), []);
 
     // ⌘K (Ctrl+K) toggles the command panel; N starts a new search from anywhere outside a text
-    // field (plan 3.3).
+    // field (product.md, Design system).
     useEffect(() => {
         function onKey(event: KeyboardEvent) {
             if (

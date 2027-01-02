@@ -1,4 +1,4 @@
-"""The live tier's two safety catches (testing-plan.md section 3.8), checked without reaching
+"""The live tier's two safety catches (`.docs/testing.md`, Live), checked without reaching
 anyone.
 
 - The PDL credit guard: `PDLProvider.credits` reads each pool's balance from a `HEAD` PDL bills

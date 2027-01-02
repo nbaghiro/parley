@@ -1,5 +1,6 @@
-/* Gmail (plan 9, M4): the recruiter connects their own Gmail so approved emails send from it and
-   replies can be read. The grant is Google's OAuth consent screen, separate from signing in.
+/* Gmail (integrations.md section 4): the recruiter connects their own Gmail so approved emails send
+   from it and replies can be read. The grant is Google's OAuth consent screen, separate from
+   signing in.
 
    The API's routes are bearer-authenticated, so the browser can't simply be pointed at the start
    route. Instead:

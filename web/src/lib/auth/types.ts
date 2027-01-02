@@ -1,6 +1,6 @@
 /* The sign-in methods the web app can use. Production signs in through the API's own routes
    (/api/auth/*), which talk to Neon Auth and keep the session in the first-party
-   `parley_session` cookie (.docs/neon-auth-plan.md, section 4). With VITE_AUTH_PROVIDER=dev the
+   `parley_session` cookie (.docs/auth.md, section 4). With VITE_AUTH_PROVIDER=dev the
    app swaps in a local adapter that asks the API's dev issuer for a bearer token, which is what
    most of Playwright drives. */
 

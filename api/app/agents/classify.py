@@ -1,4 +1,4 @@
-"""Reading a candidate's reply (plan sections 7.2 and 7.3): one structured-output request at
+"""Reading a candidate's reply (`.docs/agents.md` section 4.4): one structured-output request at
 effort `low` that returns the intent, a one-line summary and the hand-off rule it matches.
 
 What the model returns is checked: a hand-off rule that isn't one of the recruiter's (or the

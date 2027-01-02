@@ -20,7 +20,7 @@ function Spans({ spans }: { spans: Span[] }) {
     );
 }
 
-/** Parley's prose: 17px Newsreader at 1.6 (plan 3.2). */
+/** Parley's prose: 17px Newsreader at 1.6 (product.md, Design system). */
 export function Prose({ text, children }: { text: string; children?: React.ReactNode }) {
     const blocks = parseProse(text);
     return (

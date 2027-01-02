@@ -1,5 +1,6 @@
-/* The composer (plan 3.3): an auto-growing textarea, an attach button, the line saying what
-   Parley may do on its own, and send. Suggestion chips sit above it when there are any. */
+/* The composer (product.md, Design system): an auto-growing textarea, an attach button, the line
+   saying what Parley may do on its own, and send. Suggestion chips sit above it when there are any.
+   */
 
 import {
     useLayoutEffect,

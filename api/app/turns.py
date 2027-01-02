@@ -6,7 +6,7 @@ turns on its own when something is worth telling the recruiter ("Found 14 people
 with no turn from the recruiter before them. A `summary` turn folds the older turns of a long
 conversation for the model's context; the web app never shows it (`visible`).
 
-`write_turn(...)` is the one writer for Parley's own updates (`.docs/agent-runtime.md` section
+`write_turn(...)` is the one writer for Parley's own updates (`.docs/agents.md` section
 3.4): it takes the thread's advisory lock, the same lock a chat turn holds while it runs, so an
 update lands after the turn in progress, and an update with a `key` is written once whatever
 retries happen.

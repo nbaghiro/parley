@@ -1,4 +1,4 @@
-"""The day workflow's activities (`.docs/agent-runtime.md` section 2.4), one per job, each safe
+"""The day workflow's activities (`.docs/agents.md` section 2.4), one per job, each safe
 to run twice on the same day:
 
 - `brief`: the morning brief in the Today conversation, once per local date.

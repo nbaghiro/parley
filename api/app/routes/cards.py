@@ -1,4 +1,4 @@
-"""Cards (plan section 5): reading them and running their actions.
+"""Cards (`.docs/product.md`, Cards): reading them and running their actions.
 
 A card's key is `type:ref`, for example `plan:search:0193...` (see `app.cards.base`).
 

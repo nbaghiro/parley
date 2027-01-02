@@ -1,4 +1,4 @@
-"""Signing in, and the signed-in recruiter (`.docs/neon-auth-plan.md`, section 4).
+"""Signing in, and the signed-in recruiter (`.docs/auth.md`, section 4).
 
 The browser calls these routes on its own origin, and the API talks to Neon Auth
 (`app.identity`). A session that opens is kept in the `parley_session` cookie
@@ -689,7 +689,7 @@ class UserOut(BaseModel):
 
 
 class ConnectionSummary(BaseModel):
-    """Only the provider and status are ever returned (plan section 10)."""
+    """Only the provider and status are ever returned (product.md, Privacy and compliance)."""
 
     provider: Provider
     status: ConnectionStatus
@@ -727,7 +727,7 @@ async def me(user: auth.CurrentUser, session: Session) -> Me:
 
 
 async def delete_identity(request: Request, auth_id: str) -> None:
-    """Delete the account at Neon Auth too. Neon's `delete-user` isn't enabled (plan section 9),
+    """Delete the account at Neon Auth too. Neon's `delete-user` isn't enabled (auth.md section 9),
     so when it refuses, the row in `neon_auth."user"` goes instead, which takes its sessions and
     linked accounts with it. That row is in NEON_AUTH_DATABASE_URL's database, or DATABASE_URL's
     when that's the branch Neon Auth runs on; the role needs DELETE on it. A development account

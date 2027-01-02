@@ -1,5 +1,5 @@
-"""Reading mail for the mailbox sync (plan section 8, M5): replies, bounces and complaints, from
-sample messages shaped the way Gmail, Outlook and a feedback loop write them."""
+"""Reading mail for the mailbox sync (`.docs/agents.md` section 2.3): replies, bounces and
+complaints, from sample messages shaped the way Gmail, Outlook and a feedback loop write them."""
 
 import uuid
 from pathlib import Path

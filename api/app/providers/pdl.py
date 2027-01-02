@@ -6,11 +6,11 @@
   company.
 
 Every address PDL gives is kept: the work email (`work_email`), the recommended personal one
-(`recommended_personal_email`) and the rest of `personal_emails` (plan section 10). No photo is
-mapped. A response at 400 or above raises `ProviderError` with its
-status: 401 and 403 are a refused key, 402 a key out of credits for the month, and 429 PDL's
-per-minute limit (10 searches a minute by default), with any wait it gives; PDL documents no
-`Retry-After`, so without one the caller waits out `RATE_WINDOW`.
+(`recommended_personal_email`) and the rest of `personal_emails` (`.docs/product.md`, Privacy and
+compliance). No photo is mapped. A response at 400 or above raises `ProviderError` with its status:
+401 and 403 are a refused key, 402 a key out of credits for the month, and 429 PDL's per-minute
+limit (10 searches a minute by default), with any wait it gives; PDL documents no `Retry-After`, so
+without one the caller waits out `RATE_WINDOW`.
 
 `credits()` reads what the key has left this month, per credit pool (`search`, `enrich`), from
 the `x-totallimit-remaining` header PDL puts on every answer. It sends a bare `HEAD` to each

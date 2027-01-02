@@ -4,7 +4,7 @@ the production rule that nothing goes out unverified, and a reply's thread that 
 another recruiter.
 
 This is the code that puts email in front of real people, so every branch that decides whether
-a message goes, waits or stops has a test here (`.docs/testing-plan.md` section 3.3). Gmail is
+a message goes, waits or stops has a test here (`.docs/testing.md`, Coverage). Gmail is
 the in-process fake: its refresh token steers it (`fake-refresh-dailylimit` answers like a
 mailbox over Gmail's sending limit, and so on).
 """

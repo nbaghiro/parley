@@ -1,7 +1,7 @@
 # Parley: agent runtime
 
 How Parley's agents run in the final product, written 2026-12-01. It builds on
-`product-vision.md` (what the recruiter sees) and `data-model.md` (the tables). It's built: the
+`product.md` (what the recruiter sees) and `data-model.md` (the tables). It's built: the
 Temporal worker in `api/app/worker.py` replaced the MVP's polling worker in commit `b26fb07`.
 
 Agents run on Temporal, in Python, with Postgres as the product's source of truth. Each agent
@@ -454,7 +454,7 @@ as one conversation with Parley.
 A card in a turn is `{type, ref}`, such as `{"type": "plan", "ref": "search:<id>"}`, and the API
 addresses one by its key, `type:ref`. `GET /api/cards?ref=plan:search:<id>` returns its current
 data, and `POST /api/act {verb, ref, args}` runs one of its actions and returns the refreshed
-card. Each type is one module in `api/app/cards/`, and `plan.md` section 5 says what each shows.
+card. Each type is one module in `api/app/cards/`, and `product.md` (Cards) says what each shows.
 A key naming a type Parley doesn't know loads as an `unavailable` card.
 
 | Card | Ref | Actions |
@@ -561,9 +561,9 @@ from LinkedIn, LinkedIn profile URLs one per line, the PDF LinkedIn generates ("
 or a CSV export from LinkedIn Recruiter, Sales Navigator or the connections export, with columns
 matched by name. Anyone already in the search (the same LinkedIn URL, email or provider id) is
 skipped. Every email address a profile or row gives is kept, personal and work, and someone
-found again gains any address Parley didn't have (plan section 10). Parley writes to a
-personal address first. When the parser can't read a pasted profile or
-a PDF, the model reads it once with structured output (`api/app/agents/profiles.py`). A CSV is
+found again gains any address Parley didn't have (`product.md`, Privacy and compliance). Parley
+writes to a personal address first. When the parser can't read a pasted profile or a PDF, the
+model reads it once with structured output (`api/app/agents/profiles.py`). A CSV is
 shown to the model as a preview, and the tool reads the whole file.
 
 ### 4.2 Sourcer

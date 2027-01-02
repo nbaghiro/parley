@@ -1,5 +1,5 @@
-"""The eval set (plan section 12): `make eval`, run by hand before changing a prompt, the model or
-an effort level.
+"""The eval set (`.docs/testing.md`, The eval set): `make eval`, run by hand before changing a
+prompt, the model or an effort level.
 
 The set lives in `api/evals/`:
 
@@ -11,9 +11,9 @@ The set lives in `api/evals/`:
 - `replies.json`: twenty candidate replies with the intent and hand-off rule a recruiter would
   give them.
 
-The profiles and replies are invented and anonymised, and the judgements are a stand-in written
-for this set, not a recruiter's. So agreement and kappa measure the model against our own guess
-and can't yet catch score drift the way plan section 14 relies on. Replace them with a pilot
+The profiles and replies are invented and anonymised, and the judgements are a stand-in written for
+this set, not a recruiter's. So agreement and kappa measure the model against our own guess and
+can't yet catch score drift the way `.docs/plan.md` (Risks) relies on. Replace them with a pilot
 recruiter's own judgements as they come in, marking each entry `"judged_by": "recruiter"`; the
 checks don't change. Until every entry is marked, the summary says how many are stand-ins.
 

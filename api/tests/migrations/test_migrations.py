@@ -1,5 +1,5 @@
 """The migrations against the models and against real rows (`make test-migrations`, tier 4 of
-`.docs/testing-plan.md`, section 3.5).
+`.docs/testing.md`, Migrations).
 
 The rest of the suite only runs the migrations once, from an empty database to head, so three
 things could break unnoticed:

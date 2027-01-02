@@ -46,7 +46,7 @@
     --shadow-pop: var(--pop);
     --shadow-comp: var(--comp);
 
-    /* Layout sizes from plan section 3.2. */
+    /* Layout sizes from product.md, Design system. */
     --spacing-sidebar: 232px;
     --spacing-sidebar-collapsed: 60px;
     --spacing-column: 720px;
@@ -104,7 +104,7 @@
     }
 }
 
-/* New messages fade up over 200ms; nothing else animates (plan 3.2). */
+/* New messages fade up over 200ms; nothing else animates (product.md, Design system). */
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

@@ -1,6 +1,6 @@
-/* New search (plan 2, step 1): paste a job description or attach it, and Parley replies with a
-   plan in the new search's thread. Sending creates the draft search and opens its thread, which
-   sends the message there. */
+/* New search (product.md, A search over its life, step 1): paste a job description or attach it,
+   and Parley replies with a plan in the new search's thread. Sending creates the draft search and
+   opens its thread, which sends the message there. */
 
 import { useEffect, useRef, useState } from "react";
 

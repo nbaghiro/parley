@@ -2,8 +2,8 @@
    replies, messages, people, suggestions and connections. Its ref is the recruiter (`needs:user:<id>`, or
    `needs:user:<id>:<search id>` for one search).
 
-   `open` is navigation, as on the people card (plan 5): the web goes to Needs you itself, on the
-   tab for that group, and never posts `open`. */
+   `open` is navigation, as on the people card (product.md, Cards): the web goes to Needs you
+   itself, on the tab for that group, and never posts `open`. */
 
 import type { CardOf } from "@/lib/api/conversation";
 import { KINDS, type NeedKind, type Tab } from "@/lib/needs";

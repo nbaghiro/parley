@@ -1,4 +1,4 @@
-"""People's replies (`.docs/agent-runtime.md` section 2.2): recording one, acting on what it
+"""People's replies (`.docs/agents.md` section 2.2): recording one, acting on what it
 says, and the answer.
 
 A reply is an inbound `message` (`direction = 'in'`, `status = 'received'`). The mailbox

@@ -1,4 +1,4 @@
-/* Delete account, at the foot of Settings (.docs/neon-auth-plan.md, decision D6). DELETE
+/* Delete account, at the foot of Settings (.docs/auth.md, decision D6). DELETE
    /api/me stops every workflow, revokes Gmail, removes Parley's rows and files and the sign-in
    account at Neon Auth, and clears the session cookie (.docs/data-model.md, section 6). It can't
    be undone, so the button only works once the recruiter has typed their own address. */

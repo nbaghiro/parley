@@ -1,4 +1,4 @@
-"""Brief parsing (`.docs/agent-runtime.md` section 4.4): a job description in, a search brief
+"""Brief parsing (`.docs/agents.md` section 4.4): a job description in, a search brief
 out.
 
 One structured call returns a `BriefDraft`, and `apply_draft` writes it into the search's

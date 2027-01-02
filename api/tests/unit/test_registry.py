@@ -1,4 +1,4 @@
-"""The tool registry and the roles drawn from it (`.docs/agent-runtime.md` section 4): every tool
+"""The tool registry and the roles drawn from it (`.docs/agents.md` section 4): every tool
 declares its effects and scope, roles are allow-lists, and nothing can send a message."""
 
 import inspect

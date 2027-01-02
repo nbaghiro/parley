@@ -2,7 +2,7 @@
 recruiter.
 
 The browser signs in through the API's own routes (`app.routes.auth`), which talk to Neon Auth
-(`app.identity`, `.docs/neon-auth-plan.md`). The API keeps Neon's session in the first-party
+(`app.identity`, `.docs/auth.md`). The API keeps Neon's session in the first-party
 `parley_session` cookie, and each request is checked like this:
 
 - **The session cookie.** The API asks the provider for the session's JWT and checks it with

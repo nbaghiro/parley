@@ -1,5 +1,5 @@
 """`DayWorkflow` (`user:{id}:day`): one run per recruiter per day, started by a Temporal schedule
-at their `brief_at` in their time zone (`.docs/agent-runtime.md` section 2.4, and
+at their `brief_at` in their time zone (`.docs/agents.md` section 2.4, and
 `app.temporal.day_schedule`).
 
 It writes the morning brief, sends the daily digest, proposes changes to searches that have

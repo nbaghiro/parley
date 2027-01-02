@@ -1,5 +1,5 @@
 """Replaying recorded workflow histories against the current workflow code
-(`.docs/testing-plan.md` section 3.4).
+(`.docs/testing.md`, Workflows).
 
 A running search, sequence or mailbox watch lives for weeks, and every worker that picks one up
 replays its history to rebuild its state. If the code now makes different decisions from the

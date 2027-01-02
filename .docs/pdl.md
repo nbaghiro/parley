@@ -1,7 +1,7 @@
 # People Data Labs: the platform people source
 
 Notes on running PDL as Parley's base people source, on one platform account, written
-2026-12-02. `connections.md` section 3 explains why PDL is a platform account. This doc covers
+2026-12-02. `integrations.md` section 3 explains why PDL is a platform account. This doc covers
 the contract to get, the APIs we use, the costs, the limits and how Parley should call them.
 Facts come from PDL's docs as of this date unless marked otherwise; confirm prices with PDL
 before relying on them. Updated 2026-12-05 with the contract terms and compliance points from
@@ -13,7 +13,7 @@ PDL is the base record for every person Parley finds: their current title and co
 history, skills, location, LinkedIn URL and, on paid plans, work email. Native data the
 recruiter brings (LinkedIn Recruiter exports, uploaded profile PDFs, the Gmail and LinkedIn
 threads, their ATS) is layered on top and wins where it covers the same field, and web
-evidence adds what people have done in public (`connections.md` section 3).
+evidence adds what people have done in public (`integrations.md` section 3).
 
 Why PDL and not another vendor: no recruiting competitor names its profile vendor, but PDL has
 the most public recruiting evidence. It shows hireEZ, SeekOut, Gem, Hunt Club and Phenom on its
@@ -30,11 +30,33 @@ costs.
 - **The question for PDL:** Parley shows people from PDL to its own customers inside the
   product, scored and contacted on their behalf. Is that allowed, on which plan, and at what
   price per record?
-- **Why we must ask.** PDL's standard terms sit in its services subscription agreement, which I
-  couldn't read. Contracts that pass PDL data on to their own customers (for example
-  Firecrawl's PDL schedule) forbid providing PDL data, or anything derived from it, to a third
-  party unless an agreement allows it. Reviews describe product-embedded use as an enterprise
-  contract, with resale rights not included by default.
+- **What the terms say (read 2027-01-02).** Self-serve plans are bound by the same Services
+  Subscription Agreement as signed deals (SSA, effective 2026-08-06), with the Acceptable Data
+  Use Policy (ADUP, 2026-04-02) and the DPA (2026-09-30). There's no app submission or use-case
+  approval: sign-up takes a work email and email verification, and Pro is a card purchase in the
+  dashboard. Only Enterprise goes through sales. What applies to Parley:
+  - SSA 2.2.1(i) lets a customer show PDL data to its own End Users inside its product, but
+    2.6.1 forbids reselling or "otherwise providing access" to third parties. The two pull
+    against each other, so get PDL's written confirmation that a recruiting SaaS on Pro is fine.
+  - 2.6.3: no competing product, and no bulk export or API access to PDL data for our users.
+  - 2.6.4: as a solution provider, Parley's customer terms must carry the ADUP and
+    no-competing-product clauses, and PDL may review them.
+  - 1.3: cached API data is kept no longer than necessary and shown to no more than one End
+    User. Parley keeps people per account today; confirm whether "one End User" is one
+    recruiter or one customer company.
+  - 6.1 and 6.4: cancelling or materially downgrading means deleting all PDL data and signing a
+    Data Deletion Agreement.
+  - 10.6 and DPA 6.1: read PDL's subject request endpoint (`/v5/person/subjectrequest`) at
+    least every 30 days and apply the opt-outs and deletions, and pass on requests Parley gets.
+  - 2.8 and 10: a written security program, breach notice within 72 hours, the IPs and domains
+    where PDL data is stored, and audits.
+  - The ADUP bans any FCRA purpose and using the data "for the purpose of evaluating a consumer
+    for employment". Sourcing and outreach look allowed; ranking candidates by fit comes close,
+    so this needs counsel and PDL's written view.
+  - CAN-SPAM and CASL are Parley's alone (SSA 9.1). No attribution is required, and PDL's marks
+    can't be used without consent.
+  - The free plan returns emails, phones and addresses as true/false flags, so Parley needs Pro
+    or a trial for any search that should find someone to email.
 - **Also ask:**
   - whether one customer's results may be reused for another (a shared cache), or each
     recruiter's people must stay separate (Parley keeps them separate today);
@@ -166,7 +188,7 @@ enrichment that matches.
   state's deletion platform (DROP) at least every 45 days, with penalties of $200 per request
   per day. PDL is on the registry, and so are Juicebox, SeekOut, hireEZ and Findem. Whether
   Parley itself counts as a broker by showing licensed records to its customers is unresolved;
-  it's a question for counsel before launch (`connections.md` section 7).
+  it's a question for counsel before launch (`plan.md`, Open questions).
 - **Buyer's burden.** The CNIL held a buyer of broker data responsible for proving the data was
   collected lawfully (SOLOCAL, 2025). The sourcing warranty in section 2 is how we'd meet that.
 - **FCRA.** A pending class action against Eightfold (filed January 2026) argues that AI
@@ -177,20 +199,36 @@ enrichment that matches.
 
 ## 8. Order of work
 
-1. Talk to PDL sales: the contract questions and terms in section 2 and the free-search claim
-   in section 3.
-2. Counsel on California broker status, the Delete Act and the FCRA, before launch.
-3. Choose the plan, and set the people allowance per Parley plan from the price.
-4. Move to the platform key and remove the `pdl` connection and Apollo. Done 2026-12-05.
-5. Build the credit rules in section 6, with PDL's `work_email` as the first step of the
-   contact waterfall (`connections.md` section 3).
-6. Read the Subject Request API from the DayWorkflow, and publish an opt-out page.
+Getting everything working comes first; these are the steps to meet PDL's terms before paying
+customers use it.
+
+1. Ask PDL in writing: does Pro cover a multi-tenant recruiting SaaS or do they want an Order
+   Form; is "one End User" a recruiter or a customer company; is AI-assisted sourcing
+   "evaluating a consumer for employment"; plus the questions above.
+2. Counsel on the ADUP's employment clause, the FCRA, California broker status and the Delete
+   Act, before launch.
+3. Read the subject request endpoint from the DayWorkflow at least every 30 days: match people
+   in Parley, set `person.do_not_contact`, reduce the record, and log each request applied.
+4. Pass opt-outs and deletion requests Parley receives on to PDL, and publish an opt-out page.
+5. Add the ADUP and no-competing-product clauses to Parley's Terms, and make sure no screen or
+   export hands PDL data out in bulk.
+6. Write down the security program: where PDL data is stored (the IPs and domains for PDL),
+   breach notice within 72 hours, and who answers an audit.
+7. A deletion runbook for ending or downgrading the PDL plan, including the Data Deletion
+   Agreement.
+8. Choose the plan, and set the people allowance per Parley plan from the price.
+9. Move to the platform key and remove the `pdl` connection and Apollo. Done 2026-12-05.
+10. Build the credit rules in section 6, with PDL's `work_email` as the first step of the
+    contact waterfall (`integrations.md` section 3).
+11. Leave out people already elsewhere in the account, not only in the search, before searching
+    and enriching, and cache PDL's responses for a short time (the backend research suggested
+    24 hours) once PDL says whether results may be reused (section 2).
 
 ## Log
 
 | Date | Step | Outcome |
 |---|---|---|
-| | | |
+| 2027-01-02 | Read the SSA, ADUP and DPA; started a 30-day trial with 500 search credits | No approval step; Pro or a trial needed for contact fields; steps 1 to 7 added |
 
 ## Sources
 
@@ -213,3 +251,8 @@ The competitor, legal and registry sources are cited in `research/people-data/re
 - [Firecrawl's PDL data terms](https://www.firecrawl.dev/terms/third-party-data/people-data-labs/I-1.1.0)
 - [ZoomInfo on PDL pricing (third party)](https://pipeline.zoominfo.com/sales/people-data-labs-pricing)
 - [Reseller note on free searches (third party)](https://help-accessautomateoutreach.theaccessgroup.com/en/articles/15348149-pdl-credits-and-enrichment-how-billing-works)
+- [Services Subscription Agreement, effective 2026-08-06](https://privacy.peopledatalabs.com/policies?name=services-subscription-agreement)
+- [Acceptable Data Use Policy, effective 2026-04-02](https://privacy.peopledatalabs.com/policies?name=acceptable-data-use-policy)
+- [Create an account](https://docs.peopledatalabs.com/support/account/create-an-account.md)
+- [Compare plans](https://docs.peopledatalabs.com/support/billing/compare-plans.md)
+- [Data Processing Agreement, effective 2026-09-30](https://privacy.peopledatalabs.com/policies?name=data-processing-agreement)

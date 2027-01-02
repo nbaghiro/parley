@@ -1,4 +1,4 @@
-/* Today (plan sections 1 and 13, M6): the page opens on the centered prompt with the morning
+/* Today (product.md, Screens and Decisions): the page opens on the centered prompt with the morning
    summary and what needs the recruiter, and turns into the Today conversation once they send
    something.
 

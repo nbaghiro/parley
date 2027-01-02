@@ -1,5 +1,5 @@
-"""Scoring with structured output (plan 7.2): what the model returns is checked against the
-rubric, failures leave people unscored, and the daily allowance is respected."""
+"""Scoring with structured output (`.docs/agents.md` section 4.4): what the model returns is checked
+against the rubric, failures leave people unscored, and the daily allowance is respected."""
 
 from datetime import UTC, datetime
 

@@ -1,4 +1,4 @@
-"""Workflows when things go wrong (`.docs/testing-plan.md` section 3.4), on the time-skipping
+"""Workflows when things go wrong (`.docs/testing.md`, Workflows), on the time-skipping
 test server with the real activities: a worker stopped mid-activity, an activity retried after a
 partial write or given up on after its retries, a signal that arrives while an activity runs,
 pause and resume across a timer, Temporal unreachable when the API signals, rows deleted under

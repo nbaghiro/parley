@@ -1,4 +1,4 @@
-"""`/api/connections` (plan sections 6, 9 and 10), which is Gmail alone: People Data Labs,
+"""`/api/connections` (`.docs/integrations.md` section 1), which is Gmail alone: People Data Labs,
 Findymail and MillionVerifier run on Parley's own keys, so a recruiter has no key to save.
 Connecting Gmail covers the start route, the callback the web app posts Google's answer to,
 reconnecting, and disconnecting. The fake Gmail skips the consent screen; one test runs the real

@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 
 import { JOB_DESCRIPTION, MARKETING_HEADING, todayHeading, send, expectStatus } from "../helpers";
 
-/* The hosted smoke test (`make hosted-check URL=...`, .docs/testing-plan.md section 3.9): the
+/* The hosted smoke test (`make hosted-check URL=...`, .docs/testing.md, Hosted smoke): the
    deployed app, end to end through its own screens, with nothing faked. It loads the public
    site, signs up a throwaway address, has Parley draft a search's plan from a description, and
    deletes the account from Settings.

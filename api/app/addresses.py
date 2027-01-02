@@ -1,4 +1,5 @@
-"""A person's email addresses (`.docs/data-model.md` section 2.4, plan section 10).
+"""A person's email addresses (`.docs/data-model.md` section 2.4, `.docs/product.md`, Privacy and
+compliance).
 
 A person can hold several addresses (`person.emails`, `person_email` rows loaded with the
 person), each unique per recruiter, with its kind (`personal` when it's at a personal mail

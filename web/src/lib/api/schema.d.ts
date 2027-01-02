@@ -1176,7 +1176,7 @@ export interface components {
         };
         /**
          * ConnectionSummary
-         * @description Only the provider and status are ever returned (plan section 10).
+         * @description Only the provider and status are ever returned (product.md, Privacy and compliance).
          */
         ConnectionSummary: {
             /**

@@ -1,4 +1,4 @@
-"""The Claude Messages API behind the runtime's `AgentLLM` protocol (plan section 7.2).
+"""The Claude Messages API behind the runtime's `AgentLLM` protocol (`.docs/agents.md` section 5).
 
 Used only outside tests: `LLM=fake` (tests, `make e2e`) swaps in `app.agents.fake.FakeLLM`.
 

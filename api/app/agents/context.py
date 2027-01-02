@@ -1,4 +1,4 @@
-"""The context Parley sees in a chat turn (`.docs/agent-runtime.md` section 3.2).
+"""The context Parley sees in a chat turn (`.docs/agents.md` section 3.2).
 
 Every turn is built in the same order, so the stable parts stay cached between turns:
 

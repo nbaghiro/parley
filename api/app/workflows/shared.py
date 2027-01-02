@@ -1,4 +1,4 @@
-"""What the workflows and their activities pass each other (`.docs/agent-runtime.md` section 2).
+"""What the workflows and their activities pass each other (`.docs/agents.md` section 2).
 
 Plain Pydantic models, so the workflow sandbox can import them and Temporal's Pydantic data
 converter can carry them. Nothing here touches the database.

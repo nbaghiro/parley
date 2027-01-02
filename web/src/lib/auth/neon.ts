@@ -1,4 +1,4 @@
-/* Signing in through the API's routes (/api/auth/*, .docs/neon-auth-plan.md section 4). The API
+/* Signing in through the API's routes (/api/auth/*, .docs/auth.md section 4). The API
    talks to Neon Auth and keeps the session in the `parley_session` cookie, which is HttpOnly and
    on this site's own origin, so the browser holds no token: every request to /api carries the
    cookie on its own, and there is nothing here to refresh.

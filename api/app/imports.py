@@ -1,4 +1,5 @@
-"""Reading candidates from what a recruiter brings from LinkedIn (plan sections 2 and 13, M3).
+"""Reading candidates from what a recruiter brings from LinkedIn (`.docs/product.md`, A search over
+its life).
 
 Three sources, each turned into `Imported` people with a `Profile`:
 
@@ -15,9 +16,10 @@ Three sources, each turned into `Imported` people with a `Profile`:
   connections export (`parse_csv`). Columns are matched by name, so the order doesn't matter,
   and preamble lines above the header are skipped.
 
-Every email address a source gives is kept, personal and work alike (plan section 10); which
-one Parley writes to is decided when it sends (`app.addresses`). LinkedIn URLs are normalised to
-`https://www.linkedin.com/in/<slug>`, which is what de-duplication within a search keys on.
+Every email address a source gives is kept, personal and work alike (`.docs/product.md`, Privacy and
+compliance); which one Parley writes to is decided when it sends (`app.addresses`). LinkedIn URLs
+are normalised to `https://www.linkedin.com/in/<slug>`, which is what de-duplication within a search
+keys on.
 
 These parsers are deterministic and are what the tests check. Pasted text and PDFs go through
 them first; when the parse comes back thin, the model reads the text with a structured-output

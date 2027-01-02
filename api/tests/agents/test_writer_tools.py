@@ -1,7 +1,7 @@
 """The Writer's tools where they spend credits or touch a message that could reach someone
 (`app.agents.tools.writer`): finding and verifying an address, rewriting a draft, and answering
 a reply. The checks here are the ones that keep a run on its own recruiter's candidate, reply
-and draft (`.docs/testing-plan.md` section 3.3). Findymail and MillionVerifier are the
+and draft (`.docs/testing.md`, Coverage). Findymail and MillionVerifier are the
 in-process fakes, steered by the address or company.
 """
 

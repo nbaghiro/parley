@@ -1,4 +1,4 @@
-"""Structured logs and error reporting (plan section 13, M6), for the API and the worker.
+"""Structured logs and error reporting (`.docs/agents.md` section 7), for the API and the worker.
 
 **Logs.** `configure_logging(process)` sends every log record to stdout, one per line. With
 `LOG_FORMAT=json` (the default in production) each line is a JSON object: `ts`, `level`,

@@ -1,5 +1,5 @@
-"""MillionVerifier: check an address before anything is sent to it (plan sections 9 and 14).
-A platform key, `MILLIONVERIFIER_API_KEY`.
+"""MillionVerifier: check an address before anything is sent to it (`.docs/integrations.md` section
+3). A platform key, `MILLIONVERIFIER_API_KEY`.
 
 `GET /api/v3/?api=<key>&email=<address>&timeout=10` answers `{"result": ..., "error": ""}`.
 Parley reads the result as one of three statuses:

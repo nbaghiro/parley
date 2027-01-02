@@ -1,5 +1,5 @@
 """Reaching Temporal: the client, the workflow client the API and activities signal through, the
-daily schedules, and the worker (`.docs/agent-runtime.md` sections 1 and 2).
+daily schedules, and the worker (`.docs/agents.md` sections 1 and 2).
 
 - `connect(settings)` returns a client for `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`, with TLS
   and API-key auth when `TEMPORAL_API_KEY` is set (Temporal Cloud). It uses the Pydantic data

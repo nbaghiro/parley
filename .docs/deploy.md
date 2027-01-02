@@ -69,7 +69,7 @@ file. A change to it is applied with `render services update`.
 ### Gmail while the Google app is in Testing
 
 The Gmail OAuth client asks for `gmail.readonly`, a restricted scope, so until Google verifies
-the app its publishing status is Testing (`.docs/connections.md`). Two things follow:
+the app its publishing status is Testing (`integrations.md`, section 4). Two things follow:
 
 - Only named test users can connect. Add each tester's Google address under the OAuth consent
   screen's test users before they connect Gmail, or Google blocks the consent screen. The limit
@@ -86,7 +86,7 @@ the app its publishing status is Testing (`.docs/connections.md`). Two things fo
 Neon Auth starts with two shared pieces: Google sign-in runs on Neon's Google OAuth client, so
 Google's consent screen names Neon, and sign-up codes, sign-in codes and password resets come
 from Neon's shared sender (`auth@mail.myneon.app`). Replace both before testers sign up
-(`.docs/neon-auth-plan.md`, decisions D4 and D5). The steps follow Neon's
+(`auth.md`, decisions D4 and D5). The steps follow Neon's
 [Set up OAuth](https://neon.com/docs/auth/guides/setup-oauth) and
 [production checklist](https://neon.com/docs/auth/production-checklist) pages as of
 2027-01-02; check them again, since menu names change.
@@ -113,7 +113,7 @@ from Neon's shared sender (`auth@mail.myneon.app`). Replace both before testers 
    --oauth-client-id ... --oauth-client-secret ...`), and `neon neon-auth oauth-provider list`
    then shows the provider as `standard` rather than `shared`.
 4. Sign in with Google on `https://parleyhq.ai` and check that the consent screen says Parley.
-   `.docs/neon-auth-plan.md` section 9, note 7, records that the redirect URI for our own
+   `auth.md` section 9, note 7, records that the redirect URI for our own
    client hadn't been confirmed by a real sign-in; this step confirms it.
 
 **Email sender on `parleyhq.ai`.**
@@ -160,7 +160,7 @@ waits for the API's pre-deploy step.
    worker on placeholder settings, and checks the web bundle holds no development sign-in code
    or localhost URL (`scripts/image_check.sh`).
 2. After the deploy, `make hosted-check URL=https://parley-web-ne1w.onrender.com` runs the hosted
-   smoke test against the live app (`.docs/testing.md`, Hosted smoke). It's run by hand; no
+   smoke test against the live app (`testing.md`, Hosted smoke). It's run by hand; no
    workflow runs it. It needs the neon CLI signed in, and it hasn't been run against Render yet.
 3. The `CLIENT_IP_HEADER` note in `render.yaml` still needs checking after the first deploy:
    that `CF-Connecting-IP` reaches the API, through the web origin's `/api` rewrite too.
@@ -201,8 +201,8 @@ the repository, so nothing here can check it.
    and delete.
 10. **People Data Labs, MillionVerifier, Findymail, Anthropic.** Each key is a live key with
     credit and a spend limit.
-11. **After the deploy.** The API's pre-deploy log shows `alembic upgrade head` reaching 0007,
-    and the worker logs "worker started on parley". `curl https://parleyhq.ai/api/health`
+11. **After the deploy.** The API's pre-deploy log shows `alembic upgrade head` reaching the
+    head revision (0009 today), and the worker logs "worker started on parley". `curl https://parleyhq.ai/api/health`
     answers 200 with `"database":"ok"`, and `curl -sI https://parleyhq.ai/` shows the
     Strict-Transport-Security and Content-Security-Policy headers. Run
     `make hosted-check URL=https://parleyhq.ai`. Check that `CF-Connecting-IP` reaches the API
@@ -255,8 +255,10 @@ restores the provider check but not the `pdl` and `apollo` connections its upgra
 no data. 0005's deletes every `resume` decision. 0006's keeps one address per person (the first
 one that isn't invalid, work addresses after personal ones), drops the other addresses with
 their verification, and drops `message.address`. 0007's drops `message.rfc_id`, so answers to
-replies recorded before it thread under Parley's last email rather than the candidate's. Take a
-Neon branch of `main` before running one.
+replies recorded before it thread under Parley's last email rather than the candidate's. 0008's
+moves every Bounced candidate back to Declined. 0009's drops `message.mailbox`, so after a Gmail
+reconnect the mailbox sync no longer knows which mailbox each thread belongs to. Take a Neon
+branch of `main` before running one.
 
 ### A worker deploy that breaks running workflows
 
@@ -267,7 +269,7 @@ on each affected workflow. Roll the worker back to the previous deploy, which re
 histories as before. If the same deploy also added a patch that running workflows have already
 taken, the older worker can't replay those either (see Rolling back above), so fix forward
 instead. Then guard the change and test it against the recorded histories before deploying
-again (`.docs/testing.md`, "Workflow histories and `workflow.patched`").
+again (`testing.md`, "Workflow histories and `workflow.patched`").
 
 ### A stuck workflow
 

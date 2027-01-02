@@ -1,5 +1,6 @@
-"""The eval set's harness (`app.evals`, plan section 12). These run it against FakeLLM, so they
-check the harness and the data, not the model: `make eval` is what measures Claude."""
+"""The eval set's harness (`app.evals`, `.docs/testing.md`, The eval set). These run it against
+FakeLLM, so they check the harness and the data, not the model: `make eval` is what measures
+Claude."""
 
 import pytest
 

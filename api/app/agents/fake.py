@@ -1,4 +1,4 @@
-"""FakeLLM: a scripted stand-in for the model behind every role (`.docs/agent-runtime.md`
+"""FakeLLM: a scripted stand-in for the model behind every role (`.docs/agents.md`
 section 5).
 
 Tests and the end-to-end stack (`LLM=fake`) use it; nothing in CI calls a live model.
