@@ -328,6 +328,11 @@ describe("PersonCard", () => {
 
         fireEvent.keyDown(window, { key: "a" });
         await screen.findByText("Approved Maya Okafor.");
+        await waitFor(() => {
+            expect(screen.getByRole("button", { name: "Skip" }).hasAttribute("disabled")).toBe(
+                false,
+            );
+        });
         fireEvent.keyDown(window, { key: "s" });
         expect(await screen.findByText("Skipped Maya Okafor.")).toBeTruthy();
     });
