@@ -55,9 +55,10 @@ export function DeleteAccount() {
         <Card className="mt-0">
             <div className="flex flex-col gap-3 p-4 text-[13px]">
                 <p className="m-0 text-mute">
-                    Deleting your account stops every search and sequence, disconnects Gmail, and
-                    removes your searches, people, messages and files from Parley. Emails that were
-                    already sent stay with the people who received them. This can't be undone.
+                    Deleting your account cancels any plan you have straight away, stops every
+                    search and sequence, disconnects Gmail, and removes your searches, people,
+                    messages and files from Parley. Emails that were already sent stay with the
+                    people who received them. This can't be undone.
                 </p>
                 {open ? (
                     <form

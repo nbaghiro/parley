@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { CandidateSheet } from "@/app/CandidateSheet";
 import { CommandPalette } from "@/app/CommandPalette";
 import { GmailReturn } from "@/app/GmailReturn";
+import { billingNote } from "@/lib/api/billing";
 import { refreshWhenShown } from "@/lib/cards";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { readFlag, writeFlag } from "@/lib/storage";
@@ -73,6 +74,8 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
         }),
         [],
     );
+    const note = billingNote(me.user.billing);
+    const ended = me.user.billing.plan === "ended";
     const current = { name: route.name, id: route.name === "search" ? route.id : undefined };
     const sidebar = (mobile: boolean) => (
         <Sidebar
@@ -107,7 +110,27 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
                 <div className="max-md:hidden">{sidebar(false)}</div>
                 <main className="relative flex min-w-0 flex-col overflow-hidden bg-bg">
                     <GmailReturn skip={route.name === "settings" || route.name === "rules"} />
-                    {me.user.paused_at && (route.name === "today" || route.name === "needs") ? (
+                    {note && route.name !== "settings" ? (
+                        <p
+                            role={ended ? "alert" : "status"}
+                            data-testid="billing-note"
+                            className={cx(
+                                "m-0 flex-none border-b px-6 py-2 text-[13px] max-sm:px-4",
+                                ended
+                                    ? "border-bad/30 bg-bad/10 text-bad"
+                                    : "border-line bg-hl text-hl-ink",
+                            )}
+                        >
+                            {note}{" "}
+                            <Link to="/settings#billing" className="font-medium underline">
+                                {ended ? "Choose a plan in Settings" : "Choose a plan"}
+                            </Link>
+                            .
+                        </p>
+                    ) : null}
+                    {me.user.paused_at &&
+                    !ended &&
+                    (route.name === "today" || route.name === "needs") ? (
                         <p
                             role="status"
                             data-testid="paused-note"

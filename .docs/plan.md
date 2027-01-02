@@ -9,8 +9,11 @@ an item here is done, remove it and make sure the doc it belongs to describes th
 The public pages describe Parley as it will work at launch (`product.md`, Decisions), so these
 have to be true before it goes live:
 
-- [ ] **Billing with Stripe**: the trial clock from sign-up, choosing monthly or annual, pausing
-      searches when a trial ends without a plan, cancelling from Settings, renewal and receipts.
+- [ ] **Billing with Stripe**: built in test mode against the fake Stripe ([`billing.md`](billing.md)):
+      the trial from sign-up, Checkout, the Customer Portal, the webhooks, and a trial or plan
+      ending pausing everything until a plan is chosen. Left before launch: the Stripe sandbox and
+      then live mode set up as `billing.md` lists, receipts turned on in Stripe, and handling
+      refunds and disputes.
 - [ ] **The production deploy on Render**: the services get their secrets and are resumed, the
       pre-deploy checklist is worked through, and `make hosted-check` passes against them
       (`deploy.md`).

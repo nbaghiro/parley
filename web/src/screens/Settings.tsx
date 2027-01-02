@@ -1,5 +1,5 @@
 /* Settings: the Gmail Parley sends from, the email footer, when the morning summary is written,
-   the theme, the account, and deleting it. What Parley may do on its own (approval, limits,
+   billing, the theme, the account, and deleting it. What Parley may do on its own (approval, limits,
    quiet hours, hand-off rules, never contact) lives on Ground rules. Both save their own fields
    of the rules through PUT /api/settings (lib/useRulesForm.ts). */
 
@@ -16,6 +16,7 @@ import { ThemeSwitch } from "@/ui/ThemeSwitch";
 import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
 
+import { Billing } from "./Billing";
 import { DeleteAccount } from "./DeleteAccount";
 import { GmailConnection } from "./GmailConnection";
 import { SaveBar, Section, Sentence, inlineInput } from "./RulesParts";
@@ -44,9 +45,9 @@ export function Settings() {
                         Settings
                     </h1>
                     <p className="m-0 mb-2 max-w-[60ch] text-[15px] text-mute">
-                        Your Gmail, your email footer and your account. What Parley may do on its
-                        own (what you approve, limits, hand-off rules and who it never contacts) is
-                        on{" "}
+                        Your Gmail, your email footer, billing and your account. What Parley may do
+                        on its own (what you approve, limits, hand-off rules and who it never
+                        contacts) is on{" "}
                         <Link
                             to="/rules"
                             className="font-medium text-ink underline underline-offset-[3px]"
@@ -122,6 +123,10 @@ export function Settings() {
                         <p className="m-0 mt-2.5 text-[12.5px] text-mute">
                             It opens Today, with what needs you underneath.
                         </p>
+                    </Section>
+
+                    <Section title="Billing" sub="Your trial or plan, through Stripe" id="billing">
+                        <Billing />
                     </Section>
 
                     <Section title="Appearance">

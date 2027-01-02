@@ -180,7 +180,10 @@ the repository, so nothing here can check it.
 3. **Render secrets.** Every `sync: false` value is set: `DATABASE_URL`, `TEMPORAL_API_KEY`,
    `ANTHROPIC_API_KEY`, `PDL_API_KEY`, `MILLIONVERIFIER_API_KEY`, `FINDYMAIL_API_KEY`,
    `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`,
-   `R2_SECRET_ACCESS_KEY` and `SENTRY_DSN`. `GEMINI_API_KEY` only if a role runs on Gemini. Set
+   `R2_SECRET_ACCESS_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`,
+   `STRIPE_PRICE_ANNUAL` and `SENTRY_DSN`. The API and the worker refuse to start without the
+   four Stripe values; a test-mode key (`rk_test_`) starts with a warning that nobody is
+   charged. `GEMINI_API_KEY` only if a role runs on Gemini. Set
    `SENTRY_DSN` so errors reach someone during the test. The services are resumed, and
    auto-deploy is on the branch you expect: merging a pull request may deploy by itself.
 4. **Render, `parley-web`.** The three rewrites and six headers in `render.yaml` exist, since
@@ -200,9 +203,12 @@ the repository, so nothing here can check it.
 9. **Cloudflare R2.** The `parley` bucket exists and the key is scoped to it with read, write
    and delete.
 10. **People Data Labs, MillionVerifier, Findymail, Anthropic.** Each key is a live key with
-    credit and a spend limit.
+    credit and a spend limit. **Stripe** is set up as `billing.md` describes (a sandbox while
+    testing): the two prices, a restricted key, the webhook endpoint at
+    `https://parley-api-enjx.onrender.com/api/stripe/webhook` with its six events, and the
+    Customer Portal.
 11. **After the deploy.** The API's pre-deploy log shows `alembic upgrade head` reaching the
-    head revision (0009 today), and the worker logs "worker started on parley". `curl https://parleyhq.ai/api/health`
+    head revision (0010 today), and the worker logs "worker started on parley". `curl https://parleyhq.ai/api/health`
     answers 200 with `"database":"ok"`, and `curl -sI https://parleyhq.ai/` shows the
     Strict-Transport-Security and Content-Security-Policy headers. Run
     `make hosted-check URL=https://parleyhq.ai`. Check that `CF-Connecting-IP` reaches the API

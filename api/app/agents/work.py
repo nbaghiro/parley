@@ -367,6 +367,7 @@ async def still_running(session: AsyncSession, search: Search, user: User) -> bo
         and fresh.status == "running"
         and who is not None
         and who.paused_at is None
+        and not who.plan_ended(datetime.now(UTC))
     )
 
 
@@ -438,7 +439,7 @@ async def source_round(
         if search is None or search.status != "running":
             return None
         user = await session.get(User, search.user_id)
-        if user is None or user.paused_at is not None:
+        if user is None or user.paused_at is not None or user.plan_ended(datetime.now(UTC)):
             return None
         tz = user.rules.quiet_hours.tz
         if await tokens_today(session, user.id, tz) >= get_settings().daily_tokens:

@@ -26,7 +26,7 @@ from app.agents.llm import get_llm
 from app.db import Base, dispose_engine, get_sessionmaker
 from app.e2e import ensure_database, rebuild_schema
 from app.main import create_app
-from app.providers import storage
+from app.providers import fake_stripe, storage
 from app.providers.fake_outreach import FakeGmail
 from app.providers.gmail import GoogleGmail
 from app.shapes import Rules
@@ -97,6 +97,12 @@ def fresh_mailboxes() -> None:
     shutil.rmtree(storage.local_root() / "fake-gmail", ignore_errors=True)
     FakeGmail.forget()
     GoogleGmail.forget_tokens()
+
+
+@pytest.fixture(autouse=True)
+def fresh_stripe() -> None:
+    """Every test starts with a fake Stripe that has no customers or subscriptions."""
+    fake_stripe.reset()
 
 
 @pytest.fixture(autouse=True)

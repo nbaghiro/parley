@@ -42,6 +42,10 @@ include them either way. With the flag on:
 - `POST /api/dev/day` (signed in) sets the signed-in recruiter's daily schedule in Temporal and
   triggers it now, so the worker runs their DayWorkflow as it would at `brief_at`: the morning
   brief, the digest, and the quiet-search and skip-pattern proposals.
+- `PUT /api/dev/trial {ends_in_days}` (signed in) moves the signed-in recruiter's trial end to
+  that many days from now. At zero or less the trial ends straight away, as the worker's hourly
+  pass would end it: everything pauses for billing. The billing specs use it in place of
+  waiting two weeks.
 - `PUT /api/dev/people-search {mode}` (signed in) sets how the fake People Data Labs answers
   the signed-in recruiter's searches (`off`, `on`, `refused`, `unreachable`, `out-of-credits`,
   `rate-limited`, `empty`, `slow`; see `app.providers.fake_people`). Only with
@@ -61,7 +65,7 @@ import contextlib
 import re
 import secrets
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email import message_from_bytes, policy
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr, make_msgid, parseaddr
@@ -71,8 +75,9 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app import addresses, auth, demo, mail, morning, signals, temporal
+from app import addresses, auth, billing, demo, mail, morning, signals, temporal
 from app.activity import RUN_FINISHED
+from app.billing import BillingOut, billing_out
 from app.checks import gmail_connection
 from app.db import Session, get_sessionmaker
 from app.errors import errors, not_found, problem
@@ -489,6 +494,21 @@ async def dev_day(user: auth.CurrentUser) -> DayStarted:
     schedule_id = day_workflow(user.id)
     await client.get_schedule_handle(schedule_id).trigger()
     return DayStarted(schedule_id=schedule_id)
+
+
+class TrialClock(BaseModel):
+    # Days until the trial ends; zero or less ends it now.
+    ends_in_days: float = Field(ge=-30, le=30)
+
+
+@router.put("/trial", response_model=BillingOut)
+async def dev_trial(body: TrialClock, user: auth.CurrentUser, session: Session) -> BillingOut:
+    """Move the signed-in recruiter's trial end, and end the trial as the worker's pass would
+    when that's now or earlier."""
+    now = datetime.now(UTC)
+    user.trial_ends_at = now + timedelta(days=body.ends_in_days)
+    await billing.settle(session, user)
+    return billing_out(user, now)
 
 
 class PeopleSearchMode(BaseModel):

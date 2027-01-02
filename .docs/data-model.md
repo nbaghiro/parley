@@ -35,8 +35,8 @@ column stores them:
 
 ## 2. Tables
 
-Ten tables. Every row belongs to one recruiter, through `user_id` directly or through its
-search. Postgres 18 with `citext`; ids are `uuidv7()`.
+Ten tables, and `stripe_event`, which records the Stripe webhooks already handled. Every row of
+the ten belongs to one recruiter, through `user_id` directly or through its search. Postgres 18 with `citext`; ids are `uuidv7()`.
 
 | # | Table | Holds |
 |---|---|---|
@@ -76,17 +76,32 @@ create table "user" (
   image              text,                      -- profile photo URL (Neon Auth's, or a demo's)
   rules              jsonb not null default '{}',
   paused_at          timestamptz,               -- "Pause everything": no sends, no new work
+  paused_by          text check (paused_by in ('you','billing')),
   plan               text not null default 'trial' check (plan in ('trial','monthly','annual','ended')),
-  trial_ends_at      timestamptz not null,
-  paid_until         timestamptz,
+  trial_ends_at      timestamptz not null default now() + interval '14 days',
+  paid_until         timestamptz,               -- the paid period's end, or a kept trial's
   stripe_customer_id text unique,
+  stripe_subscription_id text unique,           -- the subscription the plan comes from
+  subscription_status text,                     -- Stripe's status of it: active, past_due, ...
+  cancels_at         timestamptz,               -- when a cancelled plan stops
   created_at         timestamptz not null default now()
+);
+
+create table stripe_event (
+  id         text primary key,                  -- Stripe's event id
+  type       text not null,
+  created_at timestamptz not null default now()
 );
 ```
 
 `rules` holds the recruiter's defaults for every search, and a few settings that only make sense
-for the whole account (section 3.1). Billing is four columns because there is one plan; Stripe
-holds invoices and payment methods. `image` is copied from the sign-in token when it carries a
+for the whole account (section 3.1). Billing is a few columns because there is one plan; Stripe
+holds invoices and payment methods ([`billing.md`](billing.md)). Stripe's webhooks set `plan`,
+`paid_until`, `subscription_status` and `cancels_at` from the subscription as Stripe has it,
+and each event handled is a row in `stripe_event`, written in the same transaction, so a
+redelivery changes nothing. When the trial or plan ends, `plan` is `ended` and "Pause
+everything" goes on with `paused_by = 'billing'`; choosing a plan again lifts only that pause. A
+pause the recruiter turns on is `paused_by = 'you'`. `image` is copied from the sign-in token when it carries a
 photo (a Google sign-in); without one the app shows initials.
 
 Parley has no table for passwords or sessions. Neon Auth keeps them in the `neon_auth` schema of

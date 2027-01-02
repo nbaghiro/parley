@@ -62,9 +62,11 @@ const SECTIONS: LegalSection[] = [
                     verification providers. Parley records where each candidate came from.
                 </P>
                 <P>
-                    <B>Billing information.</B> When you choose a plan, we keep your plan and
-                    billing history. Card details are collected and held by our payment processor,
-                    Stripe; we don't store card numbers.
+                    <B>Billing information.</B> When you choose a plan, we keep your plan, when it
+                    renews or ends, and the ID Stripe gives your billing account. Our payment
+                    processor, Stripe, collects and holds your card details and keeps your invoices
+                    and receipts; we don't store card numbers. We give Stripe your name and email
+                    address so it can send your receipts.
                 </P>
                 <P>
                     <B>Technical information.</B> Logs of activity in your account, your IP address,

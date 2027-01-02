@@ -41,6 +41,10 @@ OWN_ONLY = {
     "POST /api/searches",
     "POST /api/files",
     "POST /api/never-contact",
+    "POST /api/billing/checkout",
+    "POST /api/billing/portal",
+    # Signed by Stripe; it finds the account by the Stripe customer the event names.
+    "POST /api/stripe/webhook",
 }
 
 # Signing in: these act on no recruiter's rows. They take an address, never an id, and answer

@@ -51,6 +51,8 @@ from app.shapes import (
 )
 
 Plan = Literal["trial", "monthly", "annual", "ended"]
+# Who turned on "Pause everything": the recruiter, or billing when the trial or plan ended.
+PausedBy = Literal["you", "billing"]
 Provider = Literal["gmail", "linkedin", "calendar", "findymail", "millionverifier"]
 ConnectionStatus = Literal["ok", "failed"]
 SearchStatus = Literal["draft", "running", "paused", "closed"]
@@ -140,7 +142,10 @@ def _shaped[T](shape: TypeAdapter[T], default: str, *, exclude_none: bool = Fals
 
 class User(Base):
     __tablename__ = "user"
-    __table_args__ = (CheckConstraint(_in("plan", Plan), name="plan"),)
+    __table_args__ = (
+        CheckConstraint(_in("plan", Plan), name="plan"),
+        CheckConstraint(_in("paused_by", PausedBy), name="paused_by"),
+    )
 
     id: Mapped[uuid.UUID] = _id()
     # The Neon Auth user id (the JWT's `sub`).
@@ -152,13 +157,25 @@ class User(Base):
     rules: Mapped[Rules] = _shaped(TypeAdapter(Rules), "{}")
     # "Pause everything": no sends, no new work.
     paused_at: Mapped[datetime | None] = _at()
+    paused_by: Mapped[PausedBy | None] = mapped_column(Text)
     plan: Mapped[Plan] = mapped_column(Text, server_default=text("'trial'"))
     trial_ends_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now() + interval '14 days'")
     )
+    # The end of the period Stripe says is paid for (or the trial it kept, `app.billing`).
     paid_until: Mapped[datetime | None] = _at()
     stripe_customer_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    # The subscription the plan comes from, and its Stripe status (`active`, `past_due`, ...).
+    stripe_subscription_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    subscription_status: Mapped[str | None] = mapped_column(Text)
+    # When a cancelled plan stops: the end of the period already paid for.
+    cancels_at: Mapped[datetime | None] = _at()
     created_at: Mapped[datetime] = _created_at()
+
+    def plan_ended(self, now: datetime) -> bool:
+        """The trial ran out without a plan, or the plan ended (`app.billing`). True from the
+        trial's last moment, before the pass that records it has run."""
+        return self.plan == "ended" or (self.plan == "trial" and self.trial_ends_at <= now)
 
 
 class Connection(Base):
@@ -475,4 +492,14 @@ class Activity(Base):
     # Details, including tokens and provider credits spent.
     data: Mapped[Json] = mapped_column(JSONB, server_default=text("'{}'"))
     run_id: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = _created_at()
+
+
+class StripeEvent(Base):
+    """Each Stripe webhook event handled, so a redelivery changes nothing (`app.billing`)."""
+
+    __tablename__ = "stripe_event"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    type: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()

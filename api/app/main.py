@@ -17,10 +17,12 @@ from app.db import dispose_engine
 from app.decisions import DecisionRefused
 from app.errors import DATABASE_ERRORS, database_unavailable, refused
 from app.observability import RequestLog, configure_errors, configure_logging, internal_error
+from app.providers import fake_stripe
 from app.refusals import ActionRefused, BadArgs, CardNotFound, Changed
 from app.routes import (
     activity,
     auth,
+    billing,
     cards,
     chat,
     connections,
@@ -159,6 +161,8 @@ def create_app() -> FastAPI:
         never_contact.router,
         activity.router,
         unsubscribe.router,
+        billing.router,
+        fake_stripe.router,
     ):
         app.include_router(router)
     return app

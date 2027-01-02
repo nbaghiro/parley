@@ -39,6 +39,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
+import stripe
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import AfterValidator, BaseModel, Field, model_validator
@@ -47,7 +48,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app import auth, crypto, identity, limits, signals
+from app import auth, billing, crypto, identity, limits, signals
+from app.billing import BillingOut, billing_out
 from app.db import Session
 from app.errors import UNAUTHENTICATED, collided, errors, not_found, problem
 from app.identity import IdentityError, NewSession
@@ -58,8 +60,8 @@ from app.tables import (
     Candidate,
     Connection,
     ConnectionStatus,
+    PausedBy,
     Person,
-    Plan,
     Provider,
     Search,
     User,
@@ -683,8 +685,9 @@ class UserOut(BaseModel):
     image: str | None
     # "Pause everything" is on.
     paused_at: datetime | None
-    plan: Plan
-    trial_ends_at: datetime
+    # Who paused everything: `billing` when the trial or plan ended.
+    paused_by: PausedBy | None
+    billing: BillingOut
     created_at: datetime
 
 
@@ -712,8 +715,8 @@ async def build_me(session: AsyncSession, user: User) -> Me:
             name=user.name,
             image=user.image,
             paused_at=user.paused_at,
-            plan=user.plan,
-            trial_ends_at=user.trial_ends_at,
+            paused_by=user.paused_by,
+            billing=billing_out(user, datetime.now(UTC)),
             created_at=user.created_at,
         ),
         rules=user.rules,
@@ -723,6 +726,7 @@ async def build_me(session: AsyncSession, user: User) -> Me:
 
 @router.get("/me", response_model=Me, responses=UNAUTHENTICATED)
 async def me(user: auth.CurrentUser, session: Session) -> Me:
+    await billing.settle(session, user)
     return await build_me(session, user)
 
 
@@ -795,12 +799,23 @@ async def _delete_user(session: AsyncSession, user_id: uuid.UUID) -> None:
             await asyncio.sleep(0.1 * (attempt + 1))
 
 
-@router.delete("/me", status_code=204, responses=UNAUTHENTICATED)
+@router.delete("/me", status_code=204, responses={**UNAUTHENTICATED, **errors(502)})
 async def delete_account(user: auth.CurrentUser, session: Session, request: Request) -> Response:
-    """Delete the account (`.docs/data-model.md` section 6): every workflow and the daily
-    schedule stop, Google's grant is revoked, the files go, the user row goes with everything
-    that hangs off it, and so does the Neon Auth account and its sessions. The cookie is
-    cleared."""
+    """Delete the account (`.docs/data-model.md` section 6): the Stripe subscription is
+    cancelled first (when Stripe can't be reached nothing is deleted, so nobody is charged for an
+    account that's gone), every workflow and the daily schedule stop, Google's grant is revoked,
+    the files go, the user row goes with everything that hangs off it, and so does the Neon Auth
+    account and its sessions. The cookie is cleared."""
+    try:
+        await billing.cancel_for_deletion(user)
+    except (billing.BillingUnavailable, stripe.StripeError) as e:
+        log.warning("cancelling a deleted account's subscription failed: %s", type(e).__name__)
+        raise problem(
+            502,
+            "billing_failed",
+            "Your plan couldn't be cancelled, so your account wasn't deleted. Try again in a "
+            "minute.",
+        ) from e
     why = "The recruiter deleted their account"
     searches = (await session.scalars(select(Search.id).where(Search.user_id == user.id))).all()
     for search_id in searches:

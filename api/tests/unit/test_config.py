@@ -110,6 +110,19 @@ def test_production_refuses_to_send_unverified_or_without_gmail() -> None:
     assert production(google_client_secret="").production_errors() != []
 
 
+def test_production_refuses_to_start_without_stripe() -> None:
+    found = production(stripe_secret_key="", stripe_price_annual="").production_errors()
+    assert any("STRIPE_SECRET_KEY, STRIPE_PRICE_ANNUAL must be set" in e for e in found)
+    assert production(stripe_webhook_secret="").production_errors() != []
+    assert production(stripe_price_monthly="").production_errors() != []
+
+
+def test_production_on_a_stripe_test_key_starts_with_a_warning() -> None:
+    s = production(stripe_secret_key="rk_test_placeholder")
+    assert s.production_errors() == []
+    assert any("test-mode key" in w for w in s.production_warnings())
+
+
 def test_production_without_findymail_starts_with_a_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -149,6 +162,7 @@ def test_fake_providers_takes_all_none_or_a_list() -> None:
         "pdl",
         "findymail",
         "millionverifier",
+        "stripe",
     }
     assert Settings(fake_providers="").fake_providers == set()
     live = Settings(fake_providers="gmail, findymail,millionverifier")

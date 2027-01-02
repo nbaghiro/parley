@@ -20,4 +20,4 @@ export const PLAN = {
 };
 
 /* When the Privacy Policy and Terms last changed. */
-export const LEGAL_UPDATED = "November 29, 2026";
+export const LEGAL_UPDATED = "January 2, 2027";

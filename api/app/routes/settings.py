@@ -18,7 +18,8 @@ against the daily limit, and whether it's quiet hours now (and until when).
 
 `POST /api/settings/pause` and `/resume` set and clear `user.paused_at` ("Pause everything"):
 no sends and no new work until it's resumed. Resuming wakes the workflows of every open search
-and of everyone still in a sequence, so they carry on straight away.
+and of everyone still in a sequence, so they carry on straight away. An account whose trial or
+plan ended can't resume until it chooses a plan (`app.billing`).
 """
 
 import uuid
@@ -33,10 +34,9 @@ from app.activity import record
 from app.auth import CurrentUser
 from app.checks import quiet_until, sends_today
 from app.db import Session
-from app.errors import UNAUTHENTICATED
+from app.errors import UNAUTHENTICATED, errors, problem
 from app.shapes import SEARCH_RULE_KEYS, Rules, RulesChange, dump
-from app.stage import IN_OUTREACH
-from app.tables import Candidate, Message, Search
+from app.tables import Message
 
 router = APIRouter(prefix="/api", tags=["settings"], responses=UNAUTHENTICATED)
 
@@ -126,28 +126,23 @@ async def pause_everything(user: CurrentUser, session: Session) -> Paused:
     if user.paused_at is None:
         user.paused_at = datetime.now(UTC)
         await record(session, user_id=user.id, actor="you", verb="account.paused")
+    # Pausing while billing holds the account makes the pause the recruiter's own, so choosing a
+    # plan doesn't lift it.
+    user.paused_by = "you"
     return Paused(paused_at=user.paused_at)
 
 
-@router.post("/settings/resume", response_model=Paused)
+@router.post("/settings/resume", response_model=Paused, responses=errors(409))
 async def resume_everything(user: CurrentUser, session: Session) -> Paused:
+    if user.plan_ended(datetime.now(UTC)):
+        raise problem(
+            409,
+            "plan_ended",
+            "Your trial or plan has ended, so Parley can't resume. Choose a plan in Settings.",
+        )
     if user.paused_at is not None:
         user.paused_at = None
+        user.paused_by = None
         await record(session, user_id=user.id, actor="you", verb="account.resumed")
-        open_ = (
-            await session.scalars(
-                select(Search.id).where(Search.user_id == user.id, Search.status != "closed")
-            )
-        ).all()
-        for search_id in open_:
-            signals.queue(session, signals.search_workflow(search_id), "resume")
-        working = await session.scalars(
-            select(Candidate.id).where(
-                Candidate.user_id == user.id,
-                Candidate.search_id.in_(open_),
-                Candidate.stage.in_(IN_OUTREACH),
-            )
-        )
-        for candidate_id in working.all():
-            signals.queue(session, signals.candidate_workflow(candidate_id), "resume")
+        await searches.wake_account(session, user.id)
     return Paused(paused_at=None)

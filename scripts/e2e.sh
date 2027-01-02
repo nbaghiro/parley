@@ -157,7 +157,7 @@ export LLM_CHAT='' LLM_SOURCE='' LLM_WRITE='' LLM_CALLS=''
 # belongs in a run of fakes.
 export SEND_REDIRECT='' SENTRY_DSN=''
 if [[ "$LIVE" == 1 ]]; then
-  export LLM="$LIVE_LLM" FAKE_PROVIDERS=gmail,findymail,millionverifier
+  export LLM="$LIVE_LLM" FAKE_PROVIDERS=gmail,findymail,millionverifier,stripe
   export ANTHROPIC_API_KEY="$LIVE_ANTHROPIC_API_KEY" GEMINI_API_KEY="$LIVE_GEMINI_API_KEY" PDL_API_KEY="$LIVE_PDL_API_KEY"
   # A day lasts 24 minutes, a send's grace period two seconds, a mailbox poll three seconds (two,
   # raised to the mailbox workflow's minimum), and a running search tops itself up every 2.8

@@ -290,6 +290,13 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
         "proposal.dismissed": "Dismissed a suggestion",
         "account.paused": "Paused everything",
         "account.resumed": "Resumed everything",
+        "plan.chosen": f"Chose the {data.get('plan')} plan",
+        "plan.ended": (
+            "The trial ended without a plan, so everything is paused"
+            if data.get("was") == "trial"
+            else "The plan ended, so everything is paused"
+        ),
+        "plan.payment_failed": "A payment for the plan failed. Stripe will try again",
         "file.uploaded": f"Uploaded {data.get('name') or 'a file'}",
         "brief.sent": "Wrote the morning brief",
         "search.find_more": f"Asked for more people for {title}",

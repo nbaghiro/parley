@@ -232,6 +232,12 @@ def no_address(person: Person) -> Check:
 
 
 def paused(ctx: Context, now: datetime) -> Check | None:
+    if ctx.user.plan_ended(now):
+        return Check(
+            "paused",
+            "Your trial or plan has ended, so nothing is sent. Choose a plan in Settings.",
+            now + PAUSE_RETRY,
+        )
     if ctx.user.paused_at is not None:
         return Check("paused", "You paused everything, so nothing is sent.", now + PAUSE_RETRY)
     if ctx.search.status == "paused":
