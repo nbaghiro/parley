@@ -1,6 +1,6 @@
 """Reading candidates from what a recruiter brings from LinkedIn (plan sections 2 and 13, M3).
 
-Three sources, each turned into `Imported` people with a `Profile` (plan section 4.2):
+Three sources, each turned into `Imported` people with a `Profile`:
 
 - **Pasted profile text** (`parse_profile_text`): what LinkedIn's profile page gives when it's
   selected and copied. The name comes first, then the headline and location; each role in the

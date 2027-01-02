@@ -4,9 +4,6 @@
    real answer it fetched first (`{ response, ... }`). A 2xx JSON body made up in a spec would be
    product data the API never returned, so it fails `npm run lint`.
 
-   A deliberate exception carries `e2e-mocks: allow` and the reason in a comment on one of the
-   three lines above the call.
-
    The app suite's specs take `test` and `expect` from e2e/helpers.ts, whose fixture records the
    web app's coverage in Chromium, so a spec that imports them from @playwright/test fails too. */
 
@@ -16,7 +13,6 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const e2e = join(root, "e2e");
-const ALLOW = "e2e-mocks: allow";
 
 /** @param {string} dir @returns {string[]} */
 function files(dir) {
@@ -43,7 +39,6 @@ function argumentsAt(source, start) {
 const problems = [];
 for (const path of files(e2e)) {
     const source = readFileSync(path, "utf8");
-    const lines = source.split("\n");
     const name = relative(root, path).split(sep).join("/");
     const ownSuite = !/^e2e\/(live|hosted)\//.test(name) && name !== "e2e/helpers.ts";
     if (
@@ -58,8 +53,6 @@ for (const path of files(e2e)) {
         const json = /\bjson:/.test(args) || args.includes("application/json");
         if (status < 200 || status >= 300 || !json) continue;
         const line = source.slice(0, match.index).split("\n").length;
-        const above = lines.slice(Math.max(0, line - 4), line).join("\n");
-        if (above.includes(ALLOW)) continue;
         problems.push(
             `${name}:${String(line)}: route.fulfill answers ${String(status)} with a JSON body made up in the spec`,
         );
@@ -68,8 +61,6 @@ for (const path of files(e2e)) {
 
 if (problems.length > 0) {
     console.error(problems.join("\n"));
-    console.error(
-        `\nUse the real API, or inject a failure. A deliberate exception needs a comment with "${ALLOW}" and the reason on a line just above.`,
-    );
+    console.error("\nUse the real API, or inject a failure.");
     process.exit(1);
 }

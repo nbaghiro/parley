@@ -4,31 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CardOf, CardOut } from "@/lib/api/conversation";
 import { ApiError } from "@/lib/api/http";
 import { CardStore } from "@/lib/cards";
-import { FIXTURES, fakeAct, fixtureOf } from "@/test/cards";
+import { fixture, fixtureOf, renderCard } from "@/test/cards";
 
-import { CardView, ThreadCard } from "./registry";
+import { ThreadCard } from "./registry";
 
 afterEach(cleanup);
-
-function fixture(title: string): CardOut {
-    const found = FIXTURES.find((f) => f.title === title);
-    if (!found) throw new Error(title);
-    return found.card;
-}
-
-function renderCard(
-    initial: CardOut,
-    actor?: (verb: string, args: Record<string, unknown>) => Promise<CardOut>,
-) {
-    let card = initial;
-    const act = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
-        card = actor ? await actor(verb, args) : fakeAct(card, verb, args);
-        view.rerender(<CardView card={card} act={act} />);
-        return card;
-    });
-    const view = render(<CardView card={card} act={act} />);
-    return { act };
-}
 
 const TITLE = "Fatima Haddad replied";
 

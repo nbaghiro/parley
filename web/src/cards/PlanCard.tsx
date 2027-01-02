@@ -47,12 +47,12 @@ type Plan = CardOf<"plan">;
 const FOOTER_NOTES: Record<Plan["status"], string> = {
     draft: "Nothing runs until you start it.",
     running: "Running. Change any part and Parley uses it from the next step.",
-    paused: "Paused. Start it again when you're ready.",
+    paused: "Paused. Nothing sends until you resume it.",
     closed: "This search is closed.",
 };
 
 function footerNote(plan: Plan): string {
-    if ((plan.status === "draft" || plan.status === "paused") && plan.missing.length)
+    if (plan.status === "draft" && plan.missing.length)
         return `Before starting: ${plan.missing.join(" ")}`;
     return FOOTER_NOTES[plan.status];
 }
@@ -63,6 +63,8 @@ export function PlanCard({ card: plan, act }: CardProps<Plan>) {
     const [starting, setStarting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const canEdit = plan.status !== "closed";
+    // The card's start action resumes a paused search, as Resume in the header menu does.
+    const paused = plan.status === "paused";
 
     async function start() {
         setError(null);
@@ -70,7 +72,14 @@ export function PlanCard({ card: plan, act }: CardProps<Plan>) {
         try {
             await act("start");
         } catch (e) {
-            setError(describeError(e, "The search couldn't be started. Try again."));
+            setError(
+                describeError(
+                    e,
+                    paused
+                        ? "The search couldn't be resumed. Try again."
+                        : "The search couldn't be started. Try again.",
+                ),
+            );
         } finally {
             setStarting(false);
         }
@@ -141,10 +150,16 @@ export function PlanCard({ card: plan, act }: CardProps<Plan>) {
                         onClick={() => {
                             start().catch(() => undefined);
                         }}
-                        disabled={editing !== null || !plan.can_start}
+                        disabled={editing !== null || (!paused && !plan.can_start)}
                     >
                         <Icon name="play" size={13} />
-                        {starting ? "Starting" : "Start search"}
+                        {paused
+                            ? starting
+                                ? "Resuming"
+                                : "Resume"
+                            : starting
+                              ? "Starting"
+                              : "Start search"}
                     </Button>
                 ) : (
                     <Pill tone={plan.status === "running" ? "good" : "neutral"}>

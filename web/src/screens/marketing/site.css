@@ -443,8 +443,40 @@
     .mx-foot-cols {
         grid-template-columns: 1fr;
     }
+    /* On a phone the header is two rows, the logo and the two buttons, then the nav, so the
+       hero's heading starts near the top of the first screen. */
     .mx-head {
-        gap: 20px;
+        gap: 12px 8px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+    }
+    .mx-brand {
+        gap: 8px;
+        font-size: 19px;
+    }
+    .mx-nav {
+        order: 3;
+        width: 100%;
+        gap: 22px;
+        font-size: 15px;
+    }
+    .mx-head-actions {
+        gap: 2px;
+    }
+    .mx-head-actions .mx-btn {
+        height: 36px;
+        padding: 0 11px;
+        font-size: 14px;
+    }
+    .mx-hero {
+        padding-top: 36px;
+        padding-bottom: 64px;
+    }
+}
+/* The narrowest phones keep only the logo tile, which is still labelled "Parley home". */
+@media (max-width: 374px) {
+    .mx-brand-name {
+        display: none;
     }
 }
 .mx-foot-cols ul {

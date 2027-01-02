@@ -11,43 +11,23 @@ from temporalio.client import WorkflowExecutionStatus
 from app import candidates, decisions, searches, signals
 from app.cards import proposal as proposal_card
 from app.cards.base import Ref
-from app.providers import fake_people
 from app.providers.fake_outreach import FakeGmail
 from app.shapes import CardRef
 from app.tables import Candidate, Decision, Message, Person, Search, Turn, User
-from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import eventually, sign_in
-from tests.workflows.conftest import GRACE, Flow, count, fetch, fetch_all
-
-DAY = timedelta(days=1)
-
-
-async def ready(session: AsyncSession, make_user: MakeUser, **rules: object) -> outreach.Setup:
-    """A recruiter with people search on and a draft search, ready to start."""
-    setup = await outreach.ready(session, make_user)
-    setup.user.rules = outreach.rules(**rules)
-    fake_people.set_mode(setup.user.id, "on")
-    setup.search.status = "draft"
-    setup.search.started_at = None
-    await session.commit()
-    return setup
-
-
-async def start(session: AsyncSession, flow: Flow, search: Search) -> None:
-    await session.refresh(search)
-    await searches.start(session, search, actor="you")
-    await flow.send(session)
-
-
-def wf(search: Search) -> str:
-    return signals.search_workflow(search.id)
-
-
-async def rounds(search: Search) -> list[Turn]:
-    return await fetch_all(
-        select(Turn).where(Turn.search_id == search.id, Turn.kind == "update").order_by(Turn.key)
-    )
+from tests.workflows.conftest import (
+    DAY,
+    GRACE,
+    Flow,
+    count,
+    fetch,
+    fetch_all,
+    ready,
+    rounds,
+    search_wf,
+    start,
+)
 
 
 async def person_decisions(search: Search, status: str = "open") -> list[Decision]:
@@ -72,7 +52,7 @@ async def test_starting_a_search_sources_a_round_and_proposes(
     assert [c.type for c in posted[0].cards] == ["people"]
     asked = await person_decisions(setup.search)
     assert asked
-    assert all(d.workflow_id == wf(setup.search) for d in asked)
+    assert all(d.workflow_id == search_wf(setup.search) for d in asked)
 
     # Approving one starts their candidate workflow.
     r = await client.post(
@@ -89,8 +69,8 @@ async def test_starting_a_search_sources_a_round_and_proposes(
     # The next round comes a day later, only while the pipeline is under its target.
     await flow.skip(DAY + timedelta(minutes=1))
     await eventually(lambda: rounds(setup.search), lambda t: len(t) >= 1)
-    assert await flow.status(wf(setup.search)) == WorkflowExecutionStatus.RUNNING
-    await flow.keep("search-rounds-and-approval", wf(setup.search))
+    assert await flow.status(search_wf(setup.search)) == WorkflowExecutionStatus.RUNNING
+    await flow.keep("search-rounds-and-approval", search_wf(setup.search))
 
 
 async def test_autopilot_approves_and_starts_each_candidate(
@@ -131,7 +111,7 @@ async def test_find_more_runs_another_round_now(
     await start(session, flow, setup.search)
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     before = await count(select(func.count()).select_from(Candidate))
-    signals.queue(session, wf(setup.search), "find_more")
+    signals.queue(session, search_wf(setup.search), "find_more")
     await flow.send(session)
     await eventually(
         lambda: count(select(func.count()).select_from(Candidate)), lambda n: n > before
@@ -194,7 +174,7 @@ async def test_a_rubric_change_rescores_and_proposes_who_now_fits(
         lambda: person_decisions(setup.search),
         lambda asked: {d.candidate_id for d in asked} >= {c.id for c in below},
     )
-    await flow.keep("search-rescored", wf(setup.search))
+    await flow.keep("search-rescored", search_wf(setup.search))
 
 
 async def test_a_lost_rubric_change_is_picked_up_when_the_search_looks_again(
@@ -244,7 +224,7 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
     await session.refresh(search)
     await searches.close(session, search, "filled", actor="you")
     await flow.send(session)
-    await flow.finished(wf(setup.search))
+    await flow.finished(search_wf(setup.search))
     talking = await fetch_all(
         select(Candidate.id).where(
             Candidate.search_id == setup.search.id,
@@ -288,7 +268,7 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
     assert len(FakeGmail.sent) - before == len(talking)
     for candidate_id in talking:
         await flow.finished(signals.candidate_workflow(candidate_id))
-    await flow.keep("search-autopilot-closed", wf(setup.search))
+    await flow.keep("search-autopilot-closed", search_wf(setup.search))
 
 
 async def test_autopilot_stops_at_the_target_and_tops_up_when_someone_leaves(

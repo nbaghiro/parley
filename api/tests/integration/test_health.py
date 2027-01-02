@@ -69,7 +69,7 @@ async def test_me_answers_503_not_500_when_the_database_is_unreachable(
     unreachable_database: None,
 ) -> None:
     # The web app reads a 5xx from /api/me as "the server is down" and a 401 as "signed out".
-    # A database that's down used to surface as an unhandled 500 from provisioning.
+    # A database that's down is a 503, not an unhandled 500 from provisioning.
     transport = ASGITransport(app=create_app(), raise_app_exceptions=False)
     token = mint_dev_token("avery@example.com", "Avery Chen")
     async with AsyncClient(transport=transport, base_url="http://test") as c:

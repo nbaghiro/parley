@@ -582,8 +582,6 @@ async def _user(session: AsyncSession, account: Account, *, rules: Rules) -> Use
 
 
 class Seed:
-    """Writes one account's rows."""
-
     def __init__(self, session: AsyncSession, user: User) -> None:
         self.session = session
         self.user = user

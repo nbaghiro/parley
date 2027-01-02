@@ -26,7 +26,11 @@ Two ways to drive it:
     "what needs me" show their cards; and the morning brief (a `<morning>` block) shows the
     needs and stats cards and writes two sentences from the facts.
   - The Sourcer (when the tools include `search_people`) scores anyone waiting, searches, adds
-    what it found with `add_candidates`, scores them and says how many clear the line.
+    what it found with `add_candidates`, scores them and says how many clear the line. With
+    people waiting and people search on, it scores them and searches in one turn: two tool
+    calls with text and a Claude thinking block beside them (`calls_turn`), so the runtime's
+    several-calls path runs in the normal suite. The thinking block has to come back unchanged
+    on the next call, or the fake refuses the request as Claude would.
   - The Writer (when the tools include `draft_message`) finds and verifies an email address for an
     email step, falls back to a LinkedIn note when there's no usable address, and drafts from a
     template. Asked again after the address couldn't be checked, it drafts the email anyway.
@@ -129,6 +133,36 @@ def tool_turn(
     )
 
 
+def calls_turn(
+    calls: list[tuple[str, JsonObject]],
+    *,
+    text: str = "",
+    step: int = 0,
+    usage: Usage | None = None,
+    thinking: bool = True,
+) -> LLMTurn:
+    """A turn that calls several tools at once, with text beside them, as Claude can. With
+    `thinking`, `raw` carries Claude's content blocks, led by an (empty) thinking block with a
+    signature, which must come back unchanged within the run (`FakeLLM` checks it does)."""
+    made = [
+        ToolCall(id=f"fake_{step}_{i}_{name}", name=name, input=a)
+        for i, (name, a) in enumerate(calls)
+    ]
+    raw: list[JsonObject] | None = None
+    if thinking:
+        raw = [{"type": "thinking", "thinking": "", "signature": f"fake-signature-{step}"}]
+        if text:
+            raw.append({"type": "text", "text": text})
+        raw += [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.input} for c in made]
+    return LLMTurn(
+        text=text,
+        tool_calls=made,
+        usage=usage or Usage(input_tokens=10, output_tokens=20),
+        stop_reason="tool_use",
+        raw=raw,
+    )
+
+
 def _chunks(text: str, words: int = 3) -> list[str]:
     parts = re.findall(r"\S+\s*", text)
     return ["".join(parts[i : i + words]) for i in range(0, len(parts), words)]
@@ -156,6 +190,19 @@ class FakeLLM(AgentLLM):
         self.seen_effort: list[str] = []
         self.structured_calls: list[tuple[str, str]] = []
         self._prefixes: set[str] = set()
+        # The raw blocks of each turn it gave with them, by its first call's id.
+        self._raw: dict[str, list[JsonObject]] = {}
+
+    def _check_raw(self, history: list[Msg]) -> None:
+        """Claude refuses a run whose earlier thinking blocks changed; so does the fake."""
+        for m in history:
+            if isinstance(m, AssistantTurn) and m.tool_calls:
+                given = self._raw.get(m.tool_calls[0].id)
+                if given is not None and m.raw != given:
+                    raise LLMError(
+                        "The model answered with status 400 (a thinking block came back changed).",
+                        retryable=False,
+                    )
 
     def _usage(
         self, system: list[SystemBlock], history: list[Msg], tools: Sequence[AnyTool]
@@ -191,6 +238,7 @@ class FakeLLM(AgentLLM):
         self.seen_tools.append([t.name for t in tools])
         self.seen_system.append(list(system))
         self.seen_effort.append(effort)
+        self._check_raw(history)
         usage = self._usage(system, history, tools)
         if self._script is not None:
             if self.calls >= len(self._script):
@@ -207,6 +255,8 @@ class FakeLLM(AgentLLM):
                 context = "\n".join(block.text for block in system)
                 turn = planner_turn(history, usage, today=today, context=context)
         self.calls += 1
+        if turn.raw is not None and turn.tool_calls:
+            self._raw[turn.tool_calls[0].id] = [dict(b) for b in turn.raw]
 
         latest = _latest_user(history).lower()
         if self._script is None and "simulate a slow reply" in latest:
@@ -1262,6 +1312,15 @@ def sourcer_turn(history: list[Msg], usage: Usage) -> LLMTurn:
     if last is None:
         if backlog:
             ids = [i.strip() for i in backlog.group(1).split(",") if i.strip()]
+            if connected:
+                # Two calls in one turn, with text and a thinking block beside them, as Claude
+                # answers: the runtime runs both and sends both results back together.
+                return calls_turn(
+                    [("score", {"candidate_ids": ids[:25]}), ("search_people", {"limit": 10})],
+                    text="Scoring the people waiting, and looking for more.",
+                    step=step,
+                    usage=usage,
+                )
             return _call("score", {"candidate_ids": ids[:25]}, usage, step)
         if connected:
             return _call("search_people", {"limit": 10}, usage, step)

@@ -307,7 +307,6 @@ export function firstName(name: string): string {
     return name.trim().split(/\s+/)[0] ?? name;
 }
 
-/** Today's question for a recruiter. */
 export function todayHeading(page: Page, name: string) {
     return page.getByRole("heading", { name: `What should we work on, ${firstName(name)}?` });
 }
@@ -548,7 +547,6 @@ export async function readyRecruiter(
     return { account, search };
 }
 
-/** The plan card's key for a search. */
 function planKey(searchId: string): string {
     return `plan:search:${searchId}`;
 }
@@ -853,15 +851,18 @@ export async function startWorker(): Promise<void> {
 }
 
 /** Makes every start and signal the API sends to the account's workflows fail as an unreachable
-    Temporal would, or reachable again (PUT /api/dev/temporal). Set reachable, it answers what was
-    refused meanwhile: workflow types for starts, names for signals. */
+    Temporal would (after hanging for 30 seconds, with `slow`), or reachable again
+    (PUT /api/dev/temporal). Set reachable, it answers what was refused meanwhile: workflow types
+    for starts, names for signals. */
 export async function temporalReachable(
     request: APIRequestContext,
     account: Token,
     reachable: boolean,
+    slow = false,
 ): Promise<string[]> {
-    return (await ok(apiAs(request, account).PUT("/api/dev/temporal", { body: { reachable } })))
-        .refused;
+    return (
+        await ok(apiAs(request, account).PUT("/api/dev/temporal", { body: { reachable, slow } }))
+    ).refused;
 }
 
 function workerHold(): string {
@@ -1024,12 +1025,10 @@ export async function setSearchAutonomy(page: Page, autonomy: string): Promise<v
     await closeSearchMenu(page);
 }
 
-/** The signed-in sidebar. */
 export function sidebar(page: Page) {
     return page.getByRole("complementary", { name: "Sidebar" });
 }
 
-/** The conversation's log. */
 export function thread(page: Page) {
     return page.getByRole("log", { name: "Conversation" });
 }
@@ -1042,7 +1041,6 @@ export function parleyTurns(page: Page, kind: "message" | "update" = "message") 
     });
 }
 
-/** A plan card by its title. */
 export function planCard(page: Page, title: string) {
     return page.getByRole("region", { name: `Plan: ${title}`, exact: true });
 }
@@ -1064,11 +1062,13 @@ export function peopleCard(page: Page, title?: string) {
         : page.locator('[data-card="people"]');
 }
 
+export function peopleRows(card: Locator) {
+    return card.locator("li[data-row]");
+}
+
 /** A row on a people card, by the person's name. */
 export function peopleRow(card: Locator, name: string) {
-    return card
-        .locator("li[data-row]")
-        .filter({ has: card.page().getByRole("button", { name, exact: true }) });
+    return peopleRows(card).filter({ has: card.page().getByRole("button", { name, exact: true }) });
 }
 
 /** Nothing on the page is wider than the viewport, so it doesn't scroll sideways on a phone. */
@@ -1079,7 +1079,6 @@ export async function expectNoSideScroll(page: Page): Promise<void> {
     expect(width).toBeLessThanOrEqual(must(page.viewportSize()).width);
 }
 
-/** A person card by name. */
 export function personCard(scope: Page | Locator, name: string) {
     return scope.getByRole("region", { name: `Candidate: ${name}`, exact: true });
 }
@@ -1096,17 +1095,14 @@ export function replyCard(scope: Page | Locator, name: string) {
     return scope.getByRole("region", { name: `${name} replied`, exact: true });
 }
 
-/** A suggestion (proposal) card. */
 export function proposalCards(scope: Page | Locator) {
     return scope.getByRole("region", { name: "Suggestion from Parley", exact: true });
 }
 
-/** The person sheet. */
 export function personSheet(page: Page) {
     return page.getByRole("dialog", { name: "Person" });
 }
 
-/** The Needs you review items, in order. */
 export function reviewItems(page: Page) {
     return page.locator("[data-review-item]");
 }

@@ -12,7 +12,6 @@ from app.tables import Activity, Candidate, Message, Person, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import card, resolve, sign_in
-from tests.integration.test_outreach import draft
 
 
 async def test_read_and_replace_rules(
@@ -231,7 +230,7 @@ async def test_tightening_the_default_autonomy_puts_emails_approved_alone_back_f
 ) -> None:
     setup = await outreach.ready(session, make_user, autonomy="autopilot")
     alone = await outreach.candidate(session, setup)
-    auto = await draft(session, setup, alone)
+    auto = await outreach.drafted(session, setup, alone)
     yours_c = await outreach.candidate(session, setup, name="Dan Ray", email="dan@x.example")
     yours = await outreach.message(session, setup, yours_c, status="draft")
     await cards.act(session, setup.user, "approve", f"draft:message:{yours.id}", {})

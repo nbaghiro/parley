@@ -505,7 +505,6 @@ class SyncResult:
 
 
 async def sent_threads(session: AsyncSession, user_id: uuid.UUID) -> set[str]:
-    """The Gmail threads of emails Parley sent for the recruiter."""
     rows = await session.scalars(
         select(Message.thread_id)
         .where(*_sent_email(user_id), Message.thread_id.is_not(None))

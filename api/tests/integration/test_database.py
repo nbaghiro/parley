@@ -1,4 +1,4 @@
-"""The schema in plan section 4.1 relies on Postgres 18 (`uuidv7()`) and `citext`."""
+"""The schema relies on Postgres 18 (`uuidv7()`) and `citext`."""
 
 import asyncio
 import uuid

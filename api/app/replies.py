@@ -60,8 +60,6 @@ LINKEDIN_MESSAGE_MAX = 8_000
 
 @dataclass(frozen=True)
 class Thread:
-    """A reply with everything around it."""
-
     reply: Message
     candidate: Candidate
     person: Person

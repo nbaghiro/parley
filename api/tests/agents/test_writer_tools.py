@@ -24,7 +24,6 @@ from app.tables import Candidate, Decision, Json, Message, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import run_tool, string
-from tests.integration.test_outreach import draft
 
 
 async def test_finding_an_address_already_known_charges_nothing(
@@ -289,7 +288,7 @@ async def test_rewriting_a_message_you_approved_puts_it_back_for_your_approval(
 ) -> None:
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     await cards.act(session, setup.user, "approve", f"draft:message:{m.id}", {})
     await session.commit()
     await session.refresh(m)
@@ -327,7 +326,7 @@ async def test_rewriting_an_approved_follow_up_leaves_it_for_the_guard(
     await outreach.message(
         session, setup, c, status="sent", sent_at=datetime.now(UTC), thread_id="t"
     )
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     assert m.status == "approved"
 
     await _rewrite(setup, session, c, m)

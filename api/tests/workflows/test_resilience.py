@@ -50,7 +50,7 @@ from app.reconcile import reconcile
 from app.routes import settings as settings_routes
 from app.shapes import QuietHours
 from app.tables import Activity, Candidate, Connection, Decision, Message, Person, Search, User
-from app.temporal import TemporalClient, build_worker
+from app.temporal import Bounded, TemporalClient, build_worker
 from app.workflows import shared
 from app.workflows.base import AFTER_FAILURE
 from app.workflows.search import PUT_BACKS
@@ -58,25 +58,33 @@ from app.workflows.shared import AskIn, MailboxInput, NextStepIn, SearchInput, T
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import eventually, sign_in
-from tests.workflows.conftest import GRACE, Flow, fetch, fetch_all, stage_of
-from tests.workflows.test_candidate import (
+from tests.workflows.conftest import (
     DAY,
+    GRACE,
+    POLL,
+    Flow,
     approve_draft,
     approved,
+    arrive,
     contacted,
+    contacted_with_mailbox,
+    fetch,
+    fetch_all,
     message,
     next_step,
     one_open,
+    ready,
     reply,
     resting,
+    rounds,
+    run_day,
+    search_wf,
     sent_to,
+    stage_of,
+    start,
     status_of,
     waiting_on,
 )
-from tests.workflows.test_day import run_day
-from tests.workflows.test_mailbox import POLL, arrive
-from tests.workflows.test_mailbox import contacted as mailbox_contacted
-from tests.workflows.test_search import ready, rounds, start, wf
 
 # Attempts an agent activity gets (`AGENT_RETRY`), and long enough for its first retry.
 ATTEMPTS = 5
@@ -383,14 +391,14 @@ async def test_find_more_whose_round_gave_up_is_asked_again_after_a_wait(
         "source_round",
         fails_first(work.source_round, ATTEMPTS, "The sourcing round crashed.", calls),
     )
-    signals.queue(session, wf(setup.search), "find_more")
+    signals.queue(session, search_wf(setup.search), "find_more")
     await flow.send(session)
-    await gave_up(flow, wf(setup.search), calls)
+    await gave_up(flow, search_wf(setup.search), calls)
     # The next round isn't due for a day, so only the find_more still asks for one.
     await flow.skip(AFTER_FAILURE)
     await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n == ATTEMPTS + 1)
-    await flow.settle(wf(setup.search))
-    await flow.keep("search-find-more-gave-up", wf(setup.search))
+    await flow.settle(search_wf(setup.search))
+    await flow.keep("search-find-more-gave-up", search_wf(setup.search))
 
 
 async def test_a_rescore_that_gave_up_is_tried_again_after_a_wait(
@@ -409,11 +417,11 @@ async def test_a_rescore_that_gave_up_is_tried_again_after_a_wait(
     assert search is not None
     await searches.edit_section(session, search, "line", 40, by="you")
     await flow.send(session)
-    await gave_up(flow, wf(setup.search), calls)
+    await gave_up(flow, search_wf(setup.search), calls)
     await flow.skip(AFTER_FAILURE)
     await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n == ATTEMPTS + 1)
-    await flow.settle(wf(setup.search))
-    await flow.keep("search-rescore-gave-up", wf(setup.search))
+    await flow.settle(search_wf(setup.search))
+    await flow.keep("search-rescore-gave-up", search_wf(setup.search))
 
 
 async def test_a_rescore_that_keeps_giving_up_is_dropped_so_sourcing_goes_on(
@@ -435,11 +443,11 @@ async def test_a_rescore_that_keeps_giving_up_is_dropped_so_sourcing_goes_on(
         flow, lambda: asyncio.sleep(0, len(calls)), lambda n: n == gave_up_every_time, AFTER_FAILURE
     )
     # Dropped after that, so the next wait ends with no rescore.
-    await flow.settle(wf(setup.search))
+    await flow.settle(search_wf(setup.search))
     await flow.skip(AFTER_FAILURE * 2)
-    await flow.settle(wf(setup.search))
+    await flow.settle(search_wf(setup.search))
     assert len(calls) == gave_up_every_time
-    signals.queue(session, wf(setup.search), "find_more")
+    signals.queue(session, search_wf(setup.search), "find_more")
     await flow.send(session)
     # The round runs. The people now at the line were never proposed, so after it the rescore
     # is tried again, as for people Autopilot kept back.
@@ -478,11 +486,11 @@ async def test_a_failing_rescore_for_people_kept_back_doesnt_stop_sourcing(
         flow, lambda: asyncio.sleep(0, len(calls)), lambda n: n >= tries, AFTER_FAILURE
     )
     # Find more still runs a round once the rescore has given up that many times.
-    signals.queue(session, wf(setup.search), "find_more")
+    signals.queue(session, search_wf(setup.search), "find_more")
     await flow.send(session)
     await skip_until(flow, lambda: asyncio.sleep(0, len(sourced)), lambda n: n >= 1, AFTER_FAILURE)
-    await flow.settle(wf(setup.search))
-    await flow.keep("search-kept-back-rescore-held", wf(setup.search))
+    await flow.settle(search_wf(setup.search))
+    await flow.keep("search-kept-back-rescore-held", search_wf(setup.search))
 
 
 async def test_a_mailbox_sync_that_keeps_failing_is_tried_again_after_a_wait(
@@ -492,7 +500,7 @@ async def test_a_mailbox_sync_that_keeps_failing_is_tried_again_after_a_wait(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    setup, c = await mailbox_contacted(session, flow, make_user)
+    setup, c = await contacted_with_mailbox(session, flow, make_user)
     calls: list[int] = []
     monkeypatch.setattr(
         mail, "sync", fails_first(mail.sync, ATTEMPTS, "The mailbox sync crashed.", calls)
@@ -668,7 +676,7 @@ async def test_find_more_sent_during_a_round_runs_another_round_after_it(
     setup = await ready(session, make_user)
     await start(session, flow, setup.search)
     await asyncio.wait_for(gate.reached.wait(), 15)
-    signals.queue(session, wf(setup.search), "find_more")
+    signals.queue(session, search_wf(setup.search), "find_more")
     await flow.send(session)
     gate.opened.set()
     await eventually(lambda: asyncio.sleep(0, gate.calls), lambda n: n == 2)
@@ -833,6 +841,59 @@ async def started(flow: Flow, workflow_id: str) -> bool:
     return True
 
 
+class Unanswered(Interceptor):
+    """Temporal up but not answering: every start and signal hangs, keeping each try."""
+
+    def __init__(self) -> None:
+        self.tries: list[str] = []
+
+    def intercept_client(self, next: OutboundInterceptor) -> OutboundInterceptor:
+        return Hanging(next, self.tries)
+
+
+class Hanging(OutboundInterceptor):
+    def __init__(self, next: OutboundInterceptor, tries: list[str]) -> None:
+        super().__init__(next)
+        self.tries = tries
+
+    async def start_workflow(self, input: StartWorkflowInput) -> WorkflowHandle[Any, Any]:
+        self.tries.append(input.workflow)
+        await asyncio.sleep(60)
+        raise AssertionError("the deadline should have ended this")
+
+    async def signal_workflow(self, input: SignalWorkflowInput) -> None:
+        self.tries.append(input.signal)
+        await asyncio.sleep(60)
+
+
+async def test_a_pause_temporal_doesnt_answer_returns_at_once_and_still_holds_the_search(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    """The API's sends give up at their deadline (`app.temporal.Bounded`), so Pause answers
+    straight away while Temporal hangs. The search workflow never got `pause`, and still stops
+    sourcing: each turn reads the search's status from Postgres first."""
+    setup = await ready(session, make_user)
+    sign_in(client, setup.user)
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+
+    hung = Unanswered()
+    config = flow.env.client.config()
+    config["interceptors"] = [hung]
+    slow = TemporalClient(Client(**config), task_queue=flow.queue, times=Timing(), schedules=False)
+    signals.use_client(Bounded(slow, timedelta(seconds=0.5)))
+    began = asyncio.get_running_loop().time()
+    r = await client.post(f"/api/searches/{setup.search.id}/pause")
+    assert r.status_code == 200, r.text
+    assert asyncio.get_running_loop().time() - began < 5
+    assert hung.tries == ["pause"]
+
+    signals.use_client(flow.client)
+    before = await people_count()
+    await flow.skip(3 * DAY)
+    assert await people_count() == before
+
+
 async def test_a_candidate_deleted_mid_sequence_ends_its_workflow(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
@@ -863,13 +924,13 @@ async def test_a_search_deleted_while_it_waits_ends_its_workflow(
     await session.delete(row)
     await session.commit()
     await flow.skip(DAY + timedelta(minutes=1))
-    await flow.finished(wf(setup.search))
+    await flow.finished(search_wf(setup.search))
 
 
 async def test_a_mailbox_whose_connection_is_gone_stops_watching(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
-    setup, _ = await mailbox_contacted(session, flow, make_user)
+    setup, _ = await contacted_with_mailbox(session, flow, make_user)
     assert setup.connection is not None
     row = await session.get(Connection, setup.connection.id)
     assert row is not None
@@ -897,7 +958,7 @@ async def test_deleting_the_account_ends_every_workflow_it_had(
         )
     )
     assert people
-    running = [wf(setup.search), mailbox, *(signals.candidate_workflow(i) for i in people)]
+    running = [search_wf(setup.search), mailbox, *(signals.candidate_workflow(i) for i in people)]
     for workflow_id in running:
         await eventually(partial(flow.status, workflow_id), lambda s: s == RUNNING)
 
@@ -1019,16 +1080,16 @@ async def test_the_round_count_survives_continue_as_new(
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     # The next round's time is carried, so a new run doesn't source again before it.
     await flow.skip(timedelta(hours=1))
-    carried = await latest_input(flow, wf(setup.search), SearchInput)
+    carried = await latest_input(flow, search_wf(setup.search), SearchInput)
     assert carried.round == 1
     assert carried.next_round_at is not None
 
-    signals.queue(session, wf(setup.search), "find_more")
+    signals.queue(session, search_wf(setup.search), "find_more")
     await flow.send(session)
     await eventually(lambda: round_keys(setup.search), lambda k: len(k) == 2)
     assert await round_keys(setup.search) == [f"round:{setup.search.id}:{n}" for n in (0, 1)]
-    assert await runs(flow, wf(setup.search)) > 2
-    await flow.keep("search-continued", wf(setup.search), last=True)
+    assert await runs(flow, search_wf(setup.search)) > 2
+    await flow.keep("search-continued", search_wf(setup.search), last=True)
 
 
 async def round_keys(search: Search) -> list[str]:
@@ -1046,7 +1107,7 @@ async def round_keys(search: Search) -> list[str]:
 async def test_the_mailbox_history_id_survives_continue_as_new(
     session: AsyncSession, flow: Flow, make_user: MakeUser, one_turn_per_run: None
 ) -> None:
-    setup, c = await mailbox_contacted(session, flow, make_user)
+    setup, c = await contacted_with_mailbox(session, flow, make_user)
     assert setup.connection is not None
     mailbox = signals.mailbox_workflow(setup.connection.id)
     await arrive(session, setup, c, "reply", "Thanks, but I'm not interested.")

@@ -12,7 +12,7 @@ from app.agents.gemini import GeminiLLM
 from app.agents.llm import RoutedLLM, get_llm, llm_for
 from app.agents.runtime import AnyTool, Effort, StreamItem, Structured, SystemBlock, TextDelta
 from app.settings import Settings, get_settings
-from tests.unit.test_config import production as production_settings
+from tests.helpers import production as production_settings
 
 ROLE_VARS = ("LLM", "LLM_CHAT", "LLM_SOURCE", "LLM_WRITE", "LLM_CALLS")
 
@@ -113,7 +113,7 @@ async def test_routed_streams_on_one_model_and_calls_the_other() -> None:
 
 
 def production(**overrides: str) -> Settings:
-    """Production settings (`tests.unit.test_config.production`) with no per-role override and
+    """Production settings (`tests.helpers.production`) with no per-role override and
     no Gemini key unless a test sets them."""
     blank = dict.fromkeys(
         ("gemini_api_key", "llm_chat", "llm_source", "llm_write", "llm_calls"), ""

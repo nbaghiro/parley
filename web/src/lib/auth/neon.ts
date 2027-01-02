@@ -111,10 +111,10 @@ export function createNeonAuth(): NeonAuthClient {
         },
         google(returnTo) {
             // A full page load: the API sends the browser on to Google by way of Neon, and its
-            // callback comes back to `returnTo`, or to /signin?error=... when it can't.
-            window.location.assign(
-                `/api/auth/google?${new URLSearchParams({ return: returnTo }).toString()}`,
-            );
+            // callback comes back to `returnTo`, or to /signin?error=... when it can't. `origin`
+            // brings Google back to this origin when the API allows it, where the cookies are.
+            const query = new URLSearchParams({ return: returnTo, origin: window.location.origin });
+            window.location.assign(`/api/auth/google?${query.toString()}`);
             return Promise.resolve();
         },
     };

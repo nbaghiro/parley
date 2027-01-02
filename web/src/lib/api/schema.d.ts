@@ -516,9 +516,9 @@ export interface paths {
         get?: never;
         /**
          * Dev Temporal
-         * @description Make Temporal unreachable from the API for the signed-in recruiter's workflows, or
-         *     reachable again, answering what was refused meanwhile. Only the API's starts and signals
-         *     fail; the worker is untouched.
+         * @description Make Temporal unreachable from the API for the signed-in recruiter's workflows (slow to
+         *     refuse, with `slow`), or reachable again, answering what was refused meanwhile. Only the
+         *     API's starts and signals fail; the worker is untouched.
          */
         put: operations["dev_temporal"];
         post?: never;
@@ -3091,11 +3091,21 @@ export interface components {
             reachable: boolean;
             /** Refused */
             refused: string[];
+            /**
+             * Slow
+             * @default false
+             */
+            slow: boolean;
         };
         /** TemporalReach */
         TemporalReach: {
             /** Reachable */
             reachable: boolean;
+            /**
+             * Slow
+             * @default false
+             */
+            slow: boolean;
         };
         /** TimelineItem */
         TimelineItem: {
@@ -3590,6 +3600,7 @@ export interface operations {
         parameters: {
             query?: {
                 return?: string | null;
+                origin?: string | null;
             };
             header?: never;
             path?: never;
@@ -4189,6 +4200,7 @@ export interface operations {
         parameters: {
             query?: {
                 return_to?: string | null;
+                origin?: string | null;
             };
             header?: never;
             path?: never;

@@ -7,6 +7,7 @@ enrich, and so spend credits on, another recruiter's candidate (`.docs/testing-p
 section 3.3). People Data Labs is the in-process fake, switched on per recruiter.
 """
 
+import asyncio
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -74,6 +75,46 @@ async def test_a_search_charges_every_record_and_skips_people_already_in_the_sea
     assert not failed
     assert first not in found(out)
     assert ctx.credits >= 3
+
+
+async def test_a_later_round_pays_only_for_people_the_search_doesnt_have(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await with_pdl(session, make_user)
+    inputs = RunInputs()
+    ctx, out, _ = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "search_people",
+        {"limit": 3},
+        role=SOURCER,
+        inputs=inputs,
+    )
+    first = found(out)
+    assert (len(first), ctx.credits) == (3, 3)
+    _, added, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "add_candidates",
+        {"hit_ids": ["h1", "h2", "h3"]},
+        role=SOURCER,
+        inputs=inputs,
+    )
+    assert not failed
+    assert len(items(added["added"])) == 3
+
+    # Find more: PDL is asked to leave those three out, so the round buys three new records
+    # rather than the same first page again.
+    ctx, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 3}, role=SOURCER
+    )
+    assert not failed
+    second = found(out)
+    assert len(second) == 3
+    assert not set(first) & set(second)
+    assert ctx.credits == 3
 
 
 async def test_a_search_leaves_out_the_companies_and_domains_in_ground_rules(
@@ -190,17 +231,22 @@ async def test_pdl_out_of_credits_is_an_error_for_parley_and_charges_nothing(
     assert "no credits left" in logged.getMessage()
 
 
-async def test_a_rate_limited_search_is_asked_again_and_isnt_an_outage(
+async def test_a_rate_limited_search_waits_out_the_minute_and_isnt_an_outage(
     session: AsyncSession,
     make_user: MakeUser,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # PDL's 429 gives no wait, and asking again within the minute is refused again: the search
+    # waits until the fake's stand-in for that minute is up.
+    monkeypatch.setattr(fake_people, "RATE_WINDOW", 0.3)
     setup = await with_pdl(session, make_user, "rate-limited")
     waits: list[float] = []
+    sleep = asyncio.sleep
 
     async def wait(seconds: float) -> None:
         waits.append(seconds)
+        await sleep(seconds)
 
     monkeypatch.setattr("app.agents.tools.sourcer.asyncio.sleep", wait)
     with caplog.at_level("INFO", logger="parley.agents"):
@@ -210,7 +256,9 @@ async def test_a_rate_limited_search_is_asked_again_and_isnt_an_outage(
     assert not failed
     assert len(found(out)) == 3
     assert out["errors"] == []
-    assert waits.count(fake_people.RETRY_AFTER) == 1
+    # One wait, the rest of the minute and a second over (asyncio.sleep(0) elsewhere aside).
+    [waited] = [w for w in waits if w]
+    assert 0.3 <= waited <= 1.31
     assert ctx.credits == 3
     assert not [r for r in caplog.records if "People Data Labs" in r.getMessage()]
 

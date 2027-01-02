@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from typing import get_args
 
 from pydantic import BaseModel, ConfigDict, JsonValue
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import searches
 from app.refusals import BadArgs, CardNotFound
-from app.shapes import CardType
-from app.tables import Search, User
+from app.shapes import CardType, DecisionKind
+from app.tables import Decision, Search, User
 
 CARD_TYPES: tuple[str, ...] = get_args(CardType)
 
@@ -68,6 +69,22 @@ def ref_uuid(ref: Ref, kind: str) -> uuid.UUID:
         return uuid.UUID(ref.id)
     except ValueError:
         raise CardNotFound from None
+
+
+async def owned_decision(
+    session: AsyncSession, user: User, ref: Ref, kind: DecisionKind
+) -> Decision:
+    """The recruiter's `kind` decision a `decision` ref names; `CardNotFound` for anyone else's."""
+    d = await session.scalar(
+        select(Decision).where(
+            Decision.id == ref_uuid(ref, "decision"),
+            Decision.user_id == user.id,
+            Decision.kind == kind,
+        )
+    )
+    if d is None:
+        raise CardNotFound
+    return d
 
 
 async def card_search(session: AsyncSession, user: User, search_id: uuid.UUID) -> Search:

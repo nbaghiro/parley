@@ -5,8 +5,10 @@ Data Labs found. When the journey passes and the step is set up, `scripts/e2e.sh
 this module: it takes the intro the journey approved and sent (the newest sent email in the e2e
 database), renders it with the code a real send uses (`outreach.render`), addresses it to
 `LIVE_TEST_INBOX` instead of the person, and sends it from the mailbox a stored Google grant
-belongs to. Then it reads that mailbox until the reply arrives on the same thread, and checks
-that Parley's mail reader (`app.mail.read`) takes it for a reply from the inbox.
+belongs to. It checks that the Sent-folder lookup a lost send relies on (`find_sent`, by
+Parley's Message-ID) finds the intro Gmail just took, which fails if Gmail rewrote the ID. Then
+it reads that mailbox until the reply arrives on the same thread, and checks that Parley's mail
+reader (`app.mail.read`) takes it for a reply from the inbox whose headers name the intro.
 
 It refuses any other recipient in code, not only in config: every send goes through
 `InboxOnly`, which parses the finished message's To, Cc and Bcc headers (and their Resent-
@@ -19,7 +21,8 @@ Set up, all in the environment or the repository's `.env`, never printed:
   its own address as its own, never as a reply).
 - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: the Google OAuth client.
 - `LIVE_GMAIL_REFRESH_TOKEN`: a refresh token for the sending mailbox from that client, with the
-  `gmail.send` and `gmail.readonly` scopes.
+  `gmail.send` and `gmail.readonly` scopes. While the OAuth app is in Testing, Google expires
+  it 7 days after it's minted (`invalid_grant`), so mint it on the day of the run.
 - `LIVE_GMAIL_REPLY_SECONDS` (optional, default 600): how long to wait for the reply. Someone
   answers the email by hand, or the inbox has a vacation responder on (an automatic reply
   counts, and the result says it was one).
@@ -36,6 +39,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from email import policy
 from email.message import EmailMessage
@@ -62,6 +66,9 @@ ADDRESS = re.compile(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+")
 SUBJECT_PREFIX = "[Parley live test] "
 REPLY_SECONDS = 600
 POLL_SECONDS = 15.0
+# How long the Sent-folder lookup gets to find the intro; Gmail's search can lag behind a send.
+SENT_SECONDS = 90.0
+SENT_POLL_SECONDS = 10.0
 
 
 class Refused(Exception):
@@ -143,6 +150,71 @@ async def journey_intro() -> Context | None:
         return None if found is None else await checks.context(session, message, *found)
 
 
+def grant_failed(e: GmailError) -> str:
+    """Why the stored grant didn't work, saying what to do about it."""
+    if e.code == "invalid_grant":
+        return (
+            "Live Gmail step: Google refused LIVE_GMAIL_REFRESH_TOKEN (invalid_grant). A token "
+            "minted while the OAuth app is in Testing lasts 7 days, so mint a new one."
+        )
+    if e.operator:
+        return (
+            f"Live Gmail step: {e.message}. Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET "
+            "against the OAuth client the refresh token came from."
+        )
+    return f"Live Gmail step: the grant didn't work ({e.message})."
+
+
+class Finder(Protocol):
+    async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None: ...
+
+
+async def find_in_sent(
+    gmail: Finder,
+    token: str,
+    *,
+    mailbox: str,
+    raw: bytes,
+    sent: Sent,
+    seconds: float = SENT_SECONDS,
+    poll: float = SENT_POLL_SECONDS,
+) -> str | None:
+    """None when the Sent-folder lookup by Parley's Message-ID finds the message Gmail took;
+    otherwise what went wrong. It's how a send whose answer was lost is recovered
+    (`app.sending`), so a miss here means that recovery can't work on this mailbox."""
+    rfc_id = str(
+        BytesParser(policy=policy.compat32).parsebytes(raw, headersonly=True)["Message-ID"] or ""
+    )
+    if not rfc_id.strip():
+        return "the intro has no Message-ID header"
+    deadline = time.monotonic() + seconds
+    while True:
+        found = await gmail.find_sent(token, mailbox=mailbox, rfc_id=rfc_id)
+        if found is not None:
+            if found.id != sent.id:
+                return "the Sent-folder lookup by Message-ID found a different message"
+            return None
+        if time.monotonic() >= deadline:
+            return (
+                f"the Sent-folder lookup by Message-ID didn't find the intro in {seconds:.0f}s "
+                "(Gmail may have rewritten the Message-ID)"
+            )
+        await asyncio.sleep(poll)
+
+
+def judge_reply(reply: mail.Reply, intro: uuid.UUID) -> tuple[bool, str]:
+    """Whether the reply counts, and the line saying what was read. Its headers have to name
+    the intro (`In-Reply-To` or `References` carrying Parley's Message-ID), which is how a
+    reply is matched when Gmail's thread alone can't say."""
+    kind = "an automatic reply" if reply.automatic else "a reply"
+    if intro in reply.refs:
+        return True, f"Read {kind} from LIVE_TEST_INBOX; its headers name the intro."
+    return False, (
+        f"Read {kind} from LIVE_TEST_INBOX, but its headers don't name the intro, so Parley's "
+        "Message-ID didn't survive the round trip."
+    )
+
+
 class Reader(Protocol):
     async def recent(self, refresh_token: str, *, mailbox: str, days: int) -> list[Listed]: ...
 
@@ -206,7 +278,7 @@ async def run(env: dict[str, str]) -> Outcome:
     try:
         sender = await google.address(token)
     except GmailError as e:
-        return Outcome("failed", (f"Live Gmail step: the grant didn't work ({e.message}).",))
+        return Outcome("failed", (grant_failed(e),))
     if sender == guard.inbox:
         return Outcome(
             "failed",
@@ -239,6 +311,13 @@ async def run(env: dict[str, str]) -> Outcome:
         return Outcome("failed", (f"Live Gmail step: Gmail didn't send it ({e.message}).",))
     # Addresses stay out of the output: it ends up in CI logs.
     lines = ["Live Gmail step: sent the journey's intro to LIVE_TEST_INBOX."]
+    try:
+        missed = await find_in_sent(google, token, mailbox=sender, raw=raw, sent=sent)
+    except GmailError as e:
+        return Outcome("failed", (*lines, f"Looking in Sent failed ({e.message})."))
+    if missed is not None:
+        return Outcome("failed", (*lines, f"Live Gmail step: {missed}."))
+    lines.append("Found it in Sent by Parley's Message-ID.")
 
     seconds = float(env.get("LIVE_GMAIL_REPLY_SECONDS") or REPLY_SECONDS)
     lines.append(f"Waiting up to {seconds:.0f}s for a reply on that thread.")
@@ -250,10 +329,9 @@ async def run(env: dict[str, str]) -> Outcome:
         return Outcome("failed", (*lines, f"Reading the mailbox failed ({e.message})."))
     if reply is None:
         return Outcome("failed", (*lines, "No reply came back in time."))
-    names = "names" if ctx.message.id in reply.refs else "doesn't name"
-    kind = "an automatic reply" if reply.automatic else "a reply"
-    lines.append(f"Read {kind} from LIVE_TEST_INBOX; its headers {names} the intro.")
-    return Outcome("passed", tuple(lines))
+    named, line = judge_reply(reply, ctx.message.id)
+    lines.append(line)
+    return Outcome("passed" if named else "failed", tuple(lines))
 
 
 def main() -> None:

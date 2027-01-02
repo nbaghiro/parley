@@ -51,7 +51,7 @@ function Header({ current }: { current?: string }) {
                 aria-label="Parley home"
             >
                 <MarkTile size={36} markSize={22} />
-                Parley
+                <span className="mx-brand-name">Parley</span>
             </Link>
             <nav className="mx-nav" aria-label="Main">
                 {NAV.map((n) => (

@@ -228,21 +228,19 @@ else
 fi
 
 if has_key NEON_AUTH_DATABASE_URL; then
-  # Only the shape is checked, and only these verdicts are printed.
+  # Only the shape is checked, and only these verdicts are printed. The API rewrites Neon's
+  # postgresql://...?sslmode=require&channel_binding=require form itself (app.settings.asyncpg_url).
   neon_db="$(public_value NEON_AUTH_DATABASE_URL)"
-  if [[ "$neon_db" != postgresql+asyncpg://* ]]; then
-    warn "NEON_AUTH_DATABASE_URL is set but doesn't start with postgresql+asyncpg://, so the API can't use it" \
-      "edit .env: change the scheme to postgresql+asyncpg://"
-  elif [[ "$neon_db" == *sslmode=* || "$neon_db" == *channel_binding=* ]]; then
-    warn "NEON_AUTH_DATABASE_URL has sslmode or channel_binding, which the API's asyncpg driver doesn't accept" \
-      "edit .env: replace them with ?ssl=require"
+  if [[ "$neon_db" != postgres://* && "$neon_db" != postgresql://* && "$neon_db" != postgresql+asyncpg://* ]]; then
+    warn "NEON_AUTH_DATABASE_URL is set but isn't a postgresql:// connection string, so the API can't use it" \
+      "edit .env: paste the string from neon connection-string dev"
   else
     ok "NEON_AUTH_DATABASE_URL is set, so deleting an account also removes its Neon user on dev"
   fi
   unset neon_db
 else
   warn "NEON_AUTH_DATABASE_URL isn't set: signing in through Neon dev works, but deleting an account leaves its Neon user behind" \
-    "add dev's connection string to .env by hand (see .env.example; neon connection-string dev, as postgresql+asyncpg://...?ssl=require)"
+    "add dev's connection string to .env by hand (see .env.example; neon connection-string dev)"
 fi
 
 if has_key GOOGLE_CLIENT_ID && has_key GOOGLE_CLIENT_SECRET; then

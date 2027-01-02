@@ -87,8 +87,9 @@ async def test_editing_sections_on_the_card(
     logged = (await session.scalars(select(Activity).where(Activity.verb == "brief.changed"))).all()
     assert [r.data["section"] for r in logged] == ["line", "role", "rubric"]
     assert all(r.actor == "you" and r.search_id == search.id for r in logged)
-    # The fit line and the rubric are what fits are scored against: the workflow rescores.
-    assert [s.name for s in sent.sent] == ["rubric_changed", "rubric_changed"]
+    # The fit line and the rubric are what fits are scored against, but a draft has no
+    # workflow to tell (a running search's is told, `test_chat_requests`).
+    assert sent.sent == []
 
 
 async def test_renaming_the_role_renames_the_search_until_it_has_its_own_name(

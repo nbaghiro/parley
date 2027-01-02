@@ -160,11 +160,13 @@ describe("the sign-in client", () => {
         await expect(createNeonAuth().signOut()).resolves.toBeUndefined();
     });
 
-    it("sends the browser to the API's Google route with the page to come back to", async () => {
+    it("sends the browser to the API's Google route with the page and origin to come back to", async () => {
         const assign = vi.fn();
-        vi.stubGlobal("location", { assign, origin: window.location.origin });
+        vi.stubGlobal("location", { assign, origin: "https://parley-web-x.onrender.com" });
         await createNeonAuth().google("/settings?tab=1");
-        expect(assign).toHaveBeenCalledWith("/api/auth/google?return=%2Fsettings%3Ftab%3D1");
+        expect(assign).toHaveBeenCalledWith(
+            "/api/auth/google?return=%2Fsettings%3Ftab%3D1&origin=https%3A%2F%2Fparley-web-x.onrender.com",
+        );
     });
 });
 

@@ -1,4 +1,4 @@
-"""Fit, proposed and the one-line reason (plan section 4.3)."""
+"""Fit, proposed and the one-line reason."""
 
 from app import scoring
 from app.shapes import Brief, RubricLine, Section, Verdict

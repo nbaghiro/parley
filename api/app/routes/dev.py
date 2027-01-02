@@ -46,13 +46,16 @@ include them either way. With the flag on:
   the signed-in recruiter's searches (`off`, `on`, `refused`, `unreachable`, `out-of-credits`,
   `rate-limited`, `empty`, `slow`; see `app.providers.fake_people`). Only with
   `FAKE_PROVIDERS=true`.
-- `PUT /api/dev/temporal {reachable}` (signed in) makes every start and signal the API sends to
-  the signed-in recruiter's workflows fail as if Temporal couldn't be reached, until it's set
-  back, and then answers what it refused (workflow types for starts, names for signals). The
+- `PUT /api/dev/temporal {reachable, slow}` (signed in) makes every start and signal the API
+  sends to the signed-in recruiter's workflows fail as if Temporal couldn't be reached, until
+  it's set back, and then answers what it refused (workflow types for starts, names for
+  signals). With `slow` each one hangs for `SLOW` before it's refused, as a Temporal that's up
+  but not answering does, so the API's deadline (`app.temporal.Bounded`) is what ends it. The
   API logs and drops them as it does in an outage, and the worker's reconcile (`app.reconcile`)
   is what recovers a lost start. The worker itself is untouched.
 """
 
+import asyncio
 import re
 import secrets
 import uuid
@@ -500,6 +503,8 @@ async def dev_people_search(body: PeopleSearchMode, user: auth.CurrentUser) -> P
 
 class TemporalReach(BaseModel):
     reachable: bool
+    # Unreachable only: each start and signal hangs for `SLOW` before it's refused.
+    slow: bool = False
 
 
 class TemporalOutage(TemporalReach):
@@ -508,10 +513,18 @@ class TemporalOutage(TemporalReach):
     refused: list[str]
 
 
+# Longer than the API's deadline on a send, as an RPC to a Temporal that doesn't answer is.
+SLOW = 30.0
 _UNREACHABLE: dict[uuid.UUID, list[str]] = {}
+_SLOW: set[uuid.UUID] = set()
+# The mailbox workflows of the recruiters in `_UNREACHABLE`, read when the outage starts: a
+# disconnect signals `stop` after its connection row is gone.
+_MAILBOXES: dict[str, uuid.UUID] = {}
 
 
 async def _owner(workflow_id: str) -> uuid.UUID | None:
+    if workflow_id in _MAILBOXES:
+        return _MAILBOXES[workflow_id]
     kind, _, rest = workflow_id.partition(":")
     if kind == "user":
         return uuid.UUID(rest.split(":", 1)[0])
@@ -528,7 +541,7 @@ async def _owner(workflow_id: str) -> uuid.UUID | None:
 
 class _Outage:
     """The API's workflow client, failing every start and signal for a recruiter in
-    `_UNREACHABLE` the way an unreachable Temporal does."""
+    `_UNREACHABLE` the way an unreachable Temporal does, after `SLOW` for one in `_SLOW`."""
 
     def __init__(self, inner: signals.WorkflowClient) -> None:
         self.inner = inner
@@ -539,19 +552,40 @@ class _Outage:
             refused = _UNREACHABLE.get(owner)
             if refused is not None:
                 refused.append(signal.name)
+                if owner in _SLOW:
+                    await asyncio.sleep(SLOW)
                 raise ConnectionError("Temporal can't be reached (PUT /api/dev/temporal)")
         await self.inner.send(signal)
 
 
+def _install_outage() -> None:
+    """Put `_Outage` in front of Temporal, under the API's deadline when it has one, so a slow
+    outage is cut short the way a real one is."""
+    current = signals.client()
+    if isinstance(current, temporal.Bounded):
+        if not isinstance(current.inner, _Outage):
+            current.inner = _Outage(current.inner)
+    elif not isinstance(current, _Outage):
+        signals.use_client(_Outage(current))
+
+
 @router.put("/temporal", response_model=TemporalOutage)
 async def dev_temporal(body: TemporalReach, user: auth.CurrentUser) -> TemporalOutage:
-    """Make Temporal unreachable from the API for the signed-in recruiter's workflows, or
-    reachable again, answering what was refused meanwhile. Only the API's starts and signals
-    fail; the worker is untouched."""
-    current = signals.client()
-    if not isinstance(current, _Outage):
-        signals.use_client(_Outage(current))
+    """Make Temporal unreachable from the API for the signed-in recruiter's workflows (slow to
+    refuse, with `slow`), or reachable again, answering what was refused meanwhile. Only the
+    API's starts and signals fail; the worker is untouched."""
+    _install_outage()
     if body.reachable:
+        _SLOW.discard(user.id)
+        for workflow_id in [w for w, owner in _MAILBOXES.items() if owner == user.id]:
+            del _MAILBOXES[workflow_id]
         return TemporalOutage(reachable=True, refused=_UNREACHABLE.pop(user.id, []))
+    async with get_sessionmaker()() as session:
+        mine = await session.scalars(select(Connection.id).where(Connection.user_id == user.id))
+        _MAILBOXES.update({signals.mailbox_workflow(c): user.id for c in mine})
     _UNREACHABLE.setdefault(user.id, [])
-    return TemporalOutage(reachable=False, refused=[])
+    if body.slow:
+        _SLOW.add(user.id)
+    else:
+        _SLOW.discard(user.id)
+    return TemporalOutage(reachable=False, slow=body.slow, refused=[])

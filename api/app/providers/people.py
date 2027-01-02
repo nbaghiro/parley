@@ -48,6 +48,9 @@ class Query:
     exclude: list[str] = field(default_factory=list)
     # The role takes people working remotely, so `locations` rank people rather than limit them.
     remote: bool = False
+    # The provider ids of people the search already has, oldest first, so a later round doesn't
+    # pay for them again (`app.providers.pdl.skipped_ids` keeps the newest the provider takes).
+    skip_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -116,6 +119,10 @@ class PeopleProvider(Protocol):
 
     @property
     def name(self) -> str: ...
+
+    # The seconds a rate limit lasts when the provider doesn't say (PDL's is a minute).
+    @property
+    def rate_window(self) -> float: ...
 
     async def search(
         self, query: Query, *, limit: int, cursor: str | None = None

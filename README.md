@@ -143,7 +143,7 @@ Other targets you'll use:
 ```sh
 make lint         # ruff check and format check, ESLint, shellcheck and actionlint
 make typecheck    # mypy strict, tsc
-make fmt          # ruff format and fix
+make format       # ruff check --fix, ruff format and Prettier
 make gen-api      # regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema
 make schema-check # fail if web/src/lib/api/schema.d.ts is stale, without rewriting it
 make structure    # refuse loosened lint, type or coverage config and any suppression comment

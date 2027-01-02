@@ -1,36 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CardOut } from "@/lib/api/conversation";
 import { ApiError } from "@/lib/api/http";
-import { FIXTURES, fakeAct } from "@/test/cards";
+import { fakeAct, fixture, fixturePlan, renderCard } from "@/test/cards";
 import { must } from "@/test/helpers";
 
 import { CardView } from "./registry";
 import { CardEventsContext, CardPlacementContext } from "./types";
 
 afterEach(cleanup);
-
-function fixture(title: string): CardOut {
-    const found = FIXTURES.find((f) => f.title === title);
-    if (!found) throw new Error(title);
-    return found.card;
-}
-
-/** Renders a card whose actions go through `fakeAct` (or a given actor) and re-render it. */
-function renderCard(
-    initial: CardOut,
-    actor?: (verb: string, args: Record<string, unknown>) => Promise<CardOut>,
-) {
-    let card = initial;
-    const act = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
-        card = actor ? await actor(verb, args) : fakeAct(card, verb, args);
-        view.rerender(<CardView card={card} act={act} />);
-        return card;
-    });
-    const view = render(<CardView card={card} act={act} />);
-    return { act };
-}
 
 describe("PlanCard", () => {
     it("shows every section with who set it", () => {
@@ -156,6 +134,25 @@ describe("PlanCard", () => {
     });
 });
 
+describe("PlanCard, paused", () => {
+    it("offers Resume, as the header menu does, and sends the card's start", async () => {
+        // A paused search resumes whatever the plan is missing, so the button waits for nothing.
+        const paused = fixturePlan("fixture-paused", {
+            status: "paused",
+            missing: ["Add at least one rubric line."],
+            can_start: false,
+        });
+        const { act } = renderCard(paused);
+        expect(screen.getByText("Paused. Nothing sends until you resume it.")).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Start search" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+        await waitFor(() => {
+            expect(act).toHaveBeenCalledWith("start");
+        });
+        expect(await screen.findByText("Running", { exact: true })).toBeTruthy();
+    });
+});
+
 describe("ProposalCard, FileCard and unknown cards", () => {
     it("shows what a suggestion changes, then accepts it", async () => {
         renderCard(fixture("Suggestion, rubric"));
@@ -198,7 +195,8 @@ describe("ProposalCard, FileCard and unknown cards", () => {
 });
 
 describe("PeopleCard", () => {
-    it("moves, selects and opens with the keyboard", () => {
+    it("moves with ArrowDown, toggles with Space and opens with Enter", () => {
+        // j, k and x are pressed by e2e/imports.spec.ts; these keys aren't.
         const opened: string[] = [];
         render(
             <CardEventsContext.Provider value={{ onOpenCandidate: (id) => opened.push(id) }}>
@@ -206,25 +204,17 @@ describe("PeopleCard", () => {
             </CardEventsContext.Provider>,
         );
         const rows = screen.getAllByRole("listitem");
+        const daniel = () =>
+            screen
+                .getByRole("checkbox", { name: "Select Daniel Reyes" })
+                .getAttribute("aria-checked");
         must(rows[0]).focus();
-        fireEvent.keyDown(must(rows[0]), { key: "j" });
+        fireEvent.keyDown(must(rows[0]), { key: "ArrowDown" });
         expect(document.activeElement).toBe(rows[1]);
-        fireEvent.keyDown(must(rows[1]), { key: "ArrowDown" });
-        expect(document.activeElement).toBe(rows[2]);
-        fireEvent.keyDown(must(rows[2]), { key: "k" });
-        expect(document.activeElement).toBe(rows[1]);
-        fireEvent.keyDown(must(rows[1]), { key: "x" });
-        expect(
-            screen
-                .getByRole("checkbox", { name: "Select Daniel Reyes" })
-                .getAttribute("aria-checked"),
-        ).toBe("true");
         fireEvent.keyDown(must(rows[1]), { key: " " });
-        expect(
-            screen
-                .getByRole("checkbox", { name: "Select Daniel Reyes" })
-                .getAttribute("aria-checked"),
-        ).toBe("false");
+        expect(daniel()).toBe("true");
+        fireEvent.keyDown(must(rows[1]), { key: " " });
+        expect(daniel()).toBe("false");
         fireEvent.keyDown(must(rows[1]), { key: "Enter" });
         fireEvent.click(screen.getByRole("button", { name: "Maya Okafor" }));
         expect(opened).toEqual(["fixture-daniel", "fixture-maya"]);

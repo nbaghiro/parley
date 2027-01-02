@@ -61,15 +61,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           api: "true"
-      # The time-skipping test server, cached as in ci.yml's api job.
-      - id: temporalio
-        run: >-
-          echo "version=$(awk '/^name = "temporalio"$/ { getline; gsub(/"/, "", $3); print $3 }'
-          api/uv.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
-        with:
-          path: /tmp/temporal-test-server-sdk-python-${{ steps.temporalio.outputs.version }}
-          key: temporal-test-server-${{ runner.os }}-${{ steps.temporalio.outputs.version }}
+          temporal-test-server: "true"
       - working-directory: api
         run: |
           for run in 1 2 3; do

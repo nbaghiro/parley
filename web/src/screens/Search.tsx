@@ -54,6 +54,7 @@ import { cx } from "@/ui/cx";
 import { NotFound } from "@/screens/NotFound";
 
 import { PeopleList } from "./PeopleList";
+import { searchChips } from "./searchChips";
 
 /** How often a search's thread is read for what Parley posts on its own or writes in another tab. */
 const THREAD_POLL_MS = 3000;
@@ -74,42 +75,6 @@ type SearchState =
     | { status: "loading" }
     | { status: "failed"; error: unknown }
     | { status: "ready"; search: SearchRow };
-
-/** Suggestions under the composer. The fit-line one starts from the search's own line: a draft
-    is offered a higher bar, a running search a lower one. A suggestion the plan's guidance already
-    holds isn't offered again. */
-function chipsFor(
-    status: SearchRow["status"],
-    line: number | null,
-    guidance: readonly string[],
-): string[] {
-    const plain = (text: string) => text.trim().replace(/\.$/, "").toLowerCase();
-    const held = new Set(guidance.map(plain));
-    return chipsByStatus(status, line).filter((chip) => !held.has(plain(chip)));
-}
-
-function chipsByStatus(status: SearchRow["status"], line: number | null): string[] {
-    const fit = (verb: string, to: number) =>
-        line !== null && to >= 0 && to <= 100 ? [`${verb} the fit line to ${String(to)}`] : [];
-    switch (status) {
-        case "draft":
-            return [
-                "Make it remote anywhere in Canada",
-                ...fit("Raise", (line ?? 0) + 5),
-                "Never mention the salary range",
-            ];
-        case "running":
-            return [
-                "What happened overnight?",
-                "Find more people like the ones I approved",
-                ...fit("Lower", (line ?? 0) - 5),
-            ];
-        case "paused":
-            return ["What's waiting while this is paused?"];
-        case "closed":
-            return [];
-    }
-}
 
 export function Search({ id }: { id: string }) {
     const [state, setState] = useState<SearchState>({ status: "loading" });
@@ -582,12 +547,8 @@ function SearchPage({
                                         search?.effective.autonomy ?? me.rules.autonomy,
                                     )}
                                     chips={
-                                        status && convo.turns.length > 0 && !convo.sending
-                                            ? chipsFor(
-                                                  status,
-                                                  search?.brief.line.value ?? null,
-                                                  search?.brief.guidance.value ?? [],
-                                              )
+                                        search && convo.turns.length > 0 && !convo.sending
+                                            ? searchChips(search, new Date())
                                             : []
                                     }
                                     onAttach={attachments.add}

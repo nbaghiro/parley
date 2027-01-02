@@ -51,6 +51,7 @@ from app.agents.runtime import (
     SystemBlock,
     TextDelta,
     TurnDone,
+    retryable_status,
 )
 from app.settings import GEMINI_MODEL
 
@@ -294,7 +295,9 @@ def _error(e: Exception) -> LLMError:
     if isinstance(e, errors.APIError):
         if e.code == 429:
             return LLMError("The model is rate limited; try again shortly.")
-        return LLMError(f"The model answered with status {e.code}.")
+        return LLMError(
+            f"The model answered with status {e.code}.", retryable=retryable_status(e.code)
+        )
     return LLMError("Parley couldn't reach the model.")
 
 

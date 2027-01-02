@@ -4,9 +4,9 @@
    The API's routes are bearer-authenticated, so the browser can't simply be pointed at the start
    route. Instead:
 
-   1. `GET /api/connections/gmail/start?return_to=<path>` (with the bearer token) answers
-      `{url}`: Google's consent screen, with a signed `state` that carries the recruiter and the
-      path to come back to.
+   1. `GET /api/connections/gmail/start?return_to=<path>&origin=<this origin>` (with the bearer
+      token) answers `{url}`: Google's consent screen, with a signed `state` that carries the
+      recruiter, the path to come back to and the origin, when the API allows it.
    2. The browser goes to that URL. Google sends it back to this app at `/connect/gmail` with
       `code` and `state` (or `error`). That page posts them to `POST /api/connections/gmail/callback`
       with the bearer token, so the API can check that the signed-in recruiter is the one who
@@ -49,7 +49,9 @@ export function consentUrl(raw: string, origin: string = window.location.origin)
 export async function startGmail(returnTo: string): Promise<string> {
     const path = returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/settings";
     const { url } = await unwrap(
-        api.GET("/api/connections/gmail/start", { params: { query: { return_to: path } } }),
+        api.GET("/api/connections/gmail/start", {
+            params: { query: { return_to: path, origin: window.location.origin } },
+        }),
     );
     const safe = consentUrl(url);
     if (!safe) throw new Error("The Gmail connection couldn't be started.");

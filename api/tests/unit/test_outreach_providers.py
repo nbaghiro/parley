@@ -3,6 +3,7 @@ tests and `make e2e` use. Nothing calls a provider."""
 
 import base64
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -10,7 +11,7 @@ import respx
 from httpx import Response
 
 from app import crypto
-from app.providers import findymail, gmail, millionverifier
+from app.providers import fake_outreach, findymail, gmail, millionverifier
 from app.providers.fake_outreach import FakeFindymail, FakeGmail, FakeMillionVerifier
 from app.providers.people import ProviderError
 from app.settings import FAKE_PROVIDERS, get_settings
@@ -225,6 +226,59 @@ async def test_gmail_403s_tell_a_quota_from_a_lost_permission(
     assert (e.value.auth, e.value.limit) == (auth, limit)
     assert e.value.transient is (limit is not None)
     assert not e.value.unconfirmed
+
+
+MAIL_SENDING = "User-rate limit exceeded.  Retry after 2027-01-02T18:00:00.000Z (Mail sending)"
+
+
+@respx.mock
+async def test_a_mailbox_over_its_sending_limit_says_when_to_retry() -> None:
+    # Gmail's documented answer once a mailbox reaches its sending limit: a 429 whose reason
+    # reads like a short rate limit, and which can hold for hours.
+    body = _google_error(429, "rateLimitExceeded", MAIL_SENDING, "RESOURCE_EXHAUSTED")
+    respx.post(gmail.TOKEN_URL).mock(return_value=Response(200, json={"access_token": "at"}))
+    respx.post(f"{gmail.API}/messages/send").mock(return_value=Response(429, json=body))
+    with pytest.raises(gmail.GmailError) as e:
+        await gmail.GoogleGmail("cid", "secret").send("rt", b"x", thread_id=None)
+    assert (e.value.limit, e.value.transient, e.value.auth) == ("mailbox", True, False)
+    assert e.value.retry_at == datetime(2027, 1, 2, 18, tzinfo=UTC)
+    # The fake answers with the same body.
+    at = datetime(2027, 1, 2, 18, tzinfo=UTC)
+    faked = gmail.classify(fake_outreach.mail_sending_limit(at))
+    assert (faked.limit, faked.retry_at) == ("mailbox", at)
+    # Parley's project quota stays its own case.
+    quota = gmail.classify(fake_outreach.google_error(403, "dailyLimitExceeded", DAILY))
+    assert (quota.limit, quota.retry_at) == ("daily", None)
+
+
+@pytest.mark.parametrize("code", ["invalid_client", "unauthorized_client"])
+@respx.mock
+async def test_google_refusing_parleys_oauth_client_isnt_the_recruiters_grant(
+    code: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    respx.post(gmail.TOKEN_URL).mock(return_value=Response(401, json={"error": code}))
+    with caplog.at_level("ERROR", logger="parley.gmail"), pytest.raises(gmail.GmailError) as e:
+        await gmail.GoogleGmail("cid", "wrong").send("rt-client", b"x", thread_id=None)
+    assert not e.value.auth
+    assert (e.value.operator, e.value.transient) == (True, True)
+    [logged] = caplog.records
+    assert "GOOGLE_CLIENT_SECRET" in logged.getMessage()
+
+
+@respx.mock
+async def test_an_aged_out_refresh_token_is_invalid_grant() -> None:
+    respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(
+            400,
+            json={
+                "error": "invalid_grant",
+                "error_description": "Token has been expired or revoked.",
+            },
+        )
+    )
+    with pytest.raises(gmail.GmailError) as e:
+        await gmail.GoogleGmail("cid", "secret").send("rt-old", b"x", thread_id=None)
+    assert (e.value.auth, e.value.code) == (True, "invalid_grant")
 
 
 @respx.mock
@@ -452,6 +506,7 @@ async def test_an_exchange_returns_the_grant_for_the_mailbox_google_names() -> N
     )
     grant = await gmail.GoogleGmail("cid", "secret").exchange("code-1", hint="a@b.example")
     assert grant == gmail.Grant("rt", gmail.SCOPES, "avery@example.com")
+    assert grant.refresh_expires_at is None
     sent = dict(httpx.QueryParams(token.calls[0].request.content.decode()))
     assert (sent["grant_type"], sent["code"], sent["client_secret"]) == (
         "authorization_code",
@@ -459,6 +514,34 @@ async def test_an_exchange_returns_the_grant_for_the_mailbox_google_names() -> N
         "secret",
     )
     assert profile.calls[0].request.headers["authorization"] == "Bearer at"
+
+
+@respx.mock
+async def test_an_exchange_keeps_when_a_time_limited_refresh_token_ends() -> None:
+    # An app in Testing gets refresh tokens that last 7 days, and Google says so.
+    respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(
+            200,
+            json={
+                "access_token": "at",
+                "refresh_token": "rt-week",
+                "refresh_token_expires_in": 604799,
+                "scope": f"{gmail.SEND_SCOPE} {gmail.READ_SCOPE}",
+                "expires_in": 3599,
+            },
+        )
+    )
+    respx.get(f"{gmail.API}/profile").mock(
+        return_value=Response(200, json={"emailAddress": "avery@example.com"})
+    )
+    before = datetime.now(UTC)
+    grant = await gmail.GoogleGmail("cid", "secret").exchange("code-2", hint="a@b.example")
+    assert grant.refresh_expires_at is not None
+    lasts = grant.refresh_expires_at - before
+    assert timedelta(seconds=604799) <= lasts < timedelta(seconds=604799 + 60)
+    sealed = json.loads(crypto.unseal(gmail.secret_for(grant), purpose="oauth"))
+    assert sealed["refresh_expires_at"] == grant.refresh_expires_at.isoformat()
+    assert gmail.refresh_token_of(gmail.secret_for(grant)) == "rt-week"
 
 
 @pytest.mark.parametrize(

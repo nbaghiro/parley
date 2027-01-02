@@ -182,10 +182,11 @@ SCORED = ("rubric", "line")
 async def rescored(session: AsyncSession, search: Search) -> None:
     """The rubric or the fit line changed: every fit is recomputed, the open asks about people
     now below the line are withdrawn, and the workflow is told so it proposes anyone newly at
-    the line."""
+    the line. A draft has no workflow yet, so nothing is told."""
     await rescore(session, search)
     await withdraw_below(session, search)
-    signals.queue(session, signals.search_workflow(search.id), "rubric_changed")
+    if search.status != "draft":
+        signals.queue(session, signals.search_workflow(search.id), "rubric_changed")
 
 
 async def set_rules(

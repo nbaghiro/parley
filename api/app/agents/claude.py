@@ -19,6 +19,7 @@ Every request:
 """
 
 import json
+import logging
 from collections.abc import AsyncIterator, Sequence
 
 from anthropic import APIConnectionError, APIStatusError, AsyncAnthropic, transform_schema
@@ -45,9 +46,22 @@ from app.agents.runtime import (
     SystemBlock,
     TextDelta,
     TurnDone,
+    retryable_status,
 )
 from app.settings import ANTHROPIC_MODEL
 from app.tables import Json
+
+log = logging.getLogger("parley.agents")
+
+
+def _status_error(e: APIStatusError) -> LLMError:
+    """An answer at 400 or above. One that fails the same way every time is logged with the
+    API's own message, since the error the run keeps only gives the status."""
+    retryable = retryable_status(e.status_code)
+    if not retryable:
+        log.error("The model API refused the request (%s): %s", e.status_code, e.message)
+    return LLMError(f"The model answered with status {e.status_code}.", retryable=retryable)
+
 
 STREAM_MAX_TOKENS = 64_000
 STRUCTURED_MAX_TOKENS = 16_000
@@ -267,7 +281,7 @@ class ClaudeLLM(AgentLLM):
         except APIConnectionError as e:
             raise LLMError("Parley couldn't reach the model.") from e
         except APIStatusError as e:
-            raise LLMError(f"The model answered with status {e.status_code}.") from e
+            raise _status_error(e) from e
         yield TurnDone(turn_from_message(final))
 
     async def structured(
@@ -287,10 +301,10 @@ class ClaudeLLM(AgentLLM):
         except APIConnectionError as e:
             raise LLMError("Parley couldn't reach the model.") from e
         except APIStatusError as e:
-            raise LLMError(f"The model answered with status {e.status_code}.") from e
+            raise _status_error(e) from e
         if message.stop_reason == "refusal":
             raise LLMError("The model declined this request.")
-        if message.stop_reason == "max_tokens":
+        if message.stop_reason in ("max_tokens", "model_context_window_exceeded"):
             raise LLMError("The model's answer was cut off.")
         text = "".join(b.text for b in message.content if b.type == "text")
         try:

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import addresses, demo, scoring
+from app import addresses, demo, drafts, scoring
 from app.providers import gmail
 from app.shapes import Footer, Origin, Profile, QuietHours, Rules, Step, Verdict
 from app.tables import Candidate, Connection, Message, Person, PersonEmail, Search, User
@@ -186,6 +186,24 @@ async def message(
         first = addresses.first_choice(person.emails, datetime.now(UTC))
         m.address = first.email if first else None
     session.add(m)
+    await session.commit()
+    return m
+
+
+async def drafted(session: AsyncSession, setup: Setup, c: Candidate) -> Message:
+    """The intro drafted and gated through `app.drafts`, not inserted as a row like `message`."""
+    person = await person_of(session, c)
+    m = await drafts.draft_step(
+        session,
+        setup.user,
+        setup.search,
+        c,
+        person,
+        channel="email",
+        subject_line="Payments at Northwind",
+        body="Hi Maya, your ledger work stood out.",
+    )
+    await drafts.gate(session, setup.user, setup.search, c, person, m)
     await session.commit()
     return m
 

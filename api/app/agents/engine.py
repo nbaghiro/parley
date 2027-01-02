@@ -8,8 +8,9 @@ what comes next and keeps the counts.
 
 A run goes: `CallModel`, then for a turn with tool calls one `RunTool` per call and an
 `EndStep`, then `CallModel` again, until a `Finish`. A turn ends the run instead of running its
-tools when the model refused, answered with text only, was cut off at `max_tokens` (a tool
-input cut off there can still parse), or the run's budget is spent. A cut-off ends the run as
+tools when the model refused, answered with text only, was cut off at `max_tokens` or at the
+context window (`model_context_window_exceeded`; a tool input cut off there can still parse), or
+the run's budget is spent. A cut-off ends the run as
 an error whether the turn held tool calls or only text, since text cut off there is unfinished.
 Tokens the run's tools spent on their own model requests arrive with each input (`spent`) and
 count like the model's own.
@@ -34,6 +35,9 @@ StopReason = Literal[
 ]
 RunStatus = Literal["done", "error", "over_budget", "timeout", "max_steps", "refused"]
 CUT_OFF = "The reply was cut off before it finished."
+# The turn stopped at the output limit or at the model's context window: what it wrote is
+# unfinished, so the run ends as an error, never as done.
+CUT_OFF_REASONS: frozenset[StopReason] = frozenset({"max_tokens", "model_context_window_exceeded"})
 
 
 @dataclass(frozen=True)
@@ -216,7 +220,7 @@ def _replied(state: State, turn: LLMTurn, limits: Limits) -> tuple[State, Comman
     )
     if turn.stop_reason == "refusal":
         return state, Finish("refused", turn.text, turn=turn)
-    if turn.stop_reason == "max_tokens":
+    if turn.stop_reason in CUT_OFF_REASONS:
         return state, Finish("error", turn.text, error=CUT_OFF, turn=turn)
     if not turn.tool_calls:
         return state, Finish("done", turn.text, turn=turn)

@@ -16,6 +16,9 @@ inputs:
   playwright:
     description: Install Playwright's Chromium and the system libraries it needs (needs web)
     default: "false"
+  temporal-test-server:
+    description: Cache the time-skipping test server the workflow tests download (needs api)
+    default: "false"
   save:
     description: Fill the caches the run's other jobs restore, skipping parts already cached
     default: "false"
@@ -105,3 +108,18 @@ runs:
           echo "Chromium is missing system libraries, so they're installed: $missing"
           (cd web && npx playwright install-deps chromium)
         fi
+
+    # WorkflowEnvironment.start_time_skipping downloads the test server into the system's temp
+    # directory as temporal-test-server-sdk-python-<SDK version>, and reuses a file already there.
+    # The cache key is the temporalio version from the lockfile.
+    - if: inputs.temporal-test-server == 'true'
+      id: temporalio
+      shell: bash
+      run: >-
+        echo "version=$(awk '/^name = "temporalio"$/ { getline; gsub(/"/, "", $3); print $3 }'
+        api/uv.lock)" >> "$GITHUB_OUTPUT"
+    - if: inputs.temporal-test-server == 'true'
+      uses: actions/cache@v4
+      with:
+        path: /tmp/temporal-test-server-sdk-python-${{ steps.temporalio.outputs.version }}
+        key: temporal-test-server-${{ runner.os }}-${{ steps.temporalio.outputs.version }}

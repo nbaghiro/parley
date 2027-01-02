@@ -177,7 +177,9 @@ Parley requests `gmail.send` and `gmail.readonly` today. Google classifies `gmai
 sensitive, which needs an OAuth verification but no security assessment. `gmail.readonly` is
 restricted. An app that keeps restricted data on its servers needs a CASA security assessment
 by an approved lab, repeated every 12 months. Until then the app can only run in testing mode,
-which allows up to 100 named test users.
+which allows up to 100 named test users, and Google expires a testing app's refresh tokens after
+7 days, so each tester reconnects Gmail weekly (`.docs/deploy.md`, Gmail while the Google app
+is in Testing).
 
 | Option | How it works | Cost and risk |
 |---|---|---|

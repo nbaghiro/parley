@@ -10,6 +10,10 @@ daily schedules, and the worker (`.docs/agent-runtime.md` sections 1 and 2).
   signal, so a late reply is still read. Calls that fail because Temporal is briefly unreachable
   are retried a few times; after that the failure is logged, and the workflows' periodic
   re-reads of Postgres pick the change up.
+- `Bounded` wraps the API's client so each send, retries included, gives up after
+  `REQUEST_DEADLINE`: the API sends inside the request, after the commit, and a slow Temporal
+  would otherwise hold the response until the RPC timed out. What gave up is recovered the same
+  way as a refused call.
 - `day_schedule(...)` and `set_day_schedule(...)` keep one schedule per recruiter, id
   `user:{id}:day`, that starts `DayWorkflow` at `brief_at` in their time zone.
   `sync_schedules(...)` sets them all and removes those whose recruiter is gone; the worker
@@ -47,7 +51,7 @@ from temporalio.worker import Worker
 
 from app.db import get_sessionmaker
 from app.settings import Settings, get_settings
-from app.signals import Args, Signal, day_workflow
+from app.signals import Args, Signal, WorkflowClient, day_workflow
 from app.tables import User
 from app.workflows.shared import (
     CandidateInput,
@@ -66,6 +70,8 @@ RETRYABLE = frozenset(
     {RPCStatusCode.UNAVAILABLE, RPCStatusCode.DEADLINE_EXCEEDED, RPCStatusCode.RESOURCE_EXHAUSTED}
 )
 ATTEMPTS = 3
+# How long the API waits on one start or signal, retries included, before it logs and drops it.
+REQUEST_DEADLINE = timedelta(seconds=2)
 DAY_SCHEDULE = re.compile(
     r"user:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):day"
 )
@@ -145,6 +151,19 @@ async def set_day_schedule(
             return ScheduleUpdate(schedule=schedule)
 
         await client.get_schedule_handle(schedule_id).update(update)
+
+
+class Bounded:
+    """A workflow client whose every send gives up after `deadline`, retries included, raising
+    `TimeoutError` (which `app.signals.deliver` logs like any other failure)."""
+
+    def __init__(self, inner: WorkflowClient, deadline: timedelta = REQUEST_DEADLINE) -> None:
+        self.inner = inner
+        self.deadline = deadline
+
+    async def send(self, signal: Signal) -> None:
+        async with asyncio.timeout(self.deadline.total_seconds()):
+            await self.inner.send(signal)
 
 
 class TemporalClient:

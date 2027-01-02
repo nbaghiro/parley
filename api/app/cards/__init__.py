@@ -38,8 +38,6 @@ from app.tables import Activity, User
 
 
 class CardModule(Protocol):
-    """What each card module provides."""
-
     @property
     def ACTIONS(self) -> Mapping[str, Action]: ...
 

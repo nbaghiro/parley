@@ -9,7 +9,8 @@ Every address PDL gives is kept: the work email (`work_email`), the recommended 
 (`recommended_personal_email`) and the rest of `personal_emails` (plan section 10). No photo is
 mapped. A response at 400 or above raises `ProviderError` with its
 status: 401 and 403 are a refused key, 402 a key out of credits for the month, and 429 PDL's
-per-minute limit, with the wait it asks for.
+per-minute limit (10 searches a minute by default), with any wait it gives; PDL documents no
+`Retry-After`, so without one the caller waits out `RATE_WINDOW`.
 
 `credits()` reads what the key has left this month, per credit pool (`search`, `enrich`), from
 the `x-totallimit-remaining` header PDL puts on every answer. It sends a bare `HEAD` to each
@@ -17,8 +18,10 @@ endpoint, which PDL answers with 400 and bills nothing (`x-call-credits-spent: 0
 suite can check its budget before it spends any (`app.pdl_credits`).
 """
 
+import logging
 import re
 from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 from typing import Final
 
 import httpx
@@ -29,8 +32,16 @@ from app.providers.people import COUNTRIES, PersonHit, ProviderError, Query, Sea
 from app.shapes import CareerItem
 from app.tables import Json
 
+log = logging.getLogger("parley.pdl")
+
 BASE = "https://api.peopledatalabs.com/v5"
 TIMEOUT = 20.0
+# PDL takes at most 1,000 elements in any array of a query
+# (https://docs.peopledatalabs.com/docs/input-parameters-person-search-api).
+MAX_TERMS: Final = 1000
+# PDL's default limit is 10 searches a minute, and a 429 documents no `Retry-After`
+# (https://docs.peopledatalabs.com/docs/errors), so a refused search waits out the minute.
+RATE_WINDOW: Final = 60.0
 
 
 # Every field is read leniently, so one odd value costs that field and never the record or the
@@ -185,6 +196,13 @@ def searched_cities(query: Query) -> list[str]:
     return list(dict.fromkeys(c for loc in query.locations if (c := _city(loc))))
 
 
+def skipped_ids(query: Query) -> list[str]:
+    """The ids a search leaves out: the newest `MAX_TERMS`, as PDL takes no more. Past that, the
+    oldest people in the search can come back and are paid for again, and `search_people` drops
+    them as already in the search."""
+    return list(dict.fromkeys(query.skip_ids))[-MAX_TERMS:]
+
+
 def es_query(query: Query) -> Json:
     # PDL's search refuses `minimum_should_match`. A bool with only `should` clauses already
     # needs one of them to match, which is what each group here means.
@@ -206,10 +224,18 @@ def es_query(query: Query) -> Json:
         summaries: list[JsonValue] = [{"match": {"summary": k}} for k in query.keywords]
         must.append({"bool": {"should": skills + summaries}})
     body: Json = {"must": must}
+    must_not: list[JsonValue] = []
     if query.exclude:
         # Whole names only: an analysed match would rule out every company sharing a word.
         names: list[JsonValue] = [{"match_phrase": {"job_company_name": e}} for e in query.exclude]
-        body["must_not"] = [{"bool": {"should": names}}]
+        must_not.append({"bool": {"should": names}})
+    skip: list[JsonValue] = list(skipped_ids(query))
+    if skip:
+        # People already in the search: PDL charges for every record it returns, so a later
+        # round asks only for people it doesn't have.
+        must_not.append({"terms": {"id": skip}})
+    if must_not:
+        body["must_not"] = must_not
     return {"bool": body}
 
 
@@ -222,15 +248,56 @@ def _parsed[M: BaseModel](shape: type[M], resp: httpx.Response) -> M:
         raise ProviderError("pdl", "sent an answer Parley can't read") from e
 
 
+# Whether this process has logged the headers of a 429 yet.
+_logged_429 = False
+
+
+def rate_wait(headers: httpx.Headers, now: datetime | None = None) -> float | None:
+    """The seconds a 429 asks Parley to wait, when it says. PDL documents no such header, so
+    this reads `Retry-After` (seconds or an HTTP date) and then `x-ratelimit-reset` (seconds,
+    a Unix time or an ISO time), and otherwise gives None and the caller waits out the minute."""
+    now = now or datetime.now(UTC)
+    retry = headers.get("retry-after", "").strip()
+    if retry.isdigit():
+        return float(retry)
+    if retry:
+        try:
+            return max(0.0, (parsedate_to_datetime(retry) - now).total_seconds())
+        except (TypeError, ValueError):
+            pass
+    reset = headers.get("x-ratelimit-reset", "").strip()
+    try:
+        value = float(reset)
+    except ValueError:
+        try:
+            at = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+        return max(0.0, (at - now).total_seconds())
+    # A small number is a count of seconds; a large one is a Unix time.
+    return value if value < 10**6 else max(0.0, value - now.timestamp())
+
+
 def _failed(resp: httpx.Response) -> ProviderError:
-    """An answer at 400 or above. A 429 carries the wait PDL asks for in `Retry-After`; a 402
-    means the key has used its credits for the month."""
-    wait = resp.headers.get("retry-after", "").strip()
+    """An answer at 400 or above. A 429 is PDL's per-minute limit, with any wait it gives
+    (`rate_wait`); a 402 means the key has used its credits for the month."""
+    global _logged_429
+    wait: float | None = None
+    if resp.status_code == 429:
+        wait = rate_wait(resp.headers)
+        if not _logged_429:
+            # Once per process, so a live run shows which rate-limit headers PDL really sends.
+            _logged_429 = True
+            names = sorted(
+                h for h in resp.headers if h.startswith(("x-ratelimit", "retry-after", "x-total"))
+            )
+            log.info(
+                "People Data Labs answered 429 with %s",
+                {h: resp.headers[h] for h in names} or "no rate-limit headers",
+            )
     return ProviderError(
-        "pdl",
-        f"answered {resp.status_code}",
-        status=resp.status_code,
-        retry_after=float(wait) if wait.isdigit() else None,
+        "pdl", f"answered {resp.status_code}", status=resp.status_code, retry_after=wait
     )
 
 
@@ -241,6 +308,7 @@ POOLS: Final = {"search": "/person/search", "enrich": "/person/enrich"}
 class PDLProvider:
     key: Final = "pdl"
     name: Final = "People Data Labs"
+    rate_window: Final = RATE_WINDOW
 
     def __init__(self, api_key: str) -> None:
         self._key = api_key

@@ -35,6 +35,26 @@ NEON_DEV_AUTH_URL = (
 )
 
 
+def asyncpg_url(value: str) -> str:
+    """A Postgres URL in the form the async engine takes. Neon's console and `neon
+    connection-string` give `postgresql://...?sslmode=require&channel_binding=require`: the
+    scheme picks psycopg, which isn't installed, and asyncpg refuses both options. So the scheme
+    becomes `postgresql+asyncpg`, `sslmode` becomes asyncpg's `ssl` with the same value, and
+    `channel_binding`, which asyncpg has no option for, is dropped. Anything else is unchanged."""
+    if not value:
+        return value
+    url = make_url(value)
+    if url.drivername not in ("postgres", "postgresql", "postgresql+asyncpg"):
+        return value
+    query = {k: v for k, v in url.query.items() if k not in ("sslmode", "channel_binding")}
+    mode = url.query.get("sslmode")
+    if mode is not None and "ssl" not in query:
+        query["ssl"] = mode if isinstance(mode, str) else mode[-1]
+    return url.set(drivername="postgresql+asyncpg", query=query).render_as_string(
+        hide_password=False
+    )
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=REPO_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
@@ -47,6 +67,11 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://parley:parley@localhost:8032/parley"
     test_database_url: str = "postgresql+asyncpg://parley:parley@localhost:8032/parley_test"
+
+    @field_validator("database_url", "test_database_url", "neon_auth_database_url")
+    @classmethod
+    def _asyncpg(cls, value: str) -> str:
+        return asyncpg_url(value)
 
     # Seals provider keys and OAuth tokens at rest, signs unsubscribe links, and derives the
     # development issuer's signing key.

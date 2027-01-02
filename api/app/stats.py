@@ -219,7 +219,6 @@ async def for_searches(
 
 
 async def open_searches(session: AsyncSession, user_id: uuid.UUID) -> list[Search]:
-    """The recruiter's searches that aren't closed, newest first."""
     rows = await session.scalars(
         select(Search)
         .where(Search.user_id == user_id, Search.status != "closed")

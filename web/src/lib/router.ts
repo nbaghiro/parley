@@ -218,3 +218,22 @@ export function useLocation(): { pathname: string; search: URLSearchParams; href
     const url = new URL(href, "http://parley.local");
     return { pathname: url.pathname, search: url.searchParams, href };
 }
+
+const RELOADED_KEY = "parley.reloaded-for-deploy";
+
+/** A tab opened before a deploy asks for chunks the deploy removed (the static site answers
+    404), and Vite fires `vite:preloadError`. This reloads the page once to pick up the new
+    build, and lets the error through when a reload in the last minute didn't help. */
+export function reloadForNewDeploy(
+    event: Event,
+    storage: Storage = sessionStorage,
+    reload: () => void = () => {
+        window.location.reload();
+    },
+): void {
+    const last = Number(storage.getItem(RELOADED_KEY) ?? 0);
+    if (Date.now() - last < 60_000) return;
+    storage.setItem(RELOADED_KEY, String(Date.now()));
+    event.preventDefault();
+    reload();
+}

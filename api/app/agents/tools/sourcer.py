@@ -58,9 +58,10 @@ MAX_PAGES = 3
 PROVIDER_EXCLUDES = 25
 ENRICH_ON_IMPORT = 10
 # A search PDL turns away for going past its per-minute limit (429) is asked again after the
-# wait it gives, or `RATE_WAIT` seconds, up to `RATE_RETRIES` times.
+# wait it gives or, as PDL documents none, once the provider's window (a minute) has passed
+# since the first refusal, up to `RATE_RETRIES` times. No single wait is longer than `MAX_WAIT`.
 RATE_RETRIES = 2
-RATE_WAIT = 10.0
+MAX_WAIT = 65.0
 
 
 class Input(BaseModel):
@@ -357,6 +358,8 @@ async def _page(
     provider: PeopleProvider, query: Query, *, limit: int, cursor: str | None
 ) -> SearchPage:
     attempt = 0
+    loop = asyncio.get_running_loop()
+    window_opened: float | None = None
     while True:
         try:
             return await provider.search(query, limit=limit, cursor=cursor)
@@ -364,7 +367,14 @@ async def _page(
             if not e.rate_limited or attempt >= RATE_RETRIES:
                 raise
             attempt += 1
-            await asyncio.sleep(min(e.retry_after or RATE_WAIT, 60.0))
+            now = loop.time()
+            if window_opened is None or now - window_opened >= provider.rate_window:
+                window_opened = now
+            # Without a wait from the provider, the rest of the window, and a little over.
+            wait = e.retry_after
+            if wait is None:
+                wait = window_opened + provider.rate_window - now + 1.0
+            await asyncio.sleep(min(max(wait, 0.0), MAX_WAIT))
 
 
 def _hit_view(hit_id: str, hit: PersonHit) -> JsonObject:
@@ -408,14 +418,21 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     companies = list(dict.fromkeys([*query.exclude, *leave_out.companies]))
     query = replace(query, exclude=companies[:PROVIDER_EXCLUDES])
 
-    in_search = set(
-        (
-            await ctx.session.scalars(
-                select(Candidate.person_id).where(Candidate.search_id == search.id)
-            )
-        ).all()
-    )
+    members = (
+        await ctx.session.execute(
+            select(Candidate.person_id, Person.origin["provider_id"].astext)
+            .join(Person, Person.id == Candidate.person_id)
+            .where(Candidate.search_id == search.id)
+            .order_by(Candidate.created_at, Candidate.id)
+        )
+    ).all()
+    in_search = {person_id for person_id, _ in members}
     hits = ctx.inputs.hits
+    # PDL charges for every record it returns, so the people the search already has (and those
+    # this run has found) are left out of the query rather than bought again and dropped.
+    known_ids = [pid for _, pid in members if pid]
+    known_ids += [h.provider_id for h in hits.values() if h.provider_id]
+    query = replace(query, skip_ids=known_ids)
     seen: set[str] = {m for h in hits.values() for m in (h.linkedin, *h.emails, h.provider_id) if m}
     fresh: list[tuple[str, PersonHit]] = []
     errors: list[str] = []

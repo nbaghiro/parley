@@ -77,9 +77,15 @@ test("a new recruiter signs up with a password and the emailed code, and lands o
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
     await expect(page.getByText(`We sent a 6-digit code to ${email}`)).toBeVisible();
+    // A reload comes back to the code step with the address, and the code sent stays counted.
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    await expect(page.getByText(`We sent a 6-digit code to ${email}`)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Send a new code in \d+s$/ })).toBeVisible();
     await page.getByLabel("Code").fill(CODE);
     await page.getByRole("button", { name: "Create account" }).click();
     await expect(todayHeading(page, "Quinn Alvarez")).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem("parley.auth.code.signup"))).toBeNull();
     await expect(sidebar(page)).toContainText(email);
     await expect(page.getByText("Nothing needs you right now")).toBeVisible();
 

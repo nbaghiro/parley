@@ -324,6 +324,28 @@ async def test_stream_errors_become_llm_errors(answer: Answer, text: str) -> Non
         await turn(Anthropic([answer]).llm(), [UserText("x")])
 
 
+@pytest.mark.parametrize(
+    ("code", "retryable"), [(400, False), (413, False), (429, True), (529, True)]
+)
+async def test_a_request_the_api_refuses_is_not_worth_retrying(
+    code: int, retryable: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A 400 (a schema the grammar can't compile, a changed thinking prefix) fails the same way
+    # every time, so it isn't retried as an outage, and the API's message is logged.
+    answer = httpx2.Response(
+        code,
+        json={
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": "tools.0: schema too complex"},
+        },
+    )
+    with caplog.at_level("ERROR", logger="parley.agents"), pytest.raises(LLMError) as e:
+        await turn(Anthropic([answer]).llm(), [UserText("x")])
+    assert e.value.retryable is retryable
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("schema too complex" in m for m in logged) is not retryable
+
+
 class Schema(BaseModel):
     a: int
 

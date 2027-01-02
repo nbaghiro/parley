@@ -15,7 +15,8 @@ A message goes only when all of these hold, checked in this order:
    and the footer has the postal address CAN-SPAM requires.
 6. `schedule`: a follow-up waits for its day in the sequence.
 7. `daily_limit`: the mailbox is under its daily limit (sends today in the recruiter's time
-   zone, counting those under way).
+   zone, counting those under way), and Gmail hasn't said the mailbox reached its own sending
+   limit (a `GMAIL_LIMITED` row whose time hasn't come).
 8. `quiet_hours`: it's outside quiet hours.
 9. `gmail`: the recruiter's Gmail is connected and working.
 
@@ -44,7 +45,17 @@ from app.people import excluded
 from app.shapes import Rules, effective_rules
 from app.stage import IN_CONVERSATION
 from app.status import clock_label, first_name, when
-from app.tables import Candidate, Connection, Message, Person, PersonEmail, Search, Stage, User
+from app.tables import (
+    Activity,
+    Candidate,
+    Connection,
+    Message,
+    Person,
+    PersonEmail,
+    Search,
+    Stage,
+    User,
+)
 
 CheckName = Literal[
     "stage",
@@ -66,6 +77,9 @@ ANSWERABLE_STAGES: frozenset[Stage] = frozenset(IN_CONVERSATION)
 # How long a held send waits before it's looked at again.
 GMAIL_RETRY = timedelta(minutes=10)
 PAUSE_RETRY = timedelta(minutes=10)
+# Gmail refused a send because the mailbox reached its sending limit (`app.sending`); `until`
+# is when sending may start again. It has no wording, so the Activity screen doesn't show it.
+GMAIL_LIMITED = "gmail.limited"
 
 STAGE_WORDS: dict[Stage, str] = {
     "new": "waiting for a decision",
@@ -270,11 +284,28 @@ def _gmail_check(connection: Connection | None, now: datetime) -> Check | None:
     return None
 
 
+async def gmail_limited_until(
+    session: AsyncSession, user_id: uuid.UUID, now: datetime
+) -> datetime | None:
+    """When Gmail will take sends again, if it said this mailbox reached its sending limit and
+    that time hasn't come."""
+    until = await session.scalar(
+        select(Activity.data["until"].astext)
+        .where(Activity.user_id == user_id, Activity.verb == GMAIL_LIMITED)
+        .order_by(Activity.created_at.desc())
+        .limit(1)
+    )
+    if not until:
+        return None
+    at = datetime.fromisoformat(until)
+    return at if at > now else None
+
+
 async def limits(
     session: AsyncSession, user_id: uuid.UUID, rules: Rules, now: datetime
 ) -> Check | None:
-    """The mailbox's limits, which hold an email sent now even with Send now: the daily limit,
-    then quiet hours."""
+    """The mailbox's limits, which hold an email sent now even with Send now: the daily limit
+    (Parley's and Gmail's own), then quiet hours."""
     tz = rules.quiet_hours.tz
     if await sends_today(session, user_id, tz, now) >= rules.daily_limit:
         emails = "email" if rules.daily_limit == 1 else "emails"
@@ -282,6 +313,14 @@ async def limits(
             "daily_limit",
             f"You've reached today's limit of {rules.daily_limit} {emails}, so this goes tomorrow.",
             _after_quiet_hours(rules, next_day(tz, now)),
+        )
+    until = await gmail_limited_until(session, user_id, now)
+    if until is not None:
+        return Check(
+            "daily_limit",
+            "Gmail says your mailbox has reached its sending limit, so this waits until "
+            f"{when(until, tz, now)}.",
+            until,
         )
     ends = quiet_until(rules, now)
     if ends is not None:

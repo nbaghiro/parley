@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { matchRoute, navigate, redirectFor, safeNext, signInPath } from "./router";
+import {
+    matchRoute,
+    navigate,
+    redirectFor,
+    reloadForNewDeploy,
+    safeNext,
+    signInPath,
+} from "./router";
 
 afterEach(() => {
     window.history.replaceState(null, "", "/");
@@ -183,5 +190,20 @@ describe("scrolling on navigation", () => {
             }),
         );
         expect(document.documentElement.scrollTop).toBe(400);
+    });
+});
+
+describe("reloadForNewDeploy", () => {
+    it("reloads the page once for a chunk a deploy removed, then lets a second failure through", () => {
+        sessionStorage.clear();
+        const reload = vi.fn();
+        const first = new Event("vite:preloadError", { cancelable: true });
+        reloadForNewDeploy(first, sessionStorage, reload);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(first.defaultPrevented).toBe(true);
+        const again = new Event("vite:preloadError", { cancelable: true });
+        reloadForNewDeploy(again, sessionStorage, reload);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(again.defaultPrevented).toBe(false);
     });
 });

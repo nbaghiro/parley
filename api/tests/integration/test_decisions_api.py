@@ -3,7 +3,6 @@ answering a batch all or none."""
 
 import asyncio
 import uuid
-from collections import Counter
 
 import pytest
 from httpx import AsyncClient
@@ -14,10 +13,10 @@ from app import candidates, decisions, replies, signals
 from app.db import get_sessionmaker
 from app.replies import Reading
 from app.signals import RecordingClient
-from app.tables import Activity, Candidate, Decision, Message, User
+from app.tables import Candidate, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import at_once, card, queued_for_rows, resolve, sign_in
+from tests.helpers import at_once, card, queued_for_rows, resolve, sign_in, verbs
 
 
 async def _propose(session: AsyncSession, setup: outreach.Setup, c: Candidate) -> Decision:
@@ -236,11 +235,6 @@ async def test_a_batch_is_all_or_none(
     assert gone.status_code == 404
 
 
-async def _verbs(session: AsyncSession, candidate_id: uuid.UUID) -> Counter[str]:
-    rows = await session.scalars(select(Activity.verb).where(Activity.candidate_id == candidate_id))
-    return Counter(rows.all())
-
-
 def _hold(*decisions_: Decision) -> Select[uuid.UUID]:
     ids = sorted(d.id for d in decisions_)
     return select(Decision.id).where(Decision.id.in_(ids)).order_by(Decision.id).with_for_update()
@@ -274,8 +268,8 @@ async def test_two_tabs_answering_one_person_differently_apply_only_the_first(
     await session.refresh(d)
     assert maya.stage == ("approved" if first == "approve" else "skipped")
     assert d.answer == {"approve": first == "approve"}
-    verbs = await _verbs(session, maya.id)
-    assert (verbs["candidate.approved"], verbs["candidate.skipped"]) == (
+    counts = await verbs(session, maya.id)
+    assert (counts["candidate.approved"], counts["candidate.skipped"]) == (
         (1, 0) if first == "approve" else (0, 1)
     )
     assert len(sent.named("CandidateWorkflow")) == (1 if first == "approve" else 0)
@@ -301,7 +295,7 @@ async def test_two_tabs_approving_one_person_at_once_approve_them_once(
 
     # The cards' Approve is idempotent; the decision, once answered, can't be answered again.
     assert [r.status_code for r in rs] == [200, 200, 200, 409], [r.text for r in rs]
-    assert (await _verbs(session, maya.id))["candidate.approved"] == 1
+    assert (await verbs(session, maya.id))["candidate.approved"] == 1
     assert len(sent.named("CandidateWorkflow")) == 1
     await session.refresh(d)
     assert (d.status, d.answer) == ("resolved", {"approve": True})
@@ -330,8 +324,8 @@ async def test_two_tabs_answering_one_message_differently_apply_only_the_first(
     assert (m.status, d.answer) == (
         ("approved", {"approve": True}) if first == "approve" else ("cancelled", {"approve": False})
     )
-    verbs = await _verbs(session, dan.id)
-    assert verbs["message.approved"] + verbs["message.discarded"] == 1
+    counts = await verbs(session, dan.id)
+    assert counts["message.approved"] + counts["message.discarded"] == 1
 
 
 async def test_two_batches_over_the_same_people_in_opposite_orders_take_turns(
@@ -360,7 +354,7 @@ async def test_two_batches_over_the_same_people_in_opposite_orders_take_turns(
         "This has already been answered. Nothing was changed."
     )
     for c in people:
-        assert (await _verbs(session, c.id))["candidate.approved"] == 1
+        assert (await verbs(session, c.id))["candidate.approved"] == 1
     assert len(sent.named("CandidateWorkflow")) == 3
 
 
@@ -391,5 +385,5 @@ async def test_a_deadlock_answers_409_try_again_and_changes_nothing(
     assert r.json()["detail"]["code"] == "try_again"
     await session.refresh(d)
     assert d.status == "open"
-    assert (await _verbs(session, maya.id))["candidate.approved"] == 0
+    assert (await verbs(session, maya.id))["candidate.approved"] == 0
     assert sent.sent == []

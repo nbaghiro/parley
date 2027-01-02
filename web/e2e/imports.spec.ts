@@ -28,6 +28,7 @@ import {
     parleyTurns,
     peopleCard,
     peopleRow,
+    peopleRows,
 } from "./helpers";
 import { must } from "../src/test/helpers";
 
@@ -201,7 +202,7 @@ for (const { file, note, names } of CSV_IMPORTS) {
 
         const card = peopleCard(page, `${String(names.length)} new people`);
         await expect(card).toBeVisible(REPLY_WAIT);
-        await expect(card.locator("li[data-row]")).toHaveCount(names.length);
+        await expect(peopleRows(card)).toHaveCount(names.length);
         for (const name of names) await expect(peopleRow(card, name).getByLabel(FIT)).toBeVisible();
         const rows = await waiting(request, account, search.id);
         expect(rows.map((r) => r.name).sort()).toEqual([...names].sort());
@@ -478,7 +479,7 @@ test("the people card selects all or some, approves and skips them, undoes it, a
     await expect(peopleRow(card, "Amira Haddad")).toBeVisible();
 
     // From the keyboard: J and K move between rows, X selects, S skips what's selected.
-    const rows = card.locator("li[data-row]");
+    const rows = peopleRows(card);
     await expect(rows).toHaveCount(3);
     const first = must(await rows.nth(0).getAttribute("aria-label")).split(",")[0] ?? "";
     await rows.nth(0).click({ position: { x: 4, y: 4 } });
@@ -578,9 +579,7 @@ test("pasted profile URLs fill in only as many profiles as the search's credits 
     await expect(parleyTurns(page).last()).toContainText(
         "This search ran out of provider credits after filling in 2 people, so 2 people are added without a profile.",
     );
-    await expect(card.locator("li[data-row]", { hasText: "Senior Software Engineer" })).toHaveCount(
-        2,
-    );
+    await expect(peopleRows(card).filter({ hasText: "Senior Software Engineer" })).toHaveCount(2);
     await expect(proposalCards(parleyTurns(page).last())).toContainText(
         "has used its 2 provider credits",
     );

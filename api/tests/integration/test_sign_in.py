@@ -6,6 +6,7 @@ faked Neon server in `tests/neon.py`.
 """
 
 import logging
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -622,6 +623,35 @@ async def test_google_comes_back_to_a_trusted_origin_it_started_on(
         assert leg.callback_url.startswith(f"{expected}/api/auth/google/callback?state="), r
 
 
+async def test_google_comes_back_to_the_https_web_origin_behind_renders_proxy(
+    app: FastAPI, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Render uvicorn sees http and, through the web origin's /api rewrite, possibly the API's
+    own host. The forwarded https headers, or the origin the web app names, pick the web
+    origin from TRUSTED_ORIGINS; an origin off the list is ignored."""
+    web_origin = "https://parley-web-x.onrender.com"
+    monkeypatch.setattr(get_settings(), "trusted_origins", (web_origin,))
+    app_origin = auth.origin(get_settings().app_url)
+    for headers, params, expected in (
+        ({"host": "parley-web-x.onrender.com", "x-forwarded-proto": "https"}, {}, web_origin),
+        (
+            {"host": "parley-api-x.onrender.com", "x-forwarded-proto": "https"},
+            {"origin": web_origin},
+            web_origin,
+        ),
+        (
+            {"host": "parley-api-x.onrender.com", "x-forwarded-proto": "https"},
+            {"origin": "https://evil.example"},
+            app_origin,
+        ),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://api") as c:
+            await c.get("/api/auth/google", params={"return": "/today", **params}, headers=headers)
+        [leg] = stand_in.google.values()
+        stand_in.google.clear()
+        assert leg.callback_url.startswith(f"{expected}/api/auth/google/callback?state=")
+
+
 async def test_google_cancelled(web: AsyncClient, stand_in: StandIn) -> None:
     token = await google_page(web)
     r = await web.get(
@@ -855,6 +885,37 @@ async def test_neon_code_sign_in_without_neon_auth_warns_outside_production(
     )
     assert r.status_code == 200, r.text
     assert any("NEON_AUTH_DATABASE_URL" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_the_neon_auth_check_names_each_grant_the_role_lacks(
+    session: AsyncSession, neon_auth_table: None
+) -> None:
+    role = f"parley_no_grants_{uuid.uuid4().hex[:8]}"
+    conn = await session.connection()
+    await conn.execute(text(f"create role {role}"))
+    await conn.execute(text(f"grant usage on schema neon_auth to {role}"))
+    await conn.execute(text(f"grant select, delete on neon_auth.account to {role}"))
+    await conn.execute(text(f'grant select, update on neon_auth."user" to {role}'))
+    try:
+        assert await identity.neon_auth_problems(conn) == []
+        await conn.execute(text(f"set role {role}"))
+        problems = await identity.neon_auth_problems(conn)
+        await conn.execute(text("reset role"))
+    finally:
+        await session.rollback()
+    assert problems == [
+        'the database role lacks SELECT, DELETE on neon_auth."session"',
+        'the database role lacks DELETE on neon_auth."user"',
+    ]
+
+
+async def test_production_refuses_to_start_without_the_neon_auth_tables(db: str) -> None:
+    with pytest.raises(RuntimeError, match=r'neon_auth."account" doesn\'t exist'):
+        await identity.refuse_without_neon_auth()
+
+
+async def test_production_starts_when_the_role_can_change_neon_auth(neon_auth_table: None) -> None:
+    await identity.refuse_without_neon_auth()
 
 
 async def test_the_stand_in_google_page_is_gone_without_the_stand_in(web: AsyncClient) -> None:

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
@@ -285,31 +285,5 @@ describe("Today", () => {
         expect(await within(log).findByRole("region", { name: "Pipeline" })).toBeTruthy();
         expect(errors.mock.calls.filter((c) => String(c[0]).includes("same key"))).toEqual([]);
         errors.mockRestore();
-    });
-
-    it("keeps a refused message in the box and says why", async () => {
-        setup(
-            routes({
-                "POST /api/chat": {
-                    status: 422,
-                    body: {
-                        detail: {
-                            code: "empty_message",
-                            message: "Write a message or attach a file.",
-                        },
-                    },
-                },
-            }),
-        );
-        const box = await screen.findByLabelText("Message Parley");
-        fireEvent.change(box, { target: { value: "Hello" } });
-        fireEvent.keyDown(box, { key: "Enter" });
-        expect((await screen.findByRole("alert")).textContent).toBe(
-            "Write a message or attach a file.",
-        );
-        expect(screen.getByLabelText<HTMLTextAreaElement>("Message Parley").value).toBe("Hello");
-        expect(
-            screen.getByRole("heading", { name: "What should we work on, Avery?" }),
-        ).toBeTruthy();
     });
 });

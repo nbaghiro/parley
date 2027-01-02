@@ -1,15 +1,19 @@
 """Helpers shared by the tests (fixtures live in conftest.py)."""
 
 import asyncio
+import importlib.util
 import json
 import uuid
 import zlib
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
 
 from httpx import AsyncClient, Response
 from pydantic import JsonValue
-from sqlalchemy import Executable, text
+from sqlalchemy import Executable, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.engine import ToolResults
@@ -18,7 +22,8 @@ from app.agents.roles import Role
 from app.agents.runtime import RunContext, RunInputs, run_agent
 from app.auth import mint_dev_token
 from app.db import get_sessionmaker
-from app.tables import Candidate, Json, Search, User
+from app.settings import Settings
+from app.tables import Activity, Candidate, Json, Search, User
 
 
 def token_for(user: User) -> str:
@@ -206,6 +211,59 @@ async def at_once[T](hold: Executable, *calls: Awaitable[T], seconds: float = 10
             await eventually(_queued, ready, seconds=seconds)
         await holder.commit()
     return list(await asyncio.gather(*tasks))
+
+
+NEON_MAIN_AUTH_URL = (
+    "https://ep-broad-sound-be9vgz2a.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
+)
+
+
+def production(**overrides: str) -> Settings:
+    """Settings for production with a real-looking value for everything it requires."""
+    values = {
+        "environment": "production",
+        "database_url": "postgresql+asyncpg://parley:secret@ep-main.us-east-2.aws.neon.tech/neondb",
+        "client_ip_header": "CF-Connecting-IP",
+        "secret_key": "x" * 48,
+        "app_url": "https://parley.example",
+        "api_url": "https://api.parley.example",
+        "neon_auth_url": NEON_MAIN_AUTH_URL,
+        # The test run switches these on through the environment (conftest.py).
+        "auth_dev_issuer": "false",
+        "auth_stand_in": "false",
+        "llm": "anthropic",
+        "anthropic_api_key": "anthropic-key",
+        "fake_providers": "false",
+        "millionverifier_api_key": "mv-key",
+        "findymail_api_key": "fm-key",
+        "pdl_api_key": "pdl-key",
+        "google_client_id": "client-id",
+        "google_client_secret": "client-secret",
+        "temporal_address": "parley.a1b2c.tmprl.cloud:7233",
+        "temporal_api_key": "temporal-key",
+        "storage_url": "r2://parley-files",
+        "r2_endpoint": "https://account.r2.cloudflarestorage.com",
+        "r2_access_key_id": "r2-id",
+        "r2_secret_access_key": "r2-secret",
+    }
+    values.update(overrides)
+    return Settings.model_validate(values)
+
+
+def load_script(path: Path) -> ModuleType:
+    """A script outside the app (under scripts/), imported from its path."""
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def verbs(session: AsyncSession, candidate_id: uuid.UUID) -> Counter[str]:
+    """How many times each Activity verb was recorded for a candidate."""
+    rows = await session.scalars(select(Activity.verb).where(Activity.candidate_id == candidate_id))
+    return Counter(rows.all())
 
 
 def obj(value: JsonValue) -> Json:

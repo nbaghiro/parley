@@ -63,6 +63,19 @@ NETWORK="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{
 say "Building api/Dockerfile as $IMAGE"
 docker build --quiet -t "$IMAGE" api >/dev/null
 pass "built"
+csp="$(grep -F "script-src" render.yaml)"
+while IFS= read -r hash; do
+  [[ -n "$hash" ]] || continue
+  grep -qF "'sha256-$hash'" <<<"$csp" ||
+    die "index.html's inline script hashes to sha256-$hash, which render.yaml's Content-Security-Policy doesn't allow"
+done < <(python3 - "$WORK/dist/index.html" <<'PY'
+import base64, hashlib, re, sys
+html = open(sys.argv[1], encoding="utf-8").read()
+for body in re.findall(r"<script>(.*?)</script>", html, re.S):
+    print(base64.b64encode(hashlib.sha256(body.encode()).digest()).decode())
+PY
+)
+pass "render.yaml's Content-Security-Policy allows the built index.html's inline script"
 
 say "ENVIRONMENT=production with no settings"
 for process in API worker; do
@@ -91,7 +104,7 @@ SECRET_KEY=$SECRET
 APP_URL=https://parley.example
 API_URL=https://api.parley.example
 NEON_AUTH_URL=https://auth.parley.example/neondb/auth
-DATABASE_URL=postgresql+asyncpg://parley:parley@postgres:5432/$DATABASE
+DATABASE_URL=postgresql://parley:parley@postgres:5432/$DATABASE?sslmode=disable&channel_binding=disable
 TEMPORAL_ADDRESS=temporal:7233
 TEMPORAL_NAMESPACE=e2e
 TEMPORAL_API_KEY=placeholder-temporal-key
@@ -113,7 +126,19 @@ docker run --rm --network "$NETWORK" --env-file "$ENV_FILE" "$IMAGE" alembic upg
   >"$WORK/migrate.log" 2>&1 || die "alembic upgrade head failed: $(tail -5 "$WORK/migrate.log")"
 current="$(docker run --rm --network "$NETWORK" --env-file "$ENV_FILE" "$IMAGE" alembic current 2>/dev/null)"
 grep -q "(head)" <<<"$current" || die "the database isn't at head after the migration: $current"
-pass "alembic upgrade head (Render's pre-deploy command)"
+pass "alembic upgrade head (Render's pre-deploy command), from Neon's postgresql://...?sslmode= form"
+
+out="$(docker run --rm --network "$NETWORK" --env-file "$ENV_FILE" "$IMAGE" \
+  uvicorn app.main:app --port 8000 2>&1 || true)"
+grep -qF 'neon_auth."account" doesn'"'"'t exist' <<<"$out" ||
+  die "the API started without the neon_auth tables: $(tail -3 <<<"$out")"
+pass "the API refuses to start when DATABASE_URL has no neon_auth tables"
+# The part of Neon Auth's tables the API edits (as in tests/integration/test_sign_in.py).
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U parley -d "$DATABASE" -c '
+  create schema neon_auth;
+  create table neon_auth."user" (id uuid primary key, email text, name text);
+  create table neon_auth.account (id uuid primary key, "userId" uuid, "providerId" text);
+  create table neon_auth.session (id uuid primary key, "userId" uuid, token text);' >/dev/null
 
 api="$RUN-api"
 CONTAINERS+=("$api")

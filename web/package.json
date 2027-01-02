@@ -15,9 +15,7 @@
         "format": "prettier --write .",
         "test": "vitest run",
         "test:watch": "vitest",
-        "coverage": "vitest run --coverage",
-        "gen:api": "openapi-typescript openapi.json -o src/lib/api/schema.d.ts",
-        "e2e": "playwright test"
+        "coverage": "vitest run --coverage"
     },
     "dependencies": {
         "@fontsource-variable/inter-tight": "^5.3.1",

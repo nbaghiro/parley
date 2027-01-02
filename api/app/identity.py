@@ -54,7 +54,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.db import get_engine
 from app.settings import get_settings
@@ -206,6 +206,71 @@ async def delete_neon_auth_user(auth_id: str) -> None:
             )
     except SQLAlchemyError as e:
         raise Unavailable(f"neon_auth couldn't be reached ({type(e).__name__})") from None
+
+
+# What `delete_neon_auth_user` and `Neon.drop_unproven_password` do to Neon's tables, by table
+# name in the `neon_auth` schema. A DELETE or UPDATE with a WHERE clause needs SELECT as well.
+NEON_AUTH_GRANTS = {
+    "account": ("SELECT", "DELETE"),
+    "session": ("SELECT", "DELETE"),
+    "user": ("SELECT", "UPDATE", "DELETE"),
+}
+
+
+async def neon_auth_problems(conn: AsyncConnection) -> list[str]:
+    """What this connection's role can't do to the `neon_auth` tables the API edits, one line
+    per table; empty when it can do all of it. Looked up in the catalog, so a missing schema or
+    table, or a schema the role can't use, is reported rather than raised."""
+    pairs = [(table, p) for table, privileges in NEON_AUTH_GRANTS.items() for p in privileges]
+    rows = await conn.execute(
+        text(
+            "select t.name, t.privilege, c.oid is not null, c.oid is not null "
+            "and has_schema_privilege(n.oid, 'USAGE') "
+            "and has_table_privilege(c.oid, t.privilege) "
+            "from unnest(cast(:names as text[]), cast(:privileges as text[])) "
+            "as t(name, privilege) "
+            "left join pg_namespace n on n.nspname = 'neon_auth' "
+            "left join pg_class c on c.relnamespace = n.oid and c.relname = t.name"
+        ),
+        {"names": [t for t, _ in pairs], "privileges": [p for _, p in pairs]},
+    )
+    absent: set[str] = set()
+    missing: set[tuple[str, str]] = set()
+    for name, privilege, exists, granted in rows.all():
+        if not exists:
+            absent.add(name)
+        elif not granted:
+            missing.add((name, privilege))
+    problems: list[str] = []
+    for name, privileges in NEON_AUTH_GRANTS.items():
+        lacking = [p for p in privileges if (name, p) in missing]
+        if name in absent:
+            problems.append(
+                f"neon_auth.\"{name}\" doesn't exist in this database, so it isn't the one "
+                "Neon Auth uses"
+            )
+        elif lacking:
+            problems.append(f'the database role lacks {", ".join(lacking)} on neon_auth."{name}"')
+    return problems
+
+
+async def refuse_without_neon_auth() -> None:
+    """Production startup: raise when the `neon_auth` tables are missing or the role can't
+    change them, since every new account's first sign-in would then answer 503. A database
+    that can't be reached at all is only logged, so a blip doesn't stop the API starting;
+    /api/health reports it."""
+    try:
+        async with neon_auth_engine().connect() as conn:
+            problems = await neon_auth_problems(conn)
+    except (SQLAlchemyError, OSError) as e:
+        log.error("couldn't check the neon_auth tables at startup (%s)", type(e).__name__)
+        return
+    if problems:
+        listed = "\n  - ".join(problems)
+        raise RuntimeError(
+            "Parley's API can't start in production: first sign-ins would fail because of the "
+            f"neon_auth tables in DATABASE_URL (or NEON_AUTH_DATABASE_URL):\n  - {listed}"
+        )
 
 
 @dataclass(frozen=True)

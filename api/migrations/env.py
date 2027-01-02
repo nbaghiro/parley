@@ -7,7 +7,7 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.settings import get_settings
+from app.settings import asyncpg_url, get_settings
 from app.tables import User
 
 config = context.config
@@ -20,7 +20,7 @@ target_metadata = User.metadata
 
 
 def url() -> str:
-    return config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    return asyncpg_url(config.get_main_option("sqlalchemy.url") or get_settings().database_url)
 
 
 def run_offline() -> None:

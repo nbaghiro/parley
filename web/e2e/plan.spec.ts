@@ -59,6 +59,9 @@ test("a pasted description becomes a plan, edited in chat and on the card, then 
     );
     await expectStatus(page, /^Draft/);
     await replied(page);
+    // The suggestions come from the plan: a higher fit line, and nothing about where the role is.
+    await expect(page.getByRole("button", { name: /^Raise the fit line to \d+$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /remote/i })).toHaveCount(0);
 
     // Standing guidance from chat lands in the plan's Guidance section.
     await send(page, "Never mention the salary range.");
@@ -98,6 +101,12 @@ test("a pasted description becomes a plan, edited in chat and on the card, then 
     ).toBeVisible();
     await closeSearchMenu(page);
     expect((await searchOf(request, account, must(search).id)).status).toBe("running");
+    // Just started, with nobody approved: no night to report on and nobody to find more like.
+    await expect(page.getByRole("button", { name: "Lower the fit line to 80" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "What happened overnight?" })).toHaveCount(0);
+    await expect(
+        page.getByRole("button", { name: "Find more people like the ones I approved" }),
+    ).toHaveCount(0);
 });
 
 test("an attached PDF is read and Parley plans from its text", async ({ page, request }) => {

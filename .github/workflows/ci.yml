@@ -7,7 +7,7 @@ name: ci
 # and hold the floors on the whole. Three gate jobs, Lint Complete, Tests Complete and Docker
 # Complete, pass only when every job they cover passed, and they're the checks main requires.
 #
-# Each job ends in a make target, so a red job reproduces locally with the command in its last
+# Each test job ends in a make target, so a red job reproduces locally with the command in its last
 # step. No job calls a live provider, Neon or the Claude API: tests use fakes and provider keys
 # are blank. The paid tier is live.yml; flake.yml repeats the suites nightly. Postgres and the
 # Temporal dev server come from docker-compose.yml, as they do locally.
@@ -118,19 +118,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           api: "true"
-      # WorkflowEnvironment.start_time_skipping downloads the test server into the system's temp
-      # directory as temporal-test-server-sdk-python-<SDK version>, and reuses a file already
-      # there. The cache key is the temporalio version from the lockfile.
-      - if: matrix.tier == 'workflows'
-        id: temporalio
-        run: >-
-          echo "version=$(awk '/^name = "temporalio"$/ { getline; gsub(/"/, "", $3); print $3 }'
-          api/uv.lock)" >> "$GITHUB_OUTPUT"
-      - if: matrix.tier == 'workflows'
-        uses: actions/cache@v4
-        with:
-          path: /tmp/temporal-test-server-sdk-python-${{ steps.temporalio.outputs.version }}
-          key: temporal-test-server-${{ runner.os }}-${{ steps.temporalio.outputs.version }}
+          temporal-test-server: ${{ matrix.tier == 'workflows' }}
       - run: make test-api-tier TIER=${{ matrix.tier }}
       - uses: actions/upload-artifact@v4
         with:

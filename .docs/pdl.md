@@ -104,8 +104,12 @@ example, a work email.
 
 **Rate limits** are per key, on a fixed 60-second window, separate for each endpoint.
 Enrichment allows 100 a minute on Free and 1,000 on paid plans. Third-party guides give Person
-Search a default of 10 requests a minute; check the dashboard. Temporal activities already
-retry, so a 429 should back off and retry, not fail the round.
+Search a default of 10 requests a minute, and PDL's own search reference says the same. The
+errors page documents no `Retry-After` or `x-ratelimit-*` header on a 429. So `search_people`
+uses a wait when the answer gives one (`Retry-After`, then `x-ratelimit-reset`) and otherwise
+waits until a minute has passed since the first 429, twice at most, before the round records a
+failure. The first 429 in a process logs its rate-limit headers, so a live run shows what PDL
+really sends.
 
 ## 5. What the code does today
 
@@ -114,7 +118,12 @@ retry, so a 429 should back off and retry, not fail the round.
 - builds an Elasticsearch bool query from the brief: titles, locations, current companies,
   keywords matched against skills and summary, excluded companies, limited to Canada and the
   United States;
-- pages with `scroll_token`, at most 100 per page;
+- pages with `scroll_token`, at most 100 per page. PDL's last page still carries a token, and
+  the request after it is a free 404, read as an empty page;
+- leaves out, with a `must_not` on `id`, the PDL ids of the people the search already has and
+  of those the round has found, so a later round doesn't pay for them again. PDL takes at most
+  1,000 elements in an array, so the newest 1,000 go; past that, the oldest can come back, are
+  paid for again and are dropped as already in the search;
 - enriches by LinkedIn URL, email, or name and company;
 - maps every email it gives: the work email (`work_email`), the recommended personal address
   (`recommended_personal_email`) and each of `personal_emails`, once each, and maps no photo.
@@ -132,8 +141,8 @@ enrichment that matches.
 - **Search narrowly.** Build the query from the rubric's must-haves, not just the title, and
   use `total` to warn on the plan card when a query is too broad or too narrow.
 - **Small pages.** Request about twice the gap to the pipeline target, not 100 at a time.
-- **Never pay twice.** Keep the round's query and scroll token on the search, so a later round
-  continues the same scroll instead of starting over, and skip people already in the account
+- **Never pay twice.** A later round leaves out the people the search has by PDL id (see
+  section 5), so it doesn't buy the same first page again. Skip people already in the account
   before enriching.
 - **Enrich only above the line.** Score on the search record first; enrich only people who
   clear it, with `min_likelihood` 6 and `required` set to the work email.

@@ -18,9 +18,11 @@ accounts that search. The modes steer it into the states that are otherwise hard
 - `unreachable`: every search and lookup fails as if PDL were down;
 - `out-of-credits`: every search and lookup answers 402, as when Parley's PDL account has used
   its credits for the month;
-- `rate-limited`: the next search or lookup answers 429, asking to be retried after
-  `RETRY_AFTER` seconds, and the mode turns `on`, as when Parley goes past PDL's per-minute
-  limit;
+- `rate-limited`: searches and lookups answer 429 with no `Retry-After`, as PDL's do, until
+  `RATE_WINDOW` seconds after the first one, and then the mode turns `on`: Parley has gone past
+  PDL's per-minute limit and the minute runs out. The fake's minute is `RATE_WINDOW` (a few
+  seconds, so a browser test can wait it out); it tells Parley so through its `rate_window`,
+  as `PDLProvider.rate_window` is PDL's 60 seconds;
 - `empty`: searches find nobody;
 - `slow`: every search and lookup answers after `SLOW_SECONDS`, so the status line Parley shows
   while it waits ("Searching People Data Labs", "Filling in <name>'s profile") stays up long
@@ -29,18 +31,21 @@ accounts that search. The modes steer it into the states that are otherwise hard
 A search matches like the real query (`app.providers.pdl.es_query`): every group the brief
 gives (titles, cities, companies, keywords) must match at least one word, and a remote role
 searches every city. When nobody matches, the answer is an empty page, as PDL's 404 is read.
-Like People Data Labs (`must_not`), it leaves out people at the brief's excluded companies.
+Like PDL, the last page of results still carries a scroll token, and asking with it gives that
+empty page. Like People Data Labs (`must_not`), it leaves out people at the brief's excluded
+companies and the people whose ids the query skips (`Query.skip_ids`, capped as PDL caps them).
 """
 
 import asyncio
 import re
+import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
 from typing import Final, Literal, get_args
 
 from app.providers import storage
-from app.providers.pdl import searched_cities
+from app.providers.pdl import searched_cities, skipped_ids
 from app.providers.people import PersonHit, ProviderError, Query, SearchPage, excluded
 from app.shapes import CareerItem
 
@@ -66,6 +71,7 @@ def set_mode(user_id: uuid.UUID, mode: Mode) -> None:
     path = _mode_path(user_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(mode, encoding="utf-8")
+    _limited_since.pop(user_id, None)
 
 
 def _person(
@@ -301,6 +307,8 @@ def _words(*texts: str) -> set[str]:
 def _matches(person: PersonHit, query: Query) -> bool:
     """Whether the person meets every `must` group of PDL's query: a `match` in each group
     needs any one of its words in the field."""
+    if person.provider_id in skipped_ids(query):
+        return False
     groups = [
         (query.titles, _words(person.title)),
         (searched_cities(query), _words(person.location.split(",")[0])),
@@ -326,9 +334,11 @@ def _relevance(person: PersonHit, query: Query) -> int:
     return score
 
 
-# How long a `slow` search takes to answer, and how long `rate-limited` asks Parley to wait.
+# How long a `slow` search takes to answer, and the fake's stand-in for PDL's rate-limit minute.
 SLOW_SECONDS = 2.0
-RETRY_AFTER = 1.0
+RATE_WINDOW = 3.0
+# When each `rate-limited` account's current window opened (time.monotonic()), in this process.
+_limited_since: dict[uuid.UUID | None, float] = {}
 
 
 class FakePeople:
@@ -338,6 +348,10 @@ class FakePeople:
     def __init__(self, mode: Mode = "on", user_id: uuid.UUID | None = None) -> None:
         self.mode = mode
         self.user_id = user_id
+
+    @property
+    def rate_window(self) -> float:
+        return RATE_WINDOW
 
     async def _check(self) -> None:
         if self.mode == "slow":
@@ -349,10 +363,15 @@ class FakePeople:
         if self.mode == "out-of-credits":
             raise ProviderError(self.key, "answered 402", status=402)
         if self.mode == "rate-limited":
+            now = time.monotonic()
+            since = _limited_since.setdefault(self.user_id, now)
+            if now - since < RATE_WINDOW:
+                # PDL's 429 carries no wait (https://docs.peopledatalabs.com/docs/errors).
+                raise ProviderError(self.key, "answered 429", status=429)
+            del _limited_since[self.user_id]
             self.mode = "on"
             if self.user_id is not None:
                 set_mode(self.user_id, "on")
-            raise ProviderError(self.key, "answered 429", status=429, retry_after=RETRY_AFTER)
 
     async def search(self, query: Query, *, limit: int, cursor: str | None = None) -> SearchPage:
         await self._check()
@@ -362,12 +381,11 @@ class FakePeople:
         relevant = sorted(pool, key=lambda p: (-_relevance(p, query), p.provider_id or ""))
         start = int(cursor) if cursor and cursor.isdigit() else 0
         page = [replace(p, provider=self.key) for p in relevant[start : start + limit]]
-        end = start + len(page)
-        return SearchPage(
-            hits=page,
-            total=len(relevant),
-            cursor=str(end) if end < len(relevant) else None,
-        )
+        if not page:
+            # PDL's 404 once the records run out, read as an empty page with no cursor.
+            return SearchPage(hits=[], total=0)
+        # Like PDL, the last page still has a scroll token.
+        return SearchPage(hits=page, total=len(relevant), cursor=str(start + len(page)))
 
     async def enrich(
         self,

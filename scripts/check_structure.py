@@ -18,6 +18,7 @@ PYPROJECT = ROOT / "api" / "pyproject.toml"
 MAKEFILE = ROOT / "Makefile"
 ESLINT = ROOT / "web" / "eslint.config.js"
 PACKAGE = ROOT / "web" / "package.json"
+PRETTIERIGNORE = ROOT / "web" / ".prettierignore"
 TSCONFIG = ROOT / "web" / "tsconfig.json"
 TSCONFIG_PROJECTS = (ROOT / "web" / "tsconfig.app.json", ROOT / "web" / "tsconfig.node.json")
 VITE = ROOT / "web" / "vite.config.ts"
@@ -42,6 +43,7 @@ RUFF_LOOSENING = frozenset(
         "extend-exclude",
         "force-exclude",
         "external",
+        "include",
     }
 )
 MYPY_KEYS = frozenset({"python_version", "strict", "warn_unreachable", "plugins", "overrides"})
@@ -56,6 +58,27 @@ TS_STRICT_OPTIONS = (
     "noUnusedLocals",
     "noUnusedParameters",
     "noFallthroughCasesInSwitch",
+)
+
+ESLINT_IGNORES = (
+    "dist",
+    "node_modules",
+    "coverage",
+    "playwright-report",
+    "test-results",
+    "src/lib/api/schema.d.ts",
+)
+PRETTIER_IGNORES = (
+    "dist",
+    "coverage",
+    "node_modules",
+    "playwright-report",
+    "test-results",
+    "public",
+    "src/lib/api/schema.d.ts",
+    "openapi.json",
+    "package-lock.json",
+    "*.tsbuildinfo",
 )
 
 RULE_OFF_OR_WARN = re.compile(
@@ -98,9 +121,14 @@ def check_ruff(pyproject: dict[str, object]) -> list[str]:
     errors: list[str] = []
     ruff = table(pyproject, "tool", "ruff")
     lint = table(ruff, "lint")
-    for scope, name in ((ruff, "[tool.ruff]"), (lint, "[tool.ruff.lint]")):
+    scopes = (
+        (ruff, "[tool.ruff]"),
+        (lint, "[tool.ruff.lint]"),
+        (table(ruff, "format"), "[tool.ruff.format]"),
+    )
+    for scope, name in scopes:
         errors.extend(
-            f"api/pyproject.toml: {name} sets {key}, which waives ruff rules"
+            f"api/pyproject.toml: {name} sets {key}, which waives ruff rules or narrows its files"
             for key in sorted(RUFF_LOOSENING & scope.keys())
         )
     select = lint.get("select")
@@ -242,6 +270,21 @@ def check_eslint() -> list[str]:
         f"{found.group(1)}; every rule is an error"
         for found in RULE_OFF_OR_WARN.finditer(config)
     )
+    ignores = re.search(r"globalIgnores\(\[(.*?)\]\)", config, re.DOTALL)
+    listed = tuple(re.findall(r"""["']([^"']+)["']""", ignores.group(1))) if ignores else ()
+    others = config.count("globalIgnores(") != 1 or re.search(r"\bignores\s*:", config)
+    if listed != ESLINT_IGNORES or others:
+        errors.append(
+            f"web/eslint.config.js: globalIgnores must stay {list(ESLINT_IGNORES)}, with no "
+            "other ignores"
+        )
+    kept = tuple(
+        line.strip()
+        for line in PRETTIERIGNORE.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    )
+    if kept != PRETTIER_IGNORES:
+        errors.append(f"web/.prettierignore: the entries must stay {list(PRETTIER_IGNORES)}")
 
     scripts = json.loads(PACKAGE.read_text()).get("scripts", {})
     lint = scripts.get("lint", "") if isinstance(scripts, dict) else ""
@@ -249,6 +292,8 @@ def check_eslint() -> list[str]:
         errors.append('web/package.json: the lint script must run "eslint . --max-warnings 0"')
     if not re.search(r"\bprettier --check \.", lint):
         errors.append('web/package.json: the lint script must run "prettier --check ."')
+    if not re.search(r"\bnode scripts/check-e2e-mocks\.mjs\b", lint):
+        errors.append("web/package.json: the lint script must run scripts/check-e2e-mocks.mjs")
     prettier = ROOT / "web" / ".prettierrc.json"
     style = json.loads(prettier.read_text()) if prettier.exists() else {}
     if style.get("tabWidth") != 4 or style.get("singleQuote") not in (None, False):

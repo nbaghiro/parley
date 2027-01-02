@@ -1,14 +1,15 @@
 """The People Data Labs adapter, against `respx` (plan section 12), the query built from a
 brief, and the in-process fake used by tests and `make e2e`. Nothing calls a provider."""
 
+import asyncio
 import json
 import uuid
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 import respx
-from httpx import ConnectError, ReadTimeout, Response
+from httpx import ConnectError, Headers, ReadTimeout, Response
 
 from app.providers import fake_people, pdl
 from app.providers.fake_people import POOL, FakePeople
@@ -321,14 +322,22 @@ async def test_the_fake_runs_out_of_credits_and_rate_limits_like_pdl() -> None:
     assert not spent.value.rejected
     assert str(spent.value) == "People Data Labs: answered 402"
 
+
+async def test_the_fake_rate_limits_like_pdl_until_its_minute_is_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(fake_people, "RATE_WINDOW", 0.2)
     user = uuid.uuid4()
     fake_people.set_mode(user, "rate-limited")
     fake = FakePeople(fake_people.mode_for(user), user)
-    with pytest.raises(ProviderError) as limited:
-        await fake.search(QUERY, limit=3)
-    assert limited.value.rate_limited
-    assert limited.value.retry_after == fake_people.RETRY_AFTER
-    # Asked again after the wait, it answers.
+    assert fake.rate_window == 0.2
+    # PDL's 429 says nothing about how long to wait, and asking again at once is refused too.
+    for _ in range(2):
+        with pytest.raises(ProviderError) as limited:
+            await fake.search(QUERY, limit=3)
+        assert limited.value.rate_limited
+        assert limited.value.retry_after is None
+    await asyncio.sleep(0.25)
     assert (await fake.search(QUERY, limit=3)).hits
     assert fake_people.mode_for(user) == "on"
 
@@ -345,10 +354,58 @@ async def test_pdl_out_of_credits_and_rate_limits_say_so() -> None:
         await pdl.PDLProvider("k").search(QUERY, limit=5)
     assert limited.value.rate_limited
     assert limited.value.retry_after == 30.0
-    respx.get(PDL_ENRICH).mock(return_value=Response(429))
+    # PDL's documented 429: no wait given, so the caller waits out the minute.
+    respx.get(PDL_ENRICH).mock(
+        return_value=Response(
+            429, json={"status": 429, "error": {"type": "rate_limit_error", "message": "slow"}}
+        )
+    )
     with pytest.raises(ProviderError) as unsaid:
         await pdl.PDLProvider("k").enrich(email="x@y.example")
     assert unsaid.value.retry_after is None
+    assert pdl.PDLProvider("k").rate_window == 60.0
+
+
+def test_a_pdl_429_reads_any_reset_header_it_carries() -> None:
+    now = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
+
+    def wait(**headers: str) -> float | None:
+        return pdl.rate_wait(Headers({k.replace("_", "-"): v for k, v in headers.items()}), now)
+
+    assert wait() is None
+    assert wait(retry_after="12") == 12.0
+    assert wait(retry_after="Sat, 02 Jan 2027 12:00:30 GMT") == 30.0
+    assert wait(x_ratelimit_reset="20") == 20.0
+    assert wait(x_ratelimit_reset=str(int(now.timestamp()) + 45)) == 45.0
+    assert wait(x_ratelimit_reset="2027-01-02T12:00:15Z") == 15.0
+    assert wait(x_ratelimit_reset="soon") is None
+
+
+@respx.mock
+async def test_a_later_round_asks_pdl_to_leave_out_the_people_the_search_has() -> None:
+    route = respx.post(PDL_SEARCH).mock(return_value=Response(404))
+    await pdl.PDLProvider("k").search(replace(QUERY, skip_ids=["p1", "p2", "p1"]), limit=5)
+    sent = json.loads(route.calls[0].request.content)
+    assert {"terms": {"id": ["p1", "p2"]}} in sent["query"]["bool"]["must_not"]
+    # PDL takes at most 1,000 elements in an array: the newest 1,000 go.
+    ids = [f"p{i}" for i in range(1200)]
+    capped = json.loads(json.dumps(pdl.es_query(replace(QUERY, skip_ids=ids))))
+    [kept] = [c["terms"]["id"] for c in capped["bool"]["must_not"] if "terms" in c]
+    assert kept == ids[200:]
+
+
+async def test_the_fake_leaves_out_skipped_ids_and_ends_like_pdl() -> None:
+    fake = FakePeople("on")
+    wide = replace(QUERY, remote=True)
+    everyone = await fake.search(wide, limit=25)
+    # The last page still carries a scroll token, and the page after it is PDL's 404.
+    assert everyone.cursor is not None
+    after = await fake.search(wide, limit=25, cursor=everyone.cursor)
+    assert (after.hits, after.cursor) == ([], None)
+    first = everyone.hits[0].provider_id
+    assert first is not None
+    rest = await fake.search(replace(wide, skip_ids=[first]), limit=25)
+    assert [h.provider_id for h in rest.hits] == [h.provider_id for h in everyone.hits[1:]]
 
 
 def test_a_remote_role_searches_every_city() -> None:

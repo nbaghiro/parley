@@ -22,8 +22,8 @@ The browser calls these routes on its own origin, and the API talks to Neon Auth
   password and signs in. Every other session of the account ends.
 - `GET /api/auth/session` answers `{user, expired}` and clears a cookie whose session ended.
 - `POST /api/auth/sign-out` ends the session and clears the cookie.
-- `GET /api/auth/google?return=` starts Google; `GET /api/auth/google/callback` finishes it and
-  goes to the return path, or to `/signin?error=...`.
+- `GET /api/auth/google?return=&origin=` starts Google; `GET /api/auth/google/callback`
+  finishes it and goes to the return path, or to `/signin?error=...`.
 - `GET /api/me`, and `DELETE /api/me` to delete the account, the Neon account included.
 
 The code and reset routes answer 202 whatever the address, so no route says who has signed up
@@ -502,17 +502,25 @@ def _google_cookie(response: Response, name: str, value: str | None) -> None:
         )
 
 
-def _callback_origin(request: Request) -> str:
+def callback_origin(request: Request, claimed: str | None = None) -> str:
     """Where Google comes back to: the origin the browser started on when it's APP_URL's or
-    one of TRUSTED_ORIGINS, so the state and challenge cookies set here are there to read (the
-    web app on http://parley.localhost while APP_URL names localhost:8030). Anything else
-    gets APP_URL's origin."""
-    host = request.headers.get("host")
+    one of TRUSTED_ORIGINS, so the cookies set on it are there to read on the way back (the
+    onrender.com web address beside parleyhq.ai, or http://parley.localhost while APP_URL names
+    localhost:8030). The web app names its origin in `claimed`; failing that, the Host and
+    Render's X-Forwarded-Proto say it (uvicorn runs without proxy headers, since the client's
+    address must come from CLIENT_IP_HEADER, so the scheme behind Render's TLS reads http).
+    Only an allowed origin is ever chosen, so none of these can send Google anywhere else;
+    anything else gets APP_URL's origin."""
+    allowed = auth.allowed_origins()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    proto = request.headers.get("x-forwarded-proto")
+    candidates = [claimed.rstrip("/") if claimed else None]
     if host:
-        here = f"{request.url.scheme}://{host}"
-        if here in auth.allowed_origins():
-            return here
-    return identity.app_origin()
+        host = host.split(",")[0].strip()
+        if proto:
+            candidates.append(f"{proto.split(',')[0].strip()}://{host}")
+        candidates.append(f"{request.url.scheme}://{host}")
+    return next((c for c in candidates if c in allowed), identity.app_origin())
 
 
 @router.get(
@@ -522,7 +530,9 @@ def _callback_origin(request: Request) -> str:
     responses=errors(400),
 )
 async def google_start(
-    request: Request, return_to: Annotated[str | None, Query(alias="return")] = None
+    request: Request,
+    return_to: Annotated[str | None, Query(alias="return")] = None,
+    origin: Annotated[str | None, Query(max_length=200)] = None,
 ) -> RedirectResponse:
     """Sends the browser to Google by way of Neon, keeping Neon's challenge, a CSRF state and
     the return path in short-lived cookies for the callback."""
@@ -534,7 +544,7 @@ async def google_start(
     except HTTPException:
         return _sign_in_page("rate_limited")
     state = secrets.token_urlsafe(24)
-    callback = f"{_callback_origin(request)}/api/auth/google/callback?state={state}"
+    callback = f"{callback_origin(request, origin)}/api/auth/google/callback?state={state}"
     try:
         started = await identity.get_identity().google_start(callback)
     except (IdentityError, identity.Unavailable) as e:

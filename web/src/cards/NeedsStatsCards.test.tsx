@@ -1,10 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CardOut } from "@/lib/api/conversation";
 import { CardStore, relatedTo } from "@/lib/cards";
 import { parseTab } from "@/lib/needs";
-import { FIXTURES } from "@/test/cards";
+import { fixture, FIXTURES } from "@/test/cards";
 import { fakeApi } from "@/test/fakeApi";
 import { must } from "@/test/helpers";
 
@@ -14,12 +13,6 @@ afterEach(() => {
     cleanup();
     window.history.replaceState(null, "", "/");
 });
-
-function fixture(title: string): CardOut {
-    const found = FIXTURES.find((f) => f.title === title);
-    if (!found) throw new Error(title);
-    return found.card;
-}
 
 describe("NeedsCard", () => {
     it("counts what's waiting with one line each, in amber, and never posts open", () => {

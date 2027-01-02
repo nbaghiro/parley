@@ -16,6 +16,7 @@ import {
     readyRecruiter,
     replied,
     searchOf,
+    send,
     startSearch,
     thread,
     turnOnPeopleSearch,
@@ -110,8 +111,8 @@ test("a search that finds no one says so; widening the location and Find more fi
     await who.getByLabel("Locations", { exact: true }).fill("Halifax\nToronto");
     await who.getByRole("button", { name: "Save" }).click();
     await expect(who).toContainText("Toronto");
-    await page.getByRole("button", { name: "Find more people like the ones I approved" }).click();
-    await page.getByLabel("Message Parley").press("Enter");
+    // Nobody is approved yet, so the chip for this isn't offered: it's typed.
+    await send(page, "Find more people like the ones I approved");
     await replied(page);
     const [first] = await waitForDecisions(
         request,
@@ -197,10 +198,7 @@ for (const mode of ["unreachable", "refused", "out-of-credits"] as const) {
         await expect(outOfCredits).toHaveCount(mode === "out-of-credits" ? 1 : 0);
 
         await turnOnPeopleSearch(request, account, "on");
-        await page
-            .getByRole("button", { name: "Find more people like the ones I approved" })
-            .click();
-        await page.getByLabel("Message Parley").press("Enter");
+        await send(page, "Find more people like the ones I approved");
         await replied(page);
         await expect(parleyTurns(page).last()).toContainText(
             "I've asked the search to look for more people",

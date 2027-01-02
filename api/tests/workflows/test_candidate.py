@@ -11,7 +11,6 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.api.enums.v1 import EventType
-from temporalio.api.history.v1 import HistoryEvent
 from temporalio.client import WorkflowExecutionStatus
 from temporalio.contrib.pydantic import pydantic_data_converter
 
@@ -59,73 +58,31 @@ from app.workflows.shared import NextStepIn, Timing, until
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import eventually, run_tool, sign_in
-from tests.workflows.conftest import GRACE, Flow, fetch, fetch_all, stage_of
-
-DAY = timedelta(days=1)
-
-
-async def approved(
-    session: AsyncSession,
-    flow: Flow,
-    setup: outreach.Setup,
-    *,
-    name: str = "Maya Okafor",
-    company: str = "Lumen Pay",
-    email: str | object | None = ...,
-) -> Candidate:
-    """A candidate the recruiter approves, which starts their workflow."""
-    c = await outreach.candidate(
-        session, setup, stage="new", name=name, company=company, email=email
-    )
-    p = await outreach.person_of(session, c)
-    await candidates.decide(session, setup.search, [(c, p)], "approve", actor="you", why="Test")
-    await flow.send(session)
-    return c
+from tests.workflows.conftest import (
+    DAY,
+    GRACE,
+    Flow,
+    approve_draft,
+    approved,
+    contacted,
+    fetch,
+    fetch_all,
+    flow_send,
+    message,
+    next_step,
+    one_open,
+    open_decisions,
+    reply,
+    resting,
+    sent_to,
+    stage_of,
+    status_of,
+    waiting_on,
+)
 
 
 def wf(c: Candidate) -> str:
     return signals.candidate_workflow(c.id)
-
-
-async def next_step(c: Candidate) -> dict[str, Any] | None:
-    step: NextStep | None = await fetch(select(Candidate.next_step).where(Candidate.id == c.id))
-    return None if step is None else step.model_dump(mode="json")
-
-
-async def waiting_on(c: Candidate, kind: str) -> dict[str, Any]:
-    step = await eventually(lambda: next_step(c), lambda s: s is not None and s["kind"] == kind)
-    assert step is not None
-    return step
-
-
-async def message(c: Candidate, key: str) -> Message | None:
-    found: Message | None = await fetch(
-        select(Message).where(Message.candidate_id == c.id, Message.key == key)
-    )
-    return found
-
-
-async def status_of(c: Candidate, key: str) -> str | None:
-    m = await message(c, key)
-    return m.status if m else None
-
-
-async def open_decisions(c: Candidate, kind: str) -> list[Decision]:
-    return await fetch_all(
-        select(Decision).where(
-            Decision.candidate_id == c.id, Decision.kind == kind, Decision.status == "open"
-        )
-    )
-
-
-async def one_open(c: Candidate, kind: str) -> Decision:
-    found = await eventually(lambda: open_decisions(c, kind), lambda d: len(d) == 1)
-    return found[0]
-
-
-async def approve_draft(session: AsyncSession, user: User, m: Message) -> None:
-    await draft_card.approve(session, user, Ref("message", str(m.id)), {})
-    await flow_send(session)
 
 
 async def press(client: AsyncClient, verb: str, key: str) -> None:
@@ -140,45 +97,6 @@ def draft_key(m: Message) -> str:
 
 def person_key(c: Candidate) -> str:
     return f"person:candidate:{c.id}"
-
-
-async def flow_send(session: AsyncSession) -> None:
-    await session.commit()
-    await signals.deliver(session)
-
-
-def sent_to(email: str) -> int:
-    return sum(1 for s in FakeGmail.sent if email in s.to)
-
-
-async def reply(session: AsyncSession, setup: outreach.Setup, c: Candidate, body: str) -> Message:
-    """The person writes back, recorded as the mailbox records it."""
-    fresh = await session.get(Candidate, c.id)
-    assert fresh is not None
-    await session.refresh(fresh)
-    person = await outreach.person_of(session, fresh)
-    row = await replies.record_reply(
-        session,
-        candidate=fresh,
-        person=person,
-        channel="email",
-        body=body,
-        subject="Re: Senior Backend Engineer",
-    )
-    await flow_send(session)
-    return row
-
-
-async def contacted(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
-) -> tuple[outreach.Setup, Candidate]:
-    """An autopilot candidate whose intro has gone."""
-    setup = await outreach.ready(session, make_user, autonomy="autopilot")
-    c = await approved(session, flow, setup)
-    await waiting_on(c, "send")
-    await flow.skip(GRACE)
-    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
-    return setup, c
 
 
 async def test_review_everything_asks_before_each_step(
@@ -1280,19 +1198,6 @@ async def test_an_opt_out_after_the_hand_off_is_still_recorded(
     # Nothing is drafted or asked: the recruiter is the one talking to them.
     assert await message(c, f"answer:{got.id}") is None
     assert await open_decisions(c, "reply") == []
-
-
-async def resting(flow: Flow, c: Candidate) -> timedelta:
-    """Wait until the workflow sits on a timer, and return how long it set it for: a workflow
-    that keeps looking again without waiting never gets there."""
-
-    async def events() -> list[HistoryEvent]:
-        return list((await flow.handle(wf(c)).fetch_history()).events)
-
-    found = await eventually(
-        events, lambda e: e[-1].event_type == EventType.EVENT_TYPE_TIMER_STARTED
-    )
-    return found[-1].timer_started_event_attributes.start_to_fire_timeout.ToTimedelta()
 
 
 async def test_a_linkedin_not_now_waits_for_the_recruiter(

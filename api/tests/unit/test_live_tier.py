@@ -1,21 +1,24 @@
-"""The live tier's two safety catches (plan section 3.8), checked without reaching anyone.
+"""The live tier's two safety catches (testing-plan.md section 3.8), checked without reaching
+anyone.
 
 - The PDL credit guard: `PDLProvider.credits` reads each pool's balance from a `HEAD` PDL bills
   nothing for, and `app.pdl_credits` refuses a run below the floor.
 - The Gmail step's recipient guard: `InboxOnly` sends to `LIVE_TEST_INBOX` and nothing else,
   whatever headers the message carries, and the step skips (rather than fails) until it's set
-  up.
+  up. The step also fails when the Sent-folder lookup misses the intro, when the reply's
+  headers don't name it, and says to mint a new token when Google answers `invalid_grant`.
 """
 
+import uuid
 from email.message import EmailMessage
 
 import pytest
 import respx
 from httpx import Response
 
-from app import live_gmail, pdl_credits
+from app import live_gmail, mail, pdl_credits
 from app.live_gmail import InboxOnly, Refused
-from app.providers import pdl
+from app.providers import gmail, pdl
 from app.providers.gmail import Fetched, Listed, Sent
 from app.providers.people import ProviderError
 
@@ -200,3 +203,80 @@ async def test_the_reply_is_read_from_the_sent_thread_only() -> None:
         )
         is None
     )
+
+
+INTRO = uuid.UUID("00000000-0000-4000-8000-000000000001")
+
+
+def test_a_reply_that_doesnt_name_the_intro_fails_the_step() -> None:
+    named = mail.read(_fetched("reply", "t1", INBOX), SENDER)
+    assert isinstance(named, mail.Reply)
+    ok, line = live_gmail.judge_reply(named, INTRO)
+    assert ok
+    assert "name the intro" in line
+    ok, line = live_gmail.judge_reply(named, uuid.uuid4())
+    assert not ok
+    assert "don't name the intro" in line
+
+
+class SentFolder:
+    def __init__(self, answers: list[Sent | None]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
+        self.asked.append(rfc_id)
+        return self.answers.pop(0) if self.answers else None
+
+
+def _intro_raw() -> bytes:
+    msg = EmailMessage()
+    msg["To"] = INBOX
+    msg["Message-ID"] = f"<parley-{INTRO}@agency.example>"
+    msg.set_content("Hi")
+    return msg.as_bytes()
+
+
+async def test_the_step_checks_the_sent_folder_lookup_finds_the_intro() -> None:
+    sent = Sent(id="out", thread_id="t1")
+    # Gmail's search can lag: a miss, then the intro.
+    folder = SentFolder([None, sent])
+    found = await live_gmail.find_in_sent(
+        folder, "token", mailbox=SENDER, raw=_intro_raw(), sent=sent, seconds=1, poll=0
+    )
+    assert found is None
+    assert folder.asked == [f"<parley-{INTRO}@agency.example>"] * 2
+    missed = await live_gmail.find_in_sent(
+        SentFolder([]), "token", mailbox=SENDER, raw=_intro_raw(), sent=sent, seconds=0
+    )
+    assert missed is not None
+    assert "didn't find the intro" in missed
+    other = await live_gmail.find_in_sent(
+        SentFolder([Sent("else", "t9")]), "token", mailbox=SENDER, raw=_intro_raw(), sent=sent
+    )
+    assert other is not None
+    assert "different message" in other
+
+
+@respx.mock
+async def test_an_aged_out_refresh_token_says_to_mint_a_new_one() -> None:
+    respx.post(gmail.TOKEN_URL).mock(
+        return_value=Response(
+            400,
+            json={
+                "error": "invalid_grant",
+                "error_description": "Token has been expired or revoked.",
+            },
+        )
+    )
+    env = {
+        "LIVE_TEST_INBOX": INBOX,
+        "GOOGLE_CLIENT_ID": "id",
+        "GOOGLE_CLIENT_SECRET": "secret",
+        "LIVE_GMAIL_REFRESH_TOKEN": "rt-aged-out",
+    }
+    outcome = await live_gmail.run(env)
+    assert outcome.status == "failed"
+    [line] = outcome.lines
+    assert "invalid_grant" in line
+    assert "lasts 7 days, so mint a new one" in line

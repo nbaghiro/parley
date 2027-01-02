@@ -227,6 +227,68 @@ describe("sign-up with a password", () => {
     });
 });
 
+describe("sign-up, reloaded on the code step", () => {
+    async function toCodeStep() {
+        fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Avery Chen" } });
+        fireEvent.change(screen.getByLabelText("Work email"), {
+            target: { value: "avery@northwind.example" },
+        });
+        fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+        fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+        await screen.findByRole("heading", { name: "Check your email" });
+    }
+
+    it("comes back to the code step with the address and the countdown, and the code signs in", async () => {
+        const auth = fakeNeonAuth({ unverified: true });
+        undo = auth.restore;
+        restore = fakeApi({}).restore;
+        at("/signup");
+        const first = render(<App />);
+        await toCodeStep();
+        first.unmount();
+
+        render(<App />);
+        expect(await screen.findByRole("heading", { name: "Check your email" })).toBeTruthy();
+        expect(screen.getByText("avery@northwind.example")).toBeTruthy();
+        expect(screen.getByRole("button", { name: /^Send a new code in \d+s$/ })).toBeTruthy();
+        fireEvent.change(screen.getByLabelText("Code"), { target: { value: "123456" } });
+        fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+        await waitFor(() => {
+            expect(auth.log.calls.at(-1)).toEqual({
+                method: "verifyEmail",
+                args: { email: "avery@northwind.example", code: "123456" },
+            });
+        });
+        expect(sessionStorage.getItem("parley.auth.code.signup")).toBeNull();
+    });
+
+    it("asks for the password again to send a new code, with the name and address kept", async () => {
+        const auth = fakeNeonAuth({ unverified: true });
+        undo = auth.restore;
+        restore = fakeApi({}).restore;
+        at("/signup");
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const first = render(<App />);
+        await toCodeStep();
+        first.unmount();
+
+        render(<App />);
+        await screen.findByRole("heading", { name: "Check your email" });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(31_000);
+        });
+        fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
+        expect(
+            await screen.findByText("Enter your password again and we'll send a new code."),
+        ).toBeTruthy();
+        expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("Avery Chen");
+        expect(screen.getByLabelText<HTMLInputElement>("Work email").value).toBe(
+            "avery@northwind.example",
+        );
+        expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
+    });
+});
+
 describe("the dev sign-in", () => {
     it("signs in through the production screens on the dev issuer, with any password or code", async () => {
         const auth = fakeDevAuth();

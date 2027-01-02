@@ -30,6 +30,9 @@ import {
     holds,
     messagesOf,
     quietAroundNow,
+    planCard,
+    searchesOf,
+    signedInAt,
 } from "./helpers";
 import { must } from "../src/test/helpers";
 
@@ -115,6 +118,26 @@ test("pausing a search holds every send in it, and Resume carries on", async ({
         await (await openSearchMenu(page)).getByRole("button", { name: "Resume" }).click();
         await expectStatus(page, /^Running/);
     });
+});
+
+test("a paused search's plan card offers Resume, as the header menu does", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "started", "/");
+    const [search] = await searchesOf(request, account);
+    await page.goto(`/searches/${must(search).id}?view=plan`);
+    const card = planCard(page, must(search).title);
+    await expect(card.getByText("Running", { exact: true })).toBeVisible();
+    await (await openSearchMenu(page)).getByRole("button", { name: "Pause" }).click();
+    await expectStatus(page, /^Paused/);
+
+    await expect(card).toContainText("Paused. Nothing sends until you resume it.");
+    await expect(card.getByRole("button", { name: "Start search" })).toHaveCount(0);
+    await card.getByRole("button", { name: "Resume" }).click();
+    await expect(card.getByText("Running", { exact: true })).toBeVisible();
+    await expectStatus(page, /^Running/);
+    expect((await searchOf(request, account, must(search).id)).status).toBe("running");
 });
 
 test("Pause everything in Ground rules holds every send, and Resume everything carries on", async ({

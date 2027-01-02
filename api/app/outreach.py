@@ -101,7 +101,6 @@ def steps_only() -> ColumnElement[bool]:
 
 
 async def sent_steps(session: AsyncSession, candidate_id: uuid.UUID) -> int:
-    """How many sequence steps have gone to the candidate."""
     found = await session.scalar(
         select(func.count())
         .select_from(Message)

@@ -80,7 +80,8 @@ VERIFY_RETRY = timedelta(minutes=15)
 LOOK_AGAIN = timedelta(minutes=3)
 # A look in Sent that found nothing. It has no wording, so the Activity screen doesn't show it.
 NOT_IN_SENT = "message.not_in_sent"
-# How long a send waits after Gmail says the account's daily sending limit is reached.
+# How long a send waits, at least, after Gmail says the mailbox's sending limit is reached, and
+# after Parley's project runs out of its daily Gmail API quota.
 LIMIT_WAIT = timedelta(hours=1)
 CANCELS: frozenset[str] = frozenset({"stage", "do_not_contact", "excluded", "address"})
 UNRENDERABLE = (
@@ -556,6 +557,23 @@ async def _refused(
             session, connection, "Google no longer accepts Parley's access. Reconnect Gmail."
         )
         m.due_at = at + checks.GMAIL_RETRY
+    elif error.operator:
+        # Parley's OAuth client was refused (logged as an error where it was read): every
+        # grant is still good, so nobody is asked to reconnect and the send waits for the fix.
+        m.due_at = at + checks.GMAIL_RETRY
+    elif error.limit == "mailbox":
+        # The mailbox reached Gmail's sending limit, which can hold for hours: this email and
+        # the rest wait until the time Gmail gave (at least `LIMIT_WAIT`), and the card says
+        # Gmail's limit holds them (`checks.limits`).
+        until = max(at + LIMIT_WAIT, error.retry_at or at)
+        m.due_at = until
+        await record(
+            session,
+            user_id=ctx.user.id,
+            actor="system",
+            verb=checks.GMAIL_LIMITED,
+            data={"until": until.isoformat(), "message_id": str(m.id)},
+        )
     elif error.limit is not None:
         m.due_at = at + (LIMIT_WAIT if error.limit == "daily" else retry_after())
     elif error.transient:

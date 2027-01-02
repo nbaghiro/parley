@@ -16,7 +16,7 @@ from app.providers import fake_people
 from app.settings import get_settings
 from app.tables import Search, User
 from app.workflows.shared import DayIn
-from tests import outreach as rows
+from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
@@ -180,9 +180,9 @@ async def test_people_search_is_switched_per_account(
 async def test_gmail_sent_lists_what_the_fake_gmail_took_from_the_recruiter(
     client: AsyncClient, session: AsyncSession, make_user: MakeUser
 ) -> None:
-    setup = await rows.ready(session, make_user)
-    c = await rows.candidate(session, setup)
-    m = await rows.message(session, setup, c, status="approved")
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    m = await outreach.message(session, setup, c, status="approved")
     assert (await sending.send_now(session, m.id)).outcome == "ready"
     assert await email_recruiter(session, setup.user, key="k", subject="News", body="A note.")
     sign_in(client, setup.user)

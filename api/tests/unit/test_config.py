@@ -2,41 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.settings import DEV_SECRET_KEY, NEON_DEV_AUTH_URL, Settings
-
-NEON_MAIN_AUTH_URL = (
-    "https://ep-broad-sound-be9vgz2a.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
-)
-
-
-def production(**overrides: str) -> Settings:
-    values = {
-        "environment": "production",
-        "database_url": "postgresql+asyncpg://parley:secret@ep-main.us-east-2.aws.neon.tech/neondb",
-        "client_ip_header": "CF-Connecting-IP",
-        "secret_key": "x" * 48,
-        "app_url": "https://parley.example",
-        "api_url": "https://api.parley.example",
-        "neon_auth_url": NEON_MAIN_AUTH_URL,
-        # The test run switches these on through the environment (conftest.py).
-        "auth_dev_issuer": "false",
-        "auth_stand_in": "false",
-        "llm": "anthropic",
-        "anthropic_api_key": "anthropic-key",
-        "fake_providers": "false",
-        "millionverifier_api_key": "mv-key",
-        "findymail_api_key": "fm-key",
-        "pdl_api_key": "pdl-key",
-        "google_client_id": "client-id",
-        "google_client_secret": "client-secret",
-        "temporal_address": "parley.a1b2c.tmprl.cloud:7233",
-        "temporal_api_key": "temporal-key",
-        "storage_url": "r2://parley-files",
-        "r2_endpoint": "https://account.r2.cloudflarestorage.com",
-        "r2_access_key_id": "r2-id",
-        "r2_secret_access_key": "r2-secret",
-    }
-    values.update(overrides)
-    return Settings.model_validate(values)
+from tests.helpers import production
 
 
 def test_local_defaults_are_accepted() -> None:
@@ -215,3 +181,18 @@ def test_trusted_origins_are_a_comma_separated_list() -> None:
 def test_production_refuses_a_send_redirect() -> None:
     errors = production(send_redirect="tester@example.com").production_errors()
     assert any("SEND_REDIRECT" in e for e in errors)
+
+
+def test_neons_connection_string_is_rewritten_for_asyncpg() -> None:
+    neon = "postgresql://u:p%40ss@ep-x.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    expected = "postgresql+asyncpg://u:p%40ss@ep-x.us-east-2.aws.neon.tech/neondb?ssl=require"
+    s = Settings(database_url=neon, test_database_url=neon, neon_auth_database_url=neon)
+    assert s.database_url == expected
+    assert s.test_database_url == expected
+    assert s.neon_auth_database_url == expected
+    assert Settings(database_url="postgres://u:p@h/db").database_url == (
+        "postgresql+asyncpg://u:p@h/db"
+    )
+    ready = "postgresql+asyncpg://u:p@h/db?ssl=verify-full"
+    assert Settings(database_url=ready).database_url == ready
+    assert Settings(neon_auth_database_url="").neon_auth_database_url == ""

@@ -1,4 +1,4 @@
-"""Fit, proposed and the one-line reason (plan section 4.3). Derived from the verdicts;
+"""Fit, proposed and the one-line reason. Derived from the verdicts;
 `candidate.fit` keeps a copy, written whenever they're scored or rescored.
 
 A candidate's `verdicts` say, for each rubric line, whether the profile `met` it, met it in part

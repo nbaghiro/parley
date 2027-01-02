@@ -15,24 +15,10 @@ from app.providers.fake_outreach import FakeGmail
 from app.shapes import Brief
 from app.tables import Activity, Decision, Person, Search, Turn, User
 from app.temporal import day_schedule, orphaned, remove_orphan_schedules, sync_schedules
-from app.workflows.shared import DayIn, DayInput, Timing
+from app.workflows.shared import DayIn, Timing
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.workflows.conftest import Flow, count, fetch, fetch_all
-
-
-async def run_day(flow: Flow, user: User, *, keep: str | None = None) -> list[str]:
-    workflow_id = f"{signals.day_workflow(user.id)}-{uuid.uuid4().hex[:8]}"
-    result: list[str] = await flow.env.client.execute_workflow(
-        "DayWorkflow",
-        DayInput(user_id=str(user.id)),
-        id=workflow_id,
-        task_queue=flow.queue,
-        result_type=list[str],
-    )
-    if keep:
-        await flow.keep(keep, workflow_id)
-    return result
+from tests.workflows.conftest import Flow, count, fetch, fetch_all, run_day
 
 
 async def test_the_brief_and_digest_go_once_a_day(

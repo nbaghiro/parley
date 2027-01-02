@@ -14,9 +14,13 @@ A browser test can change the code in that URL to reach other states:
   refused, so a test can approve a draft before the grant goes bad);
 - a code containing `unreachable` connects, then every send fails as if Gmail couldn't be
   reached (a failure that's retried, since Gmail never saw the request);
-- a code containing `dailylimit` connects, then every send is refused as over Gmail's daily
-  sending limit (403, `limit="daily"`), and one containing `ratelimit` as sending too fast
-  (403, `limit="rate"`); the API tests use them to check how a send waits;
+- a code containing `dailylimit` connects, then every send is refused as Gmail refuses a mailbox
+  over its sending limit: 429 "User-rate limit exceeded.  Retry after <time> (Mail sending)",
+  with the time `MAIL_LIMIT_FOR` ahead (`limit="mailbox"`). One containing `projectquota` is
+  refused as when Parley's project used its daily API quota (403 `dailyLimitExceeded`,
+  `limit="daily"`), one containing `ratelimit` as sending too fast (403, `limit="rate"`), and one
+  containing `badclient` as when Google refuses Parley's own OAuth client (401
+  `invalid_client`); the API tests use them to check how a send waits;
 - a code containing `timeout` connects, then every send times out waiting for Gmail's answer
   and nothing lands in Sent (Gmail may have taken it, so it's never sent again: the retries
   look in Sent twice, miss, and fail it for the recruiter to check);
@@ -66,6 +70,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
 from email.message import Message
 from email.utils import parseaddr
@@ -73,6 +78,7 @@ from pathlib import Path
 from typing import ClassVar
 from urllib.parse import urlencode
 
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.providers import storage
@@ -87,12 +93,15 @@ from app.providers.gmail import (
     HistoryGone,
     Listed,
     Sent,
+    classify,
     redirect_uri,
 )
 from app.providers.millionverifier import Verification
 from app.providers.people import ProviderError
 
 FAKE_CODE = "fake-gmail-ok"
+# How far ahead a `dailylimit` mailbox's refusal says to retry after.
+MAIL_LIMIT_FOR = timedelta(hours=3)
 # Where a new mailbox's history starts. A `since` below `FIRST_HISTORY` reads as history Gmail
 # no longer keeps (`HistoryGone`), which a test can use to reach the catch-up path.
 FIRST_HISTORY = 1000
@@ -199,6 +208,29 @@ class FakeSent:
         return payload.decode() if isinstance(payload, bytes) else str(payload)
 
 
+def google_error(status: int, reason: str, message: str) -> httpx.Response:
+    """A Google API error in Gmail's v1 shape."""
+    body = {"code": status, "message": message, "errors": [{"reason": reason, "message": message}]}
+    return httpx.Response(status, json={"error": body})
+
+
+def mail_sending_limit(retry_at: datetime) -> httpx.Response:
+    """Gmail's answer once a mailbox reaches its sending limit
+    (https://developers.google.com/workspace/gmail/api/guides/handle-errors)."""
+    at = (
+        retry_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.")
+        + f"{retry_at.microsecond // 1000:03d}Z"
+    )
+    message = f"User-rate limit exceeded.  Retry after {at} (Mail sending)"
+    body = {
+        "code": 429,
+        "message": message,
+        "errors": [{"message": message, "domain": "usageLimits", "reason": "rateLimitExceeded"}],
+        "status": "RESOURCE_EXHAUSTED",
+    }
+    return httpx.Response(429, json={"error": body})
+
+
 class FakeGmail:
     sent: ClassVar[list[FakeSent]] = []
     attempts: ClassVar[list[str]] = []
@@ -213,10 +245,10 @@ class FakeGmail:
         cls.revoked.clear()
         cls.looked.clear()
 
-    def authorize_url(self, state: str, login_hint: str) -> str:
-        return f"{redirect_uri()}?{urlencode({'code': FAKE_CODE, 'state': state})}"
+    def authorize_url(self, state: str, login_hint: str, redirect: str | None = None) -> str:
+        return f"{redirect or redirect_uri()}?{urlencode({'code': FAKE_CODE, 'state': state})}"
 
-    async def exchange(self, code: str, *, hint: str) -> Grant:
+    async def exchange(self, code: str, *, hint: str, redirect: str | None = None) -> Grant:
         if "bad" in code:
             raise GmailError("Google refused the code", status=400)
         scopes = (READ_SCOPE,) if "noscope" in code else SCOPES
@@ -230,9 +262,11 @@ class FakeGmail:
         if "unreachable" in refresh_token:
             raise GmailError("Gmail couldn't be reached (ConnectError)", transient=True)
         if "dailylimit" in refresh_token:
-            raise GmailError(
-                "Gmail's daily sending limit for this account is reached", status=403, limit="daily"
-            )
+            raise classify(mail_sending_limit(datetime.now(UTC) + MAIL_LIMIT_FOR))
+        if "projectquota" in refresh_token:
+            raise classify(google_error(403, "dailyLimitExceeded", "Daily Limit Exceeded"))
+        if "badclient" in refresh_token:
+            raise classify(httpx.Response(401, json={"error": "invalid_client"}))
         if "ratelimit" in refresh_token:
             raise GmailError("Gmail asked Parley to slow down", status=403, limit="rate")
         if "timeout" in refresh_token:

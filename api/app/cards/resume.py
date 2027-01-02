@@ -27,9 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import candidates, decisions, signals
 from app.activity import record
-from app.cards.base import Args, CardData, Ref, key_of, ref_uuid
+from app.cards.base import Args, CardData, Ref, key_of, owned_decision
 from app.people import held_back, withdrawn_reply
-from app.refusals import ActionRefused, CardNotFound
+from app.refusals import ActionRefused
 from app.shapes import ResumePayload
 from app.tables import Candidate, Decision, DecisionStatus, Person, Search, Stage, User
 
@@ -65,19 +65,6 @@ def _listed(d: Decision) -> list[uuid.UUID]:
     return [uuid.UUID(i) for i in ResumePayload.model_validate(d.payload).candidate_ids]
 
 
-async def _owned(session: AsyncSession, user: User, ref: Ref) -> Decision:
-    d = await session.scalar(
-        select(Decision).where(
-            Decision.id == ref_uuid(ref, "decision"),
-            Decision.user_id == user.id,
-            Decision.kind == "resume",
-        )
-    )
-    if d is None:
-        raise CardNotFound
-    return d
-
-
 async def _people(
     session: AsyncSession, user: User, d: Decision
 ) -> list[tuple[Candidate, Person, Search]]:
@@ -97,7 +84,7 @@ async def _people(
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> ResumeCard:
-    d = await _owned(session, user, ref)
+    d = await owned_decision(session, user, ref, "resume")
     people = await _people(session, user, d)
     open_ = d.status == "open"
     key_ref = ref_of(d)
@@ -127,7 +114,7 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> ResumeCard:
 async def _locked(session: AsyncSession, user: User, ref: Ref) -> Decision:
     """The decision and everyone it lists, held: the people first, as every action on a
     person takes them, then the decision."""
-    d = await _owned(session, user, ref)
+    d = await owned_decision(session, user, ref, "resume")
     await candidates.lock(session, sorted(_listed(d)))
     await session.refresh(d, with_for_update=True)
     if d.status != "open":

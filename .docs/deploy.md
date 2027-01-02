@@ -36,8 +36,46 @@ development sign-in issuer, a send redirect, a `TIME_SCALE` other than 1, a loca
 check failed. They start with a warning when `SENTRY_DSN`, `FINDYMAIL_API_KEY` or
 `CLIENT_IP_HEADER` is empty (`production_warnings`).
 
+`DATABASE_URL` can be pasted as Neon gives it (`postgresql://...?sslmode=require&channel_binding=require`).
+Settings rewrites it for asyncpg: the scheme becomes `postgresql+asyncpg://`, `sslmode` becomes
+`ssl` and `channel_binding` is dropped (`asyncpg_url` in `api/app/settings.py`). The API, the
+worker and the migrations all read it through Settings. Use the direct host, without `-pooler`.
+
+In production the API also checks at startup that `DATABASE_URL` (or `NEON_AUTH_DATABASE_URL`)
+is the database Neon Auth writes to and that its role can SELECT and DELETE on
+`neon_auth.account` and `neon_auth.session`, and SELECT, UPDATE and DELETE on
+`neon_auth."user"`. Without them every new account's first sign-in would answer 503, so the
+API refuses to start and its log names what's missing. A database it can't reach at startup is
+only logged, and `/api/health` reports it.
+
+Google sign-in and Gmail come back to the web origin the recruiter started on when it's
+`APP_URL` or one of `TRUSTED_ORIGINS`, and to `APP_URL` otherwise. The web app names its origin
+on the start request, because behind Render's proxy uvicorn sees http and may see the API's own
+host. So each allowed origin needs its `/connect/gmail` registered as a redirect URI on the
+Gmail OAuth client, and its domain trusted in Neon Auth.
+
+The static site sends HSTS and a Content-Security-Policy (`render.yaml`). The policy allows
+`index.html`'s inline theme script by its sha256, and `make image-check` fails when the built
+script no longer matches it. A missing file under `/assets/` answers 404 rather than
+`index.html`, so a tab opened before a deploy reloads once when it asks for a chunk that's gone.
+
 The services were created with the Render CLI from `render.yaml`, so Render doesn't sync the
 file. A change to it is applied with `render services update`.
+
+### Gmail while the Google app is in Testing
+
+The Gmail OAuth client asks for `gmail.readonly`, a restricted scope, so until Google verifies
+the app its publishing status is Testing (`.docs/connections.md`). Two things follow:
+
+- Only named test users can connect. Add each tester's Google address under the OAuth consent
+  screen's test users before they connect Gmail, or Google blocks the consent screen. The limit
+  is 100.
+- Google expires the refresh tokens of a Testing app after 7 days. A week after a tester
+  connects, the next send or mailbox poll gets `invalid_grant`: Parley marks the connection
+  failed, shows it in Needs you, holds approved emails and stops reading replies until they
+  reconnect. Tell testers to expect a weekly reconnect, or move the consent screen to "In
+  production". Unverified, that shows Google's warning screen and keeps the 100-user cap, but
+  the tokens stop expiring after a week.
 
 ## Deploy order
 
@@ -68,6 +106,48 @@ waits for the API's pre-deploy step.
    workflow runs it. It needs the neon CLI signed in, and it hasn't been run against Render yet.
 3. The `CLIENT_IP_HEADER` note in `render.yaml` still needs checking after the first deploy:
    that `CF-Connecting-IP` reaches the API, through the web origin's `/api` rewrite too.
+
+## Pre-deploy checklist
+
+What to check in the dashboards before the first deploy that testers will use. None of it is in
+the repository, so nothing here can check it.
+
+1. **Render, `parley-backend` group.** `DATABASE_URL` is Neon `main`'s direct connection string
+   (no `-pooler` in the host). Neon's own form is fine; Settings rewrites it.
+2. **Neon `main`.** The `DATABASE_URL` role can SELECT and DELETE on `neon_auth.account` and
+   `neon_auth.session`, and SELECT, UPDATE and DELETE on `neon_auth."user"`, in the database
+   Neon Auth uses (`neondb`). The API refuses to start without them. Neon Auth's trusted domains
+   include `https://parleyhq.ai`, and the onrender.com web origin while it stays in
+   `TRUSTED_ORIGINS`.
+3. **Render secrets.** Every `sync: false` value is set: `DATABASE_URL`, `TEMPORAL_API_KEY`,
+   `ANTHROPIC_API_KEY`, `PDL_API_KEY`, `MILLIONVERIFIER_API_KEY`, `FINDYMAIL_API_KEY`,
+   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`,
+   `R2_SECRET_ACCESS_KEY` and `SENTRY_DSN`. `GEMINI_API_KEY` only if a role runs on Gemini. Set
+   `SENTRY_DSN` so errors reach someone during the test. The services are resumed, and
+   auto-deploy is on the branch you expect: merging a pull request may deploy by itself.
+4. **Render, `parley-web`.** The three rewrites and six headers in `render.yaml` exist, since
+   the file isn't synced. `parleyhq.ai` and `www` are verified custom domains with certificates.
+5. **Temporal Cloud.** Namespace `parley.kq4es` accepts API-key auth, and the key isn't close to
+   its expiry.
+6. **Google Cloud, the Gmail OAuth client.** `https://parleyhq.ai/connect/gmail` is an
+   authorised redirect URI, and so is the onrender.com web origin's `/connect/gmail` if testers
+   may use it. The Gmail API is enabled. Every tester's Google address is a test user, or the app
+   is "In production" (see Gmail while the Google app is in Testing).
+7. **Neon Auth on `main`.** The Google sign-in provider is configured. A custom SMTP sender is
+   optional; without it sign-up codes come from Neon's shared sender.
+8. **Cloudflare R2.** The `parley` bucket exists and the key is scoped to it with read, write
+   and delete.
+9. **People Data Labs, MillionVerifier, Findymail, Anthropic.** Each key is a live key with
+   credit and a spend limit.
+10. **After the deploy.** The API's pre-deploy log shows `alembic upgrade head` reaching 0007,
+    and the worker logs "worker started on parley". `curl https://parleyhq.ai/api/health`
+    answers 200 with `"database":"ok"`, and `curl -sI https://parleyhq.ai/` shows the
+    Strict-Transport-Security and Content-Security-Policy headers. Run
+    `make hosted-check URL=https://parleyhq.ai`. Check that `CF-Connecting-IP` reaches the API
+    through the rewrite (Before and after a deploy, step 3). Sign in once by code and once with Google, connect a
+    Gmail, send one email to yourself, then use its unsubscribe link and the one-click header.
+11. **Testers.** Send them `https://parleyhq.ai`. The onrender.com address works for sign-in and
+    Gmail only while it's trusted in Neon Auth and registered on the OAuth client.
 
 ## Recovery
 
@@ -110,7 +190,11 @@ Downgrading is a last resort, and it doesn't restore data. `alembic downgrade <r
 run from the newer image, the one that has that migration's code. Revision 0002's downgrade
 restores the provider check but not the `pdl` and `apollo` connections its upgrade deleted, and
 0003's downgrade drops `user.image` with whatever it held. 0004's drops two indexes and loses
-no data. Take a Neon branch of `main` before running one.
+no data. 0005's deletes every `resume` decision. 0006's keeps one address per person (the first
+one that isn't invalid, work addresses after personal ones), drops the other addresses with
+their verification, and drops `message.address`. 0007's drops `message.rfc_id`, so answers to
+replies recorded before it thread under Parley's last email rather than the candidate's. Take a
+Neon branch of `main` before running one.
 
 ### A worker deploy that breaks running workflows
 

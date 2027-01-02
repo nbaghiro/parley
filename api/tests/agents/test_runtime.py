@@ -11,8 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.activity import day_start, tokens_today
-from app.agents.engine import JsonObject, Msg, ToolResults, Usage, UserText
-from app.agents.fake import FakeLLM, text_turn, tool_turn
+from app.agents.engine import AssistantTurn, JsonObject, Msg, ToolResults, Usage, UserText
+from app.agents.fake import FakeLLM, calls_turn, text_turn, tool_turn
 from app.agents.runtime import (
     MAX_STEPS,
     RUN_SECONDS,
@@ -314,6 +314,79 @@ async def test_a_failed_model_call_is_retried_when_the_run_allows(
     _, finished = await run(session, user, FailsOnce())
     assert finished.status == "error"
     assert "rate limited" in (finished.error or "")
+
+
+async def test_a_turn_with_two_calls_and_text_runs_both_and_sends_the_thinking_back(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    user = await make_user()
+    both = calls_turn(
+        [("add_search", {"title": "Payments"}), ("add_search", {"title": "Platform"})],
+        text="Adding both.",
+        step=1,
+    )
+    llm = FakeLLM([both, text_turn("Added them.")])
+    events, finished = await run(session, user, llm)
+    assert finished.status == "done"
+    assert finished.text == "Added them."
+    # Both tools ran in one step, and their results went back together, in order.
+    assert finished.steps == 2
+    titles = (await session.scalars(select(Search.title).order_by(Search.title))).all()
+    assert titles == ["Payments", "Platform"]
+    *_, said, results = llm.seen_history[1]
+    assert isinstance(said, AssistantTurn)
+    assert isinstance(results, ToolResults)
+    assert [r.call_id for r in results.results] == [c.id for c in both.tool_calls]
+    # The thinking block came back exactly as the model gave it.
+    assert said.raw == both.raw
+    assert both.raw is not None
+    assert both.raw[0]["type"] == "thinking"
+    assert [type(e).__name__ for e in events].count("CardAdded") == 2
+
+
+async def test_the_fake_refuses_a_thinking_block_that_came_back_changed() -> None:
+    turn = calls_turn([("add_search", {"title": "x"})], step=3)
+    llm = FakeLLM([turn, text_turn("Never read.")])
+    [_ async for _ in llm.stream(system=[], history=[UserText("Go")], tools=[], effort="low")]
+    assert turn.raw is not None
+    changed = [{**turn.raw[0], "signature": "edited"}, *turn.raw[1:]]
+    history: list[Msg] = [UserText("Go"), AssistantTurn(turn.text, turn.tool_calls, changed)]
+    with pytest.raises(LLMError) as e:
+        [_ async for _ in llm.stream(system=[], history=history, tools=[], effort="low")]
+    assert not e.value.retryable
+
+
+class Refuses(FakeLLM):
+    """A model API that refuses the request as malformed, the same way every time."""
+
+    def __init__(self) -> None:
+        super().__init__([text_turn("Never read.")])
+        self.calls = 0
+
+    async def stream(
+        self,
+        *,
+        system: list[SystemBlock],
+        history: list[Msg],
+        tools: Sequence[AnyTool],
+        effort: Effort,
+    ) -> AsyncIterator[StreamItem]:
+        self.calls += 1
+        if self.calls:
+            raise LLMError("The model answered with status 400.", retryable=False)
+        yield TextDelta("")
+
+
+async def test_a_request_the_model_api_refuses_is_not_retried(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.agents.runtime.RETRY_DELAY", 0.0)
+    user = await make_user()
+    refuses = Refuses()
+    _, finished = await run(session, user, refuses, retries=2)
+    assert finished.status == "error"
+    assert "status 400" in (finished.error or "")
+    assert refuses.calls == 1
 
 
 class Empty(FakeLLM):

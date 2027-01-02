@@ -18,9 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, outreach, searches, signals
 from app.activity import record
-from app.cards.base import Args, CardData, Ref, key_of, ref_uuid
+from app.cards.base import Args, CardData, Ref, key_of, owned_decision
 from app.people import excluded
-from app.refusals import ActionRefused, BadArgs, CardNotFound
+from app.refusals import ActionRefused, BadArgs
 from app.replies import default_subject
 from app.shapes import EDITABLE, ProposalPayload, effective_rules
 from app.stage import IN_CONVERSATION
@@ -65,14 +65,7 @@ def ref_of(decision: Decision) -> str:
 
 
 async def _owned(session: AsyncSession, user: User, ref: Ref) -> tuple[Decision, Search | None]:
-    decision_id = ref_uuid(ref, "decision")
-    d = await session.scalar(
-        select(Decision).where(
-            Decision.id == decision_id, Decision.user_id == user.id, Decision.kind == "proposal"
-        )
-    )
-    if d is None:
-        raise CardNotFound
+    d = await owned_decision(session, user, ref, "proposal")
     search = await session.get(Search, d.search_id) if d.search_id else None
     return d, search
 

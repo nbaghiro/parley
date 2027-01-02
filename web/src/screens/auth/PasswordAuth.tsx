@@ -25,6 +25,7 @@ import type { NeonAuthClient } from "@/lib/auth/types";
 import { PLAN } from "@/lib/site";
 import { navigate, useLocation } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { clearSession, readSession, writeSession } from "@/lib/storage";
 import {
     CODE_LENGTH,
     PASSWORD_MIN,
@@ -64,11 +65,54 @@ const RETURN_ERRORS: Record<string, string> = {
     rate_limited: "Too many attempts. Wait a few minutes, then try again.",
 };
 
+/** The code step, kept for this tab so a reload comes back to it with the address and the resend
+    countdown. The password is never kept: a confirmation code that needs it to be sent again
+    asks for it (`resend`). Cleared once the session opens, on "Use a different email", and
+    ignored once the code has expired. */
+interface KeptStep {
+    purpose: Purpose;
+    email: string;
+    name: string;
+    sentAt: number;
+}
+
+const PURPOSES: readonly string[] = ["verify", "sign-in", "reset"];
+// Past this the code has expired, so a later visit in the same tab starts from the form.
+const KEPT_FOR_MS = 15 * 60 * 1000;
+
+function keptKey(mode: Mode): string {
+    return `parley.auth.code.${mode}`;
+}
+
+function isPurpose(value: unknown): value is Purpose {
+    return typeof value === "string" && PURPOSES.includes(value);
+}
+
+function parseKept(value: unknown): KeptStep | null {
+    if (
+        typeof value !== "object" ||
+        value === null ||
+        !("purpose" in value && "email" in value && "name" in value && "sentAt" in value)
+    )
+        return null;
+    const { purpose, email, name, sentAt } = value;
+    if (
+        !isPurpose(purpose) ||
+        typeof email !== "string" ||
+        !email ||
+        typeof name !== "string" ||
+        typeof sentAt !== "number" ||
+        Date.now() - sentAt > KEPT_FOR_MS
+    )
+        return null;
+    return { purpose, email, name, sentAt };
+}
+
 /** When the last code went out, and a clock that ticks every second until another can be
     sent, so the countdown stays current. */
-function useCooldown() {
-    const [sentAt, setSentAt] = useState<number | null>(null);
-    const [now, setNow] = useState(0);
+function useCooldown(initial: number | null) {
+    const [sentAt, setSentAt] = useState<number | null>(initial);
+    const [now, setNow] = useState(() => (initial === null ? 0 : Date.now()));
     const wait = cooldownLeft(sentAt, now);
     useEffect(() => {
         if (wait <= 0) return;
@@ -79,10 +123,12 @@ function useCooldown() {
             window.clearInterval(timer);
         };
     }, [wait]);
+    /** Starts the countdown, and answers when the code went out. */
     const markSent = () => {
         const at = Date.now();
         setSentAt(at);
         setNow(at);
+        return at;
     };
     return { wait, markSent };
 }
@@ -129,10 +175,13 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
     const next = search.get("next");
     const authed = useSession().status === "authed";
     const finish = useFinishSignIn();
-    const [step, setStep] = useState<"form" | "code">("form");
-    const [purpose, setPurpose] = useState<Purpose>(mode === "reset" ? "reset" : "verify");
-    const [name, setName] = useState("");
-    const [email, setEmail] = useState(search.get("email") ?? "");
+    const [kept] = useState(() => readSession(keptKey(mode), parseKept));
+    const [step, setStep] = useState<"form" | "code">(kept ? "code" : "form");
+    const [purpose, setPurpose] = useState<Purpose>(
+        kept?.purpose ?? (mode === "reset" ? "reset" : "verify"),
+    );
+    const [name, setName] = useState(kept?.name ?? "");
+    const [email, setEmail] = useState(kept?.email ?? search.get("email") ?? "");
     const [password, setPassword] = useState("");
     const [code, setCode] = useState("");
     const [newPassword, setNewPassword] = useState("");
@@ -144,7 +193,7 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
         mode === "signin" && search.get("account") === "exists" ? ACCOUNT_EXISTS : null,
     );
     const [busy, setBusy] = useState<"submit" | "code" | "resend" | null>(null);
-    const { wait, markSent } = useCooldown();
+    const { wait, markSent } = useCooldown(kept?.sentAt ?? null);
     const codeRef = useRef<HTMLInputElement>(null);
     // The API has opened the session but couldn't load the recruiter (it was down, or couldn't
     // check the session). A code is used up by then, so trying again skips straight to loading.
@@ -161,6 +210,7 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
     /** The session is open: load the recruiter and go on, or say why not. */
     async function enter() {
         signedIn.current = true;
+        clearSession(keptKey(mode));
         const trouble = await finish();
         if (trouble) {
             setProblem(trouble);
@@ -169,7 +219,13 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
     }
 
     function toCode(kind: Purpose) {
-        markSent();
+        const sentAt = markSent();
+        writeSession(keptKey(mode), {
+            purpose: kind,
+            email: address,
+            name: name.trim(),
+            sentAt,
+        } satisfies KeptStep);
         setPurpose(kind);
         setCode("");
         setErrors({});
@@ -325,6 +381,13 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
     }
 
     async function resend() {
+        if (purpose === "verify" && !password) {
+            // Back after a reload: sending the confirmation code again takes the password, which
+            // isn't kept, so the form asks for it with the name and address filled in.
+            changeAddress();
+            setNotice("Enter your password again and we'll send a new code.");
+            return;
+        }
         await attempt(
             "resend",
             async () => {
@@ -336,8 +399,7 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
                     await enter();
                     return;
                 }
-                markSent();
-                setCode("");
+                toCode(purpose);
                 setNotice(`A new code is on its way to ${address}.`);
                 setBusy(null);
                 codeRef.current?.focus();
@@ -348,6 +410,7 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
 
     function changeAddress() {
         signedIn.current = false;
+        clearSession(keptKey(mode));
         setStep("form");
         setProblem(null);
         setNotice(null);

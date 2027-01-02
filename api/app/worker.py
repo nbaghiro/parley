@@ -8,7 +8,7 @@ Before anything else it waits until the database is at the migrations' head (`wa
 on Render the API's pre-deploy step runs `alembic upgrade head`, and the worker, built from the
 same image, can start first. After `SCHEMA_WAIT` it exits non-zero, and Render starts it again.
 A database at a revision this code doesn't know (a rollback after a migration) is logged as an
-error and the worker carries on (`.docs/deploy.md`, Recovery).
+error and the worker exits non-zero at once (`.docs/deploy.md`, Recovery).
 
 Then it installs the Temporal client as the signal client, so what an activity changes reaches
 the workflows waiting on it, and starts polling. Then, as it starts and hourly (sooner under

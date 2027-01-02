@@ -5,18 +5,13 @@
 # `make up api web` starts Postgres, then runs the API and the web app side by side in this
 # terminal. Ctrl-C stops both. Any of api, worker and web can be combined this way, and `make dev`
 # does all of it: up, migrate, then the API, worker and web app with each log line prefixed.
-#
-# The test tiers (.docs/testing.md, "The tiers"): `make doctor` checks the stack, `make check`
-# is lint, types, the generated API schema and the structure check, then `make test` (the
-# workflow tests included; `make test-workflows` runs them alone), `test-migrations`,
-# `image-check`, `e2e`, and `coverage-web`, which holds the web floors on the unit and e2e runs
-# together. `make confirm` runs them all in that order and stops at the first failure.
+# `make help` describes every target; the test tiers are in .docs/testing.md, "The tiers".
 
 UV ?= uv
 NPM ?= npm
 
 .PHONY: help up down install format api worker web run-api run-worker run-web dev doctor confirm \
-	test test-api test-web lint lint-api lint-web lint-shell lint-actions fmt typecheck \
+	test test-api test-web lint lint-api lint-web lint-shell lint-actions typecheck \
 	typecheck-api typecheck-web gen-api schema-check structure migrate revision e2e e2e-live \
 	coverage-web test-api-tier coverage-api \
 	e2e-stack neon-check check seed eval smoke-llm test-workflows record-histories \
@@ -52,8 +47,8 @@ help:
 	@echo "hosted-check      smoke the deployed app at URL=...: the public site, a throwaway"
 	@echo "                  sign-up on Neon main, a drafted search, Delete account"
 	@echo "lint        ruff check and format check, Prettier check, ESLint, shellcheck and actionlint"
-	@echo "format      ruff format and Prettier: rewrite the code in the project's style"
-	@echo "fmt         ruff format and fix"
+	@echo "format      ruff check --fix, ruff format and Prettier: rewrite the code in the project's"
+	@echo "            style"
 	@echo "typecheck   mypy strict, tsc --noEmit"
 	@echo "gen-api     regenerate web/src/lib/api/schema.d.ts from the API's OpenAPI schema"
 	@echo "schema-check  fail if web/src/lib/api/schema.d.ts is stale, without rewriting it"
@@ -122,15 +117,9 @@ doctor:
 
 test: test-api test-web
 
-# Both with branch coverage. The API's fails below its floor (api/pyproject.toml
-# [tool.coverage.report]), which counts the workflow tests too, so test-api runs them;
-# test-workflows is the same tier on its own, for iterating on a workflow. The web's floors count
-# the e2e specs as well, so test-web only reports and coverage-web holds them.
 test-api:
 	cd api && $(UV) run pytest -q --cov --cov-report=term
 
-# test-api split by tier, as CI runs it (one job per tier): each tier under coverage with its data
-# in api/.coverage.<tier> and no floor, then coverage-api combines the four and holds the floor.
 # scripts/check_structure.py keeps API_TIERS listing every directory under api/tests with tests in
 # it, apart from the migrations, and ci.yml's matrix the same.
 API_TIERS = unit integration agents workflows
@@ -158,8 +147,8 @@ lint-api:
 lint-web:
 	cd web && $(NPM) run lint
 
-# Rewrite the hand-written code in the project's style: ruff format for Python, Prettier for the web.
 format:
+	cd api && $(RUFF) check --fix --config pyproject.toml . $(PY_SCRIPTS)
 	cd api && $(RUFF) format --config pyproject.toml . $(PY_SCRIPTS)
 	cd web && $(NPM) run format
 
@@ -174,10 +163,6 @@ lint-actions:
 	if command -v actionlint >/dev/null 2>&1; then actionlint; \
 	else docker run --rm -v "$(CURDIR):/repo" -w /repo rhysd/actionlint:1.7.12; fi
 
-fmt:
-	cd api && $(RUFF) check --fix --config pyproject.toml . $(PY_SCRIPTS)
-	cd api && $(RUFF) format --config pyproject.toml . $(PY_SCRIPTS)
-
 typecheck: typecheck-api typecheck-web
 
 typecheck-api:
@@ -186,15 +171,12 @@ typecheck-api:
 typecheck-web:
 	cd web && $(NPM) run typecheck
 
-# Fails on any loosening of the ruff, mypy, pytest, ESLint or coverage config, and on any
-# suppression comment in the source (scripts/check_structure.py).
 structure:
 	cd api && $(UV) run python ../scripts/check_structure.py
 
-# Tier 1, the static checks. Tests are tier 2 (make test); make confirm runs both.
 check: lint typecheck schema-check structure
 
-# Tiers 0 to 6 in order. Each runs in its own make so the first failure stops the rest.
+# Each runs in its own make so the first failure stops the rest.
 confirm:
 	$(MAKE) --no-print-directory doctor
 	$(MAKE) --no-print-directory check
@@ -204,15 +186,11 @@ confirm:
 	E2E_COVERAGE=web $(MAKE) --no-print-directory e2e
 	$(MAKE) --no-print-directory coverage-web
 
-# Tier 3 (api/tests/workflows): every workflow on Temporal's time-skipping test server with the
-# real activities, the resilience cases, and the replay of the recorded histories. Needs
-# Postgres (make up); the test server is downloaded and started by the tests.
 test-workflows:
 	cd api && $(UV) run pytest -q tests/workflows
 
-# Re-record the histories test-workflows replays (api/tests/workflows/histories), from the
-# tests that call flow.keep; those in histories/kept stay as recorded. Only after a change meant to behave differently for runs already in
-# flight, and that change needs workflow.patched first (.docs/testing.md, Workflows).
+# Those in histories/kept stay as recorded. Only after a change meant to behave differently for
+# runs already in flight, and that change needs workflow.patched first (.docs/testing.md, Workflows).
 HISTORIES = api/tests/workflows/histories
 record-histories:
 	rm -f $(HISTORIES)/*.json
@@ -220,20 +198,13 @@ record-histories:
 		--ignore=tests/workflows/test_replay.py
 	cd api && $(UV) run pytest -q tests/workflows/test_replay.py
 
-# Tier 4 (api/tests/migrations): alembic check, the round trip, and an upgrade from each earlier
-# revision over the demo data, each on a database of its own. Needs Postgres (make up).
 test-migrations:
 	cd api && $(UV) run pytest -q -m migrations tests/migrations
 
-# Tier 5: build the production image and boot it (scripts/image_check.sh), then build the web
-# app as Render does and check the bundle. Needs Docker, Postgres and Temporal (make up).
 image-check:
 	./scripts/image_check.sh
 
-# Tier 8 (web/e2e/hosted): the deployed app through its own screens, the public site, a
-# throwaway sign-up on Neon Auth's main branch (scripts/hosted_code.py plants the code; needs the
-# neon CLI signed in), a drafted search that's never started, and Delete account. Against a
-# local production build whose API runs the sign-in stand-in, add HOSTED_AUTH=stand-in
+# Against a local production build whose API runs the sign-in stand-in, add HOSTED_AUTH=stand-in
 # (.docs/testing.md, Hosted smoke).
 hosted-check:
 	@if [ -z "$(URL)" ]; then \
@@ -270,8 +241,6 @@ revision:
 e2e:
 	./scripts/e2e.sh $(ARGS)
 
-# The web floors (web/scripts/coverage.mjs) on Vitest's coverage from make test-web with what the
-# e2e specs ran in Chromium from E2E_COVERAGE=web make e2e (or =1) added.
 coverage-web:
 	cd web && node scripts/coverage.mjs
 

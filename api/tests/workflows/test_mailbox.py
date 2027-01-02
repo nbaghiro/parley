@@ -2,71 +2,32 @@
 reach the candidate's workflow, a failed token waits for a reconnect, a reconnect as another
 address reads the new mailbox from the start, and stop ends it."""
 
-from datetime import timedelta
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, signals
+from app import signals
 from app.providers import fake_outreach, gmail
 from app.routes import dev
 from app.routes.connections import connect_gmail
-from app.tables import Candidate, Connection, Message, Person, User
+from app.tables import Connection, Message, Person, User
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import eventually
-from tests.workflows.conftest import GRACE, Flow, fetch, stage_of
-
-POLL = timedelta(seconds=150)
-
-
-async def contacted(
-    session: AsyncSession, flow: Flow, make_user: MakeUser
-) -> tuple[outreach.Setup, Candidate]:
-    setup = await outreach.ready(session, make_user, autonomy="autopilot")
-    c = await outreach.candidate(session, setup, stage="new")
-    p = await outreach.person_of(session, c)
-    await candidates.decide(session, setup.search, [(c, p)], "approve", actor="you", why="Test")
-    assert setup.connection is not None
-    signals.start_mailbox(session, setup.connection.id)
-    await flow.send(session)
-    await flow.skip(GRACE)
-    await eventually(lambda: sent_intro(c), lambda m: m is not None)
-    return setup, c
-
-
-async def sent_intro(c: Candidate) -> Message | None:
-    found: Message | None = await fetch(
-        select(Message).where(
-            Message.candidate_id == c.id, Message.key == "step:0", Message.status == "sent"
-        )
-    )
-    return found
-
-
-async def arrive(
-    session: AsyncSession, setup: outreach.Setup, c: Candidate, kind: dev.InboxKind, body: str
-) -> None:
-    """A message arrives in the recruiter's fake Gmail, on the intro's thread."""
-    sent = await sent_intro(c)
-    assert sent is not None
-    assert setup.connection is not None
-    person = await session.get(Person, c.person_id)
-    assert person is not None
-    raw = dev.inbox_mail(
-        kind,
-        candidate=person,
-        sent=sent,
-        mailbox=setup.connection.handle,
-        body=body,
-    )
-    fake_outreach.deliver(setup.connection.handle, raw, thread_id=sent.thread_id)
+from tests.workflows.conftest import (
+    POLL,
+    Flow,
+    arrive,
+    contacted_with_mailbox,
+    fetch,
+    sent_intro,
+    stage_of,
+)
 
 
 async def test_a_reply_in_gmail_is_recorded_and_read(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
-    setup, c = await contacted(session, flow, make_user)
+    setup, c = await contacted_with_mailbox(session, flow, make_user)
     await arrive(session, setup, c, "reply", "Thanks, but I'm not interested.")
     await flow.skip(POLL)
     await eventually(lambda: stage_of(c), lambda s: s == "declined")
@@ -81,7 +42,7 @@ async def test_a_reply_in_gmail_is_recorded_and_read(
 async def test_a_bounce_stops_contact(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
-    setup, c = await contacted(session, flow, make_user)
+    setup, c = await contacted_with_mailbox(session, flow, make_user)
     await arrive(session, setup, c, "bounce", "")
     await flow.skip(POLL)
     person = await eventually(
@@ -132,7 +93,7 @@ async def test_a_failed_token_waits_for_reconnect_and_stop_ends_it(
 async def test_a_reply_after_reconnecting_as_another_address_is_read(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
-    setup, c = await contacted(session, flow, make_user)
+    setup, c = await contacted_with_mailbox(session, flow, make_user)
     assert setup.connection is not None
     old = setup.connection.handle
     # Traffic in the old mailbox moves its history id past where the new one's starts.

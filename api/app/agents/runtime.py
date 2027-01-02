@@ -114,7 +114,19 @@ class Structured:
 
 
 class LLMError(Exception):
-    """The model couldn't be reached or answered with something unusable."""
+    """The model couldn't be reached or answered with something unusable. `retryable` is False
+    for an answer that fails the same way every time (a 4xx other than 408, 409 and 429: a
+    schema the API can't compile, a changed thinking prefix), which isn't asked again."""
+
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def retryable_status(status: int) -> bool:
+    """Whether a model API answer with this status may work if asked again: a timeout, a
+    conflict, a rate limit or the provider's own failure."""
+    return status in (408, 409, 429) or status >= 500
 
 
 class AgentLLM(Protocol):
@@ -599,7 +611,12 @@ async def run_agent(
                                     else:
                                         turn = item.turn
                         except LLMError as e:
-                            if streamed or retried >= retries or deadline.left() <= RETRY_DELAY:
+                            if (
+                                not e.retryable
+                                or streamed
+                                or retried >= retries
+                                or deadline.left() <= RETRY_DELAY
+                            ):
                                 raise
                             retried += 1
                             log.warning(

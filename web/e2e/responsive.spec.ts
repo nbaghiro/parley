@@ -20,12 +20,14 @@ import {
     uniqueEmail,
     expectStatus,
     expectNoSideScroll,
+    MARKETING_HEADING,
 } from "./helpers";
 import { must } from "../src/test/helpers";
 
 /* Every screen at phone width (390 by 844), on the real stack: nothing scrolls sideways, and the
-   screen's main control can be reached and used. The sidebar drawer (shell.spec), the marketing
-   page (marketing.spec) and the unsubscribe page (unsubscribe.spec) have their own phone tests. */
+   screen's main control can be reached and used. The sidebar drawer (shell.spec) and the
+   unsubscribe page (unsubscribe.spec) have their own phone tests, and marketing.spec checks the
+   home page's calls to action; the home page's header and hero layout is checked here. */
 
 const PHONE = { width: 390, height: 844 };
 
@@ -40,6 +42,27 @@ async function expectInsideWidth(locator: Locator): Promise<void> {
     expect(must(box).x).toBeGreaterThanOrEqual(0);
     expect(must(box).x + must(box).width).toBeLessThanOrEqual(PHONE.width + 0.5);
 }
+
+test("the home page on a phone: a two-row header, then the headline and the trial near the top", async ({
+    page,
+}) => {
+    await page.goto("/");
+    const heading = page.getByRole("heading", { name: MARKETING_HEADING });
+    await expect(heading).toBeVisible();
+    await expectNoSideScroll(page);
+    // The logo and the two buttons share the first row; the nav is the second.
+    const banner = page.getByRole("banner");
+    const brand = must(await banner.getByRole("link", { name: "Parley home" }).boundingBox());
+    const signIn = must(await banner.getByRole("link", { name: "Sign in" }).boundingBox());
+    const nav = must(await banner.getByRole("navigation", { name: "Main" }).boundingBox());
+    expect(Math.abs(signIn.y + signIn.height / 2 - (brand.y + brand.height / 2))).toBeLessThan(4);
+    expect(nav.y).toBeGreaterThan(brand.y + brand.height - 1);
+    expect(must(await heading.boundingBox()).y).toBeLessThan(200);
+    const hero = page.getByRole("region", { name: MARKETING_HEADING });
+    await expect(hero.getByRole("link", { name: /Start your \d+-day trial/ })).toBeInViewport({
+        ratio: 1,
+    });
+});
 
 test("Today on a phone: the question fits, and the composer sends", async ({ page, request }) => {
     const account = await signedInAt(page, request, "new");

@@ -101,6 +101,5 @@ def search_line(
 
 
 def soonest(steps: list[NextStep]) -> datetime | None:
-    """When the next send is due."""
     times = [s.at for s in steps if s.kind == "send" and s.at is not None]
     return min(times) if times else None

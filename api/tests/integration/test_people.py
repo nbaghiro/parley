@@ -27,7 +27,7 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, Person, PersonEmail, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import at_once, queued_for_rows, resolve, run_tool, sign_in
+from tests.helpers import at_once, queued_for_rows, resolve, run_tool, sign_in, verbs
 from tests.helpers import card as card_of
 
 
@@ -365,11 +365,6 @@ async def _handed_off(session: AsyncSession, setup: outreach.Setup, c: Candidate
     return d
 
 
-async def _verbs(session: AsyncSession, c: Candidate) -> dict[str, int]:
-    rows = (await session.scalars(select(Activity.verb).where(Activity.candidate_id == c.id))).all()
-    return {v: rows.count(v) for v in set(rows)}
-
-
 @pytest.mark.parametrize("second", ["resolve", "handled", "take_over"])
 async def test_a_hand_off_answered_twice_at_once_is_answered_once(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession, second: str
@@ -392,9 +387,9 @@ async def test_a_hand_off_answered_twice_at_once_is_answered_once(
     )
 
     assert [r.status_code for r in rs] == [200, 409], [r.text for r in rs]
-    verbs = await _verbs(session, c)
-    assert verbs.get("candidate.handed_off") == 1
-    assert (verbs.get("handoff.handled"), verbs.get("reply.taken_over")) == (1, None)
+    counts = await verbs(session, c.id)
+    assert counts.get("candidate.handed_off") == 1
+    assert (counts.get("handoff.handled"), counts.get("reply.taken_over")) == (1, None)
     await session.refresh(d)
     assert d.answer == {"handled": True, "reply_myself": False}
 
@@ -426,7 +421,7 @@ async def test_the_same_person_action_twice_at_once_acts_once(
     )
 
     assert [r.status_code for r in rs] == statuses, [r.text for r in rs]
-    assert (await _verbs(session, c)).get(verb_row) == 1
+    assert (await verbs(session, c.id)).get(verb_row) == 1
 
 
 async def test_decisions_are_all_or_none_and_say_why(

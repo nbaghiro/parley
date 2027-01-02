@@ -6,7 +6,7 @@ another recruiter.
 This is the code that puts email in front of real people, so every branch that decides whether
 a message goes, waits or stops has a test here (`.docs/testing-plan.md` section 3.3). Gmail is
 the in-process fake: its refresh token steers it (`fake-refresh-dailylimit` answers like a
-mailbox over its daily limit, and so on).
+mailbox over Gmail's sending limit, and so on).
 """
 
 import asyncio
@@ -24,7 +24,7 @@ from app.agents import credits
 from app.cards import draft as draft_card
 from app.cards.base import Ref
 from app.db import get_sessionmaker
-from app.providers import gmail
+from app.providers import fake_outreach, gmail
 from app.providers.fake_outreach import FakeGmail, FakeMillionVerifier
 from app.providers.millionverifier import Verification
 from app.refusals import ActionRefused
@@ -68,7 +68,7 @@ async def failures(session: AsyncSession) -> list[Json]:
 @pytest.mark.parametrize(
     ("token", "wait"),
     [
-        ("fake-refresh-dailylimit", sending.LIMIT_WAIT),
+        ("fake-refresh-projectquota", sending.LIMIT_WAIT),
         ("fake-refresh-ratelimit", None),
         ("fake-refresh-unreachable", None),
     ],
@@ -84,6 +84,57 @@ async def test_a_refusal_worth_retrying_waits_and_sends_nothing(
     assert m.due_at == now + (wait or sending.retry_after())
     assert FakeGmail.sent == []
     assert await failures(session) == []
+
+
+async def test_a_mailbox_over_gmails_sending_limit_holds_every_email_until_gmail_says(
+    session: AsyncSession, make_user: MakeUser, now: datetime
+) -> None:
+    setup, m = await approved(session, make_user, token="fake-refresh-dailylimit")
+    other = await rows.message(
+        session,
+        setup,
+        await rows.candidate(session, setup, name="Lena Park", email="lena@lumenpay.example"),
+        status="approved",
+    )
+    out = await sending.send_now(session, m.id, now=now)
+    assert out.outcome == "held"
+    await session.refresh(m)
+    assert m.status == "approved"
+    # Gmail's "Retry after" time, hours away, not the five-minute retry of a rate limit.
+    assert m.due_at is not None
+    gap = m.due_at - now
+    assert fake_outreach.MAIL_LIMIT_FOR <= gap < fake_outreach.MAIL_LIMIT_FOR + timedelta(minutes=1)
+    assert await failures(session) == []
+
+    # The card says Gmail's limit holds it, and the next email waits too without asking Gmail.
+    tried = len(FakeGmail.attempts)
+    ctx = await draft_card.owned(session, setup.user, other.id)
+    held = await draft_card.held_by(session, ctx)
+    assert held is not None
+    assert held.name == "daily_limit"
+    assert "Gmail says your mailbox has reached its sending limit" in held.reason
+    assert (await sending.send_now(session, other.id, now=now)).outcome == "held"
+    assert len(FakeGmail.attempts) == tried
+    await session.refresh(other)
+    assert other.due_at == m.due_at
+
+
+async def test_google_refusing_parleys_oauth_client_keeps_the_connection_and_waits(
+    session: AsyncSession, make_user: MakeUser, now: datetime
+) -> None:
+    setup, m = await approved(session, make_user, token="fake-refresh-badclient")
+    out = await sending.send_now(session, m.id, now=now)
+    assert out.outcome == "held"
+    await session.refresh(m)
+    assert m.status == "approved"
+    assert m.due_at == now + checks.GMAIL_RETRY
+    assert setup.connection is not None
+    await session.refresh(setup.connection)
+    # Reconnecting can't fix Parley's own OAuth client, so no recruiter is asked to.
+    assert setup.connection.status == "ok"
+    assert (
+        await session.scalar(select(Activity).where(Activity.verb == "connection.failed")) is None
+    )
 
 
 async def test_a_revoked_grant_marks_gmail_failed_and_waits(

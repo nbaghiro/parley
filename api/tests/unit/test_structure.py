@@ -6,26 +6,19 @@ pieces so this file doesn't trip the check it tests.
 
 from __future__ import annotations
 
-import importlib.util
+import json
 import subprocess
+import tomllib
 from pathlib import Path
-from types import ModuleType
 
 import pytest
+
+from tests.helpers import load_script
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "check_structure.py"
 
 
-def load() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("check_structure", SCRIPT)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-structure = load()
+structure = load_script(SCRIPT)
 
 REFUSED = [
     ("api/a.py", "x = 1  # no" + "qa: E501"),
@@ -87,3 +80,56 @@ def test_the_eslint_config_must_refuse_inline_config(
     monkeypatch.setattr(structure, "ESLINT", loosened)
 
     assert structure.check_eslint() == ["web/eslint.config.js: noInlineConfig: true is missing"]
+
+
+def test_an_eslint_ignore_added_to_the_config_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loosened = tmp_path / "eslint.config.js"
+    loosened.write_text(
+        structure.ESLINT.read_text().replace('"dist",', '"dist",\n        "src/cards/**",', 1)
+    )
+    monkeypatch.setattr(structure, "ESLINT", loosened)
+
+    assert [e for e in structure.check_eslint() if "globalIgnores" in e] != []
+
+
+def test_a_prettier_ignore_added_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loosened = tmp_path / ".prettierignore"
+    loosened.write_text(structure.PRETTIERIGNORE.read_text() + "src/cards\n")
+    monkeypatch.setattr(structure, "PRETTIERIGNORE", loosened)
+
+    assert [e for e in structure.check_eslint() if ".prettierignore" in e] != []
+
+
+def test_a_lint_script_without_the_e2e_mock_check_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = json.loads(structure.PACKAGE.read_text())
+    package["scripts"]["lint"] = "prettier --check . && eslint . --max-warnings 0"
+    loosened = tmp_path / "package.json"
+    loosened.write_text(json.dumps(package))
+    monkeypatch.setattr(structure, "PACKAGE", loosened)
+
+    assert structure.check_eslint() == [
+        "web/package.json: the lint script must run scripts/check-e2e-mocks.mjs"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("section", "setting"),
+    [("tool.ruff", 'include = ["app/*.py"]'), ("tool.ruff.format", 'exclude = ["app"]')],
+)
+def test_ruff_settings_that_narrow_its_files_are_refused(section: str, setting: str) -> None:
+    pyproject = structure.PYPROJECT.read_text().replace(
+        f"[{section}]\n", f"[{section}]\n{setting}\n", 1
+    )
+    if f"[{section}]\n" not in pyproject:
+        pyproject += f"\n[{section}]\n{setting}\n"
+    key = setting.split(" ", 1)[0]
+
+    assert structure.check_ruff(tomllib.loads(pyproject)) == [
+        f"api/pyproject.toml: [{section}] sets {key}, which waives ruff rules or narrows its files"
+    ]

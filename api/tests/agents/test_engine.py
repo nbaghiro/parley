@@ -113,6 +113,10 @@ def test_refused_and_cut_off_turns_run_no_tools() -> None:
     said = turn(text="Maya replied and", stop_reason="max_tokens")
     _, command = engine.step(state, ModelReplied(said), LIMITS)
     assert command == Finish("error", "Maya replied and", error=engine.CUT_OFF, turn=said)
+    # So is a turn that stopped at the context window.
+    full = turn(text="Maya replied and", stop_reason="model_context_window_exceeded")
+    _, command = engine.step(state, ModelReplied(full), LIMITS)
+    assert command == Finish("error", "Maya replied and", error=engine.CUT_OFF, turn=full)
 
 
 def test_the_run_stops_after_its_last_step() -> None:

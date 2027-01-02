@@ -8,10 +8,12 @@ Parley's own keys, so they're never connected here.
 
 Gmail connects through Google's consent screen (M4):
 
-- `GET /api/connections/gmail/start?return_to=/settings` (bearer) answers `{url}`, the consent
-  screen. The web app sends the browser there. `state` is signed and carries the recruiter, the
-  path to come back to, an expiry ten minutes out and a random nonce.
-- Google sends the browser back to the web app (`{APP_URL}/connect/gmail`, the registered
+- `GET /api/connections/gmail/start?return_to=/settings&origin=` (bearer) answers `{url}`, the
+  consent screen. The web app sends the browser there. `state` is signed and carries the
+  recruiter, the path to come back to, the web origin to come back to (the one the web app
+  names when it's allowed, as for Google sign-in, else APP_URL's), an expiry ten minutes out
+  and a random nonce.
+- Google sends the browser back to the web app (`{origin}/connect/gmail`, a registered
   redirect URI), which posts what Google sent to `POST /api/connections/gmail/callback
   {state, code, error}` with the recruiter's bearer token. The route checks the state, requires
   the signed-in recruiter to be the one who started the flow, and refuses a state that was
@@ -45,18 +47,18 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto, signals
 from app.activity import record
-from app.auth import CurrentUser
+from app.auth import CurrentUser, allowed_origins
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.providers import gmail
-from app.routes.auth import safe_return
+from app.routes.auth import callback_origin, safe_return
 from app.tables import Activity, Connection, ConnectionStatus, Message, Provider, User
 
 log = logging.getLogger("parley.connections")
@@ -133,11 +135,12 @@ def _safe_path(value: str | None) -> str:
     return (value and safe_return(value)) or DEFAULT_RETURN
 
 
-def gmail_state(user: User, return_to: str, *, ttl: int = STATE_TTL) -> str:
+def gmail_state(user: User, return_to: str, origin: str = "", *, ttl: int = STATE_TTL) -> str:
     payload = {
         "k": "gmail",
         "u": str(user.id),
         "r": return_to,
+        "o": origin,
         "e": int(time.time()) + ttl,
         "n": secrets.token_urlsafe(16),
     }
@@ -148,6 +151,7 @@ def gmail_state(user: User, return_to: str, *, ttl: int = STATE_TTL) -> str:
 class _State:
     user_id: uuid.UUID
     return_to: str
+    redirect: str
     nonce: str
 
 
@@ -162,13 +166,15 @@ def _read_state(state: str) -> _State | str:
         expires = int(data["e"])
         nonce = str(data["n"])
         return_to = _safe_path(str(data.get("r", DEFAULT_RETURN)))
+        origin = str(data.get("o", ""))
     except (ValueError, KeyError, TypeError):
         return "state"
     if data.get("k") != "gmail" or not nonce:
         return "state"
     if expires < time.time():
         return "expired"
-    return _State(user_id=user_id, return_to=return_to, nonce=nonce)
+    redirect = gmail.redirect_uri(origin if origin in allowed_origins() else None)
+    return _State(user_id=user_id, return_to=return_to, redirect=redirect, nonce=nonce)
 
 
 Outcome = Literal["connected", "denied", "failed"]
@@ -219,8 +225,10 @@ async def _used(session: AsyncSession, user_id: uuid.UUID, nonce: str) -> bool:
 
 @router.get("/connections/gmail/start", response_model=GmailStart, responses=errors(503))
 async def gmail_start(
+    request: Request,
     user: CurrentUser,
     return_to: Annotated[str | None, Query(max_length=500)] = None,
+    origin: Annotated[str | None, Query(max_length=200)] = None,
 ) -> GmailStart:
     client = gmail.gmail_client()
     if client is None:
@@ -229,9 +237,9 @@ async def gmail_start(
             "gmail_unavailable",
             "Gmail can't be connected on this server yet. Ask whoever runs Parley to set it up.",
         )
-    return GmailStart(
-        url=client.authorize_url(gmail_state(user, _safe_path(return_to)), user.email)
-    )
+    here = callback_origin(request, origin)
+    state = gmail_state(user, _safe_path(return_to), here)
+    return GmailStart(url=client.authorize_url(state, user.email, gmail.redirect_uri(here)))
 
 
 async def connect_gmail(session: AsyncSession, user: User, grant: gmail.Grant) -> Connection:
@@ -307,7 +315,7 @@ async def gmail_callback(
     if client is None or not body.code:
         return _back(read.return_to, "failed")
     try:
-        grant = await client.exchange(body.code, hint=user.email)
+        grant = await client.exchange(body.code, hint=user.email, redirect=read.redirect)
     except gmail.GmailError as e:
         log.warning("gmail connect failed for a recruiter: %s", e.message)
         return _back(read.return_to, "failed")

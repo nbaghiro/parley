@@ -62,7 +62,7 @@ taken.
   `tsc`; shellcheck and actionlint; `make schema-check`, which fails when
   `web/src/lib/api/schema.d.ts` no longer matches the API; and `make structure`
   (`scripts/check_structure.py`), which fails on any loosened lint, type, pytest or coverage
-  setting and any suppression comment in the source. `make fmt` and `make gen-api` fix the
+  setting and any suppression comment in the source. `make format` and `make gen-api` fix the
   formatting and the schema. The pre-commit hook that `make install` sets up runs
   `make check`, so a commit goes through only when it passes.
 - **Unit and integration, `make test`**: pytest against the compose Postgres, with FakeLLM and
@@ -198,11 +198,13 @@ refuses (`api/app/routes/dev.py`). Besides minting tokens and listing the demo a
 - `POST /api/dev/day` sets the recruiter's daily schedule in Temporal and triggers it now, so
   the worker runs their whole `DayWorkflow`.
 - `PUT /api/dev/people-search {mode}` sets the fake People Data Labs mode above.
-- `PUT /api/dev/temporal {reachable}` makes every start and signal the API sends to the
+- `PUT /api/dev/temporal {reachable, slow}` makes every start and signal the API sends to the
   recruiter's workflows fail as if Temporal couldn't be reached, until it's set back, and then
   answers what it refused. The API logs and drops them, as it does in a real outage, and the
   worker's reconcile is what starts a workflow whose start was lost
-  (`e2e/restart/worker.spec.ts`). The worker itself is untouched.
+  (`e2e/restart/worker.spec.ts`). With `slow` each one hangs for 30 seconds first, as an RPC
+  to an overloaded Temporal does, and the API's two-second deadline on a send is what ends it
+  (`e2e/temporal.spec.ts`). The worker itself is untouched.
 
 ## CI
 
@@ -407,7 +409,8 @@ What the tests hold the code to, and where it differs from the plan:
 
 - **A signal Temporal can't take is dropped, not delivered later.** `TemporalClient.send` tries
   three times on UNAVAILABLE, DEADLINE_EXCEEDED or RESOURCE_EXHAUSTED, then `signals.deliver`
-  logs the failure and the request still commits. A waiting workflow finds the change at its
+  logs the failure and the request still commits. In the API each send, retries included, gives
+  up after two seconds (`temporal.Bounded`), so a Temporal that hangs doesn't hold the response. A waiting workflow finds the change at its
   next re-read of Postgres (`RECHECK`, six hours), and reconcile, hourly in the worker, starts a
   workflow whose start was dropped. A dropped `send_now` or `rules_changed` loses its meaning:
   the send goes at its usual time. The plan expected delivery once Temporal is back; the test
@@ -595,7 +598,7 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 |---|---|---|---|
 | Today: the morning brief, the digest and fit-line suggestions | `today.spec.ts` (eight tests); `shell.spec.ts` "Today greets a new recruiter with nothing waiting", "Today and the sidebar show an active recruiter's searches and what needs them" | `workflows/test_day.py`; `integration/test_today.py`; the schedule is a unit test | 6 (the day run is started through `/api/dev/day`) |
 | Limits: quiet hours, the daily limit | `limits.spec.ts` (six tests) | `workflows/test_candidate.py`; `test_settings.py` | 6 |
-| Pause and resume (a person, a search, everything), and closing a search | `pause.spec.ts` (nine tests); `chat.spec.ts` "from Today, pausing the design search pauses it and says so in its own thread" | `workflows/test_candidate.py`, `test_search.py`, `test_resilience.py` | 6 |
+| Pause and resume (a person, a search, everything), and closing a search | `pause.spec.ts` (ten tests); `temporal.spec.ts` (Disconnect, Pause and a plan edit while Temporal is slow); `chat.spec.ts` "from Today, pausing the design search pauses it and says so in its own thread" | `workflows/test_candidate.py`, `test_search.py`, `test_resilience.py` | 6 |
 | Imports: CSV, PDF, pasted profiles and URLs | `imports.spec.ts` (21 tests) | `unit/test_imports.py`, `test_extract.py`; `integration/test_files.py` | 6 |
 | People, the person sheet, Activity | `people.spec.ts` (eight tests); `rules.spec.ts` "recent decisions list what the recruiter approved and skipped" | `integration/test_people.py`, `test_decisions_api.py` | 6 |
 | Chat with the agent | `chat.spec.ts`, `conversation.spec.ts`; `responsive.spec.ts` "Today on a phone: the question fits, and the composer sends" | `integration/test_chat*.py`, `test_turns.py`; `api/tests/agents` | 6 |

@@ -5,11 +5,12 @@ scopes are `gmail.send` and `gmail.readonly` (the mailbox workflow reads replies
 with it); the read scope is restricted, so until Google verifies the app it works for up to 100
 named test users.
 
-- `authorize_url(state, login_hint)`: the consent screen, asking for offline access so Google
-  returns a refresh token. `prompt=consent` makes it return one on every connect, not only the
-  first.
-- `exchange(code, hint=)`: the code from the callback for a refresh token, the scopes granted
-  and the mailbox's address (`users/me/profile`).
+- `authorize_url(state, login_hint, redirect)`: the consent screen, asking for offline access so
+  Google returns a refresh token. `prompt=consent` makes it return one on every connect, not
+  only the first.
+- `exchange(code, hint=, redirect=)`: the code from the callback for a refresh token, the scopes
+  granted and the mailbox's address (`users/me/profile`). `redirect` is the one the consent
+  screen was sent with; both default to APP_URL's (`redirect_uri`).
 - `send(refresh_token, raw, thread_id=)`: an RFC 2822 message through `users/me/messages/send`,
   in the given Gmail thread for a follow-up. Access tokens are fetched from the refresh token
   and kept in memory until shortly before they expire.
@@ -34,10 +35,14 @@ Errors raise `GmailError`. `auth` marks a grant Google no longer honours (revoke
 missing a scope): the connection is marked failed and the recruiter is asked to reconnect.
 `transient` marks a failure worth retrying: the request provably never reached Gmail's send
 endpoint (the connection couldn't be opened, the token endpoint failed) or Gmail said to slow
-down. `limit` says which kind of slow down: "rate" (a 429, or a 403 whose reason is
-`userRateLimitExceeded` and the like) or "daily" (`dailyLimitExceeded`, a quota). Gmail sends
-some of these as 403 `PERMISSION_DENIED`, so `_classify` reads `error.errors[].reason` before the
-status; only a 403 with a permission reason (or none) is an `auth` failure.
+down. `limit` says which kind of slow down: "mailbox" (the 429 "User-rate limit exceeded (Mail
+sending)" Gmail gives once a mailbox reaches its sending limit, with the time to retry after in
+`retry_at`), "rate" (any other 429, or a 403 whose reason is `userRateLimitExceeded` and the
+like) or "daily" (`dailyLimitExceeded`, Parley's project quota). Gmail sends some of these as
+403 `PERMISSION_DENIED`, so `classify` reads `error.errors[].reason` before the status; only a
+403 with a permission reason (or none) is an `auth` failure. `operator` marks Google refusing
+Parley's own OAuth client (`invalid_client`): it's logged as an error and retried, and no
+recruiter is asked to reconnect.
 
 `unconfirmed` marks a send whose request may have reached Gmail with no answer
 Parley can trust (a read or write timeout, a connection dropped mid-answer, a 5xx, an answer it
@@ -47,7 +52,8 @@ message fails for the recruiter to check their Sent folder (`app.sending`), the 
 that stopped mid-way.
 
 The grant is stored sealed (`app.crypto.seal(..., purpose="oauth")`) as JSON
-`{"refresh_token", "scopes"}`; `secret_for` and `refresh_token_of` write and read it.
+`{"refresh_token", "scopes"}`, plus `refresh_expires_at` when Google said the refresh token is
+time-limited; `secret_for` and `refresh_token_of` write and read it.
 
 `gmail_client()` returns the Google adapter, the in-process fake when `FAKE_PROVIDERS=true`
 (`app.providers.fake_outreach.FakeGmail`), or None when `GOOGLE_CLIENT_ID` and
@@ -57,8 +63,12 @@ The grant is stored sealed (`app.crypto.seal(..., purpose="oauth")`) as JSON
 import base64
 import hashlib
 import json
+import logging
+import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import ClassVar, Literal, Protocol
 from urllib.parse import urlencode
 
@@ -67,6 +77,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app import crypto
 from app.settings import get_settings
+
+log = logging.getLogger("parley.gmail")
 
 SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
@@ -92,8 +104,10 @@ NEVER_SENT = (
 )
 
 
-# Gmail refused because of a sending quota ("daily") or a rate limit ("rate").
-Limit = Literal["daily", "rate"]
+# Gmail refused because the mailbox reached its sending limit ("mailbox": a 429 "User-rate
+# limit exceeded (Mail sending)", which can hold for hours), Parley's project used its daily API
+# quota ("daily": a 403 `dailyLimitExceeded`), or a short rate limit ("rate").
+Limit = Literal["mailbox", "daily", "rate"]
 
 
 @dataclass(frozen=True)
@@ -101,6 +115,9 @@ class Grant:
     refresh_token: str
     scopes: tuple[str, ...]
     email: str
+    # When Google stops honouring the refresh token, for a time-limited grant: Google sends
+    # `refresh_token_expires_in` for those (an app in Testing gets 7 days). None when it didn't.
+    refresh_expires_at: datetime | None = None
 
     @property
     def complete(self) -> bool:
@@ -151,14 +168,24 @@ class GmailError(Exception):
         transient: bool = False,
         unconfirmed: bool = False,
         limit: Limit | None = None,
+        retry_at: datetime | None = None,
+        operator: bool = False,
+        code: str = "",
     ) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
         self.auth = auth
-        self.transient = transient or limit is not None
+        self.transient = transient or limit is not None or operator
         self.unconfirmed = unconfirmed
         self.limit = limit
+        # When Gmail says to try again, if it did (a sending limit's "Retry after <time>").
+        self.retry_at = retry_at
+        # Google refused Parley's own OAuth client (its id or secret), not the recruiter's
+        # grant: reconnecting can't fix it, so it's retried and logged for the operator.
+        self.operator = operator
+        # The OAuth error code, when the token endpoint gave one (`invalid_grant`).
+        self.code = code
 
 
 class HistoryGone(GmailError):
@@ -166,9 +193,9 @@ class HistoryGone(GmailError):
 
 
 class Gmail(Protocol):
-    def authorize_url(self, state: str, login_hint: str) -> str: ...
+    def authorize_url(self, state: str, login_hint: str, redirect: str | None = None) -> str: ...
 
-    async def exchange(self, code: str, *, hint: str) -> Grant: ...
+    async def exchange(self, code: str, *, hint: str, redirect: str | None = None) -> Grant: ...
 
     async def send(self, refresh_token: str, raw: bytes, *, thread_id: str | None) -> Sent: ...
 
@@ -191,15 +218,21 @@ class Gmail(Protocol):
         ...
 
 
-def redirect_uri() -> str:
-    """Where Google sends the browser back to: the web app, which posts the code and state to
-    the API with the recruiter's bearer token (`app.routes.connections`). It has to be
-    registered, exactly, as an authorised redirect URI on the OAuth client."""
-    return f"{get_settings().app_url.rstrip('/')}/connect/gmail"
+def redirect_uri(origin: str | None = None) -> str:
+    """Where Google sends the browser back to: the web app on `origin` (the one the recruiter
+    started on, from the allowed origins) or APP_URL, which posts the code and state to the API
+    with the recruiter's bearer token (`app.routes.connections`). Each has to be registered,
+    exactly, as an authorised redirect URI on the OAuth client."""
+    return f"{(origin or get_settings().app_url).rstrip('/')}/connect/gmail"
 
 
 def secret_for(grant: Grant) -> bytes:
-    payload = {"refresh_token": grant.refresh_token, "scopes": list(grant.scopes)}
+    payload: dict[str, object] = {
+        "refresh_token": grant.refresh_token,
+        "scopes": list(grant.scopes),
+    }
+    if grant.refresh_expires_at is not None:
+        payload["refresh_expires_at"] = grant.refresh_expires_at.isoformat()
     return crypto.seal(json.dumps(payload), purpose="oauth")
 
 
@@ -254,14 +287,27 @@ class _Error(BaseModel):
 
 class _ErrorBody(BaseModel):
     error: _Error | str | None = None
+    # The OAuth token endpoint's shape: `{"error": "invalid_grant", "error_description": ...}`.
+    error_description: str | None = None
+
+
+# OAuth errors that are about Parley's client (its id or secret), not the recruiter's grant.
+CLIENT_ERRORS = frozenset({"invalid_client", "unauthorized_client"})
+# Gmail's words for a mailbox's sending limit: "User-rate limit exceeded.  Retry after
+# 2027-01-02T18:00:00.000Z (Mail sending)"
+# (https://developers.google.com/workspace/gmail/api/guides/handle-errors).
+_RETRY_AT = re.compile(r"retry after (\S+)", re.IGNORECASE)
 
 
 def _limit(reasons: set[str], message: str) -> Limit | None:
+    lowered = message.lower()
+    # Checked first: Gmail gives this one the reason `rateLimitExceeded`.
+    if "mail sending" in lowered:
+        return "mailbox"
     if reasons & DAILY_REASONS:
         return "daily"
     if reasons & RATE_REASONS:
         return "rate"
-    lowered = message.lower()
     if "daily limit" in lowered or "quota" in lowered:
         return "daily"
     if "rate limit" in lowered or "ratelimit" in lowered:
@@ -269,7 +315,29 @@ def _limit(reasons: set[str], message: str) -> Limit | None:
     return None
 
 
-def _classify(resp: httpx.Response) -> GmailError:
+def _retry_at(resp: httpx.Response, message: str) -> datetime | None:
+    """When Gmail says to try again: the time in the message, else a `Retry-After` header."""
+    found = _RETRY_AT.search(message)
+    if found:
+        try:
+            at = datetime.fromisoformat(found.group(1).rstrip(".").replace("Z", "+00:00"))
+            return at if at.tzinfo else at.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    header = resp.headers.get("retry-after", "").strip()
+    if header.isdigit():
+        return datetime.now(UTC) + timedelta(seconds=int(header))
+    if header:
+        try:
+            return parsedate_to_datetime(header)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def classify(resp: httpx.Response) -> GmailError:
+    """The error a Google answer at 400 or above raises. The fake Gmail builds its refusals
+    from Google's documented bodies with it, so both read them the same way."""
     try:
         error = _ErrorBody.model_validate_json(resp.content).error
     except ValidationError:
@@ -282,15 +350,38 @@ def _classify(resp: httpx.Response) -> GmailError:
         code = error.status or error.message or ""
         reasons = error.reasons
         message = error.message or ""
+    if code in CLIENT_ERRORS:
+        # Parley's OAuth client id or secret is wrong (a secret rotated in one place and not
+        # the other): the operator's to fix, and every recruiter's grant is still good.
+        log.error(
+            "Google refused Parley's OAuth client (%s): check GOOGLE_CLIENT_ID and "
+            "GOOGLE_CLIENT_SECRET",
+            code,
+            extra={"status": status},
+        )
+        return GmailError(
+            f"Google refused Parley's OAuth client ({code})",
+            status=status,
+            operator=True,
+            code=code,
+        )
     if code == "invalid_grant" or status == 401:
         return GmailError(
-            "Google no longer accepts Parley's access to this Gmail", status=status, auth=True
+            "Google no longer accepts Parley's access to this Gmail",
+            status=status,
+            auth=True,
+            code=code if code == "invalid_grant" else "",
         )
     limit = _limit(reasons, message)
-    if limit == "daily":
+    if limit == "mailbox":
         return GmailError(
-            "Gmail's daily sending limit for this account is reached", status=status, limit=limit
+            "Gmail's sending limit for this mailbox is reached",
+            status=status,
+            limit=limit,
+            retry_at=_retry_at(resp, message),
         )
+    if limit == "daily":
+        return GmailError("Parley's daily Gmail API quota is used up", status=status, limit=limit)
     if limit == "rate" or status == 429:
         return GmailError("Gmail asked Parley to slow down", status=status, limit="rate")
     if status >= 500:
@@ -310,6 +401,8 @@ class _Token(BaseModel):
     refresh_token: str | None = None
     scope: str = ""
     expires_in: float = 3600.0
+    # Sent for a time-limited refresh token (an app in Testing gets 7 days).
+    refresh_token_expires_in: float | None = None
 
 
 class _Profile(BaseModel):
@@ -387,10 +480,10 @@ class GoogleGmail:
         self._id = client_id
         self._secret = client_secret
 
-    def authorize_url(self, state: str, login_hint: str) -> str:
+    def authorize_url(self, state: str, login_hint: str, redirect: str | None = None) -> str:
         params = {
             "client_id": self._id,
-            "redirect_uri": redirect_uri(),
+            "redirect_uri": redirect or redirect_uri(),
             "response_type": "code",
             "scope": " ".join(REQUESTED),
             "access_type": "offline",
@@ -413,12 +506,16 @@ class GoogleGmail:
                 f"Google couldn't be reached ({type(e).__name__})", transient=True
             ) from e
         if resp.status_code >= 400:
-            raise _classify(resp)
+            raise classify(resp)
         return _parsed(_Token, resp, GmailError("Google sent a token answer Parley can't read"))
 
-    async def exchange(self, code: str, *, hint: str) -> Grant:
+    async def exchange(self, code: str, *, hint: str, redirect: str | None = None) -> Grant:
         body = await self._token(
-            {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri()}
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect or redirect_uri(),
+            }
         )
         refresh = body.refresh_token
         if not refresh:
@@ -435,11 +532,17 @@ class GoogleGmail:
                 f"Gmail couldn't be reached ({type(e).__name__})", transient=True
             ) from e
         if resp.status_code >= 400:
-            raise _classify(resp)
+            raise classify(resp)
         email = _parsed(_Profile, resp, GmailError("Gmail didn't say which address this is")).email
         if not email or "@" not in email:
             raise GmailError("Gmail didn't say which address this is")
-        return Grant(refresh_token=refresh, scopes=tuple(body.scope.split()), email=email.lower())
+        lasts = body.refresh_token_expires_in
+        return Grant(
+            refresh_token=refresh,
+            scopes=tuple(body.scope.split()),
+            email=email.lower(),
+            refresh_expires_at=datetime.now(UTC) + timedelta(seconds=lasts) if lasts else None,
+        )
 
     @staticmethod
     def _key(refresh_token: str) -> str:
@@ -483,7 +586,7 @@ class GoogleGmail:
         if status >= 400:
             if status == 401:
                 self._access.pop(self._key(refresh_token), None)
-            raise _classify(resp)
+            raise classify(resp)
         answer = _parsed(
             _SentAnswer,
             resp,
@@ -523,7 +626,7 @@ class GoogleGmail:
         connection row (the live suite's Gmail step, `app.live_gmail`)."""
         resp = await self._read(refresh_token, "/profile")
         if resp.status_code >= 400:
-            raise _classify(resp)
+            raise classify(resp)
         email = _parsed(_Profile, resp, _unreadable()).email
         if not email or "@" not in email:
             raise GmailError("Gmail didn't say which address this is")
@@ -532,7 +635,7 @@ class GoogleGmail:
     async def history_id(self, refresh_token: str, *, mailbox: str) -> str:
         resp = await self._read(refresh_token, "/profile")
         if resp.status_code >= 400:
-            raise _classify(resp)
+            raise classify(resp)
         found = _parsed(_Profile, resp, _unreadable()).history_id
         if found is None or not str(found):
             raise GmailError(f"Gmail didn't say where {mailbox}'s history stands", transient=True)
@@ -558,7 +661,7 @@ class GoogleGmail:
                     f"Gmail no longer has {mailbox}'s history from {since}", status=404
                 )
             if resp.status_code >= 400:
-                raise _classify(resp)
+                raise classify(resp)
             page = _parsed(_History, resp, _unreadable())
             for entry in page.history:
                 for added in entry.added:
@@ -583,7 +686,7 @@ class GoogleGmail:
                 params["pageToken"] = token
             resp = await self._read(refresh_token, "/messages", params)
             if resp.status_code >= 400:
-                raise _classify(resp)
+                raise classify(resp)
             page = _parsed(_Messages, resp, _unreadable())
             for message in page.messages:
                 listed = message.listed
@@ -600,7 +703,7 @@ class GoogleGmail:
         query = f"in:sent rfc822msgid:{rfc_id.strip('<>')}"
         resp = await self._read(refresh_token, "/messages", {"q": query, "maxResults": "1"})
         if resp.status_code >= 400:
-            raise _classify(resp)
+            raise classify(resp)
         page = _parsed(_Messages, resp, _unreadable())
         for message in page.messages:
             listed = message.listed
@@ -613,7 +716,7 @@ class GoogleGmail:
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
-            raise _classify(resp)
+            raise classify(resp)
         unreadable = GmailError("Gmail sent a message Parley can't read", transient=True)
         body = _parsed(_Raw, resp, unreadable)
         try:

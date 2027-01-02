@@ -22,6 +22,7 @@ api/evals/results/
 
 # make e2e: server logs and uploaded files
 .e2e/
+web/walk/
 
 # Node
 node_modules/

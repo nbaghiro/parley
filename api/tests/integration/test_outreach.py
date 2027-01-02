@@ -16,28 +16,10 @@ from app.refusals import ActionRefused
 from app.shapes import Exclude, Footer, NextStep, QuietHours
 from app.signals import RecordingClient
 from app.status import when
-from app.tables import Activity, Candidate, Decision, Message, User
+from app.tables import Activity, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import card, resolve, sign_in
-
-
-async def draft(session: AsyncSession, setup: outreach.Setup, c: object) -> Message:
-    assert isinstance(c, Candidate)
-    person = await outreach.person_of(session, c)
-    m = await drafts.draft_step(
-        session,
-        setup.user,
-        setup.search,
-        c,
-        person,
-        channel="email",
-        subject_line="Payments at Northwind",
-        body="Hi Maya, your ledger work stood out.",
-    )
-    await drafts.gate(session, setup.user, setup.search, c, person, m)
-    await session.commit()
-    return m
 
 
 async def test_a_step_is_drafted_once_under_its_key(
@@ -45,8 +27,8 @@ async def test_a_step_is_drafted_once_under_its_key(
 ) -> None:
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)
-    first = await draft(session, setup, c)
-    again = await draft(session, setup, c)
+    first = await outreach.drafted(session, setup, c)
+    again = await outreach.drafted(session, setup, c)
     assert first.id == again.id
     assert first.key == "step:0"
     assert await session.scalar(select(func.count()).select_from(Message)) == 1
@@ -79,7 +61,7 @@ async def test_a_follow_up_under_approve_intros_is_approved_for_its_day(
     c = await outreach.candidate(session, setup, stage="contacted")
     sent_at = datetime.now(UTC) - timedelta(days=1)
     await outreach.message(session, setup, c, status="sent", sent_at=sent_at, thread_id="t-1")
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     assert m.key == "step:1"
     assert m.status == "approved"
     assert m.subject == "Payments at Northwind"
@@ -95,10 +77,10 @@ async def test_drafting_refuses_what_cant_go(session: AsyncSession, make_user: M
     setup = await outreach.ready(session, make_user)
     new = await outreach.candidate(session, setup, stage="new")
     with pytest.raises(ActionRefused, match="waiting for a decision"):
-        await draft(session, setup, new)
+        await outreach.drafted(session, setup, new)
     no_email = await outreach.candidate(session, setup, name="Leah Park", email=None)
     with pytest.raises(ActionRefused, match="no email address"):
-        await draft(session, setup, no_email)
+        await outreach.drafted(session, setup, no_email)
 
 
 async def test_approving_on_the_draft_card_resolves_the_decision(
@@ -107,7 +89,7 @@ async def test_approving_on_the_draft_card_resolves_the_decision(
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     c = await outreach.candidate(session, setup)
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     key = f"draft:message:{m.id}"
     [card] = (await client.get("/api/cards", params={"ref": key})).json()
     assert card["step"] == "Intro"
@@ -146,7 +128,7 @@ async def test_discarding_cancels_and_resolves_without_approval(
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
     c = await outreach.candidate(session, setup)
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     r = await client.post("/api/act", json={"verb": "discard", "ref": f"draft:message:{m.id}"})
     assert r.status_code == 200
     assert r.json()["status"] == "cancelled"
@@ -165,7 +147,7 @@ async def test_discarding_an_intro_skips_the_person_and_undo_brings_them_back(
     setup = await outreach.ready(session, make_user, autonomy="intros")
     sign_in(client, setup.user)
     c = await outreach.candidate(session, setup)
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     [d] = await decisions.open_for(session, user_id=setup.user.id, kind="message")
 
     r = await resolve(client, d.id, "discard")
@@ -196,7 +178,7 @@ async def test_discarding_a_follow_up_keeps_the_person_where_they_are(
     await outreach.message(
         session, setup, c, status="sent", sent_at=datetime.now(UTC) - timedelta(days=4)
     )
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     assert m.key == "step:1"
     r = await client.post("/api/act", json={"verb": "discard", "ref": f"draft:message:{m.id}"})
     assert r.status_code == 200, r.text
@@ -218,7 +200,7 @@ async def test_discarding_an_approved_follow_up_clears_the_step(
         sent_at=datetime.now(UTC) - timedelta(days=1),
         thread_id="t",
     )
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     assert m.status == "approved"
     await session.refresh(c)
     assert c.next_step is not None
@@ -254,7 +236,7 @@ async def test_a_linkedin_note_decision_is_finished_by_marking_it_sent(
     d = await drafts.gate(session, setup.user, setup.search, c, person, note)
     assert d is not None
     other = await outreach.candidate(session, setup, name="Sam Lee")
-    email = await draft(session, setup, other)
+    email = await outreach.drafted(session, setup, other)
     await session.commit()
     email_d = await decisions.open_one(
         session, user_id=setup.user.id, kind="message", message_id=email.id
@@ -462,7 +444,7 @@ async def test_an_email_waits_for_a_postal_address_in_the_footer(
     setup = await outreach.ready(session, make_user, footer=Footer(name="Avery Chen", address=" "))
     sign_in(client, setup.user)
     c = await outreach.candidate(session, setup)
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     reason = "Add your postal address to the email footer in Settings. Every email needs one."
     key = f"draft:message:{m.id}"
     [card] = (await client.get("/api/cards", params={"ref": key})).json()
@@ -604,7 +586,7 @@ async def test_open_decisions_are_withdrawn_when_the_workflow_moves_on(
 ) -> None:
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)
-    m = await draft(session, setup, c)
+    m = await outreach.drafted(session, setup, c)
     assert await decisions.withdraw_for(session, user_id=setup.user.id, message_id=m.id) == 1
     d = await session.scalar(select(Decision))
     assert d is not None

@@ -2,6 +2,11 @@
    against the API's schema so a fixture that drifts from it fails tsc. The plan's brief mirrors
    the drafting demo account (api/app/demo.py). */
 
+import { render } from "@testing-library/react";
+import { createElement } from "react";
+import { vi } from "vitest";
+
+import { CardView } from "@/cards/registry";
 import type { Brief, CardOf, CardOut, CardType } from "@/lib/api/conversation";
 import type { Rules } from "@/lib/rules";
 
@@ -1117,4 +1122,26 @@ export function fixtureOf<T extends CardType>(title: string, type: T): CardOf<T>
     const card = FIXTURES.find((f) => f.title === title)?.card;
     if (!card || !isCardOf(card, type)) throw new Error(`No ${type} fixture titled ${title}`);
     return card;
+}
+
+/** The fixture with this title, of whatever type it is. */
+export function fixture(title: string): CardOut {
+    const found = FIXTURES.find((f) => f.title === title);
+    if (!found) throw new Error(title);
+    return found.card;
+}
+
+/** Renders a card whose actions go through `fakeAct` (or a given actor) and re-render it. */
+export function renderCard(
+    initial: CardOut,
+    actor?: (verb: string, args: Record<string, unknown>) => Promise<CardOut>,
+) {
+    let card = initial;
+    const act = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
+        card = actor ? await actor(verb, args) : fakeAct(card, verb, args);
+        view.rerender(createElement(CardView, { card, act }));
+        return card;
+    });
+    const view = render(createElement(CardView, { card, act }));
+    return { act };
 }

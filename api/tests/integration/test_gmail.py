@@ -251,6 +251,18 @@ async def test_without_google_set_up_the_start_route_says_so(
     assert r.json()["detail"]["code"] == "gmail_unavailable"
 
 
+async def test_gmail_comes_back_to_the_allowed_web_origin_it_started_on(
+    client: AsyncClient, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_origin = "https://parley-web-x.onrender.com"
+    monkeypatch.setattr(get_settings(), "trusted_origins", (web_origin,))
+    sign_in(client, await make_user())
+    r = await client.get("/api/connections/gmail/start", params={"origin": web_origin})
+    assert r.json()["url"].startswith(f"{web_origin}/connect/gmail?")
+    r = await client.get("/api/connections/gmail/start", params={"origin": "https://evil.example"})
+    assert r.json()["url"].startswith(f"{get_settings().app_url}/connect/gmail?")
+
+
 @respx.mock
 async def test_the_google_adapter_end_to_end(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -259,8 +271,12 @@ async def test_the_google_adapter_end_to_end(
     monkeypatch.setattr(settings, "fake_providers", settings.fake_providers - {"gmail"})
     monkeypatch.setattr(settings, "google_client_id", "cid")
     monkeypatch.setattr(settings, "google_client_secret", "csecret")
+    monkeypatch.setattr(settings, "trusted_origins", ("https://parley-web-x.onrender.com",))
     sign_in(client, await make_user())
-    url = await start(client)
+    r = await client.get(
+        "/api/connections/gmail/start", params={"origin": "https://parley-web-x.onrender.com"}
+    )
+    url = r.json()["url"]
     parts = urlsplit(url)
     assert f"{parts.scheme}://{parts.netloc}{parts.path}" == gmail.AUTH_URL
     query = parse_qs(parts.query)
@@ -268,7 +284,7 @@ async def test_the_google_adapter_end_to_end(
     assert query["access_type"] == ["offline"]
     assert query["prompt"] == ["consent"]
     assert query["login_hint"] == ["avery@example.com"]
-    assert query["redirect_uri"] == ["http://localhost:8030/connect/gmail"]
+    assert query["redirect_uri"] == ["https://parley-web-x.onrender.com/connect/gmail"]
     assert set(query["scope"][0].split()) == {"openid", "email", *gmail.SCOPES}
 
     token = respx.post(gmail.TOKEN_URL).mock(
@@ -292,7 +308,8 @@ async def test_the_google_adapter_end_to_end(
     form = parse_qs(token.calls[0].request.content.decode())
     assert form["grant_type"] == ["authorization_code"]
     assert form["code"] == ["real-code"]
-    assert form["redirect_uri"] == ["http://localhost:8030/connect/gmail"]
+    # The code is exchanged with the redirect the consent screen was sent with.
+    assert form["redirect_uri"] == ["https://parley-web-x.onrender.com/connect/gmail"]
     assert form["client_secret"] == ["csecret"]
     row = await session.scalar(select(Connection))
     assert row is not None

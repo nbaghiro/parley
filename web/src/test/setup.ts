@@ -15,6 +15,12 @@ configure({ asyncUtilTimeout: 3000 });
 // its poll timer running into the next file.
 afterEach(cleanup);
 
+// What a screen keeps for its tab across a reload (lib/storage.ts), such as the sign-up code step,
+// mustn't carry into the next test.
+afterEach(() => {
+    if (typeof window !== "undefined") window.sessionStorage.clear();
+});
+
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 type StillQuery = Pick<
