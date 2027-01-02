@@ -53,7 +53,7 @@ const FAQ = [
     },
     {
         q: "What currency are prices in?",
-        a: "US dollars. Sales taxes are added where they apply.",
+        a: "US dollars. Prices don't include sales tax, and Parley doesn't collect it today.",
     },
 ];
 
@@ -85,7 +85,7 @@ export function Pricing() {
                                 Start your {PLAN.trialDays}-day trial
                             </Link>
                             <p className="m-0 mt-3 text-center text-[13px] text-faint">
-                                Prices in {PLAN.currency}. Taxes added where they apply.
+                                Prices in {PLAN.currency}.
                             </p>
                         </div>
                     </div>

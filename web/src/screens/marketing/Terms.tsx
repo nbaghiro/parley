@@ -52,8 +52,8 @@ const SECTIONS: LegalSection[] = [
                         </>,
                         <>
                             <B>Price.</B> ${PLAN.monthly} per user per month, or ${PLAN.annual} per
-                            user per year, in {PLAN.currency}. Sales taxes are added where they
-                            apply.
+                            user per year, in {PLAN.currency}. Prices don't include taxes; you're
+                            responsible for any that apply to your purchase.
                         </>,
                         <>
                             <B>Renewal.</B> Plans renew automatically at the end of each month or

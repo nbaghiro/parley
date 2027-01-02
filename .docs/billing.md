@@ -166,9 +166,10 @@ secret. Production starts on a test key, with a warning in the logs that nobody 
 
 ## Open decisions
 
-- **Sales tax.** The pricing page and Terms say sales taxes are added where they apply, but no
-  tax is collected: `automatic_tax` is off and there's no registration. Turning on Stripe Tax
-  needs registrations first, then `automatic_tax` on Checkout and the portal.
+- **Sales tax.** Parley doesn't collect tax: `automatic_tax` is off and there's no
+  registration. Pricing says prices don't include sales tax and Parley doesn't collect it today,
+  and Terms make taxes the customer's. Turning on Stripe Tax needs registrations first, then
+  `automatic_tax` on Checkout and the portal, and the copy changes back.
 - **Refunds, disputes and fraud warnings** (`charge.refunded`, `charge.dispute.created`,
   `radar.early_fraud_warning.created`) aren't handled yet. Stripe recommends them before live
   payments; today the Dashboard is where they'd be seen.
