@@ -15,7 +15,7 @@ NPM ?= npm
 	typecheck-api typecheck-web gen-api schema-check structure migrate revision e2e e2e-live \
 	coverage-web test-api-tier coverage-api \
 	e2e-stack neon-check check seed eval smoke-llm test-workflows record-histories \
-	test-migrations image-check hosted-check
+	test-migrations image-check hosted-check bridge
 
 help:
 	@echo "up          start Postgres 18 and the Temporal dev server (docker compose), then apply"
@@ -73,6 +73,9 @@ help:
 	@echo "smoke-llm   live check of the model adapters against real Claude and Gemini: a tool turn,"
 	@echo "            a score, a reply classification and the Guard, with latency;"
 	@echo "            ARGS=\"--providers gemini\""
+	@echo "bridge      serve the Messages API on http://127.0.0.1:8787 from your signed-in Claude"
+	@echo "            Code (BRIDGE=claude, the default) or Codex (BRIDGE=codex) subscription, for"
+	@echo "            local testing without API tokens; .docs/testing.md, Local subscriptions bridge"
 	@echo "structure   refuse loosened lint, type or coverage config and any suppression comment"
 	@echo "check       lint, typecheck, schema-check and structure (tier 1; make test is tier 2);"
 	@echo "            the pre-commit hook (scripts/hooks/pre-commit) runs it"
@@ -267,3 +270,8 @@ eval:
 # Opt-in and live: calls the real Claude and Gemini APIs with the keys in .env, never in tests.
 smoke-llm:
 	cd api && $(UV) run python -m app.smoke_llm $(ARGS)
+
+# Development only, on your own subscription: never in an image, render.yaml or CI.
+BRIDGE ?= claude
+bridge:
+	cd api && BRIDGE=$(BRIDGE) $(UV) run python ../scripts/model_bridge.py

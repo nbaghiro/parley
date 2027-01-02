@@ -1,0 +1,5 @@
+{"type": "thread.started", "thread_id": "thread_fixture"}
+{"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.", "severity": "warning"}}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "{\"text\":\"Priya Raman is at the \u201creplied\u201d stage.\",\"tool_calls\":[]}", "phase": "final_answer"}}
+{"type": "turn.completed", "usage": {"input_tokens": 4831, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 29, "reasoning_output_tokens": 0}}

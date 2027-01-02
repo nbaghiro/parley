@@ -67,7 +67,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "../scripts"]
 # The migration tests build databases of their own, so they run as their own tier
 # (`make test-migrations` passes `-m migrations`, which overrides this).
 addopts = ["-m", "not migrations", "--strict-markers"]

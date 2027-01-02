@@ -749,6 +749,98 @@ The live spec turns quiet hours off in its first step, as the fake journey does,
 evening doesn't hold the approved intro until morning. The PDL plan and its credits are in `pdl.md`
 (Log).
 
+## Local subscriptions bridge
+
+`scripts/model_bridge.py` serves the Anthropic Messages API on `127.0.0.1:8787` from the Claude
+Code or Codex CLI, signed in with my own subscription. Parley's Claude adapter talks to it
+unchanged through `ANTHROPIC_BASE_URL`, so the smoke test, the eval and the live journey can run
+locally without spending API tokens. It's for my own testing on my own subscriptions, not for
+serving users. It only listens on localhost and isn't in the image, `render.yaml` or any deploy.
+CI lints and type-checks it and runs its unit tests like the other scripts, but never runs it.
+
+```sh
+make bridge                 # Claude Code (BRIDGE=claude)
+make bridge BRIDGE=codex    # Codex
+```
+
+In another terminal, point Parley at it. The SDK reads `ANTHROPIC_BASE_URL` from the process
+environment, not from `.env`, so export it or put it before the command:
+
+```sh
+export LLM=anthropic ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=local-bridge
+make smoke-llm ARGS="--providers anthropic"
+make eval ARGS="--llm anthropic --limit 1"
+make e2e-live
+make dev
+```
+
+`make eval` and `make e2e-live` clear the per-role overrides, so every role goes through the
+bridge there. With `make dev` (or `make api worker`) the overrides still apply: `LLM_CALLS=gemini`
+keeps chat, sourcing and drafting on the bridge and sends the structured calls to Gemini. Going
+back to the real API is only environment: unset `ANTHROPIC_BASE_URL` and set the real key.
+
+`BRIDGE_CONCURRENCY` (2) caps how many CLI runs generate at once; a conversation waiting for its
+tool results doesn't hold a slot. `BRIDGE_TIMEOUT` (300 s) bounds each call and
+`BRIDGE_TOOL_WAIT` (600 s) how long a conversation waits for its tool results. `BRIDGE_PORT`,
+`BRIDGE_CODEX_MODEL`, `BRIDGE_CODEX_HOME` and `BRIDGE_DEBUG` (logs the MCP methods) are the rest.
+It logs one line per call with the backend, the kind of call, seconds and tokens, never the
+prompt.
+
+### What's the same and what differs
+
+Parley sends the request it would send the API and reads the answer through the same SDK and
+adapter: streamed text, `tool_use` blocks ending in `stop_reason: tool_use`, the stop reason and
+usage. The system prompt goes to the CLI verbatim, with its blocks joined by a blank line. Each
+run happens in a throwaway empty directory with the CLI's own tools off, no saved session and no
+user settings, MCP servers or `CLAUDE.md`, so the model can only answer. When a structured
+answer or a Codex turn doesn't parse, the bridge retries once and then answers with an
+Anthropic-style error (500, or 504 on a timeout), which Parley handles like any API error.
+Prompt caching, fallbacks, betas, `max_tokens`, strict tool schemas and eager input streaming
+are accepted and have no effect.
+
+With `BRIDGE=claude`:
+
+- The request's model and effort go to `--model` and `--effort`, and `--system-prompt-file`
+  replaces Claude Code's own system prompt.
+- Text streams token by token: Claude Code's `stream-json` partial messages become the API's
+  stream events. Thinking runs as usual, but no thinking blocks come back; Parley doesn't read
+  them.
+- Tool calls are native. The bridge serves the request's tools to Claude Code over MCP
+  (`/mcp/<session>`). When the model calls one, the bridge streams the `tool_use` block and
+  ends the turn while Claude Code waits on the MCP call. Parley's next request, carrying the
+  results for those call ids after the same conversation, answers that call, and the same
+  process streams on. With nothing to continue (the bridge restarted, the wait ran out, or a
+  recruiter message arrived alongside the results), it starts a fresh run with the whole
+  history flattened into a transcript.
+- Structured calls pass their schema to `--json-schema`.
+- Claude Code puts one identity line before the system prompt and attaches a short note with
+  the signed-in account's email to the first message. Neither can be turned off from the CLI.
+  Usage is what Claude Code reports for the call.
+
+With `BRIDGE=codex`:
+
+- The system prompt replaces Codex's base instructions (`model_instructions_file`), in a
+  read-only sandbox with the shell and Codex's other tools off. The model is Codex's default or
+  `BRIDGE_CODEX_MODEL`, and effort maps to `model_reasoning_effort` (`max` becomes `xhigh`).
+- Codex streams whole items, not tokens, so each answer arrives as one text delta and one input
+  delta per tool call.
+- Tools are emulated. Every request is a fresh run whose answer follows an output schema of
+  `{text, tool_calls}`, with the tools and their schemas listed in the prompt, and the bridge
+  makes up the call ids (`toolu_bridge_...`).
+- Structured calls pass their schema to `--output-schema`, converted to the form OpenAI's strict
+  mode takes (every property required, the optional ones nullable), and the nulls that adds are
+  taken out of the answer before Parley reads it.
+- Codex always loads the global `AGENTS.md` from its home and adds about 4,500 tokens of its
+  own context to each call. To keep `AGENTS.md` out, sign in a separate home once
+  (`CODEX_HOME=~/.codex-bridge codex login`) and set `BRIDGE_CODEX_HOME` to it.
+
+`make smoke-llm ARGS="--providers anthropic"` through the bridge on 2027-01-02, on one MacBook:
+
+| Backend | Tool turn | Score | Classify | Guard |
+|---|---|---|---|---|
+| `claude` (Opus 5.5) | pass, 6.7 s | pass, 4.2 s | pass, 2.5 s | pass, 4.1 s |
+| `codex` (its default model) | pass, 10.6 s | pass, 5.9 s | pass, 5.6 s | pass, 5.3 s |
+
 ## Hosted smoke
 
 `make hosted-check URL=https://parley-web-ne1w.onrender.com` runs `web/e2e/hosted/smoke.spec.ts`
