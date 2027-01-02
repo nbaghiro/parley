@@ -7,6 +7,7 @@ from email import message_from_bytes
 
 import pytest
 
+from app.activities.candidate import check_in_time
 from app.activity import day_start
 from app.checks import next_day, quiet_until
 from app.outreach import parse_unsubscribe, render, unsubscribe_token
@@ -75,6 +76,23 @@ def test_quiet_hours_ending_in_the_hour_the_clocks_skip() -> None:
     # 02:30 never happens in Toronto on 2026-03-08: the clocks go from 02:00 to 03:00.
     found = quiet_until(rules("19:00", "02:30"), at("2026-03-08T01:50:00-05:00"))
     assert found == at("2026-03-08T03:30:00-04:00")
+
+
+@pytest.mark.parametrize(
+    ("not_now", "check_in"),
+    [
+        # Toronto moves to UTC-4 on 2027-03-14: 90 days is then an hour short of 2,160 hours.
+        ("2026-12-31T23:11:00-05:00", "2027-03-31T23:11:00-04:00"),
+        # 02:30 never happens on 2027-03-14, so it's read as 03:30.
+        ("2026-12-14T02:30:00-05:00", "2027-03-14T03:30:00-04:00"),
+        # 01:30 happens twice on 2027-11-07: the first one.
+        ("2027-08-09T01:30:00-04:00", "2027-11-07T01:30:00-04:00"),
+    ],
+)
+def test_a_check_in_keeps_the_wall_clock_time_across_daylight_saving(
+    not_now: str, check_in: str
+) -> None:
+    assert check_in_time(at(not_now), TORONTO) == at(check_in)
 
 
 def test_days_in_the_recruiters_zone() -> None:

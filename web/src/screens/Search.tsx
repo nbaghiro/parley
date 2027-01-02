@@ -48,6 +48,7 @@ import { useConversation } from "@/thread/useConversation";
 import { Button } from "@/ui/Button";
 import { EmptyState } from "@/ui/EmptyState";
 import { Icon } from "@/ui/Icon";
+import { Link } from "@/ui/Link";
 import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
 import { NotFound } from "@/screens/NotFound";
@@ -75,8 +76,19 @@ type SearchState =
     | { status: "ready"; search: SearchRow };
 
 /** Suggestions under the composer. The fit-line one starts from the search's own line: a draft
-    is offered a higher bar, a running search a lower one. */
-function chipsFor(status: SearchRow["status"], line: number | null): string[] {
+    is offered a higher bar, a running search a lower one. A suggestion the plan's guidance already
+    holds isn't offered again. */
+function chipsFor(
+    status: SearchRow["status"],
+    line: number | null,
+    guidance: readonly string[],
+): string[] {
+    const plain = (text: string) => text.trim().replace(/\.$/, "").toLowerCase();
+    const held = new Set(guidance.map(plain));
+    return chipsByStatus(status, line).filter((chip) => !held.has(plain(chip)));
+}
+
+function chipsByStatus(status: SearchRow["status"], line: number | null): string[] {
     const fit = (verb: string, to: number) =>
         line !== null && to >= 0 && to <= 100 ? [`${verb} the fit line to ${String(to)}`] : [];
     switch (status) {
@@ -134,8 +146,7 @@ export function Search({ id }: { id: string }) {
     ) {
         return (
             <NotFound title="Search not found">
-                There's no search at this address. It may have been deleted, or it belongs to
-                another account.
+                There's no search at this address. It may belong to another account.
             </NotFound>
         );
     }
@@ -326,7 +337,14 @@ function SearchPage({
     };
 
     const actions =
-        status === "running" ? (
+        me.user.paused_at && status === "running" ? (
+            <span className="text-[12.5px] text-mute">
+                Everything is paused.{" "}
+                <Link to="/rules" className="font-medium text-ink underline">
+                    Resume it on Ground rules
+                </Link>
+            </span>
+        ) : status === "running" ? (
             <Button
                 variant="ghost"
                 size="sm"
@@ -565,7 +583,11 @@ function SearchPage({
                                     )}
                                     chips={
                                         status && convo.turns.length > 0 && !convo.sending
-                                            ? chipsFor(status, search?.brief.line.value ?? null)
+                                            ? chipsFor(
+                                                  status,
+                                                  search?.brief.line.value ?? null,
+                                                  search?.brief.guidance.value ?? [],
+                                              )
                                             : []
                                     }
                                     onAttach={attachments.add}

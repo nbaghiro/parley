@@ -55,6 +55,43 @@ test("the footer and the summary time save, and Ground rules' fields are left as
     await expect(page).toHaveURL(/\/settings$/);
 });
 
+test("leaving Settings with an unsaved footer asks first: Stay keeps the edit, Leave drops it", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "new", "/settings");
+    const address = page.getByLabel("Postal address");
+    await address.fill("100 King St W, Toronto ON");
+    await expect(page.getByText("You have unsaved changes.")).toBeInViewport();
+    const leaveDialog = page.getByRole("alertdialog", {
+        name: "Leave without saving your changes?",
+    });
+
+    await sidebar(page).getByRole("link", { name: "Today" }).click();
+    await expect(leaveDialog).toBeVisible();
+    await expect(leaveDialog.getByRole("button", { name: "Stay" })).toBeFocused();
+    await leaveDialog.getByRole("button", { name: "Stay" }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(address).toHaveValue("100 King St W, Toronto ON");
+
+    // Closing or reloading the tab is the browser's own question.
+    const asked = page.waitForEvent("dialog");
+    const reload = page.reload();
+    const dialog = await asked;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.accept();
+    await reload;
+    await expect(address).toHaveValue("");
+
+    await address.fill("100 King St W, Toronto ON");
+    await sidebar(page).getByRole("link", { name: "Today" }).click();
+    await leaveDialog.getByRole("button", { name: "Leave" }).click();
+    await expect(page).toHaveURL(/\/$/);
+    expect((await ok(apiAs(request, account).GET("/api/settings"))).footer.address).toBe("");
+    await sidebar(page).getByRole("link", { name: "Settings" }).click();
+    await expect(address).toHaveValue("");
+});
+
 test("a footer edit that only adds spaces leaves Save changes disabled", async ({
     page,
     request,
@@ -135,9 +172,14 @@ test("the account shows the address from sign-in and links to changing the passw
     await expect(page.getByTestId("account-email")).toHaveText(account.email);
     await expect(page.getByLabel(/password/i)).toHaveCount(0);
     await page.getByRole("link", { name: "Change your password" }).click();
-    await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Change your password" })).toBeVisible();
+    await expect(
+        page.getByText("We'll send a code to your email, then you can choose a new password."),
+    ).toBeVisible();
     await expect(page.getByLabel("Email", { exact: true })).toHaveValue(account.email);
     await expect(page.getByRole("link", { name: "Back to sign in" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Email me a code" }).click();
+    await expect(page.getByRole("button", { name: "Set new password" })).toBeVisible();
     await page.getByRole("link", { name: "Back to Settings" }).click();
     await expect(page).toHaveURL(/\/settings$/);
     await expect(page.getByTestId("account-email")).toHaveText(account.email);
@@ -165,7 +207,15 @@ test("Cancel on Delete account closes it and leaves the account as it was", asyn
     await expect(remove).toBeEnabled();
     await main.getByRole("button", { name: "Cancel" }).click();
     await expect(confirm).toHaveCount(0);
-    await expect(main.getByRole("button", { name: "Delete account" })).toBeVisible();
+    const open = main.getByRole("button", { name: "Delete account" });
+    await expect(open).toBeFocused();
+
+    // From the keyboard: Enter opens it, and Escape closes it with focus back on the button.
+    await page.keyboard.press("Enter");
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(confirm).toHaveCount(0);
+    await expect(open).toBeFocused();
 
     // Opened again, the address has to be typed again.
     await main.getByRole("button", { name: "Delete account" }).click();

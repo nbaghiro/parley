@@ -22,7 +22,7 @@ import {
     waitForSent,
     waitsOnRecruiter,
 } from "../helpers";
-import { must } from "../../src/test/must";
+import { must } from "../../src/test/helpers";
 
 /* The Temporal worker goes away, as a crash, a redeploy or an outage would, and comes back.
    scripts/e2e.sh starts it again at once after killWorker, and only once startWorker ends the

@@ -25,8 +25,27 @@ function current(): string {
     return window.location.pathname + window.location.search + window.location.hash;
 }
 
+// What had focus when the sheet was opened, so closing it can go back there.
+let opener: { element: Element | null; id: string } | null = null;
+
 export function openCandidate(id: string): void {
+    const active = document.activeElement;
+    // A person opened from inside the sheet keeps the first opener to go back to.
+    if (!active?.closest('[role="dialog"]')) opener = { element: active, id };
     navigate(withCandidate(current(), id));
+}
+
+/** Focus what opened the sheet, once it has closed. A list that re-rendered meanwhile has a new
+    row for the same person (marked `data-candidate`), so that is the fallback. */
+export function returnFocusFromSheet(): void {
+    const from = opener;
+    opener = null;
+    if (!from) return;
+    const target =
+        from.element?.isConnected && from.element !== document.body
+            ? from.element
+            : document.querySelector(`[data-candidate="${CSS.escape(from.id)}"]`);
+    if (target instanceof HTMLElement) target.focus();
 }
 
 /** Close the sheet. Replacing the entry keeps Back from reopening it. */

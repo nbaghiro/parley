@@ -6,6 +6,8 @@ name: parley
 services:
   postgres:
     image: postgres:18
+    # Postgres as PID 1 takes an orphaned health check for a crashed backend and restarts.
+    init: true
     environment:
       POSTGRES_USER: parley
       POSTGRES_PASSWORD: parley
@@ -28,6 +30,7 @@ services:
   # daily schedule again as it starts. `make e2e` uses its own `e2e` namespace.
   temporal:
     image: temporalio/temporal:1.5.1
+    init: true
     command:
       - server
       - start-dev

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { fixtureOf } from "@/test/cards";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import {
     answerEditArgs,
@@ -60,7 +60,7 @@ describe("labels", () => {
 
     it("titles and places the reply", () => {
         expect(replyTitle(r)).toBe("Fatima Haddad replied");
-        expect(replyVia(r, NOW)).toBe("by email · 9:38 AM");
+        expect(replyVia(r, NOW)).toBe("by email · today 9:38 AM");
         expect(replyVia({ ...r, channel: "linkedin", received_at: null }, NOW)).toBe("on LinkedIn");
     });
 
@@ -103,7 +103,7 @@ describe("labels", () => {
                 },
                 NOW,
             ).text,
-        ).toBe("Approved. Sends at 10:30 AM.");
+        ).toBe("Approved. Sends today 10:30 AM.");
         const sent = new Date(2026, 10, 28, 9, 50).toISOString();
         expect(
             replyStatusLine(
@@ -114,7 +114,7 @@ describe("labels", () => {
                 },
                 NOW,
             ),
-        ).toEqual({ text: "Answer sent at 9:50 AM", tone: "good" });
+        ).toEqual({ text: "Answer sent today 9:50 AM", tone: "good" });
         expect(replyStatusLine({ ...r, problem: "Gmail needs reconnecting." }, NOW).tone).toBe(
             "bad",
         );
@@ -133,20 +133,22 @@ describe("labels", () => {
                 },
                 NOW,
             ).text,
-        ).toBe("Answer marked sent on LinkedIn at 9:50 AM");
+        ).toBe("Answer marked sent on LinkedIn today 9:50 AM");
         const held = {
             ...must(r.answer),
             status: "approved" as const,
             due_at: due,
             held: "quiet_hours" as const,
+            held_reason: "It's within your quiet hours, so this goes at 10:30 AM.",
         };
         expect(replyStatusLine({ ...r, state: "answered", answer: held }, NOW).text).toBe(
-            "Approved. It's within your quiet hours. Sends at 10:30 AM.",
+            "Approved. It's within your quiet hours, so this goes at 10:30 AM.",
         );
-        const paused = { ...held, held: "paused" as const };
-        expect(replyStatusLine({ ...r, state: "answered", answer: paused }, NOW).text).toBe(
-            "Approved. It's paused, so it waits until you resume.",
-        );
+        const paused = { ...held, held: "paused" as const, held_reason: "This search is paused." };
+        expect(replyStatusLine({ ...r, state: "answered", answer: paused }, NOW)).toEqual({
+            text: "Approved. This search is paused.",
+            tone: "neutral",
+        });
     });
 });
 

@@ -107,7 +107,7 @@ export function Composer({
             {big ? null : chipRow}
             <form
                 onSubmit={submit}
-                // Lets a page change move the composer instead of swapping it (lib/transition.ts).
+                // Lets a page change move the composer instead of swapping it (lib/pending.ts).
                 style={{ viewTransitionName: "composer" }}
                 className={cx(
                     "border border-line2 bg-card shadow-comp",

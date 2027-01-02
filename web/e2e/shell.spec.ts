@@ -21,7 +21,7 @@ import {
     todayHeading,
     type SeededAccount,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* The signed-in shell on the real stack: Today, the sidebar and its counts, keyboard shortcuts,
    the command panel, not found, the search list failing or still loading, each screen's Try

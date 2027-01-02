@@ -3,6 +3,7 @@ mailbox recording replies and bounces from Gmail."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from email import message_from_bytes
 
 import pytest
 from httpx import AsyncClient
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import candidates, mail, replies, sending, signals
 from app.db import get_sessionmaker
 from app.providers import fake_outreach
+from app.providers.fake_outreach import FakeGmail
 from app.refusals import ActionRefused
 from app.replies import Reading, Thread
 from app.routes.dev import inbox_mail
@@ -340,6 +342,9 @@ async def test_an_answer_sent_in_quiet_hours_shows_when_they_end(
     assert (c.next_step.kind, c.next_step.label, c.next_step.at) == ("send", "Answer to Maya", ends)
     assert c.next_step.until_reply is False
     assert r.json()["answer"]["held"] == "quiet_hours"
+    assert r.json()["answer"]["held_reason"].startswith(
+        "It's within your quiet hours, so this goes"
+    )
 
 
 async def test_taking_over_and_marking_a_hand_off_handled(
@@ -449,6 +454,41 @@ async def test_the_mailbox_records_a_reply_once_and_a_bounce(
     await session.refresh(other)
     assert gone.do_not_contact == "bounced"
     assert other.stage == "declined"
+
+
+async def test_an_answer_replies_to_the_persons_email(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """Its In-Reply-To names their reply, so their mail client threads the answer under what
+    they wrote rather than under Parley's intro."""
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    intro = await outreach.message(session, setup, c, status="approved")
+    assert (await send_now(session, intro.id)).outcome == "ready"
+    await session.refresh(intro)
+    assert setup.connection is not None
+    person = await outreach.person_of(session, c)
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Is it remote?"
+    )
+    theirs = str(message_from_bytes(raw)["Message-ID"]).strip()
+    fake_outreach.deliver("avery@example.com", raw, thread_id=intro.thread_id)
+    [reply_id] = (await mail.sync(setup.connection.id)).replies
+    got = await session.get(Message, reply_id)
+    assert got is not None
+    assert got.rfc_id == theirs
+
+    t = await replies.owned_reply(session, setup.user, got.id)
+    assert t is not None
+    answer = await replies.save_answer(
+        session, t, subject_line=None, body="It's remote.", author="you"
+    )
+    answer.status = "approved"
+    await session.commit()
+    assert (await send_now(session, answer.id)).outcome == "ready"
+    email = FakeGmail.sent[-1].message
+    assert str(email["In-Reply-To"]).strip() == theirs
+    assert str(email["References"]).split()[-1] == theirs
 
 
 async def test_a_reply_postgres_couldnt_store_is_read_again_next_sync(

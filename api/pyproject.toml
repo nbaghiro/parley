@@ -49,7 +49,7 @@ target-version = "py313"
 [tool.ruff.lint]
 select = [
     "E", "F", "I", "UP", "B", "ASYNC", "RUF", "SIM", "C4", "PIE", "RET", "PTH", "PERF", "ERA",
-    "PT", "ISC", "TID", "SLF", "LOG", "G", "PGH", "T20",
+    "PT", "ISC", "TID", "SLF", "LOG", "G", "PGH", "T20", "ANN",
 ]
 
 [tool.mypy]

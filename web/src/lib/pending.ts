@@ -3,10 +3,12 @@
    so the reply streams in the conversation it belongs to. The message waits here, in memory,
    between the two screens. */
 
+import { flushSync } from "react-dom";
+
 import { createSearch, type Upload } from "@/lib/api/conversation";
 import { navigate } from "@/lib/router";
 import { reloadSearches } from "@/lib/searches";
-import { withViewTransition } from "@/lib/transition";
+import { prefersReducedMotion } from "@/ui/theme";
 
 interface PendingMessage {
     body: string;
@@ -35,9 +37,18 @@ export async function startSearch(
     const search = await create();
     setPendingMessage(search.id, message);
     reloadSearches().catch(() => undefined);
-    // The composer glides from the middle of New search to the bottom of the new thread.
-    withViewTransition(() => {
+    // The composer glides from the middle of New search to the bottom of the new thread: it
+    // carries `view-transition-name: composer` (thread/Composer.tsx), so the browser moves it.
+    // Without the View Transitions API, or when the visitor asks for less motion, it just moves.
+    const open = () => {
         navigate(`/searches/${encodeURIComponent(search.id)}`);
-    });
+    };
+    if (!("startViewTransition" in document) || prefersReducedMotion()) {
+        open();
+    } else {
+        document.startViewTransition(() => {
+            flushSync(open);
+        });
+    }
     return search.id;
 }

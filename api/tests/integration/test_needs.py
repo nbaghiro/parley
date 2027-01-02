@@ -103,6 +103,21 @@ async def test_the_stats_card(
     assert card["sent_trend"][-2] == 1
 
 
+async def test_someone_contacted_who_then_declines_still_counts_as_qualified(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup, stage="declined")
+    await outreach.message(session, setup, c, status="sent", sent_at=datetime.now(UTC))
+    await outreach.candidate(session, setup, name="Dan Ray", stage="declined")
+    [card] = (
+        await client.get("/api/cards", params={"ref": f"stats:search:{setup.search.id}"})
+    ).json()
+    assert card["funnel"]["qualified"] == 1
+    assert card["funnel"]["contacted"] == 1
+
+
 async def test_the_never_contact_list(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:

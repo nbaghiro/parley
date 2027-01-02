@@ -18,7 +18,7 @@ NPM ?= npm
 .PHONY: help up down install format api worker web run-api run-worker run-web dev doctor confirm \
 	test test-api test-web lint lint-api lint-web lint-shell lint-actions fmt typecheck \
 	typecheck-api typecheck-web gen-api schema-check structure migrate revision e2e e2e-live \
-	coverage-web \
+	coverage-web test-api-tier coverage-api \
 	e2e-stack neon-check check seed eval smoke-llm test-workflows record-histories \
 	test-migrations image-check hosted-check
 
@@ -42,6 +42,9 @@ help:
 	@echo "test        backend tests, the workflow tests included (needs 'make up'), and frontend"
 	@echo "            unit tests, with coverage (the API's floor holds here, the web's in"
 	@echo "            coverage-web)"
+	@echo "test-api-tier     one tier of the API tests (TIER=unit, integration, agents or"
+	@echo "                  workflows) under coverage, without the floor, as a CI job runs it"
+	@echo "coverage-api      combine the four tiers' coverage and hold the API's floor"
 	@echo "test-workflows    only the workflow tests, the resilience cases and the history replay"
 	@echo "record-histories  re-record the workflow histories the replay test checks"
 	@echo "test-migrations   alembic check, the round trip and upgrades over seeded data"
@@ -125,6 +128,19 @@ test: test-api test-web
 # the e2e specs as well, so test-web only reports and coverage-web holds them.
 test-api:
 	cd api && $(UV) run pytest -q --cov --cov-report=term
+
+# test-api split by tier, as CI runs it (one job per tier): each tier under coverage with its data
+# in api/.coverage.<tier> and no floor, then coverage-api combines the four and holds the floor.
+# scripts/check_structure.py keeps API_TIERS listing every directory under api/tests with tests in
+# it, apart from the migrations, and ci.yml's matrix the same.
+API_TIERS = unit integration agents workflows
+test-api-tier:
+	@case " $(API_TIERS) " in *" $(TIER) "*) ;; *) echo "TIER must be one of: $(API_TIERS)" >&2; exit 1;; esac
+	cd api && COVERAGE_FILE=.coverage.$(TIER) $(UV) run pytest -q tests/$(TIER) \
+		--cov --cov-report= --cov-fail-under=0
+
+coverage-api:
+	cd api && $(UV) run coverage combine $(API_TIERS:%=.coverage.%) && $(UV) run coverage report
 
 test-web:
 	cd web && $(NPM) run coverage

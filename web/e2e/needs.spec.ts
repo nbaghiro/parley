@@ -22,7 +22,7 @@ import {
     waitForDecisions,
     waitForSent,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Sourcing and Needs you: starting a search runs its SearchWorkflow, whose first round
    (the fake People Data Labs pool, scored by FakeLLM) asks a person decision for everyone at or
@@ -239,6 +239,45 @@ test("from the keyboard alone, J, E, typing, Ctrl+Enter and then A once the chan
         (await messagesOf(request, account, candidateId)).find((m) => m.key === "step:0");
     await expect.poll(async () => (await intro())?.status).toMatch(/^(approved|sending|sent)$/);
     expect((await intro())?.body).toBe(`${before} Talk soon.`);
+});
+
+test("O opens the person sheet from the draft in focus in Needs you", async ({ page, request }) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const [person] = await sourced(request, account, search.id);
+    const candidateId = must(must(person).candidate_id);
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=drafts");
+    const card = draftCard(page, must(person).person_name);
+    await expect(card).toBeVisible();
+    await page.keyboard.press("j");
+    await expect(card).toBeFocused();
+    await page.keyboard.press("o");
+    await expect(page).toHaveURL(new RegExp(`candidate=${candidateId}`));
+    await expect(
+        personSheet(page).getByRole("heading", { name: must(person).person_name, level: 2 }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(personSheet(page)).toHaveCount(0);
+    await expect(card).toBeFocused();
+});
+
+test("O opens the person sheet from the reply in focus in Needs you", async ({ page, request }) => {
+    test.slow();
+    const { account, candidateId, name } = await contactedCandidate(request);
+    await deliver(request, account, candidateId, "What does on-call look like for this team?");
+    await waitForDecisions(request, account, "reply", 1, { candidate: candidateId });
+
+    await openAs(page, account, "/needs?tab=replies");
+    const card = replyCard(page, name);
+    await expect(card).toBeVisible();
+    await page.keyboard.press("j");
+    await expect(card).toBeFocused();
+    await page.keyboard.press("o");
+    await expect(page).toHaveURL(new RegExp(`candidate=${candidateId}`));
+    await expect(personSheet(page).getByRole("heading", { name, level: 2 })).toBeVisible();
 });
 
 test("typing in the subject after Enter saves the edit never approves the message", async ({

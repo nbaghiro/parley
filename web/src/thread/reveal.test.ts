@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import { pacer, revealStep } from "./reveal";
 import type { StreamingReply } from "./useConversation";

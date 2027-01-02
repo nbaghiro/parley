@@ -375,3 +375,56 @@ async def test_a_round_leaves_credits_for_outreach_and_a_raise_restarts_waiting_
     await searches.set_rules(session, search, {"credits": 100}, actor="you")
     started = [s for s in session.info.get("signals", []) if s.kind == "start"]
     assert [s.workflow_id for s in started] == [signals.candidate_workflow(waiting.id)]
+
+
+async def test_the_planner_suggests_a_plan_change_for_the_recruiter_to_accept(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    why = "A larger pipeline fills the role sooner."
+    ctx, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "propose",
+        {"search_id": "", "change_json": '{"target": 12}', "why": f"  {why}  "},
+        role=PLANNER,
+    )
+    assert not failed
+    d = await session.get(Decision, uuid.UUID(string(out["decision_id"])))
+    assert d is not None
+    assert (d.kind, d.status, d.search_id) == ("proposal", "open", setup.search.id)
+    assert d.payload == {"change": {"target": 12}, "why": why}
+    assert [c.type for c in ctx.cards] == ["proposal"]
+    # Nothing changes until the recruiter accepts it.
+    await session.refresh(setup.search)
+    assert setup.search.rules.target is None
+
+    refused = {
+        '{"target": 12': "isn't valid JSON",
+        "[12]": "is an object with at least one key",
+        '{"colour": "red"}': "colour can't be proposed",
+    }
+    for change, reason in refused.items():
+        _, out, failed = await run_tool(
+            session,
+            setup.user,
+            setup.search,
+            "propose",
+            {"search_id": "", "change_json": change, "why": why},
+            role=PLANNER,
+        )
+        assert failed, change
+        assert reason in string(out["error"])
+    setup.search.status, setup.search.closed_reason = "closed", "filled"
+    await session.commit()
+    _, out, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "propose",
+        {"search_id": "", "change_json": '{"target": 12}', "why": why},
+        role=PLANNER,
+    )
+    assert failed
+    assert string(out["error"]) == "This search is closed, so its plan can't change."

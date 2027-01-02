@@ -3,13 +3,15 @@
    pass. A LinkedIn note is never sent by Parley: Copy and open puts the note on the clipboard and
    opens the person's profile, the recruiter sends it there, then marks it sent.
 
-   Keyboard, while the card has focus: A approves an email, E edits. While editing, Ctrl+Enter
+   Keyboard, while the card has focus: A approves an email, E edits, O opens the person. While
+   editing, Ctrl+Enter
    (Cmd+Enter on a Mac) saves and Escape cancels. */
 
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useId, useRef, useState, type KeyboardEvent } from "react";
 
 import type { CardOf } from "@/lib/api/conversation";
 import { describeError } from "@/lib/api/http";
+import { openCandidate } from "@/lib/candidate";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
@@ -32,7 +34,7 @@ import {
     type DraftEditErrors,
 } from "./draft";
 import { useEditFocus } from "./editFocus";
-import type { CardProps } from "./types";
+import { CardPlacementContext, type CardProps } from "./types";
 
 type Verb = "approve" | "edit" | "discard" | "copy_open" | "mark_sent" | "cancel";
 
@@ -53,6 +55,8 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
     const need = draftNeedsYou(draft);
     const status = draftStatusLine(draft);
     const linkedin = draft.channel === "linkedin";
+    // In the person sheet the person is already open.
+    const openable = useContext(CardPlacementContext).place !== "sheet";
     const ids = { subject: useId(), body: useId() };
 
     const [busy, setBusy] = useState<Verb | null>(null);
@@ -164,11 +168,17 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
             event.preventDefault();
             event.stopPropagation();
             startEditing();
+        } else if (isPlainKey(event.nativeEvent, "o") && openable) {
+            event.preventDefault();
+            event.stopPropagation();
+            openCandidate(draft.candidate.id);
         }
     }
 
     const counter = linkedin ? noteCounter(editing ? body : draft.body) : null;
-    const shortcuts = [can.approve ? "A" : null, can.edit ? "E" : null].filter(Boolean).join(" ");
+    const shortcuts = [can.approve ? "A" : null, can.edit ? "E" : null, openable ? "O" : null]
+        .filter(Boolean)
+        .join(" ");
 
     return (
         <Card

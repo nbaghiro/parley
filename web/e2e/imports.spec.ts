@@ -25,8 +25,11 @@ import {
     thread,
     turnOnPeopleSearch,
     type PeopleRow,
+    parleyTurns,
+    peopleCard,
+    peopleRow,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Adding people to a live search (plan 2, M3) on the real stack, from the search's composer: a
    pasted LinkedIn profile, LinkedIn profile URLs (with and without a people search to fill them
@@ -92,25 +95,6 @@ async function stageOf(
     return (await candidateRow(request, account, searchId, candidateId)).stage;
 }
 
-/** A people card in the thread by its title ("1 new person"), or any people card. */
-function peopleCard(page: Page, title?: string) {
-    return title
-        ? page.getByRole("region", { name: title, exact: true })
-        : page.locator('[data-card="people"]');
-}
-
-/** A row on a people card, by the person's name. */
-function row(card: Locator, name: string) {
-    return card
-        .locator("li[data-row]")
-        .filter({ has: card.page().getByRole("button", { name, exact: true }) });
-}
-
-/** Parley's newest message in the thread. */
-function lastReply(page: Page) {
-    return thread(page).locator('article[aria-label^="Parley"]').last();
-}
-
 async function attachAndSend(page: Page, file: string, text: string) {
     await page.getByTestId("attach-input").setInputFiles(fixture(file));
     await expect(page.getByRole("list", { name: "Attached files" })).toContainText(file);
@@ -138,8 +122,8 @@ test("a pasted LinkedIn profile is scored onto the people card, and pasting it a
 
     const card = peopleCard(page, "1 new person");
     await expect(card).toBeVisible(REPLY_WAIT);
-    await expect(lastReply(page)).toContainText("I added 1 person.");
-    const rosa = row(card, "Rosa Delgado");
+    await expect(parleyTurns(page).last()).toContainText("I added 1 person.");
+    const rosa = peopleRow(card, "Rosa Delgado");
     await expect(rosa).toContainText("Staff Data Engineer at Lakeview");
     await expect(rosa.getByLabel(FIT)).toBeVisible();
 
@@ -155,7 +139,7 @@ test("a pasted LinkedIn profile is scored onto the people card, and pasting it a
 
     // The same profile again is recognised, and the search still holds one Rosa.
     await send(page, PROFILE);
-    await expect(lastReply(page)).toContainText(
+    await expect(parleyTurns(page).last()).toContainText(
         "Everyone there is already in this search, so I didn't add anyone.",
         REPLY_WAIT,
     );
@@ -171,7 +155,7 @@ test("an attached LinkedIn profile PDF is read, scored and labelled as a PDF", a
 
     const card = peopleCard(page, "1 new person");
     await expect(card).toBeVisible(REPLY_WAIT);
-    const kwabena = row(card, "Kwabena Asante");
+    const kwabena = peopleRow(card, "Kwabena Asante");
     await expect(kwabena).toContainText("Staff Engineer, Payments at Harbourline");
     await expect(kwabena.getByLabel(FIT)).toBeVisible();
     const [person] = await waiting(request, account, search.id);
@@ -218,7 +202,7 @@ for (const { file, note, names } of CSV_IMPORTS) {
         const card = peopleCard(page, `${String(names.length)} new people`);
         await expect(card).toBeVisible(REPLY_WAIT);
         await expect(card.locator("li[data-row]")).toHaveCount(names.length);
-        for (const name of names) await expect(row(card, name).getByLabel(FIT)).toBeVisible();
+        for (const name of names) await expect(peopleRow(card, name).getByLabel(FIT)).toBeVisible();
         const rows = await waiting(request, account, search.id);
         expect(rows.map((r) => r.name).sort()).toEqual([...names].sort());
         expect(rows.every((r) => r.stage === "new" && r.fit !== null)).toBe(true);
@@ -236,7 +220,7 @@ test("a connections export keeps a personal address, to be verified before anyth
 
     const card = peopleCard(page, "2 new people");
     await expect(card).toBeVisible(REPLY_WAIT);
-    await expect(lastReply(page)).not.toContainText("left out");
+    await expect(parleyTurns(page).last()).not.toContainText("left out");
     const rows = await waiting(request, account, search.id);
     expect(rows.map((r) => r.name).sort()).toEqual(["Ethan Moreno", "Grace Okonkwo"]);
 
@@ -258,8 +242,8 @@ test("pasted profile URLs without a people search come in by name, to be filled 
 
     const card = peopleCard(page, "2 new people");
     await expect(card).toBeVisible(REPLY_WAIT);
-    await expect(row(card, "Amara Osei")).toBeVisible();
-    await expect(row(card, "Jordan Blake")).toBeVisible();
+    await expect(peopleRow(card, "Amara Osei")).toBeVisible();
+    await expect(peopleRow(card, "Jordan Blake")).toBeVisible();
     // Nothing to go on but the address, so no title yet.
     const rows = await waiting(request, account, search.id);
     expect(rows.map((r) => r.title)).toEqual(["", ""]);
@@ -282,10 +266,10 @@ test("pasted profile URLs are filled in from People Data Labs", async ({ page, r
 
     const card = peopleCard(page, "2 new people");
     await expect(card).toBeVisible(REPLY_WAIT);
-    const amara = row(card, "Amara Osei");
+    const amara = peopleRow(card, "Amara Osei");
     await expect(amara).toContainText("Staff Engineer, Payments at Lumen Pay");
     await expect(amara.getByLabel(FIT)).toBeVisible();
-    await expect(row(card, "Jordan Blake")).toContainText(
+    await expect(peopleRow(card, "Jordan Blake")).toContainText(
         "Senior Software Engineer at Example Systems",
     );
     const rows = await waiting(request, account, search.id);
@@ -325,7 +309,7 @@ test("while a pasted URL is filled in, the reply says whose profile Parley is re
     });
     const card = peopleCard(page, "1 new person");
     await expect(card).toBeVisible(REPLY_WAIT);
-    await expect(row(card, "Jordan Blake")).toContainText(
+    await expect(peopleRow(card, "Jordan Blake")).toContainText(
         "Senior Software Engineer at Example Systems",
     );
     await expect(busy).toHaveCount(0, REPLY_WAIT);
@@ -359,7 +343,7 @@ test("a profile pasted without a URL, then pasted as a URL, stays one person wit
 
     await turnOnPeopleSearch(request, account);
     await send(page, "https://www.linkedin.com/in/amara-osei-fake");
-    await expect(lastReply(page)).toContainText(
+    await expect(parleyTurns(page).last()).toContainText(
         "Everyone there is already in this search, so I didn't add anyone.",
         REPLY_WAIT,
     );
@@ -395,7 +379,7 @@ test("a profile in a format the parser doesn't know is read by Parley instead", 
     );
     const card = peopleCard(page, "1 new person");
     await expect(card).toBeVisible(REPLY_WAIT);
-    const priya = row(card, "Priya Natarajan");
+    const priya = peopleRow(card, "Priya Natarajan");
     await expect(priya).toContainText("Senior Backend Engineer at Trellis Payments");
     await expect(priya.getByLabel(FIT)).toBeVisible();
     expect((await waiting(request, account, search.id)).map((r) => r.name)).toEqual([
@@ -418,7 +402,7 @@ test("text that isn't a profile adds no one, and Parley says it found no profile
             "They want someone who has run payments systems.",
         ].join("\n"),
     );
-    await expect(lastReply(page)).toContainText(
+    await expect(parleyTurns(page).last()).toContainText(
         "Parley couldn't find a profile in the message.",
         REPLY_WAIT,
     );
@@ -432,11 +416,13 @@ test("a CSV with no columns Parley knows adds no one, and Parley says which colu
 }) => {
     const { account, search } = await onStartedSearch(page, request);
     await attachAndSend(page, "unknown-headers.csv", "Import this.");
-    await expect(lastReply(page)).toContainText(
+    await expect(parleyTurns(page).last()).toContainText(
         "Parley couldn't find the column headings in that CSV.",
         REPLY_WAIT,
     );
-    await expect(lastReply(page)).toContainText("It needs a name column (or first and last name)");
+    await expect(parleyTurns(page).last()).toContainText(
+        "It needs a name column (or first and last name)",
+    );
     await expect(peopleCard(page)).toHaveCount(0);
     expect(await waiting(request, account, search.id)).toHaveLength(0);
 });
@@ -452,7 +438,7 @@ test("a search closed as cancelled from its menu refuses an import", async ({ pa
     const closed = await searchOf(request, account, search.id);
     expect(closed).toMatchObject({ status: "closed", closed_reason: "cancelled" });
     await send(page, PROFILE);
-    await expect(lastReply(page)).toContainText(
+    await expect(parleyTurns(page).last()).toContainText(
         "This search is closed, so people can't be added or scored.",
         REPLY_WAIT,
     );
@@ -489,7 +475,7 @@ test("the people card selects all or some, approves and skips them, undoes it, a
     await card.getByRole("button", { name: "Undo" }).click();
     await expect(card.getByRole("status")).toHaveText("Moved 1 person back to waiting.");
     await expect.poll(() => stageOfName("Amira Haddad")).toBe("new");
-    await expect(row(card, "Amira Haddad")).toBeVisible();
+    await expect(peopleRow(card, "Amira Haddad")).toBeVisible();
 
     // From the keyboard: J and K move between rows, X selects, S skips what's selected.
     const rows = card.locator("li[data-row]");
@@ -536,13 +522,13 @@ test("what the recruiter picks on a card as the reply streams in stays picked on
     await attachAndSend(page, "sales-navigator.csv", "Here's my Sales Navigator lead list.");
     const card = peopleCard(page, "3 new people");
     await expect(card).toContainText("0 selected", REPLY_WAIT);
-    await expect(lastReply(page).locator("time")).toHaveCount(0);
+    await expect(parleyTurns(page).last().locator("time")).toHaveCount(0);
 
     await card.getByRole("button", { name: "Select all" }).click();
     await expect(card).toContainText("3 selected");
     gate.release?.();
 
-    await expect(lastReply(page).locator("time")).toBeVisible(REPLY_WAIT);
+    await expect(parleyTurns(page).last().locator("time")).toBeVisible(REPLY_WAIT);
     await expect(card).toContainText("3 selected");
     await expect(card.getByRole("checkbox", { checked: true })).toHaveCount(3);
 });
@@ -589,13 +575,15 @@ test("pasted profile URLs fill in only as many profiles as the search's credits 
 
     const card = peopleCard(page, "4 new people");
     await expect(card).toBeVisible(REPLY_WAIT);
-    await expect(lastReply(page)).toContainText(
+    await expect(parleyTurns(page).last()).toContainText(
         "This search ran out of provider credits after filling in 2 people, so 2 people are added without a profile.",
     );
     await expect(card.locator("li[data-row]", { hasText: "Senior Software Engineer" })).toHaveCount(
         2,
     );
-    await expect(proposalCards(lastReply(page))).toContainText("has used its 2 provider credits");
+    await expect(proposalCards(parleyTurns(page).last())).toContainText(
+        "has used its 2 provider credits",
+    );
     const rows = await waiting(request, account, search.id);
     expect(rows.map((r) => r.title).sort()).toEqual([
         "",
@@ -614,7 +602,7 @@ test("a search out of provider credits still imports a CSV, which costs none", a
     await attachAndSend(page, "sales-navigator.csv", "Here's my Sales Navigator lead list.");
     const card = peopleCard(page, "3 new people");
     await expect(card).toBeVisible(REPLY_WAIT);
-    await expect(lastReply(page)).not.toContainText("couldn't");
+    await expect(parleyTurns(page).last()).not.toContainText("couldn't");
     const rows = await waiting(request, account, search.id);
     expect(rows.map((r) => r.name).sort()).toEqual(["Amira Haddad", "Lukas Brandt", "Yara Silva"]);
     expect(rows.every((r) => r.fit !== null)).toBe(true);
@@ -644,9 +632,9 @@ test("a CSV of sixty people is scored in full, and Parley says which rows it ski
     );
     await send(page, "Sixty people from my network.");
     await expect(peopleCard(page, "60 new people")).toBeVisible(REPLY_WAIT);
-    await expect(lastReply(page)).toContainText("I added 60 people.");
-    await expect(lastReply(page)).toContainText("Row 4 has no name, so it was skipped.");
-    await expect(lastReply(page)).toContainText(
+    await expect(parleyTurns(page).last()).toContainText("I added 60 people.");
+    await expect(parleyTurns(page).last()).toContainText("Row 4 has no name, so it was skipped.");
+    await expect(parleyTurns(page).last()).toContainText(
         "1 row repeats someone listed earlier in the file, so each person was read once.",
     );
     const rows = await eventually(
@@ -671,7 +659,7 @@ test("someone already in another search is added to this one as the same person"
     // The card lists everyone waiting in the search: Victor and the two already there.
     const card = peopleCard(page, "3 new people");
     await expect(card).toBeVisible(REPLY_WAIT);
-    await expect(row(card, "Victor Lim")).toBeVisible();
+    await expect(peopleRow(card, "Victor Lim")).toBeVisible();
     const victor = (await peopleIn(request, account)).filter((r) => r.name === "Victor Lim");
     expect(victor.map((r) => r.search_title).sort()).toEqual([
         "Senior Backend Engineer, Payments",

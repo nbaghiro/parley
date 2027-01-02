@@ -16,7 +16,7 @@ import {
     type GmailOutcome,
 } from "@/lib/api/gmail";
 import { describeError } from "@/lib/api/http";
-import { navigate, useLocation } from "@/lib/router";
+import { leaveThen, navigate, useLocation } from "@/lib/router";
 import { useMe } from "@/lib/session";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
@@ -34,6 +34,20 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
     const [loadError, setLoadError] = useState<unknown>(null);
     const [busy, setBusy] = useState<"connect" | "disconnect" | null>(null);
     const [confirm, setConfirm] = useState(false);
+    // Where focus goes once the confirm row closes, so a keyboard user isn't sent back to the top.
+    const refocus = useRef<"disconnect" | "connect" | null>(null);
+    const disconnectButton = useRef<HTMLButtonElement>(null);
+    const connectButton = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (refocus.current === "disconnect") disconnectButton.current?.focus();
+        if (refocus.current === "connect") connectButton.current?.focus();
+        refocus.current = null;
+    });
+
+    function keep() {
+        refocus.current = "disconnect";
+        setConfirm(false);
+    }
     // What came back from Google, read once from the URL.
     const [note, setNote] = useState<GmailOutcome | null>(() => gmailOutcome(location.search));
 
@@ -94,6 +108,7 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
         try {
             await disconnectGmail();
             changed.current += 1;
+            refocus.current = "connect";
             setConnection(undefined);
             setConfirm(false);
             setNote({
@@ -143,12 +158,15 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
                     <div className="flex items-center gap-1.5">
                         {!connection || failed ? (
                             <Button
+                                ref={connectButton}
                                 variant="primary"
                                 size="sm"
                                 busy={busy === "connect"}
                                 disabled={busy !== null}
                                 onClick={() => {
-                                    connect().catch(() => undefined);
+                                    leaveThen(() => {
+                                        connect().catch(() => undefined);
+                                    });
                                 }}
                             >
                                 {failed
@@ -160,6 +178,7 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
                         ) : null}
                         {connection && !confirm ? (
                             <Button
+                                ref={disconnectButton}
                                 variant="ghost"
                                 size="sm"
                                 disabled={busy !== null}
@@ -173,7 +192,17 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
                     </div>
                 </div>
                 {confirm ? (
-                    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-soft px-3 py-2">
+                    <div
+                        role="group"
+                        aria-label="Disconnect Gmail"
+                        className="mt-3 flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-soft px-3 py-2"
+                        onKeyDown={(e) => {
+                            if (e.key === "Escape" && busy === null) {
+                                e.stopPropagation();
+                                keep();
+                            }
+                        }}
+                    >
                         <span className="mr-auto text-[13px]">
                             Disconnect Gmail? Nothing sends and replies aren't read until you
                             connect it again.
@@ -181,10 +210,9 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
                         <Button
                             variant="ghost"
                             size="sm"
+                            autoFocus
                             disabled={busy !== null}
-                            onClick={() => {
-                                setConfirm(false);
-                            }}
+                            onClick={keep}
                         >
                             Keep it
                         </Button>

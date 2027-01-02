@@ -9,7 +9,7 @@ import { PersonCard } from "@/cards/PersonCard";
 import { personKey } from "@/cards/people";
 import { afterAct } from "@/cards/afterAct";
 import { CardPlacementContext } from "@/cards/types";
-import { candidateIn, closeCandidate } from "@/lib/candidate";
+import { candidateIn, closeCandidate, returnFocusFromSheet } from "@/lib/candidate";
 import { describeError } from "@/lib/api/http";
 import { useCard } from "@/lib/cards";
 import { useLocation } from "@/lib/router";
@@ -22,7 +22,7 @@ export function CandidateSheet() {
     const id = candidateIn(search);
     if (!id) return null;
     return (
-        <Sheet title="Person" onClose={closeCandidate}>
+        <Sheet title="Person" onClose={closeCandidate} onClosed={returnFocusFromSheet}>
             <SheetBody key={id} id={id} />
         </Sheet>
     );

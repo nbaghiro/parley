@@ -1,17 +1,18 @@
 """The `proposal` card: a change Parley suggests, such as a rubric change or a closing note.
 
-Ref: `decision:<id>`, a `proposal` decision. Data: the search, what would change, why, and the
-decision's status. Actions: `accept` (the change is applied to the search and the decision
-resolved; accepting the closing note writes it to everyone still in conversation and sends it)
-and `dismiss`. A suggestion about a section or rule that changes before it's answered is
-withdrawn (`searches.withdraw_overtaken`), so accepting it can't undo the newer value.
+Ref: `decision:<id>`, a `proposal` decision. Data: the search, what would change, why, the
+decision's status and, for the closing note, each person it goes to with the note itself.
+Actions: `accept` (the change is applied to the search and the decision resolved; accepting the
+closing note writes it to those people and sends it at once) and `dismiss`. A suggestion about a
+section or rule that changes before it's answered is withdrawn (`searches.withdraw_overtaken`), so
+accepting it can't undo the newer value.
 """
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +39,11 @@ from app.tables import (
 TYPE = "proposal"
 
 
+class ClosingNote(BaseModel):
+    name: str
+    body: str
+
+
 class ProposalCard(CardData):
     type: Literal["proposal"] = "proposal"
     decision_id: str
@@ -50,6 +56,8 @@ class ProposalCard(CardData):
     created_at: datetime
     can_accept: bool
     can_dismiss: bool
+    # The closing note's suggestion, while open: each person it would go to and the note.
+    notes: list[ClosingNote]
 
 
 def ref_of(decision: Decision) -> str:
@@ -69,7 +77,9 @@ async def _owned(session: AsyncSession, user: User, ref: Ref) -> tuple[Decision,
     return d, search
 
 
-def card(d: Decision, search: Search | None) -> ProposalCard:
+async def card(
+    session: AsyncSession, user: User, d: Decision, search: Search | None
+) -> ProposalCard:
     payload = ProposalPayload.model_validate(d.payload)
     # A closed search's plan can't change, but a proposal that changes nothing (the closing
     # note) can still be answered.
@@ -90,11 +100,17 @@ def card(d: Decision, search: Search | None) -> ProposalCard:
         created_at=d.created_at,
         can_accept=open_,
         can_dismiss=open_,
+        notes=[
+            ClosingNote(name=p.name, body=closing_note(user, search, p))
+            for _, p in await closing_recipients(session, user, search)
+        ]
+        if open_ and d.key == CLOSING_NOTE and search is not None
+        else [],
     )
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> ProposalCard:
-    return card(*await _owned(session, user, ref))
+    return await card(session, user, *await _owned(session, user, ref))
 
 
 async def apply_change(session: AsyncSession, search: Search, change: Mapping[str, object]) -> None:
@@ -122,11 +138,12 @@ def closing_note(user: User, search: Search, person: Person) -> str:
     )
 
 
-async def send_closing_notes(session: AsyncSession, user: User, search: Search) -> int:
-    """Write the closing note to everyone still in conversation by email whom the exclusions
-    don't rule out, approved (accepting the suggestion is the approval), and wake their
-    workflows to send it. A person the recruiter paused gets none: pause means nothing goes,
-    and a closed search can't be resumed. Returns how many."""
+async def closing_recipients(
+    session: AsyncSession, user: User, search: Search
+) -> list[tuple[Candidate, Person]]:
+    """Everyone still in conversation by email whom the exclusions don't rule out and who has no
+    closing note yet. A person the recruiter paused gets none: pause means nothing goes, and a
+    closed search can't be resumed."""
     rows = (
         await session.execute(
             select(Candidate, Person)
@@ -141,7 +158,7 @@ async def send_closing_notes(session: AsyncSession, user: User, search: Search) 
         )
     ).all()
     account = effective_rules(user.rules, search.rules)
-    n = 0
+    out: list[tuple[Candidate, Person]] = []
     for c, p in rows:
         if excluded(account, p) is not None:
             continue
@@ -150,8 +167,16 @@ async def send_closing_notes(session: AsyncSession, user: User, search: Search) 
                 Message.candidate_id == c.id, Message.key == outreach.CLOSING_KEY
             )
         )
-        if written is not None:
-            continue
+        if written is None:
+            out.append((c, p))
+    return out
+
+
+async def send_closing_notes(session: AsyncSession, user: User, search: Search) -> int:
+    """Write the closing note to each of `closing_recipients`, approved (accepting the
+    suggestion is the approval), and wake their workflows to send it. Returns how many."""
+    n = 0
+    for c, p in await closing_recipients(session, user, search):
         first = await session.scalar(
             select(Message.subject)
             .where(

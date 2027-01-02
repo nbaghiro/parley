@@ -17,7 +17,7 @@ import {
     thread,
     todayHeading,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Deleting an account that has work under way: a sequence with a follow-up still to come and a
    file attached in the search's thread. After Delete account in Settings nothing more reaches

@@ -329,6 +329,9 @@ async def test_moving_back_from_approved_cancels_what_hadnt_gone(
     assert [s.name for s in sent.sent if s.workflow_id == f"candidate:{c.id}"] == ["stop"]
     # Back in review, with a fresh decision so it's in Needs you again.
     assert (await client.get("/api/needs/count")).json()["total"] == 1
+    # Activity uses the same words as the button and its note.
+    page = (await client.get("/api/activity", params={"candidate": str(c.id)})).json()
+    assert page["entries"][0]["text"] == "Moved Maya Okafor back to waiting"
 
 
 async def test_moving_back_someone_the_exclusions_rule_out_doesnt_ask_about_them_again(
@@ -628,6 +631,18 @@ async def test_people_across_searches_filtered_by_stage_search_and_name(
     assert first["next_step_line"].startswith("Follow-up sends ")
     assert first["next_step_line"].endswith(" unless Maya replies")
     assert first["card_key"] == f"person:candidate:{maya.id}"
+    # Someone new with nothing planned waits for approval, or sits below the fit line.
+    dan = page["people"][1]
+    assert dan["next_step_line"] == "Waiting for your approval"
+    leah = await session.get(Candidate, uuid.UUID(page["people"][0]["candidate_id"]))
+    assert leah is not None
+    leah.fit = 10
+    await session.commit()
+    again = (await client.get("/api/people", params={"stage": "new"})).json()
+    assert [p["next_step_line"] for p in again["people"]] == [
+        "Below the fit line",
+        "Waiting for your approval",
+    ]
 
     new = (await client.get("/api/people", params={"stage": "new"})).json()
     assert [p["name"] for p in new["people"]] == ["Leah Park", "Dan Ray"]

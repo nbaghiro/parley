@@ -17,7 +17,7 @@ import {
     waitForDecisions,
     expectStatus,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* A search on Autopilot, end to end with nothing to approve until someone is interested: the
    recruiter switches the search to Autopilot from its header and starts it; the SearchWorkflow

@@ -474,8 +474,8 @@ OUTREACH_PEOPLE = [
         83,
         "elena.petrova@catchall.tallypay.example",
     ),
-    # Approved with an intro waiting, but written to from another search last month, so it
-    # can't be sent from this one.
+    # Approved with an intro waiting, and written to from an earlier search three weeks ago. Her
+    # sheet shows both searches; nothing holds the intro back (no cross-search check is built).
     Sketch(
         "Ines Moreau",
         "Senior Backend Engineer",
@@ -1304,7 +1304,7 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
             timedelta(minutes=50),
         ),
         (
-            "Here's an intro for Ines. You wrote to her from your ledger search last month.",
+            "Here's an intro for Ines. You wrote to her from your ledger search three weeks ago.",
             ines_intro,
             timedelta(minutes=40),
         ),

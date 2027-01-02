@@ -15,7 +15,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -285,14 +285,17 @@ async def test_a_draft_retried_after_it_committed_is_written_once(
     real = work.write_step
     calls = {"n": 0}
 
-    async def lost_after_commit(*args: Any, **kwargs: Any) -> Any:
-        calls["n"] += 1
-        drafted = await real(*args, **kwargs)
-        if calls["n"] == 1:
-            raise RuntimeError("The worker died after the draft was committed.")
-        return drafted
+    def lost_after_commit[**P, R](real: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+        async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            calls["n"] += 1
+            drafted = await real(*args, **kwargs)
+            if calls["n"] == 1:
+                raise RuntimeError("The worker died after the draft was committed.")
+            return drafted
 
-    monkeypatch.setattr(work, "write_step", lost_after_commit)
+        return wrapper
+
+    monkeypatch.setattr(work, "write_step", lost_after_commit(real))
     setup = await outreach.ready(session, make_user, autonomy="everything")
     c = await approved(session, flow, setup)
     await eventually(lambda: asyncio.sleep(0, calls["n"]), lambda n: n == 1)
@@ -524,13 +527,18 @@ async def test_a_check_in_whose_draft_failed_is_still_written_as_a_check_in(
     real = work.write_step
     asked: list[str] = []
 
-    async def writer_down_five_times(*args: Any, instructions: str = "", **kwargs: Any) -> Any:
-        asked.append(instructions)
-        if len(asked) <= ATTEMPTS:
-            raise RuntimeError("The model is down.")
-        return await real(*args, instructions=instructions, **kwargs)
+    def writer_down_five_times[**P, R](
+        real: Callable[P, Awaitable[R]],
+    ) -> Callable[P, Awaitable[R]]:
+        async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            asked.append(str(kwargs.get("instructions", "")))
+            if len(asked) <= ATTEMPTS:
+                raise RuntimeError("The model is down.")
+            return await real(*args, **kwargs)
 
-    monkeypatch.setattr(work, "write_step", writer_down_five_times)
+        return wrapper
+
+    monkeypatch.setattr(work, "write_step", writer_down_five_times(real))
     await flow.skip(91 * DAY)
     for _ in range(ATTEMPTS):
         await flow.skip(timedelta(minutes=2))
@@ -550,7 +558,7 @@ async def test_a_day_job_that_fails_doesnt_stop_the_others(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    async def model_down(*args: Any, **kwargs: Any) -> Any:
+    async def model_down(*args: object, **kwargs: object) -> NoReturn:
         raise RuntimeError("The model is down.")
 
     monkeypatch.setattr(morning, "write", model_down)

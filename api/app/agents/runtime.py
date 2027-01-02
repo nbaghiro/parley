@@ -168,13 +168,16 @@ class RunInputs:
     confident: bool = False
     # A sourcing round: its key, whether it (or an earlier attempt) searched People Data Labs,
     # the outcome per candidate it scored, the credit proposals it asked, and what the search
-    # found that hasn't been added yet.
+    # found that hasn't been added yet. `no_match` is a search PDL answered with nobody, and
+    # `pdl_out_of_credits` one it refused because Parley's account had no credits left.
     round: str | None = None
     searched: bool = False
     searched_before: bool = False
     scored: dict[str, str] = field(default_factory=dict)
     proposals: list[str] = field(default_factory=list)
     hits: dict[str, PersonHit] = field(default_factory=dict)
+    no_match: bool = False
+    pdl_out_of_credits: bool = False
 
     def progress(self) -> Json:
         """A sourcing round's progress, copied onto its ledger row at each committed step, so

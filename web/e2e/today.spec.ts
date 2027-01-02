@@ -6,6 +6,7 @@ import {
     activityOf,
     contactedCandidate,
     eventually,
+    gmailSent,
     newAccount,
     openAs,
     openDecisions,
@@ -29,7 +30,7 @@ import {
     searchesOf,
     send,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Today, and the recruiter's day run by DayWorkflow from its Temporal schedule (triggered here
    through POST /api/dev/day rather than waiting for `brief_at`): where Today's cards and
@@ -134,6 +135,13 @@ test("the day's run writes the morning brief on Today and emails the digest", as
     test.slow();
     const { account, search } = await readyRecruiter(request, { target: 20 });
     await sourced(request, account, search.id, 2);
+    // The round has finished proposing, so the digest counts everyone it proposed.
+    await eventually(
+        () => turnsOf(request, account, search.id),
+        (turns) => turns.some((t) => t.kind === "update" && t.body.includes("above your line")),
+        60_000,
+        "the round's update",
+    );
     await openAs(page, account, "/");
     await expect(todayHeading(page, account.name)).toBeVisible();
 
@@ -160,6 +168,28 @@ test("the day's run writes the morning brief on Today and emails the digest", as
     await sidebar(page).getByRole("link", { name: "Activity", exact: true }).click();
     await expect(page.getByRole("main")).toContainText("Emailed you the daily digest");
     await expect(page.getByRole("main")).toContainText("Wrote the morning brief");
+
+    // The digest itself, as it arrives: to the recruiter, one per day, with the counts Needs
+    // you shows and a link that opens Parley.
+    const digests = (await gmailSent(request, account)).filter(
+        (e) => e.candidate_id === null && e.subject.startsWith("Parley, "),
+    );
+    expect(digests).toHaveLength(1);
+    const digest = must(digests[0]);
+    expect(digest.to).toBe(account.email);
+    expect(digest.subject).toMatch(/^Parley, [A-Z][a-z]+day \d{1,2} [A-Z][a-z]+$/);
+    expect(digest.text).toContain(`${search.title}: 0 contacted, 0 replied`);
+    const toReview = Number(must(/^People to review: (\d+)$/m.exec(digest.text))[1]);
+    expect(toReview).toBeGreaterThanOrEqual(2);
+    const link = must(/^Open Parley: (\S+)$/m.exec(digest.text))[1];
+    await page.goto(must(link));
+    await expect(todayHeading(page, account.name)).toBeVisible();
+    await sidebar(page)
+        .getByRole("link", { name: /^Needs you/ })
+        .click();
+    await expect(
+        page.getByRole("tablist", { name: "Kinds" }).getByRole("tab", { name: /^People/ }),
+    ).toHaveText(`People${String(toReview)}`);
 });
 
 /** A search where the recruiter skipped nine of the people proposed, and the day's run has

@@ -1,6 +1,7 @@
 import {
     expect,
     test,
+    act,
     eventually,
     expectStatus,
     holds,
@@ -20,13 +21,15 @@ import {
     turnOnPeopleSearch,
     waitForDecisions,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* What a sourcing round says when it can't do its job: a search that has spent its provider
    credits gets a suggestion to raise the allowance, and once it's raised the next round
-   proposes people. People Data Labs failing (down, or refusing Parley's own key) is Parley's to
-   fix, so it's logged, not shown to the recruiter, costs no credits, and the next round tries
-   again. */
+   proposes people. A plan People Data Labs matches no one to says so, and widening it finds
+   people. People Data Labs failing (down, or refusing Parley's own key) is Parley's to fix, so
+   it's logged, not shown to the recruiter, costs no credits, and the next round tries again;
+   when Parley's PDL account is out of credits for the month the round also says why it found
+   no one. A rate limit is waited out and asked again in the same round. */
 
 test("a search out of provider credits stops and suggests raising them; Accept raises them", async ({
     page,
@@ -80,7 +83,89 @@ test("a search out of provider credits stops and suggests raising them; Accept r
     await expect(personCard(page, must(proposed[0]).person_name)).toBeVisible();
 });
 
-for (const mode of ["unreachable", "refused"] as const) {
+test("a search that finds no one says so; widening the location and Find more finds people", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { line: 50 });
+    const criteria = (await searchOf(request, account, search.id)).brief.criteria.value;
+    await act(request, account, "edit_section", `plan:search:${search.id}`, {
+        section: "criteria",
+        value: { ...criteria, locations: ["Halifax"] },
+    });
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
+    const plan = planCard(page, search.title);
+    await plan.getByRole("button", { name: "Start search" }).click();
+    await expectStatus(page, /^Running/);
+    const update = parleyTurns(page, "update").filter({
+        hasText: "People Data Labs found no one who matches this plan.",
+    });
+    await expect(update).toHaveCount(1, { timeout: 30_000 });
+    expect(await peopleIn(request, account, search.id)).toHaveLength(0);
+
+    const who = plan.getByRole("region", { name: "Who to look for", exact: true });
+    await who.getByRole("button", { name: "Edit who to look for" }).click();
+    await who.getByLabel("Locations", { exact: true }).fill("Halifax\nToronto");
+    await who.getByRole("button", { name: "Save" }).click();
+    await expect(who).toContainText("Toronto");
+    await page.getByRole("button", { name: "Find more people like the ones I approved" }).click();
+    await page.getByLabel("Message Parley").press("Enter");
+    await replied(page);
+    const [first] = await waitForDecisions(
+        request,
+        account,
+        "person",
+        1,
+        { search: search.id },
+        60_000,
+    );
+    await expect(
+        parleyTurns(page, "update").filter({ hasText: /above your line and waiting for you/ }),
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(
+        thread(page)
+            .getByRole("button", { name: must(first).person_name, exact: true })
+            .first(),
+    ).toBeVisible();
+    // The note about the narrower plan stays as it was; it isn't repeated.
+    await expect(update).toHaveCount(1);
+});
+
+test("a rate limit from People Data Labs is waited out and the same round finds people", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { line: 50 });
+    await turnOnPeopleSearch(request, account, "rate-limited");
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: search.title }).click();
+    await planCard(page, search.title).getByRole("button", { name: "Start search" }).click();
+    await expectStatus(page, /^Running/);
+    const [first] = await waitForDecisions(
+        request,
+        account,
+        "person",
+        1,
+        { search: search.id },
+        60_000,
+    );
+    await expect(
+        parleyTurns(page, "update").filter({ hasText: /above your line and waiting for you/ }),
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(
+        thread(page)
+            .getByRole("button", { name: must(first).person_name, exact: true })
+            .first(),
+    ).toBeVisible();
+    await expect(parleyTurns(page, "update").filter({ hasText: "People Data Labs" })).toHaveCount(
+        0,
+    );
+});
+
+for (const mode of ["unreachable", "refused", "out-of-credits"] as const) {
     test(`a round while People Data Labs is ${mode} adds no one and spends nothing; Find more once it's back brings people onto a card`, async ({
         page,
         request,
@@ -104,6 +189,12 @@ for (const mode of ["unreachable", "refused"] as const) {
         expect(
             await openDecisions(request, account, { kind: "proposal", search: search.id }),
         ).toHaveLength(0);
+        // Parley's own account out of credits is why no one was found, so the recruiter hears
+        // it once; an outage or a refused key isn't theirs to know about.
+        const outOfCredits = parleyTurns(page, "update").filter({
+            hasText: "People Data Labs has no credits left on Parley's account this month",
+        });
+        await expect(outOfCredits).toHaveCount(mode === "out-of-credits" ? 1 : 0);
 
         await turnOnPeopleSearch(request, account, "on");
         await page

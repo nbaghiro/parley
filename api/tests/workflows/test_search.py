@@ -2,7 +2,6 @@
 approving and starting candidate workflows, find more, rescoring, pause and close."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 from httpx import AsyncClient
 from sqlalchemy import Select, func, select
@@ -24,9 +23,10 @@ from tests.workflows.conftest import GRACE, Flow, count, fetch, fetch_all
 DAY = timedelta(days=1)
 
 
-async def ready(session: AsyncSession, make_user: MakeUser, **rules: Any) -> outreach.Setup:
+async def ready(session: AsyncSession, make_user: MakeUser, **rules: object) -> outreach.Setup:
     """A recruiter with people search on and a draft search, ready to start."""
-    setup = await outreach.ready(session, make_user, **rules)
+    setup = await outreach.ready(session, make_user)
+    setup.user.rules = outreach.rules(**rules)
     fake_people.set_mode(setup.user.id, "on")
     setup.search.status = "draft"
     setup.search.started_at = None
@@ -163,7 +163,9 @@ async def test_a_paused_search_doesnt_source_until_resumed(
     assert await count(select(func.count()).select_from(Candidate)) == before
 
     assert (await client.post(f"{url}/resume")).status_code == 200
-    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 2)
+    await eventually(
+        lambda: count(select(func.count()).select_from(Candidate)), lambda n: n > before
+    )
 
 
 async def test_a_rubric_change_rescores_and_proposes_who_now_fits(

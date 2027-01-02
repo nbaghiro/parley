@@ -48,7 +48,7 @@ import { useFinishSignIn } from "./finish";
 import { GoogleButton, OrDivider } from "./GoogleButton";
 
 /** What sign-in shows when sign-up found the address already has an account. */
-export const ACCOUNT_EXISTS =
+const ACCOUNT_EXISTS =
     "There's already an account for this address. Sign in with its password, or use Forgot password to set a new one.";
 
 type Mode = "signin" | "signup" | "reset";
@@ -366,7 +366,10 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
                     : "confirm your address and sign in";
         const [label, working] =
             purpose === "reset"
-                ? ["Set password and sign in", "Setting your password"]
+                ? [
+                      authed ? "Set new password" : "Set password and sign in",
+                      "Setting your password",
+                  ]
                 : mode === "signup"
                   ? ["Create account", "Creating your account"]
                   : ["Sign in", "Signing in"];
@@ -393,6 +396,14 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
                         <button type="button" className={plainButton} onClick={changeAddress}>
                             Use a different email
                         </button>
+                        {mode === "reset" && authed ? (
+                            <>
+                                {" · "}
+                                <Link to="/settings" className={linkClass}>
+                                    Back to Settings
+                                </Link>
+                            </>
+                        ) : null}
                     </>
                 }
             >
@@ -508,13 +519,17 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
         mode === "signup"
             ? "Create your account"
             : mode === "reset"
-              ? "Reset your password"
+              ? authed
+                  ? "Change your password"
+                  : "Reset your password"
               : "Sign in";
     const lede =
         mode === "signup"
             ? `Start your ${String(PLAN.trialDays)}-day trial with Google or your work email.`
             : mode === "reset"
-              ? "Enter the email you sign in with. We'll send you a code, then you can choose a new password."
+              ? authed
+                  ? "We'll send a code to your email, then you can choose a new password."
+                  : "Enter the email you sign in with. We'll send you a code, then you can choose a new password."
               : "Welcome back. Continue with Google, or sign in with your email and password.";
 
     return (

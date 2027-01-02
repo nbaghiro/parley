@@ -1,5 +1,5 @@
 import { expect, test } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Every link on the public site, signed out, on the real stack. Starting from the home page (and
    the hidden videos page), it follows each same-site link it finds and checks that the page opens

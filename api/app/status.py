@@ -49,10 +49,20 @@ def join_words(items: list[str], shown: int | None = None) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
-def step_line(step: NextStep | None, name: str, tz: str, now: datetime | None = None) -> str:
-    """One candidate's next step, for the person sheet and the People list."""
+def step_line(
+    step: NextStep | None,
+    name: str,
+    tz: str,
+    now: datetime | None = None,
+    *,
+    proposed: bool | None = None,
+) -> str:
+    """One candidate's next step, for the person sheet and the People list. `proposed` is given
+    for someone still new: with nothing planned, they wait for approval or sit below the line."""
     first = first_name(name)
     if step is None:
+        if proposed is not None:
+            return "Waiting for your approval" if proposed else "Below the fit line"
         return "Nothing planned"
     if step.kind == "none":
         return step.label or "Nothing planned"

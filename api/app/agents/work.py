@@ -214,7 +214,44 @@ async def post_round(
             run_id=ctx.run_id,
         )
         posted = posted or turn.id
+    note = _search_note(ctx, search)
+    if note is not None and not scored:
+        body, note_key = note
+        turn = await turns.write_turn(
+            session,
+            user_id=search.user_id,
+            search_id=search.id,
+            speaker="parley",
+            kind="update",
+            body=body,
+            key=note_key,
+            run_id=ctx.run_id,
+        )
+        posted = posted or turn.id
     return posted
+
+
+def _search_note(ctx: RunContext, search: Search) -> tuple[str, str] | None:
+    """What to say about a people search that found nobody, and the key that says it once: once
+    a month while PDL has no credits, and once for each version of the plan that matches no
+    one."""
+    if ctx.inputs.pdl_out_of_credits:
+        month = datetime.now(UTC).strftime("%Y-%m")
+        body = (
+            "People Data Labs has no credits left on Parley's account this month, so I can't "
+            "look for new people right now. I'll try again at the next round, and you can still "
+            "add people from LinkedIn here."
+        )
+        return body, f"pdl-credits:{search.id}:{month}"
+    if ctx.inputs.no_match:
+        brief = search.brief
+        version = max((s.at for s in (brief.role, brief.criteria) if s.at), default=None)
+        body = (
+            "People Data Labs found no one who matches this plan. Widen the titles, locations or "
+            "must-haves on the plan, then ask me to find more."
+        )
+        return body, f"no-match:{search.id}:{version.isoformat() if version else ''}"
+    return None
 
 
 @dataclass
@@ -334,6 +371,8 @@ async def _score_the_rest(
                 searched_before=True,
                 scored=dict(ctx.inputs.scored),
                 proposals=list(ctx.inputs.proposals),
+                no_match=ctx.inputs.no_match,
+                pdl_out_of_credits=ctx.inputs.pdl_out_of_credits,
             ),
         )
         await _run(ctx, SOURCER, search, source_trigger(search, [], [str(c.id) for c in before]))

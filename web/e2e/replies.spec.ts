@@ -27,7 +27,7 @@ import {
     firstName,
     holds,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Replies, through the whole stack: the fake Gmail delivers the person's reply, the mailbox is
    read, the CandidateWorkflow has the Writer classify it (FakeLLM reads plain phrases) and acts
@@ -179,6 +179,8 @@ test("not now is answered alone and a check-in is scheduled while a step is left
 
     const [answer] = await waitForSent(request, account, candidateId, 2);
     expect(must(answer).text).toContain("checked back in a few months");
+    // It replies to their email, not to Parley's intro.
+    expect(must(answer).in_reply_to).toMatch(/@mail\.example>$/);
     const row = await waitForCandidate(
         request,
         account,
@@ -191,7 +193,20 @@ test("not now is answered alone and a check-in is scheduled while a step is left
     expect(row.next_step_line).not.toBe("");
 
     await openAs(page, account, `/people?candidate=${candidateId}`);
-    await expect(personSheet(page).getByTestId("next-step")).toContainText(row.next_step_line);
+    const sheet = personSheet(page);
+    const next = sheet.getByTestId("next-step");
+    await expect(next).toContainText(row.next_step_line);
+    await expect(next).toContainText(/^Checking in with /);
+
+    // Send now brings the check-in forward, written as one, on the same thread.
+    await sheet.getByRole("button", { name: "Send now" }).click();
+    await expect(sheet.getByRole("status")).toHaveText("Sending now.");
+    const [checkIn, earlier] = await waitForSent(request, account, candidateId, 3);
+    expect(must(checkIn).thread_id).toBe(must(earlier).thread_id);
+    expect(must(checkIn).text).not.toContain("follow up on my note");
+    expect(must(checkIn).text).toContain("checking in");
+    await page.reload();
+    await expect(personSheet(page).getByTestId("next-step")).not.toContainText("Checking in");
 });
 
 test("not now after the last step is answered alone and nothing is promised later", async ({
@@ -336,8 +351,8 @@ test("interest becomes a hand-off: Needs you, an update in the thread, an email 
         1,
     );
 
-    // On Needs you, first, under Handed to you.
-    await page.goto("/needs");
+    // On Needs you, first, under Handed to you: the note's link opens it.
+    await page.goto(must(/https?:\/\/\S+\/needs\b/.exec(must(notes[0]).text))[0]);
     await page.getByRole("tab", { name: /^Handed to you/ }).click();
     const card = personCard(page, name);
     await expect(card).toContainText("Handed to you");

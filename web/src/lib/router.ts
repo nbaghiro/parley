@@ -157,9 +157,39 @@ function snapshot(): string {
     return window.location.pathname + window.location.search;
 }
 
+type LeaveGuard = (leave: () => void) => void;
+
+let leaveGuard: LeaveGuard | null = null;
+
+/** While a page has unsaved edits, leaving it for another page (a link, Connect Gmail) goes
+    through `guard`, which calls `leave` once the recruiter agrees. Answers the release. */
+export function guardLeaving(guard: LeaveGuard): () => void {
+    leaveGuard = guard;
+    return () => {
+        if (leaveGuard === guard) leaveGuard = null;
+    };
+}
+
+/** Runs `action`, which leaves the page, once any guard on it agrees. */
+export function leaveThen(action: () => void): void {
+    if (leaveGuard) leaveGuard(action);
+    else action();
+}
+
 export function navigate(to: string, options: { replace?: boolean } = {}): void {
     if (to === snapshot()) return;
     const from = window.location.pathname;
+    // Redirects (replace) are the app's own, such as a sign-out, and aren't asked about.
+    if (!options.replace && new URL(to, window.location.href).pathname !== from) {
+        leaveThen(() => {
+            go(to, from, options);
+        });
+        return;
+    }
+    go(to, from, options);
+}
+
+function go(to: string, from: string, options: { replace?: boolean }): void {
     if (options.replace) window.history.replaceState(null, "", to);
     else window.history.pushState(null, "", to);
     emit();

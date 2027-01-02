@@ -7,7 +7,7 @@ import { resetSearches } from "@/lib/searches";
 import { resetThemeStore } from "@/ui/theme";
 import { AVERY, fakeApi, routes, type FakeTable } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;

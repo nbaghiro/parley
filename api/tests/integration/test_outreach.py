@@ -15,6 +15,7 @@ from app.providers.fake_outreach import FakeGmail
 from app.refusals import ActionRefused
 from app.shapes import Exclude, Footer, NextStep, QuietHours
 from app.signals import RecordingClient
+from app.status import when
 from app.tables import Activity, Candidate, Decision, Message, User
 from tests import outreach
 from tests.conftest import MakeUser
@@ -437,6 +438,10 @@ async def test_accepting_the_closing_note_leaves_out_excluded_people(
     await session.commit()
 
     ref = f"proposal:decision:{note.id}"
+    # Before Accept, the card names who gets the note and shows what it says.
+    [card] = (await client.get("/api/cards", params={"ref": ref})).json()
+    assert [n["name"] for n in card["notes"]] == ["Maya Okafor"]
+    assert "the Senior Backend Engineer, Payments role has been filled" in card["notes"][0]["body"]
     r = await client.post("/api/act", json={"verb": "accept", "ref": ref})
 
     assert r.status_code == 200, r.text
@@ -565,6 +570,10 @@ async def test_a_follow_up_waits_for_its_day(session: AsyncSession, make_user: M
     out = await sending.send_now(session, follow_up.id)
     assert out.check is not None
     assert out.check.name == "schedule"
+    # The card shows this reason as it is, so it says when the follow-up goes.
+    assert out.check.retry_at is not None
+    goes = when(out.check.retry_at, setup.user.rules.quiet_hours.tz)
+    assert out.check.reason == f"This follow-up waits for its day in the sequence and goes {goes}."
 
 
 async def test_an_invalid_address_cancels(session: AsyncSession, make_user: MakeUser) -> None:
@@ -657,3 +666,42 @@ async def test_send_now_isnt_offered_while_everything_is_paused(
     r = await client.post("/api/act", json={"verb": "send_now", "ref": ref})
     assert r.status_code == 200
     assert [s.workflow_id for s in sent.named("send_now")] == [f"candidate:{c.id}"]
+
+
+async def test_send_now_isnt_offered_while_quiet_hours_or_the_daily_limit_hold_it(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+) -> None:
+    """Send now doesn't skip the mailbox's limits, and the next step already says when the
+    email goes, so the button isn't there and a press from an older card says why."""
+    quiet, _ = outreach.quiet_now()
+    setup = await outreach.ready(session, make_user, quiet_hours=quiet)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup)
+    await outreach.message(session, setup, c, status="approved")
+    ref = f"person:candidate:{c.id}"
+
+    async def offered() -> bool:
+        [card] = (await client.get("/api/cards", params={"ref": ref})).json()
+        return bool(card["can_send_now"])
+
+    assert not await offered()
+    r = await client.post("/api/act", json={"verb": "send_now", "ref": ref})
+    assert r.status_code == 409
+    assert r.json()["detail"]["message"].startswith("It's within your quiet hours, so this goes")
+
+    rules = (await client.get("/api/settings")).json()
+    rules["quiet_hours"] = {"from": "00:00", "to": "00:00", "tz": "UTC"}
+    rules["daily_limit"] = 1
+    assert (await client.put("/api/settings", json=rules)).status_code == 200
+    assert await offered()
+    await session.refresh(setup.user)
+    other = await outreach.candidate(session, setup, name="Dan Ray")
+    gone = await outreach.message(session, setup, other, status="approved")
+    assert (await sending.send_now(session, gone.id)).outcome == "ready"
+    assert not await offered()
+    r = await client.post("/api/act", json={"verb": "send_now", "ref": ref})
+    assert r.status_code == 409
+    assert r.json()["detail"]["message"] == (
+        "You've reached today's limit of 1 email, so this goes tomorrow."
+    )
+    assert sent.named("send_now") == []

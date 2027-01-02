@@ -6,7 +6,7 @@
    "Not now" closes the reply without an answer.
 
    Keyboard, while the card has focus: A sends the answer (marks it sent, on LinkedIn), E edits
-   it. While editing, Ctrl+Enter (Cmd+Enter on a Mac) saves and Escape cancels. */
+   it, O opens the person's timeline. While editing, Ctrl+Enter (Cmd+Enter on a Mac) saves and Escape cancels. */
 
 import { useContext, useId, useRef, useState, type KeyboardEvent } from "react";
 
@@ -145,10 +145,16 @@ export function ReplyCard({ card: reply, act }: CardProps<CardOf<"reply">>) {
             event.preventDefault();
             event.stopPropagation();
             startEditing();
+        } else if (isPlainKey(event.nativeEvent, "o") && openable) {
+            event.preventDefault();
+            event.stopPropagation();
+            openCandidate(openable);
         }
     }
 
-    const shortcuts = [can.send ? "A" : null, can.edit ? "E" : null].filter(Boolean).join(" ");
+    const shortcuts = [can.send ? "A" : null, can.edit ? "E" : null, openable ? "O" : null]
+        .filter(Boolean)
+        .join(" ");
     const first = firstName(reply.candidate.name) || reply.candidate.name;
     const linkedin = reply.channel === "linkedin";
 
@@ -322,7 +328,7 @@ export function ReplyCard({ card: reply, act }: CardProps<CardOf<"reply">>) {
                 </p>
             ) : null}
 
-            {confirmTakeOver ? (
+            {confirmTakeOver && can.takeOver ? (
                 <footer className="flex flex-wrap items-center gap-2 border-t border-line py-2.5 pr-3 pl-4">
                     <span className="mr-auto text-[13px] text-ink">
                         Take over from Parley? It stops follow-ups and won't answer {first} for you.

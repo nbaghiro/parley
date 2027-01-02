@@ -47,6 +47,7 @@ import {
     roleLine,
     stageNote,
 } from "./people";
+import { rubricShares } from "./plan";
 import { CardEventsContext, CardPlacementContext, type CardProps } from "./types";
 
 type Verb =
@@ -300,7 +301,12 @@ export function PersonCard({ card: person, act }: CardProps<Person>) {
             onKeyDown={onCardKey}
             className="outline-none focus-visible:ring-2 focus-visible:ring-acc"
         >
-            <header className={cx("flex items-center gap-3 px-4 py-3", status.need && "bg-hl")}>
+            <header
+                className={cx(
+                    "flex items-center gap-3 px-4 py-3 max-sm:flex-wrap",
+                    status.need && "bg-hl",
+                )}
+            >
                 <Avatar name={person.name} seed={person.candidate_id} />
                 <div className="min-w-0 flex-1">
                     <b className="block truncate text-[14px] font-semibold">{person.name}</b>
@@ -308,7 +314,9 @@ export function PersonCard({ card: person, act }: CardProps<Person>) {
                         {roleLine(person.profile)}
                     </span>
                 </div>
-                <Pill tone={status.need ? "need" : "neutral"}>{status.text}</Pill>
+                <span className="max-sm:order-last max-sm:w-full max-sm:pl-[42px]">
+                    <Pill tone={status.need ? "need" : "neutral"}>{status.text}</Pill>
+                </span>
                 <FitScore score={person.fit} />
             </header>
             <NextStepBar person={person} busy={busy} run={run} />
@@ -567,6 +575,7 @@ const RESULT_STYLE: Record<
 function Details({ person, compact = false }: { person: Person; compact?: boolean }) {
     const why = person.reason || person.profile.summary;
     const { career, skills } = person.profile;
+    const shares = rubricShares(person.verdicts);
     return (
         <>
             {why && !compact ? (
@@ -616,7 +625,7 @@ function Details({ person, compact = false }: { person: Person; compact?: boolea
                                     )}
                                     <span className="text-xs whitespace-nowrap text-faint">
                                         {resultLabel(v.result)}
-                                        <span className="ml-1.5 font-mono">{v.weight}%</span>
+                                        <span className="ml-1.5 font-mono">{shares[i]}%</span>
                                     </span>
                                 </li>
                             );

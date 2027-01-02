@@ -3,6 +3,7 @@
    discard, cancel; LinkedIn: copy_open, mark_sent. The API's `can_*` flags say what's allowed. */
 
 import type { CardOf } from "@/lib/api/conversation";
+import { whenLabel } from "@/thread/days";
 
 import { EMAIL_LABELS, type EmailStatus } from "./people";
 
@@ -97,69 +98,45 @@ export function draftVia(d: Pick<Draft, "channel" | "from">): string {
     return d.from ? `from ${d.from}` : "Gmail not connected";
 }
 
-function sameDay(a: Date, b: Date): boolean {
-    return (
-        a.getFullYear() === b.getFullYear() &&
-        a.getMonth() === b.getMonth() &&
-        a.getDate() === b.getDate()
-    );
-}
-
-/** "2:30 PM" today, "tomorrow at 8:30 AM", "Dec 2 at 8:30 AM" later, in the browser's time zone. */
-export function whenLabel(iso: string, now: Date = new Date()): string {
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "";
-    const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    if (sameDay(date, now)) return time;
-    const tomorrow = new Date(now);
-    tomorrow.setDate(now.getDate() + 1);
-    if (sameDay(date, tomorrow)) return `tomorrow at ${time}`;
-    const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
-    if (date.getFullYear() !== now.getFullYear()) opts.year = "numeric";
-    return `${date.toLocaleDateString("en-US", opts)} at ${time}`;
-}
-
-export const PAUSED = "It's paused, so it waits until you resume.";
-
-/** Why an approved email is being held, by the send check that held it (api/app/checks.py). */
-export const HELD_REASONS: Partial<Record<NonNullable<Draft["held"]>, string>> = {
-    quiet_hours: "It's within your quiet hours.",
-    daily_limit: "Today's sending limit is reached.",
-    gmail: "It's waiting for Gmail.",
-    schedule: "It goes on its day in the sequence.",
-    paused: PAUSED,
-};
-
 /** The footer's status line. */
 export function draftStatusLine(
     d: Pick<
         Draft,
-        "channel" | "status" | "due_at" | "sent_at" | "from" | "problem" | "held" | "guard"
+        | "channel"
+        | "status"
+        | "due_at"
+        | "sent_at"
+        | "from"
+        | "problem"
+        | "held"
+        | "held_reason"
+        | "guard"
     >,
     now: Date = new Date(),
 ): { text: string; tone: "good" | "bad" | "neutral" | "need" } {
     if (d.status === "sent") {
         const at = d.sent_at ? whenLabel(d.sent_at, now) : "";
         if (d.channel === "linkedin")
-            return { text: at ? `Marked sent ${atPhrase(at)}` : "Marked sent", tone: "good" };
-        return { text: at ? `Sent ${atPhrase(at)}` : "Sent", tone: "good" };
+            return { text: at ? `Marked sent ${at}` : "Marked sent", tone: "good" };
+        return { text: at ? `Sent ${at}` : "Sent", tone: "good" };
     }
     if (d.status === "cancelled") return { text: "Discarded. Nothing was sent.", tone: "neutral" };
     if (d.status === "sending") return { text: "Sending now.", tone: "good" };
     if (d.status === "approved") {
         // Something that would stop it now (Gmail needs reconnecting, say) comes first.
         if (d.problem) return { text: `Approved. ${d.problem}`, tone: "bad" };
-        // The time a pause holds it until is only when Parley looks again.
-        if (d.held === "paused")
-            return { text: `Approved. ${PAUSED} Cancel stops it.`, tone: "neutral" };
-        const why = d.held ? HELD_REASONS[d.held] : undefined;
+        // The send check that holds it says why and when, in the API's words.
+        if (d.held_reason)
+            return {
+                text: `Approved. ${d.held_reason} Cancel stops it.`,
+                tone: d.held === "paused" ? "neutral" : "good",
+            };
         if (d.due_at && new Date(d.due_at).getTime() > now.getTime()) {
             return {
-                text: `Approved.${why ? ` ${why}` : ""} Sends ${atPhrase(whenLabel(d.due_at, now))}. Cancel stops it.`,
+                text: `Approved. Sends ${whenLabel(d.due_at, now)}. Cancel stops it.`,
                 tone: "good",
             };
         }
-        if (why) return { text: `Approved. ${why} Cancel stops it.`, tone: "good" };
         return {
             text: "Approved. Sending after a short grace period. Cancel stops it.",
             tone: "good",
@@ -176,11 +153,6 @@ export function draftStatusLine(
         return { text: "Connect Gmail in Settings to send this.", tone: "bad" };
     if (d.channel === "linkedin") return { text: "You send this one on LinkedIn.", tone: "need" };
     return { text: "Waiting for your approval", tone: "need" };
-}
-
-/** "at 2:30 PM" or "tomorrow at 8:30 AM", whichever reads right after a verb. */
-export function atPhrase(when: string): string {
-    return /^(tomorrow|[A-Z][a-z]{2} \d)/.test(when) ? when : `at ${when}`;
 }
 
 interface DraftEdit {

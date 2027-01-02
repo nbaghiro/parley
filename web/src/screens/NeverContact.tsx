@@ -2,7 +2,7 @@
    spam complaints land here on their own and stay; the recruiter can add an address or a
    LinkedIn profile by hand and lift the ones they added. Every send is checked against it. */
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
     REASON_LABELS,
@@ -32,6 +32,7 @@ export function NeverContactList() {
     const [busy, setBusy] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [done, setDone] = useState<string | null>(null);
+    const input = useRef<HTMLInputElement>(null);
 
     const load = useCallback(() => {
         let live = true;
@@ -83,6 +84,8 @@ export function NeverContactList() {
             await removeNeverContact(block.id);
             setBlocks((all) => all.filter((b) => b.id !== block.id));
             setDone(`${block.value} is off the list.`);
+            // The row that held the focused Remove is gone; the input is where to go on from.
+            input.current?.focus();
         } catch (e) {
             setError(describeError(e, `${block.value} couldn't be removed. Try again.`));
         } finally {
@@ -179,6 +182,7 @@ export function NeverContactList() {
                         Email address or LinkedIn profile URL
                     </label>
                     <input
+                        ref={input}
                         id={inputId}
                         value={value}
                         placeholder="name@company.com or linkedin.com/in/..."

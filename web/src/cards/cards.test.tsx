@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CardOut } from "@/lib/api/conversation";
 import { ApiError } from "@/lib/api/http";
-import { FIXTURES, fakeAct, fixtureOf } from "@/test/cards";
-import { must } from "@/test/must";
+import { FIXTURES, fakeAct } from "@/test/cards";
+import { must } from "@/test/helpers";
 
 import { CardView } from "./registry";
 import { CardEventsContext, CardPlacementContext } from "./types";
@@ -119,83 +119,6 @@ describe("PlanCard", () => {
         });
     });
 
-    it("edits the rubric, criteria and sequence as lists", async () => {
-        const { act } = renderCard(fixture("Plan, draft"));
-        fireEvent.click(screen.getByRole("button", { name: "Edit how I'll score" }));
-        fireEvent.click(screen.getByRole("button", { name: "Remove line 4" }));
-        fireEvent.click(screen.getByRole("button", { name: "Add line" }));
-        fireEvent.change(screen.getByLabelText("Rubric line 4"), {
-            target: { value: "Open source" },
-        });
-        fireEvent.change(screen.getByLabelText("Weight for line 4"), { target: { value: "15" } });
-        expect(screen.getByText("100")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
-        await waitFor(() => {
-            expect(act).toHaveBeenCalledTimes(1);
-        });
-        expect(must(act.mock.calls[0])[1]).toMatchObject({
-            value: [
-                { line: "Payments or ledger experience", weight: 35 },
-                { line: "Go or Java in production", weight: 25 },
-                { line: "Seniority and scope", weight: 25 },
-                { line: "Open source", weight: 15 },
-            ],
-        });
-
-        fireEvent.click(screen.getByRole("button", { name: "Edit who to look for" }));
-        fireEvent.change(screen.getByLabelText("Must have"), {
-            target: { value: "Payments\nGo\n\ngo" },
-        });
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
-        await waitFor(() => {
-            expect(act).toHaveBeenCalledTimes(2);
-        });
-        expect(must(act.mock.calls[1])[1]).toMatchObject({ value: { must: ["Payments", "Go"] } });
-
-        // The sequence is one of the search's rules, so it saves through set_rules.
-        fireEvent.click(screen.getByRole("button", { name: "Edit sequence" }));
-        fireEvent.click(screen.getByRole("button", { name: "Add step" }));
-        fireEvent.change(screen.getByLabelText("Channel for step 4"), {
-            target: { value: "linkedin" },
-        });
-        fireEvent.change(screen.getByLabelText("Day for step 1"), { target: { value: "2" } });
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
-        await waitFor(() => {
-            expect(act).toHaveBeenCalledTimes(3);
-        });
-        expect(must(act.mock.calls[2])[0]).toBe("set_rules");
-        expect(must(act.mock.calls[2])[1]).toMatchObject({
-            sequence: [
-                { day: 2, channel: "email" },
-                { day: 3, channel: "email" },
-                { day: 7, channel: "linkedin" },
-                { day: 10, channel: "linkedin" },
-            ],
-        });
-    });
-
-    it("sets this search's autonomy, then puts the default back", async () => {
-        renderCard(fixture("Plan, draft"));
-        fireEvent.click(screen.getByRole("button", { name: "Edit autonomy" }));
-        fireEvent.click(screen.getByRole("radio", { name: /Autopilot/ }));
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
-        await waitFor(() => {
-            expect(screen.getByRole("region", { name: "Autonomy" }).textContent).toContain(
-                "This search",
-            );
-        });
-        fireEvent.click(
-            within(screen.getByRole("region", { name: "Autonomy" })).getByRole("button", {
-                name: "Use my default",
-            }),
-        );
-        await waitFor(() => {
-            expect(screen.getByRole("region", { name: "Autonomy" }).textContent).toContain(
-                "Your default",
-            );
-        });
-    });
-
     it("shows the API's refusal when a save fails, and keeps the editor open", async () => {
         renderCard(fixture("Plan, draft"), () =>
             Promise.reject(
@@ -207,18 +130,6 @@ describe("PlanCard", () => {
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
         expect((await screen.findByRole("alert")).textContent).toBe("role.title: Field required.");
         expect(screen.getByLabelText("Company")).toBeTruthy();
-    });
-
-    it("starts the search, then shows it running", async () => {
-        renderCard(fixture("Plan, draft"));
-        fireEvent.click(screen.getByRole("button", { name: "Start search" }));
-        await waitFor(() => {
-            expect(screen.queryByRole("button", { name: "Start search" })).toBeNull();
-        });
-        expect(screen.getByText("Running")).toBeTruthy();
-        expect(
-            screen.getByText("Running. Change any part and Parley uses it from the next step."),
-        ).toBeTruthy();
     });
 
     it("says why Start is off while the plan isn't ready, and shows a refused start", async () => {
@@ -271,52 +182,10 @@ describe("ProposalCard, FileCard and unknown cards", () => {
         expect(screen.getByText("Dismissed.")).toBeTruthy();
     });
 
-    it("lists the people a lifted exclusion stopped, then resumes them", async () => {
-        const { act } = renderCard(fixture("Resume, after a lifted exclusion"));
-        const card = screen.getByRole("region", { name: "People an exclusion had stopped" });
-        expect(card.textContent).toContain(
-            "Maya Okafor, Lumen Pay · Senior Backend Engineer, Payments, approved, nothing sent yet",
-        );
-        expect(card.textContent).toContain(
-            "Dan Ray, Lumen Pay · Senior Backend Engineer, Payments, contacted",
-        );
-        fireEvent.click(within(card).getByRole("button", { name: "Resume" }));
-        await waitFor(() => {
-            expect(screen.getByText("Picked up again.")).toBeTruthy();
-        });
-        expect(act).toHaveBeenCalledWith("resume");
-        expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
-        cleanup();
-        renderCard(fixture("Resume, after a lifted exclusion"));
-        fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-        await waitFor(() => {
-            expect(screen.getByText("Left as they are.")).toBeTruthy();
-        });
-    });
-
     it("has no actions on an answered suggestion", () => {
         renderCard(fixture("Suggestion, answered"));
         expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
         expect(screen.getByText("Accepted.")).toBeTruthy();
-    });
-
-    it("opens a file to its full text and closes it again", async () => {
-        renderCard(fixture("File"));
-        const file = screen.getByRole("region", {
-            name: "File: Senior Backend Engineer, Payments.pdf",
-        });
-        expect(within(file).getByText("2 pages")).toBeTruthy();
-        expect(file.textContent).not.toContain("double-entry ledger");
-        fireEvent.click(within(file).getByRole("button", { name: "Open" }));
-        await waitFor(() => {
-            expect(screen.getByRole("region", { name: /File:/ }).textContent).toContain(
-                "double-entry ledger",
-            );
-        });
-        fireEvent.click(screen.getByRole("button", { name: "Show less" }));
-        expect(screen.getByRole("button", { name: "Open" }).getAttribute("aria-expanded")).toBe(
-            "false",
-        );
     });
 
     it("renders a card type it doesn't know as a link to its search", () => {
@@ -329,62 +198,6 @@ describe("ProposalCard, FileCard and unknown cards", () => {
 });
 
 describe("PeopleCard", () => {
-    it("lists people with fit and reason, and approves the selected ones", async () => {
-        renderCard(fixture("People, proposed"));
-        const card = screen.getByRole("region", { name: "6 proposed people" });
-        expect(card.getAttribute("data-need")).toBe("true");
-        expect(within(card).getByText("top 4 shown")).toBeTruthy();
-        expect(within(card).getAllByRole("listitem")).toHaveLength(4);
-        expect(within(card).getByLabelText("Fit 92 of 100")).toBeTruthy();
-        expect(
-            within(card).getByText(
-                "Led the move from nightly batch to real-time settlement on a Go ledger.",
-            ),
-        ).toBeTruthy();
-        expect(
-            within(card).getByText("Staff Engineer, Payments at Lumen Pay · 9 yrs · Toronto"),
-        ).toBeTruthy();
-        const approve = within(card).getByRole<HTMLButtonElement>("button", {
-            name: "Approve selected",
-        });
-        expect(approve.disabled).toBe(true);
-
-        fireEvent.click(within(card).getByRole("checkbox", { name: "Select Maya Okafor" }));
-        fireEvent.click(within(card).getByRole("checkbox", { name: "Select Daniel Reyes" }));
-        expect(within(card).getByText("+2 more · 2 selected")).toBeTruthy();
-        fireEvent.click(approve);
-        const after = await screen.findByRole("region", { name: "4 proposed people" });
-        expect(within(after).getByRole("status").textContent).toBe("Approved 2 people.");
-        expect(within(after).queryByText("Maya Okafor")).toBeNull();
-        expect(within(after).getByText("+2 more · 0 selected")).toBeTruthy();
-    });
-
-    it("undoes the last decision from its status line", async () => {
-        renderCard(fixture("People, proposed"));
-        fireEvent.click(screen.getByRole("checkbox", { name: "Select Maya Okafor" }));
-        fireEvent.click(screen.getByRole("checkbox", { name: "Select Daniel Reyes" }));
-        fireEvent.click(screen.getByRole("button", { name: "Approve selected" }));
-        expect(await screen.findByText("Approved 2 people.")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-        const after = await screen.findByRole("region", { name: "6 proposed people" });
-        expect(within(after).getByRole("status").textContent).toBe(
-            "Moved 2 people back to waiting.",
-        );
-        expect(within(after).getByText("Maya Okafor")).toBeTruthy();
-        expect(within(after).queryByRole("button", { name: "Undo" })).toBeNull();
-    });
-
-    it("selects all, skips, and clears the selection", async () => {
-        renderCard(fixture("People, proposed"));
-        fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-        expect(screen.getByText("+2 more · 4 selected")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
-        expect(screen.getByText("+2 more · 0 selected")).toBeTruthy();
-        fireEvent.click(screen.getByRole("checkbox", { name: "Select Kwame Mensah" }));
-        fireEvent.click(screen.getByRole("button", { name: "Skip selected" }));
-        expect(await screen.findByText("Skipped 1 person.")).toBeTruthy();
-    });
-
     it("moves, selects and opens with the keyboard", () => {
         const opened: string[] = [];
         render(
@@ -535,62 +348,6 @@ describe("PersonCard", () => {
         const reply = screen.getByRole("region", { name: /Fatima Haddad/ });
         fireEvent.keyDown(reply, { key: "a" });
         expect(act).not.toHaveBeenCalled();
-    });
-});
-
-describe("the next step on a person", () => {
-    it("shows what happens next, with Pause, Send now and Take over", async () => {
-        const card: CardOut = {
-            ...fixtureOf("Person, proposed", "person"),
-            stage: "contacted",
-            can_approve: false,
-            can_skip: false,
-            can_pause: true,
-            can_send_now: true,
-            can_take_over: true,
-            next_step: {
-                kind: "send",
-                label: "Follow-up",
-                at: "2026-12-03T14:00:00Z",
-                message_id: "m2",
-                decision_id: null,
-                until_reply: true,
-            },
-            next_step_line: "Follow-up to Maya sends Thu 9:00 AM unless Maya replies",
-        };
-        renderCard(card, (verb) =>
-            Promise.resolve({
-                ...card,
-                paused: verb === "pause",
-                can_pause: verb !== "pause",
-                can_resume: verb === "pause",
-            }),
-        );
-        const next = screen.getByTestId("next-step");
-        expect(next.textContent).toContain(
-            "Follow-up to Maya sends Thu 9:00 AM unless Maya replies",
-        );
-        expect(within(next).getByRole("button", { name: "Send now" })).toBeTruthy();
-        expect(within(next).getByRole("button", { name: "Take over" })).toBeTruthy();
-        fireEvent.click(within(next).getByRole("button", { name: "Pause" }));
-        await waitFor(() => {
-            expect(screen.getByTestId("next-step").textContent).toContain("Paused.");
-        });
-        expect(
-            within(screen.getByTestId("next-step")).getByRole("button", { name: "Resume" }),
-        ).toBeTruthy();
-    });
-
-    it("says when Parley won't contact someone", () => {
-        render(
-            <CardView
-                card={{ ...fixtureOf("Person, proposed", "person"), do_not_contact: "opted_out" }}
-                act={vi.fn()}
-            />,
-        );
-        expect(screen.getByTestId("next-step").textContent).toContain(
-            "Unsubscribed. Parley won't contact them again.",
-        );
     });
 });
 

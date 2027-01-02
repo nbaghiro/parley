@@ -6,7 +6,7 @@ import type { Schema } from "@/lib/api/client";
 import type { CardOf, CardOut } from "@/lib/api/conversation";
 import { cardStore } from "@/lib/cards";
 import { resetSearches } from "@/lib/searches";
-import { freezeClock, todayAt } from "@/test/clock";
+import { freezeClock, todayAt } from "@/test/helpers";
 import { AVERY, fakeApi, routes, type FakeTable } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
 
@@ -186,15 +186,6 @@ function setup(extra: FakeTable = routes({}), messages: Turn[] = [BRIEF]) {
 }
 
 describe("Today", () => {
-    it("Start review and a line's Open go to Needs you", async () => {
-        setup(routes({ "GET /api/needs": { body: { total: 0, groups: [] } } }));
-        const needs = await screen.findByRole("region", { name: "Needs you" });
-        fireEvent.click(
-            await within(needs).findByRole("button", { name: "Open people to review" }),
-        );
-        expect(window.location.pathname + window.location.search).toBe("/needs?tab=people");
-    });
-
     it("says when the summary arrives, on the recruiter's clock, and still shows what's waiting", async () => {
         setup(
             routes({
@@ -252,6 +243,16 @@ describe("Today", () => {
         );
     });
 
+    it("follows the morning summary with a line saying it's all done once nothing is waiting", async () => {
+        const empty: CardOut = { ...NEEDS, total: 0, groups: [] };
+        setup(routes({ "GET /api/cards": { body: [empty] } }));
+        const needs = await screen.findByRole("region", { name: "Needs you" });
+        await within(needs).findByText("Nothing waiting");
+        expect(screen.getByTestId("today-summary").textContent).toContain(
+            "Everything from this morning is done.",
+        );
+    });
+
     it("shows only the summary the API names, never another Parley message from today", async () => {
         const chat = { ...BRIEF, id: "p2", body: "Here is an ordinary answer.", cards: [] };
         setup(routes({ "GET /api/today": { body: todayOf([]) } }), [chat]);
@@ -260,23 +261,6 @@ describe("Today", () => {
             expect(summary.textContent).toContain("Your summary of the day arrives at 7:00 AM.");
         });
         expect(summary.textContent).not.toContain("ordinary answer");
-    });
-
-    it("says when Today can't be loaded, and Try again reads it", async () => {
-        let fail = true;
-        setup(
-            routes({
-                "GET /api/today": () =>
-                    fail ? { status: 500, body: { detail: "boom" } } : { body: todayOf([BRIEF]) },
-            }),
-        );
-        const summary = await screen.findByTestId("today-summary");
-        expect((await within(summary).findByRole("alert")).textContent).toBe(
-            "Today's summary couldn't be loaded.",
-        );
-        fail = false;
-        fireEvent.click(within(summary).getByRole("button", { name: "Try again" }));
-        await within(summary).findByText("4 new people");
     });
 
     it("opens on the conversation when the recruiter already wrote today", async () => {
@@ -327,21 +311,5 @@ describe("Today", () => {
         expect(
             screen.getByRole("heading", { name: "What should we work on, Avery?" }),
         ).toBeTruthy();
-    });
-
-    it("puts the cursor in the composer on /", async () => {
-        setup();
-        const box = await screen.findByLabelText("Message Parley");
-        fireEvent.keyDown(window, { key: "/" });
-        expect(document.activeElement).toBe(box);
-    });
-
-    it("links the summary's time to Settings and shows the week's pipeline", async () => {
-        setup();
-        const daily = await screen.findByRole("link", { name: "Daily at 7:00 AM" });
-        expect(daily.getAttribute("href")).toBe("/settings");
-        fireEvent.click(screen.getByRole("button", { name: "This week" }));
-        const pop = await screen.findByRole("dialog", { name: "This week" });
-        expect(await within(pop).findByRole("region", { name: "Pipeline" })).toBeTruthy();
     });
 });

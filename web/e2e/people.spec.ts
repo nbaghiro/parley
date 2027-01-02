@@ -14,7 +14,7 @@ import {
     succeeds,
     thread,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* People across searches, the person sheet's one timeline, and Activity, read from the outreach
    demo account (api/app/demo.py): Ines Moreau is in its running Payments search and its earlier
@@ -114,6 +114,66 @@ test("a shared link to a person opens their sheet over the page, and Close leave
     await expect(sheet).toHaveCount(0);
     await expect(page).toHaveURL(/\/activity$/);
     await expect(page.getByRole("heading", { name: "Activity", level: 1 })).toBeVisible();
+});
+
+test("closing the person sheet with Escape, Close or Back puts focus back on the row that opened it", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "outreach");
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+    const row = page
+        .getByRole("list", { name: "People" })
+        .getByRole("listitem")
+        .filter({ hasText: INES })
+        .filter({ hasText: PAYMENTS })
+        .getByRole("button");
+    const sheet = personSheet(page);
+
+    await row.focus();
+    await page.keyboard.press("Enter");
+    await expect(sheet.getByRole("heading", { name: INES, level: 2 })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(row).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(sheet.getByRole("heading", { name: INES, level: 2 })).toBeVisible();
+    await sheet.getByRole("button", { name: "Close the sheet" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(row).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/candidate=/);
+    await expect(sheet.getByRole("heading", { name: INES, level: 2 })).toBeVisible();
+    await page.goBack();
+    await expect(sheet).toHaveCount(0);
+    await expect(page).not.toHaveURL(/candidate=/);
+    await expect(row).toBeFocused();
+    // Forward opens the sheet again, the way the link left it.
+    await page.goForward();
+    await expect(sheet.getByRole("heading", { name: INES, level: 2 })).toBeVisible();
+});
+
+test("a person's row says whether they wait for your approval or sit below the fit line", async ({
+    page,
+    request,
+}) => {
+    // In the active account's Payments search (fit line 80), Maya Okafor (92) is proposed and
+    // Leah Park (64) is below the line; neither has a next step yet.
+    const account = await newAccount(request, "active");
+    await openAs(page, account);
+    await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+    const rows = page.getByRole("list", { name: "People" }).getByRole("listitem");
+    const maya = rows.filter({ hasText: "Maya Okafor" });
+    const leah = rows.filter({ hasText: "Leah Park" });
+    await expect(maya).toContainText("Waiting for your approval");
+    await expect(leah).toContainText("Below the fit line");
+
+    // The sheet says the same as the row.
+    await leah.getByRole("button").click();
+    await expect(personSheet(page)).toContainText("Below the fit line");
 });
 
 const FIRST = ["Avery", "Blake", "Casey", "Devon", "Emery", "Finley", "Harper", "Jordan"];

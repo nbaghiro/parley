@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
@@ -158,3 +159,31 @@ async def test_csv_exports_are_kept_whole(client: AsyncClient, make_user: MakeUs
     assert body["text"].startswith("First Name,Last Name")
     assert "\n\nline three" in body["text"]
     assert body["text"].count("Person,") == 400
+
+
+async def test_an_upload_over_the_limit_is_refused_before_it_is_read(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    sign_in(client, await make_user())
+    chunk = b"a" * (1024 * 1024)
+    sent: list[int] = []
+
+    async def body() -> AsyncIterator[bytes]:
+        yield (
+            b'--edge\r\nContent-Disposition: form-data; name="file"; filename="big.txt"\r\n'
+            b"Content-Type: text/plain\r\n\r\n"
+        )
+        for _ in range(30):
+            sent.append(len(chunk))
+            yield chunk
+
+    multipart = {"content-type": "multipart/form-data; boundary=edge"}
+    r = await client.post(
+        "/api/files", content=body(), headers={**multipart, "content-length": str(30 * len(chunk))}
+    )
+    assert r.status_code == 413
+    assert sent == []
+    r = await client.post("/api/files", content=body(), headers=multipart)
+    assert r.status_code == 413
+    assert sum(sent) <= MAX_BYTES + 2 * len(chunk)
+    assert await session.scalar(select(Activity).where(Activity.verb == "file.uploaded")) is None

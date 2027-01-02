@@ -46,6 +46,8 @@ class Query:
     keywords: list[str] = field(default_factory=list)
     companies: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
+    # The role takes people working remotely, so `locations` rank people rather than limit them.
+    remote: bool = False
 
 
 @dataclass
@@ -75,16 +77,34 @@ class SearchPage:
 
 
 class ProviderError(Exception):
-    def __init__(self, provider: str, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        provider: str,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.provider = provider
         self.message = message
         self.status = status
+        self.retry_after = retry_after
 
     @property
     def rejected(self) -> bool:
         """The provider refused the key itself, not just this request."""
         return self.status in (401, 403)
+
+    @property
+    def out_of_credits(self) -> bool:
+        """The key has used its credits for the month (PDL's 402)."""
+        return self.status == 402
+
+    @property
+    def rate_limited(self) -> bool:
+        """Too many requests for now (429): the same request works once `retry_after` passes."""
+        return self.status == 429
 
     def __str__(self) -> str:
         return f"{NAMES.get(self.provider, self.provider)}: {self.message}"
@@ -157,13 +177,10 @@ def query_from_brief(brief: Brief) -> Query:
     criteria = brief.criteria.value
     role = brief.role.value
     titles = [t for t in criteria.titles if t.strip()] or ([role.title] if role.title else [])
-    locations = [loc for loc in criteria.locations if loc.strip()]
-    if not locations and role.location:
-        locations = [
-            part.strip()
-            for part in re.split(r"\bor\b|/|;", role.location)
-            if part.strip() and "remote" not in part.lower()
-        ]
+    places = [loc.strip() for loc in criteria.locations if loc.strip()]
+    if not places and role.location:
+        places = [p.strip() for p in re.split(r"\bor\b|/|;", role.location) if p.strip()]
+    locations = [p for p in places if "remote" not in p.lower()]
     keywords = [k for m in criteria.must if (k := _keyword(m))][:4]
     return Query(
         titles=titles[:6],
@@ -171,6 +188,7 @@ def query_from_brief(brief: Brief) -> Query:
         keywords=keywords,
         companies=[c for c in criteria.companies if c.strip()][:10],
         exclude=[e for e in criteria.exclude if e.strip()][:10],
+        remote=len(locations) < len(places),
     )
 
 
@@ -182,7 +200,7 @@ def people_search(user: User) -> PeopleProvider | None:
         from app.providers.fake_people import FakePeople, mode_for
 
         mode = mode_for(user.id)
-        return None if mode == "off" else FakePeople(mode)
+        return None if mode == "off" else FakePeople(mode, user.id)
     if not settings.pdl_api_key:
         return None
     from app.providers.pdl import PDLProvider

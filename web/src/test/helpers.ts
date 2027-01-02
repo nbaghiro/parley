@@ -16,3 +16,16 @@ export function freezeClock(): void {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     vi.setSystemTime(NOW);
 }
+
+/** The value, or an error naming what's missing: narrows a lookup the test depends on. */
+export function must<T>(value: T | null | undefined, what = "a value the test depends on"): T {
+    if (value === null || value === undefined) throw new Error(`missing ${what}`);
+    return value;
+}
+
+/** An unsigned JWT with the given claims, for tests that only read the payload. */
+export function jwt(claims: Record<string, unknown>): string {
+    const b64 = (value: unknown) =>
+        btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `${b64({ alg: "EdDSA" })}.${b64(claims)}.sig`;
+}

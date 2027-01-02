@@ -19,7 +19,7 @@ import {
     waitForCandidate,
     waitsOnRecruiter,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Review everything, the most careful autonomy level: Parley drafts every step but sends none
    of them until the recruiter approves it. The recruiter picks it on the search's plan card

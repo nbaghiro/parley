@@ -4,12 +4,15 @@ import {
     apiAs,
     ok,
     parleyTurns,
+    candidateRow,
     closeSearchMenu,
+    contactedCandidate,
     newAccount,
     openAs,
     openDecisions,
     openSearchMenu,
     peopleIn,
+    personSheet,
     readyRecruiter,
     replied,
     searchOf,
@@ -19,14 +22,16 @@ import {
     turnsOf,
     expectStatus,
     planCard,
+    proposalCards,
     thread,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Chat with Parley (FakeLLM's Planner) runs on the full context the API builds for each turn:
    the thread's earlier turns and the search's subject (brief, rules, pipeline by stage, open
    decisions). What it's asked to do has the same effect as the buttons: approving people,
-   changing the autonomy level, pausing a search from Today. */
+   changing the autonomy level, pausing a search from Today. A change it only suggests waits on
+   a card until the recruiter accepts it. */
 
 test("in a search's thread Parley answers from earlier turns and the pipeline, approves the top five and switches to Autopilot", async ({
     page,
@@ -213,4 +218,80 @@ test("a guidance line sent from Today is added to the search's guidance, keeping
         .getByRole("link", { name: search.title })
         .click();
     await expect(parleyTurns(page, "update").filter({ hasText: "Asked from Today" })).toBeVisible();
+});
+
+test("a plan change Parley suggests in chat waits on a card, and Accept applies it to the plan", async ({
+    page,
+    request,
+}) => {
+    const { account, search } = await readyRecruiter(request);
+    await openAs(page, account);
+    await sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: search.title })
+        .click();
+
+    await send(page, "Suggest a target of 12");
+    await replied(page);
+    await expect(parleyTurns(page).last()).toContainText(
+        "I've suggested a target of 12. Accept it on the card to apply it.",
+    );
+    const card = proposalCards(page).last();
+    await expect(card).toContainText("People in outreach: 12");
+    // Nothing changes until the recruiter answers.
+    expect((await searchOf(request, account, search.id)).rules.target).toBe(5);
+
+    await card.getByRole("button", { name: "Accept" }).click();
+    await expect(card.getByRole("button", { name: "Accept" })).toHaveCount(0);
+    // A fresh load of the plan shows the new target.
+    await page.goto(`/searches/${search.id}?view=plan`);
+    const target = planCard(page, search.title).getByRole("region", {
+        name: "In outreach",
+        exact: true,
+    });
+    await expect(target).toContainText("12");
+    expect((await searchOf(request, account, search.id)).rules.target).toBe(12);
+});
+
+test("pausing a person by name in a search's thread pauses only them, and resuming them by name lifts it", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const c = await contactedCandidate(request);
+    const first = must(c.name.split(" ")[0]);
+    await openAs(page, c.account);
+    await sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: c.search.title })
+        .click();
+
+    await send(page, `pause ${first}`);
+    await replied(page);
+    await expect(parleyTurns(page).last()).toContainText(
+        `Paused ${first}. Nothing goes to them until you resume them.`,
+    );
+    await expectStatus(page, /^Running/);
+    await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+    await page
+        .getByRole("list", { name: "People" })
+        .getByRole("button", { name: new RegExp(`^${c.name}`) })
+        .click();
+    const sheet = personSheet(page);
+    await expect(sheet.getByTestId("next-step")).toContainText(/^Paused\./);
+    expect((await candidateRow(request, c.account, c.search.id, c.candidateId)).paused).toBe(true);
+    await page.keyboard.press("Escape");
+
+    await sidebar(page)
+        .getByRole("navigation", { name: "Searches" })
+        .getByRole("link", { name: c.search.title })
+        .click();
+    await send(page, `resume ${first}`);
+    await replied(page);
+    await expect(parleyTurns(page).last()).toContainText(`Resumed ${first}.`);
+    await expect
+        .poll(
+            async () => (await candidateRow(request, c.account, c.search.id, c.candidateId)).paused,
+        )
+        .toBe(false);
 });

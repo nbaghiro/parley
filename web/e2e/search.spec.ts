@@ -17,7 +17,7 @@ import {
     thread,
     type SeededAccount,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* A search's page, reached from the sidebar the way a recruiter does: the menu under the title
    (opened from the chip, closed with Escape or a click beside it), the pipeline strip that opens

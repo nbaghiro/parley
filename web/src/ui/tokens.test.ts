@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { readFileSync } from "node:fs";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 const css = readFileSync(new URL("./tokens.css", import.meta.url), "utf8");
 

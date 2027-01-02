@@ -27,8 +27,10 @@ import {
     peopleIn,
     send,
     type PersonDetail,
+    peopleCard,
+    peopleRow,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Ground rules' Leave out: companies and email domains Parley never sources or contacts, across
    every search. One recruiter's search shows who the fake People Data Labs pool proposes for the
@@ -294,10 +296,8 @@ test("an imported person at a left-out company says so on the people card and is
         timeout: 15_000,
     });
     // Approving retitles the card, so it's found by its kind from here.
-    const card = page.locator('[data-card="people"]').last();
-    const yara = card
-        .locator("li[data-row]")
-        .filter({ has: page.getByRole("button", { name: "Yara Silva", exact: true }) });
+    const card = peopleCard(page).last();
+    const yara = peopleRow(card, "Yara Silva");
     await expect(yara).toContainText(
         "Quayside is on your excluded companies, so Parley won't contact them.",
     );

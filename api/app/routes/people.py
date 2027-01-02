@@ -20,11 +20,11 @@ from pydantic import BaseModel
 from sqlalchemy import ColumnElement, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import status
+from app import scoring, status
 from app.auth import CurrentUser
 from app.cards import person as person_card
 from app.cards.base import key_of
-from app.cards.people import Reach, reach_of
+from app.cards.people import Reach, left_out, reach_of
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.routes.searches import owned_search
@@ -77,6 +77,16 @@ class PersonDetail(BaseModel):
     created_at: datetime
     # Each search they're in, newest first.
     candidates: list[person_card.PersonCard]
+
+
+def _proposed(user: User, c: Candidate, p: Person, s: Search) -> bool | None:
+    """For someone new: proposed to the recruiter, or scored below the line. None when neither
+    applies (not scored yet, or left out by the exclusions)."""
+    if c.stage != "new" or c.fit is None:
+        return None
+    if c.fit < s.brief.line.value:
+        return False
+    return None if left_out(user.rules, p) else scoring.proposed(c.stage, c.fit, s.brief.line.value)
 
 
 def _matching(user: User, search: uuid.UUID | None, q: str | None) -> list[ColumnElement[bool]]:
@@ -160,7 +170,9 @@ async def list_people(
                 stage=c.stage,
                 fit=c.fit,
                 next_step=step,
-                next_step_line=status.step_line(step, p.name, tz),
+                next_step_line=status.step_line(
+                    step, p.name, tz, proposed=_proposed(user, c, p, s)
+                ),
                 paused=c.paused_at is not None or user.paused_at is not None,
                 do_not_contact=p.do_not_contact,
                 card_key=key_of(person_card.TYPE, person_card.ref_of(c)),

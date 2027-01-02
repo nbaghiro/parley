@@ -18,8 +18,8 @@ const COMMITMENTS: { icon: IconName; title: string; body: string }[] = [
     },
     {
         icon: "eyeOff",
-        title: "No passwords",
-        body: "Parley never sees or stores your Google or LinkedIn password, and has none of its own.",
+        title: "Your Google and LinkedIn passwords stay with them",
+        body: "Parley never sees or stores your Google or LinkedIn password.",
     },
     {
         icon: "ban",
@@ -50,11 +50,11 @@ const SECTIONS: Section[] = [
         id: "sign-in",
         icon: "lock",
         title: "Signing in",
-        summary: "One-time codes or Google, checked on every request.",
+        summary: "A password, an emailed code or Google, checked on every request.",
         points: [
             {
                 icon: "mail",
-                text: "You sign in with a one-time email code or with Google. There's no Parley password to leak.",
+                text: "You sign in with a password, a one-time email code or Google. Your password is held by our sign-in provider, Neon, and Parley's own database never stores it.",
             },
             {
                 icon: "key",

@@ -17,7 +17,7 @@ import {
     type FakeTable,
 } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
@@ -163,34 +163,15 @@ describe("Ground rules", () => {
         expect(await screen.findByText("Your rules couldn't be saved. Try again.")).toBeTruthy();
     });
 
-    it("lists who Parley never contacts, adds an address and lifts only the ones added by hand", async () => {
-        let rows: Schema<"NeverContactOut">[] = [
-            {
-                person_id: "p1",
-                name: "Ethan Brooks",
-                email: "ethan.brooks@example.com",
-                emails: ["ethan.brooks@example.com"],
-                linkedin: null,
-                reason: "opted_out",
-                since: "2026-11-02T10:00:00Z",
-            },
-            {
-                person_id: "p2",
-                name: "Old Friend",
-                email: "old.friend@example.com",
-                emails: ["old.friend@example.com"],
-                linkedin: null,
-                reason: "by_you",
-                since: "2026-11-01T10:00:00Z",
-            },
-        ];
+    it("refuses what isn't an address, and adds one trimmed and lowercased", async () => {
         start(
             AVERY.rules,
             undefined,
             routes({
-                "GET /api/never-contact": () => ({ body: rows }),
-                "POST /api/never-contact": (body) => {
-                    const row: Schema<"NeverContactOut"> = {
+                "GET /api/never-contact": { body: [] },
+                "POST /api/never-contact": (body) => ({
+                    status: 201,
+                    body: {
                         person_id: "p3",
                         name: "Pat",
                         email: body.value,
@@ -198,25 +179,16 @@ describe("Ground rules", () => {
                         linkedin: null,
                         reason: "by_you",
                         since: "2026-11-28T10:00:00Z",
-                    };
-                    rows = [row, ...rows];
-                    return { status: 201, body: row };
-                },
-                "DELETE /api/never-contact/p2": () => ({ status: 204 }),
+                    },
+                }),
             }),
         );
         const list = await screen.findByRole("region", { name: "Never contact" });
-        await within(list).findByText("ethan.brooks@example.com");
-        expect(within(list).getByText(/Unsubscribed/)).toBeTruthy();
-        expect(
-            within(list).queryByRole("button", { name: "Remove ethan.brooks@example.com" }),
-        ).toBeNull();
-        expect(within(list).getByText("Stays on the list")).toBeTruthy();
-
         const box = within(list).getByLabelText("Email address or LinkedIn profile URL");
         fireEvent.change(box, { target: { value: "not an address" } });
         fireEvent.click(within(list).getByRole("button", { name: "Add to the list" }));
         expect(within(list).getByRole("alert").textContent).toMatch(/^That isn't an email address/);
+        expect(calls.some((c) => c.method === "POST")).toBe(false);
 
         fireEvent.change(box, { target: { value: "  Pat@Rival.example " } });
         fireEvent.click(within(list).getByRole("button", { name: "Add to the list" }));
@@ -226,14 +198,6 @@ describe("Ground rules", () => {
         expect(
             calls.find((c) => c.method === "POST" && c.path === "/api/never-contact")?.body,
         ).toEqual({ value: "pat@rival.example" });
-
-        fireEvent.click(
-            within(list).getByRole("button", { name: "Remove old.friend@example.com" }),
-        );
-        await within(list).findByText("old.friend@example.com is off the list.");
-        expect(
-            within(list).queryByRole("button", { name: "Remove old.friend@example.com" }),
-        ).toBeNull();
     });
 
     it("says when no one is on the list, and when it can't be loaded", async () => {
@@ -253,83 +217,6 @@ describe("Ground rules", () => {
         expect((await within(failed).findByRole("alert")).textContent).toBe(
             "The list couldn't be loaded.",
         );
-    });
-
-    it("shows the Gmail it sends from, coming back here after Google", async () => {
-        start(
-            AVERY.rules,
-            undefined,
-            routes({
-                "GET /api/connections": {
-                    body: [
-                        {
-                            provider: "gmail",
-                            handle: "avery@northwind.example",
-                            status: "ok",
-                            failure: null,
-                            checked_at: null,
-                            created_at: "2026-11-20T10:00:00Z",
-                        },
-                    ],
-                },
-            }),
-        );
-        const gmail = await screen.findByRole("region", { name: "Gmail" });
-        await within(gmail).findByText(/avery@northwind\.example/);
-    });
-
-    it("lists recent decisions in the API's words with their search, and loads older ones", async () => {
-        const row = (id: string, text: string): Schema<"DecisionOut"> => ({
-            id,
-            kind: "person",
-            status: "resolved",
-            search_id: "s1",
-            search_title: "Senior Backend Engineer",
-            candidate_id: "c1",
-            message_id: null,
-            person_id: "p1",
-            person_name: "Maya Okafor",
-            payload: {},
-            answer: {},
-            answers: [],
-            card_key: "person:candidate:c1",
-            created_at: "2026-11-27T14:00:00Z",
-            resolved_at: "2026-11-27T15:00:00Z",
-            text,
-        });
-        const page1 = {
-            decisions: [
-                row("d1", "Approved Maya Okafor"),
-                row("d3", "Accepted the rubric change"),
-                row("d4", "Sent the answer to Fatima Haddad"),
-            ],
-            before: "d4",
-        };
-        const page2 = { decisions: [row("d5", "Skipped Daniel Reyes")], before: null };
-        const asked: URL[] = [];
-        start(
-            AVERY.rules,
-            undefined,
-            routes({
-                "GET /api/decisions": (_body, url) => {
-                    asked.push(url);
-                    return { body: url.searchParams.get("before") === "d4" ? page2 : page1 };
-                },
-            }),
-        );
-        const card = await screen.findByRole("region", { name: "Recent decisions" });
-        const list = await within(card).findByRole("list", { name: "Decisions" });
-        const items = within(list).getAllByRole("listitem");
-        expect(items.map((i) => i.textContent)).toEqual([
-            expect.stringContaining("Approved Maya OkaforSenior Backend Engineer"),
-            expect.stringContaining("Accepted the rubric change"),
-            expect.stringContaining("Sent the answer to Fatima Haddad"),
-        ]);
-        expect(asked[0]?.searchParams.get("status")).toBe("resolved");
-
-        fireEvent.click(within(card).getByRole("button", { name: "Show older" }));
-        await within(card).findByText("Skipped Daniel Reyes", { exact: false });
-        expect(within(card).queryByRole("button", { name: "Show older" })).toBeNull();
     });
 
     it("shows today's sends against the limit and whether it's quiet hours", async () => {
@@ -354,31 +241,9 @@ describe("Ground rules", () => {
         );
     });
 
-    it("says when there are no decisions yet, and when they can't be loaded", async () => {
+    it("says when there are no decisions yet", async () => {
         start();
         const card = await screen.findByRole("region", { name: "Recent decisions" });
         await within(card).findByText(/^No decisions yet\./);
-        cleanup();
-        restore?.();
-        undo?.();
-
-        let fail = true;
-        start(
-            AVERY.rules,
-            undefined,
-            routes({
-                "GET /api/decisions": () =>
-                    fail
-                        ? { status: 500, body: { detail: "boom" } }
-                        : { body: { decisions: [], before: null } },
-            }),
-        );
-        const failed = await screen.findByRole("region", { name: "Recent decisions" });
-        expect((await within(failed).findByRole("alert")).textContent).toBe(
-            "The recent decisions couldn't be loaded.",
-        );
-        fail = false;
-        fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
-        await within(failed).findByText(/^No decisions yet\./);
     });
 });

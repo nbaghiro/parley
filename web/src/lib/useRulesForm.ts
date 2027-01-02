@@ -20,13 +20,13 @@ import { useMe, useSession } from "@/lib/session";
 
 type SaveResult = { tone: "good" | "bad"; text: string } | null;
 
-export interface RulesNotes {
+interface RulesNotes {
     saved: string;
     invalid: string;
     failed: string;
 }
 
-export interface RulesFormOptions {
+interface RulesFormOptions {
     /** The fields of `user.rules` this screen edits and saves. */
     owns: readonly (keyof Rules)[];
     /** The checks this screen shows; a problem in a field another screen owns is left for that

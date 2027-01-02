@@ -1106,6 +1106,13 @@ export interface components {
              */
             reason: "filled" | "cancelled";
         };
+        /** ClosingNote */
+        ClosingNote: {
+            /** Body */
+            body: string;
+            /** Name */
+            name: string;
+        };
         /** CodeIn */
         CodeIn: {
             /** Code */
@@ -1333,6 +1340,8 @@ export interface components {
             guard: string | null;
             /** Held */
             held: ("stage" | "paused" | "do_not_contact" | "excluded" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
+            /** Held Reason */
+            held_reason: string | null;
             /** Key */
             key: string;
             /** Message Id */
@@ -1621,6 +1630,11 @@ export interface components {
             /** Candidate Id */
             candidate_id?: string | null;
             /**
+             * Headers Only
+             * @default false
+             */
+            headers_only: boolean;
+            /**
              * Kind
              * @default reply
              * @enum {string}
@@ -1631,6 +1645,11 @@ export interface components {
              * @default true
              */
             sync: boolean;
+            /**
+             * Thread
+             * @default true
+             */
+            thread: boolean;
         };
         JsonValue: unknown;
         /** Jwk */
@@ -2015,7 +2034,7 @@ export interface components {
              * Mode
              * @enum {string}
              */
-            mode: "off" | "on" | "refused" | "unreachable" | "empty" | "slow";
+            mode: "off" | "on" | "refused" | "unreachable" | "out-of-credits" | "rate-limited" | "empty" | "slow";
         };
         /** PersonCard */
         PersonCard: {
@@ -2261,6 +2280,8 @@ export interface components {
             decision_id: string;
             /** Key */
             key: string;
+            /** Notes */
+            notes: components["schemas"]["ClosingNote"][];
             /** Ref */
             ref: string;
             /** Search Id */
@@ -2369,6 +2390,8 @@ export interface components {
             from: string | null;
             /** Held */
             held: ("stage" | "paused" | "do_not_contact" | "excluded" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
+            /** Held Reason */
+            held_reason: string | null;
             /** Message Id */
             message_id: string;
             /** Sent At */

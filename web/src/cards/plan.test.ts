@@ -10,6 +10,7 @@ import {
     ownerLabel,
     partOwner,
     planSubtitle,
+    rubricShares,
     rubricTotal,
     sectionProblem,
     weightWidth,
@@ -145,6 +146,14 @@ describe("section editing", () => {
         expect(weightWidth(35, lines)).toBe(100);
         expect(weightWidth(25, lines)).toBe(71);
         expect(weightWidth(5, [{ weight: 0 }])).toBe(0);
+    });
+
+    it("shows each rubric line as its share of the total, adding up to 100", () => {
+        expect(rubricShares([40, 20, 20, 20, 20].map((weight) => ({ weight })))).toEqual([
+            33, 17, 17, 17, 16,
+        ]);
+        expect(rubricShares([{ weight: 1 }, { weight: 1 }, { weight: 1 }])).toEqual([34, 33, 33]);
+        expect(rubricShares([{ weight: 0 }])).toEqual([0]);
     });
 });
 

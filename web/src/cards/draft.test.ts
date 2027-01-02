@@ -15,7 +15,6 @@ import {
     emailNote,
     linkedinHref,
     noteCounter,
-    whenLabel,
 } from "./draft";
 
 const NOW = new Date(2026, 10, 28, 10, 0); // Nov 28, 10:00 local
@@ -146,18 +145,6 @@ describe("labels", () => {
         expect(draftVia(draft({ channel: "linkedin" }))).toBe("you send it on LinkedIn");
     });
 
-    it("formats when it sends relative to now", () => {
-        expect(whenLabel(new Date(2026, 10, 28, 14, 30).toISOString(), NOW)).toBe("2:30 PM");
-        expect(whenLabel(new Date(2026, 10, 29, 8, 30).toISOString(), NOW)).toBe(
-            "tomorrow at 8:30 AM",
-        );
-        expect(whenLabel(new Date(2026, 11, 2, 8, 30).toISOString(), NOW)).toBe("Dec 2 at 8:30 AM");
-        expect(whenLabel(new Date(2027, 0, 4, 9, 0).toISOString(), NOW)).toBe(
-            "Jan 4, 2027 at 9:00 AM",
-        );
-        expect(whenLabel("not a date", NOW)).toBe("");
-    });
-
     it("states where the draft is", () => {
         expect(draftStatusLine(draft(), NOW)).toEqual({
             text: "Waiting for your approval",
@@ -187,13 +174,13 @@ describe("labels", () => {
                 draft({ status: "approved", due_at: new Date(2026, 10, 28, 14, 30).toISOString() }),
                 NOW,
             ).text,
-        ).toBe("Approved. Sends at 2:30 PM. Cancel stops it.");
+        ).toBe("Approved. Sends today 2:30 PM. Cancel stops it.");
         expect(
             draftStatusLine(
                 draft({ status: "approved", due_at: new Date(2026, 10, 29, 8, 30).toISOString() }),
                 NOW,
             ).text,
-        ).toBe("Approved. Sends tomorrow at 8:30 AM. Cancel stops it.");
+        ).toBe("Approved. Sends tomorrow 8:30 AM. Cancel stops it.");
         expect(
             draftStatusLine(
                 draft({ status: "approved", due_at: new Date(2026, 10, 28, 9, 0).toISOString() }),
@@ -205,13 +192,13 @@ describe("labels", () => {
                 draft({ status: "sent", sent_at: new Date(2026, 10, 28, 9, 5).toISOString() }),
                 NOW,
             ),
-        ).toEqual({ text: "Sent at 9:05 AM", tone: "good" });
+        ).toEqual({ text: "Sent today 9:05 AM", tone: "good" });
         expect(
             draftStatusLine(
                 draft({ status: "sent", sent_at: new Date(2026, 10, 24, 9, 5).toISOString() }),
                 NOW,
             ).text,
-        ).toBe("Sent Nov 24 at 9:05 AM");
+        ).toBe("Sent Nov 24 9:05 AM");
         expect(
             draftStatusLine(draft({ channel: "linkedin", status: "sent", sent_at: null }), NOW)
                 .text,
@@ -238,47 +225,40 @@ describe("labels", () => {
         });
     });
 
-    it("says what an approved email is waiting on", () => {
+    it("says what an approved email is waiting on in the send check's own words", () => {
         const later = new Date(2026, 10, 28, 18, 30).toISOString();
-        expect(
-            draftStatusLine(draft({ status: "approved", due_at: later, held: "quiet_hours" }), NOW)
-                .text,
-        ).toBe("Approved. It's within your quiet hours. Sends at 6:30 PM. Cancel stops it.");
-        expect(
-            draftStatusLine(draft({ status: "approved", due_at: later, held: "daily_limit" }), NOW)
-                .text,
-        ).toBe("Approved. Today's sending limit is reached. Sends at 6:30 PM. Cancel stops it.");
-        expect(
-            draftStatusLine(draft({ status: "approved", due_at: later, held: "paused" }), NOW).text,
-        ).toBe("Approved. It's paused, so it waits until you resume. Cancel stops it.");
+        const quiet = "It's within your quiet hours, so this goes at 6:30 PM.";
         expect(
             draftStatusLine(
                 draft({
                     status: "approved",
-                    due_at: new Date(2026, 10, 28, 8).toISOString(),
-                    held: "paused",
-                }),
-                NOW,
-            ).text,
-        ).toBe("Approved. It's paused, so it waits until you resume. Cancel stops it.");
-        // Held with its time already passed: the check runs again shortly, so the reason stays.
-        expect(
-            draftStatusLine(
-                draft({
-                    status: "approved",
-                    due_at: new Date(2026, 10, 28, 8).toISOString(),
+                    due_at: later,
                     held: "quiet_hours",
+                    held_reason: quiet,
                 }),
                 NOW,
-            ).text,
-        ).toBe("Approved. It's within your quiet hours. Cancel stops it.");
-        // Something that would stop it now comes before when it's due.
+            ),
+        ).toEqual({ text: `Approved. ${quiet} Cancel stops it.`, tone: "good" });
+        // A pause names whose it is, and the time it carries is only when Parley looks again.
+        expect(
+            draftStatusLine(
+                draft({
+                    status: "approved",
+                    due_at: later,
+                    held: "paused",
+                    held_reason: "You paused Priya.",
+                }),
+                NOW,
+            ),
+        ).toEqual({ text: "Approved. You paused Priya. Cancel stops it.", tone: "neutral" });
+        // Something that would stop it now comes before why it's held.
         expect(
             draftStatusLine(
                 draft({
                     status: "approved",
                     due_at: later,
                     held: "gmail",
+                    held_reason: "Gmail needs reconnecting in Settings before this can send.",
                     problem: "Gmail needs reconnecting in Settings before this can send.",
                 }),
                 NOW,

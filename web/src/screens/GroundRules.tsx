@@ -11,15 +11,16 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { AnswersPicker, AutonomyPicker, SequenceFields } from "@/cards/RuleFields";
 import { getUsage, pauseEverything, resumeEverything, type Usage } from "@/lib/api/endpoints";
 import { describeError } from "@/lib/api/http";
-import { getDecisions, type Decision } from "@/lib/decisions";
+import { getDecisions, type Decision } from "@/lib/api/decisions";
 import { TIME_ZONES, quietHoursLength } from "@/lib/rules";
 import { reloadSearches } from "@/lib/searches";
 import { useMe, useSession } from "@/lib/session";
 import { useRulesForm } from "@/lib/useRulesForm";
+import { whenLabel } from "@/thread/days";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
 import { EmptyRow } from "@/ui/EmptyState";
-import { FormNote, inputClass } from "@/ui/Field";
+import { inputClass } from "@/ui/Field";
 import { Icon } from "@/ui/Icon";
 import { Pill } from "@/ui/Pill";
 import { TopBar } from "@/ui/TopBar";
@@ -27,7 +28,7 @@ import { cx } from "@/ui/cx";
 
 import { GmailConnection } from "./GmailConnection";
 import { NeverContactList } from "./NeverContact";
-import { Section, Sentence, inlineInput } from "./RulesParts";
+import { SaveBar, Section, Sentence, inlineInput } from "./RulesParts";
 
 /** How many decisions show at first, and how many more each Show older adds. */
 const DECISIONS_SHOWN = 8;
@@ -110,22 +111,6 @@ export function GroundRules() {
         setRuleKeys((k) => ({ ...k, keys: k.keys.filter((_, j) => j !== index) }));
     }
 
-    const saveButton = (
-        <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-                rules
-                    .save()
-                    .then((saved) => (saved ? usage.reload(true) : undefined))
-                    .catch(() => undefined);
-            }}
-            busy={rules.saving}
-            disabled={!rules.dirty}
-        >
-            {rules.saving ? "Saving" : "Save changes"}
-        </Button>
-    );
     const quietSpan =
         errors.quiet_from || errors.quiet_to
             ? null
@@ -162,7 +147,8 @@ export function GroundRules() {
                         <p className="m-0 mt-2.5 text-[12.5px] text-mute">
                             At every level the daily limit, quiet hours and never-contact list
                             apply, interest and anything Parley isn't sure about comes to you, and
-                            every send has a short grace period you can cancel.
+                            every send has a short grace period you can cancel. The one exception is
+                            the closing note you accept when a search closes, which sends at once.
                         </p>
                     </Section>
 
@@ -473,18 +459,6 @@ export function GroundRules() {
                         ) : null}
                     </Section>
 
-                    <div className="mt-8 flex items-center justify-end gap-3 max-md:flex-wrap">
-                        {rules.result ? (
-                            <FormNote tone={rules.result.tone}>{rules.result.text}</FormNote>
-                        ) : null}
-                        {rules.dirty ? (
-                            <span className="text-[12.5px] text-faint">
-                                You have unsaved changes.
-                            </span>
-                        ) : null}
-                        {saveButton}
-                    </div>
-
                     <Section
                         title="Never contact"
                         sub="Checked before every email and LinkedIn note"
@@ -497,6 +471,18 @@ export function GroundRules() {
                     </Section>
 
                     <RecentDecisions />
+
+                    <SaveBar
+                        dirty={rules.dirty}
+                        saving={rules.saving}
+                        result={rules.result}
+                        onSave={() => {
+                            rules
+                                .save()
+                                .then((saved) => (saved ? usage.reload(true) : undefined))
+                                .catch(() => undefined);
+                        }}
+                    />
                 </div>
             </div>
         </>
@@ -813,15 +799,4 @@ function RecentDecisions() {
             </p>
         </Section>
     );
-}
-
-/** "Nov 26, 9:42 AM", or the time alone for today. */
-function whenLabel(iso: string, now = new Date()): string {
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "";
-    const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    const today = date.toDateString() === now.toDateString();
-    return today
-        ? time
-        : `${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
 }

@@ -8,8 +8,7 @@ people. The plan these tiers come from, and the results of the round that built 
 ## The tiers
 
 Each tier has one make target, and CI runs the free ones on every pull request and every push
-to `main`: one job each, except that `unit-api` runs tiers 2 and 3 together, and `e2e` runs
-Vitest before the specs and the web's coverage gate after them (Coverage, below). `make confirm`
+to `main`, split into parallel jobs (CI, below). `make confirm`
 runs tiers 0 to 6 in order, then that gate, and stops at the first failure; run it before
 calling something done.
 
@@ -18,10 +17,10 @@ calling something done.
 | 0. Doctor | `make doctor` | n/a | Free | A few seconds |
 | 1. Static | `make check` (lint, types, schema, structure) | every push and every commit | Free | About 9 s |
 | 2. Unit and integration | `make test` with coverage | every push | Free | 88 s for pytest, then Vitest |
-| 3. Workflows | `make test-workflows`, including replay | every push, in `unit-api` | Free | 33 to 43 s |
+| 3. Workflows | `make test-workflows`, including replay | every push, as the API's `workflows` tier | Free | 33 to 43 s |
 | 4. Migrations | `make test-migrations` | every push | Free | 2 s |
 | 5. Image | `make image-check` | every push | Free | A few minutes, mostly the image build |
-| 6. End to end on fakes | `make e2e`, then `make coverage-web` | every push, in `e2e` with Vitest | Free | 3.5 min |
+| 6. End to end on fakes | `make e2e`, then `make coverage-web` | every push, in five `e2e` jobs | Free | 3.5 min |
 | 7. Live | `make e2e-live`, `neon-check`, `smoke-llm`, `eval` | by hand, and nightly | Claude and Gemini tokens, up to 10 PDL credits a run | 2.4 min for the journey |
 | 8. Hosted smoke | `make hosted-check URL=...` | by hand after a Render deploy; no workflow runs it | One throwaway sign-up and a drafted search, no outreach | Not yet run on Render |
 
@@ -208,20 +207,47 @@ refuses (`api/app/routes/dev.py`). Besides minting tokens and listing the demo a
 ## CI
 
 `.github/workflows/ci.yml` runs the free tiers on every pull request and every push to `main`
-(a pull request's branch runs once, as the pull request), each job ending
-in the make target above, with Postgres and Temporal from `docker-compose.yml`: `check`,
-`unit-api` (tiers 2 and 3), `migrations`, `image` and `e2e` (Vitest, tier 6 and the web
-coverage gate). `live.yml` runs tier 7
-by hand and nightly, and `flake.yml` hunts for flaky tests nightly. `make check` runs
-actionlint over all three files, so CI and the pre-commit hook both check them.
+(a pull request's branch runs once, as the pull request). Each job ends in a make target, so a
+red job reproduces locally with the command in its last step, and Postgres and Temporal come
+from `docker-compose.yml` as they do locally. `live.yml` runs tier 7 by hand and nightly, and
+`flake.yml` hunts for flaky tests nightly. `make check` runs actionlint over all three files, so
+CI and the pre-commit hook both check them.
 
-- **`ci.yml`.** `unit-api` runs tiers 2 and 3 together, because the API's coverage floor counts
-  the workflow tests. `e2e` runs `make test-web`, then `make e2e` with `E2E_COVERAGE=web`, then
-  `make coverage-web`, because the web's floors count Vitest and the specs together. A newer push to the same pull request (or to `main`) cancels the run it
-  replaces. uv, npm, Playwright's browsers and Temporal's time-skipping test server are cached
-  (`.github/actions/setup` and the `unit-api` job). `check` installs shellcheck v0.10.0 from its
-  release, checked against a SHA-256, the same version `make lint-shell` falls back to in
-  Docker. A failed `e2e` job uploads the Playwright report, traces and server logs. No job
+- **`ci.yml`.** The jobs, by the name GitHub shows:
+  - `Setup` installs the API's and the web app's locked dependencies and Playwright's Chromium,
+    and caches the installed trees (`api/.venv` with its Python, `web/node_modules`, the
+    browsers), keyed by the lockfiles (`.github/actions/setup`). On a hit it only looks the keys
+    up. Every other job needs it and restores from those caches.
+  - `Lint` runs `make lint structure` and `Typecheck` runs `make typecheck schema-check`, in
+    parallel: together they're `make check`. `Lint` installs shellcheck v0.10.0 from its
+    release, checked against a SHA-256, the same version `make lint-shell` falls back to in
+    Docker.
+  - `Migrations` runs `make test-migrations`.
+  - `API (unit)`, `API (integration)`, `API (agents)` and `API (workflows)` each run
+    `make test-api-tier TIER=...`: one directory under `api/tests` under coverage, with no floor.
+    `API coverage` combines the four data files with `make coverage-api` and holds the 86% floor
+    on the whole, as `make test-api` does locally. `scripts/check_structure.py` refuses a test
+    directory missing from the Makefile's `API_TIERS` or from the job's matrix, so no test falls
+    out of CI. The `workflows` tier caches Temporal's time-skipping test server.
+  - `Web` runs Vitest with coverage (`make test-web`).
+  - `E2E (1/4)` to `E2E (4/4)` run the `chromium` and `neon` projects with Playwright's
+    `--shard`, and `E2E (restart)` runs the restart specs with `--no-deps`. Each starts its own
+    stack with `make e2e`, so the restart specs, which kill the worker, have one to themselves
+    rather than waiting for the other projects as they do locally. The shards record the web
+    app's coverage (`E2E_COVERAGE=web`) and write a blob report.
+  - `Web coverage` puts Vitest's coverage and every shard's browser coverage together and runs
+    `make coverage-web`, so the web floors hold on the whole suite.
+  - `E2E report` merges the shards' blob reports into one HTML report with the traces of any
+    failed spec, uploaded as `playwright-report`. A failed shard also uploads its server logs
+    and test results as `e2e-logs-<shard>`.
+  - `Image` runs `make image-check`.
+  - `Lint Complete` (`Lint`, `Typecheck`), `Tests Complete` (`Migrations`, the API tiers,
+    `API coverage`, `Web`, the e2e shards, `Web coverage`) and `Docker Complete` (`Image`) pass
+    only when every job they cover passed; a failed, cancelled or skipped job fails them. These
+    three are the required checks on `main`, so jobs can be added or split without changing
+    the branch protection.
+
+  A newer push to the same pull request (or to `main`) cancels the run it replaces. No job
   reaches a live service.
 - **`live.yml`** is tier 7: the live journey, `smoke-llm`, `eval` and `neon-check`, started by
   hand (all of them or one) or nightly. It reads `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
@@ -243,10 +269,14 @@ Both sides measure branch coverage and fail below a floor, so the suite can't qu
 ground. Raise a floor when the total has moved up for good; don't lower one to get a change
 through. `scripts/check_structure.py` refuses a floor below the ones here.
 
-| Side | When the gate went in | Now | Floor | Where it's set |
+| Side | When the gate went in | At the last full gate | Floor | Where it's set |
 |---|---|---|---|---|
-| API (pytest-cov, branch) | 87.7% of statements and branches, 727 tests | 90.1%, 1,059 tests | 86% | `api/pyproject.toml`, `[tool.coverage.report]` |
-| Web (Vitest and the e2e specs in Chromium, v8) | statements 86.6%, branches 81.9%, functions 81.4%, lines 90.3%, 475 tests | statements 91.8%, branches 89.3%, functions 87.3%, lines 95.1%: 411 Vitest tests and 210 e2e tests that opened a page (Vitest alone 82.6%, 79.1%, 75.8%, 85.8%) | 85, 80, 80, 89 | `web/scripts/coverage.mjs`, `FLOORS` |
+| API (pytest-cov, branch) | 87.7% of statements and branches, 727 tests | 90.7%, 1,162 tests | 86% | `api/pyproject.toml`, `[tool.coverage.report]` |
+| Web (Vitest and the e2e specs in Chromium, v8) | statements 86.6%, branches 81.9%, functions 81.4%, lines 90.3%, 475 tests | statements 93.1%, branches 91.7%, functions 88.4%, lines 96.1%: 429 Vitest tests and 268 e2e tests that opened a page (Vitest alone 83.4%, 79.0%, 76.7%, 86.6%) | 85, 80, 80, 89 | `web/scripts/coverage.mjs`, `FLOORS` |
+
+Since that gate the component tests that repeated a spec's path were cut again, to 401 Vitest
+tests, which leaves Vitest alone at 76.5%, 71.3%, 67.1% and 79.4%. The floors hold the merged
+totals, so that's expected.
 
 The API's floor holds in `make test`. The web's floors count what the e2e specs run in the
 browser as well as Vitest, because a screen a recruiter goes through end to end shouldn't also
@@ -255,7 +285,8 @@ Vitest's coverage without a gate and writes `web/coverage/coverage-final.json`;
 `E2E_COVERAGE=web make e2e` has each spec record Chromium's coverage of the app's modules under
 `/src` in `.e2e/cov/web/` (the fixture in `web/e2e/helpers.ts`, which every spec takes `test`
 from); and `make coverage-web` (`web/scripts/coverage.mjs`) adds the two together and fails
-below the floors. CI's `e2e` job and `make confirm` run all three in that order.
+below the floors. `make confirm` runs all three in that order, and CI runs them as the `web`, `e2e` and
+`web-coverage` jobs.
 
 The browser's counts are taken from Chromium's precise coverage as each navigation starts and
 when a test ends, summed per module across tests, and mapped through Vite's inline source maps with
@@ -311,18 +342,23 @@ API:
 | `app/workflows/mailbox.py` | 78% | the mailbox workflow's error paths |
 | `app/evals.py` | 79% | the eval runner, run by hand |
 
-Web, Vitest and the e2e specs together, at the 2026-12-29 measurement:
+Web, Vitest and the e2e specs together, at the last full gate (268 e2e tests):
 
 | File | Statements | Note |
 |---|---|---|
 | `src/screens/Offline.tsx` | 40% | the offline page; its specs end with its Reload, which drops the page's counts |
-| `src/screens/People.tsx` | 40% | the stage filter, whose spec failed on that run |
-| `src/lib/storage.ts` | 67% | the fallback when the browser withholds localStorage |
-| `src/thread/Prose.tsx` | 70% | message text rendering |
-| `src/cards/PersonCard.tsx` | 72% | the person card's less common actions |
-| `src/screens/marketing/ControlArt.tsx` | 73% | public site |
+| `src/screens/marketing/ControlArt.tsx` | 64% | public site |
+| `src/lib/storage.ts` | 67% | the fallback when the browser withholds localStorage (measured before `lib/prefs.ts` moved into it) |
+| `src/screens/marketing/autoStep.ts` | 74% | the product demo's steps |
+| `src/cards/PersonCard.tsx` | 74% | the person card's less common actions |
 | `src/ui/Link.tsx` and `src/ui/Sheet.tsx` | 75% | modifier clicks and the sheet's close paths |
-| `src/cards/RuleFields.tsx` | 78% | the per-search rule fields |
+| `src/cards/ResumeCard.tsx` | 78% | picking up people an exclusion stopped |
+| `src/cards/ReplyCard.tsx` | 79% | the reply card's keyboard and failure paths |
+| `src/cards/FileCard.tsx` | 81% | a file card's failure states |
+
+Most of the functions still uncovered (107 of 192 at that gate) are the `() => undefined` a card
+passes to `.catch` after an action whose own handler already shows the error. They run only when
+that promise fails, so a click the specs make still leaves them at 0.
 
 ### What this round added
 
@@ -348,8 +384,8 @@ recruiter's data:
 ## Workflows
 
 `make test-workflows` runs `api/tests/workflows` on Temporal's time-skipping test server with
-the real activities, against Postgres, FakeLLM and the fake providers: 188 tests on
-2026-12-28 (71 workflow tests, 29 resilience tests and 88 replay checks).
+the real activities, against Postgres, FakeLLM and the fake providers: 208 tests on
+2027-01-01 (91 workflow tests, 29 resilience tests and 88 replay checks).
 
 - **The workflows** (`test_search.py`, `test_candidate.py`, `test_day.py`, `test_mailbox.py`):
   the journeys, timers and signals of each.
@@ -524,15 +560,15 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
 | Postal address in the footer, and the send gate without one | `journey.spec.ts` "a new recruiter goes from a pasted description to a sent intro and a hand-off" (the intro can't be approved and says to add the address in Settings; adding it there lets it go, with the address in the email); `settings.spec.ts` "the footer and the summary time save, and Ground rules' fields are left as they were" | `integration/test_outreach.py` test_an_email_waits_for_a_postal_address_in_the_footer | 6 |
-| Gmail: connect, disconnect, reconnect | `gmail.spec.ts` (13 tests, including "a new recruiter connects Gmail and comes back to Settings with it connected"); `rules.spec.ts` "Gmail that stops working shows in Needs you with Reconnect, which connects it again"; `journey.spec.ts` | `integration/test_gmail.py`; `workflows/test_mailbox.py` | 6 (fake Gmail) |
+| Gmail: connect, disconnect, reconnect | `gmail.spec.ts` (18 tests, including "a new recruiter connects Gmail and comes back to Settings with it connected"); `rules.spec.ts` "Gmail that stops working shows in Needs you with Reconnect, which connects it again"; `journey.spec.ts` | `integration/test_gmail.py`; `workflows/test_mailbox.py` | 6 (fake Gmail) |
 
 ### A search, from the brief to sending
 
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
-| Plan from a pasted or attached description, edited in chat and on the card | `plan.spec.ts` (three tests); `conversation.spec.ts` "Find more people like someone adds their title to the criteria and runs another round" | agents and chat tests | 6 |
+| Plan from a pasted or attached description, edited in chat and on the card | `plan.spec.ts` (14 tests); `conversation.spec.ts` "Find more people like someone adds their title to the criteria and runs another round" | agents and chat tests | 6 |
 | Start, sourcing and scoring, under Approve intros | `journey.spec.ts` (Start on the plan card, then the round's update in the thread lists each proposed person with their fit and the reason) | `workflows/test_search.py` test_starting_a_search_sources_a_round_and_proposes | 6 |
-| Review: approve, skip, approve a batch, the keyboard | `needs.spec.ts` "a sourcing round asks about people; one is approved, one skipped, and the rest approved together", "Needs you works from the keyboard: J and K move, A approves and S skips"; `responsive.spec.ts` | `integration/test_needs.py`, `test_decisions_api.py` | 6 |
+| Review: approve, skip, approve a batch, the keyboard | `needs.spec.ts` "a sourcing round asks about people; one is approved, one skipped, and the rest approved together", "Needs you works from the keyboard: J and K move, A approves, S skips, O and Enter open the person; a skip is moved back from the sheet"; `responsive.spec.ts` | `integration/test_needs.py`, `test_decisions_api.py` | 6 |
 | Drafting, editing, approving, the grace period, sending, discarding | `outreach.spec.ts` "an intro is edited, approved, cancelled in its grace period, approved again and sent; the follow-up goes on schedule", "a discarded intro sends nothing and skips the person"; `needs.spec.ts` "E edits the message in focus in Needs you, and Ctrl+Enter saves it"; `conversation.spec.ts` "Make the intro shorter rewrites the waiting draft, which still waits for approval" | `integration/test_outreach.py`, `test_sending.py`; `workflows/test_candidate.py` | 6 |
 | The Guard holding a draft | `conversation.spec.ts` "a guidance line from chat is kept, and the Guard holds an Autopilot intro that breaks it" | `workflows/test_candidate.py` test_the_guard_holds_a_message_that_breaks_the_guidance, test_an_answer_sent_alone_is_checked_by_the_guard (an answer held is workflow only) | 6 |
 | Follow-ups on their timers, and Send now | `outreach.spec.ts` first test, "Send now brings a follow-up days away forward and sends it straight away" | `workflows/test_candidate.py` test_send_now_skips_the_wait_for_the_follow_up; `test_outreach.py` test_a_follow_up_waits_for_its_day | 6 |
@@ -546,50 +582,51 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Interested, and the hand-over (take over, mark handled) | `replies.spec.ts` "interest becomes a hand-off: Needs you, an update in the thread, an email to the recruiter, then Mark handled"; `handover.spec.ts` "Take over on the person sheet hands them to the recruiter and stops Parley", "Take over on a reply card hands the conversation over and sends no answer"; `journey.spec.ts` | `workflows/test_candidate.py` test_interest_is_handed_off_posted_and_emailed; `integration/test_replies.py` test_taking_over_and_marking_a_hand_off_handled | 6 |
 | Not interested | `replies.spec.ts` "a decline ends the sequence with nothing more sent, and the person sheet says Declined" | `workflows/test_candidate.py` test_a_decline_ends_the_sequence; `test_replies.py` test_reading_acts_on_the_intent | 6 |
 | Out of office | `replies.spec.ts` "an out-of-office answer isn't a reply: the stage stays, nothing waits on the recruiter, and the follow-up still goes" | `unit/test_mail.py` test_an_out_of_office_answer_is_automatic | 6 |
-| Questions, not now, check-ins | `replies.spec.ts` "a question the brief answers is answered alone, and the follow-ups stop", "any other question waits as a reply decision; Send answer sends it", "not now is answered alone and a check-in is scheduled" | `workflows/test_candidate.py` test_not_now_is_answered_alone_and_checked_in_on_later, test_a_late_reply_starts_the_finished_workflow_again (the check-in going out is workflow only) | 6 |
+| Questions, not now, check-ins | `replies.spec.ts` "a question the brief answers, found by the mailbox poll, is answered alone once, and the follow-up never goes", "any other question waits as a reply decision; Send answer sends it", "not now is answered alone and a check-in is scheduled while a step is left" (Send now sends the check-in), "not now after the last step is answered alone and nothing is promised later" | `workflows/test_candidate.py` test_not_now_is_answered_alone_and_checked_in_on_later, test_send_now_on_a_check_in_sends_it_at_once, test_a_late_reply_starts_the_finished_workflow_again (the check-in going out on its own timer is workflow only) | 6 |
 | Editing a drafted answer before it goes | `autonomy.spec.ts` (the answer is edited on its reply card, and the edited text is what's sent) | `integration/test_replies.py` | 6 |
-| Follow-ups stop on a reply | `replies.spec.ts` "after a reply the follow-up never goes, even once its day has passed" | `workflows/test_candidate.py` test_a_reply_stops_the_follow_ups_and_an_opt_out_ends_it; `test_replies.py` test_a_reply_stops_the_follow_ups | 6 |
+| Follow-ups stop on a reply | `replies.spec.ts` "a question the brief answers, found by the mailbox poll, is answered alone once, and the follow-up never goes" (it watches well past the follow-up's day); `bounces.spec.ts` for a bounce or a complaint | `workflows/test_candidate.py` test_a_reply_stops_the_follow_ups_and_an_opt_out_ends_it; `test_replies.py` test_a_reply_stops_the_follow_ups | 6 |
 | Unsubscribe: an opt-out reply, the link and the public page | `replies.spec.ts` "an opt-out puts the person on the never-contact list, confirms it once, and nothing more goes to them"; `unsubscribe.spec.ts` (all four) | `unit/test_checks.py` test_unsubscribe_tokens_are_signed | 6 |
 | A bounce or a spam complaint | `bounces.spec.ts` "a bounce puts the person on Never contact as Bounced, and the follow-up never goes", "a complaint puts the person on Never contact as Marked as spam, and the follow-up never goes" | `workflows/test_mailbox.py` test_a_bounce_stops_contact; `test_replies.py` test_the_mailbox_records_a_reply_once_and_a_bounce; `unit/test_mail.py` | 6 |
-| LinkedIn steps and replies | `handover.spec.ts` "a LinkedIn step waits for the recruiter, I sent it records it, and a LinkedIn reply is read" | `workflows/test_candidate.py` test_a_linkedin_step_always_waits_for_the_recruiter; `test_replies.py` test_a_linkedin_reply_is_pasted_in | 6 |
+| LinkedIn steps and replies | `handover.spec.ts` "a LinkedIn step waits for the recruiter: Copy and open puts the note on the clipboard and opens the profile, I sent it records it, and a LinkedIn reply is answered and marked sent there" | `workflows/test_candidate.py` test_a_linkedin_step_always_waits_for_the_recruiter; `test_replies.py` test_a_linkedin_reply_is_pasted_in | 6 |
 
 ### Every day
 
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
-| Today: the morning brief, the digest and fit-line suggestions | `today.spec.ts` (four tests); `shell.spec.ts` "Today greets a new recruiter with nothing waiting", "Today and the sidebar show an active recruiter's searches and what needs them" | `workflows/test_day.py`; `integration/test_today.py`; the schedule is a unit test | 6 (the day run is started through `/api/dev/day`) |
-| Limits: quiet hours, the daily limit | `limits.spec.ts` (two tests) | `workflows/test_candidate.py`; `test_settings.py` | 6 |
-| Pause and resume (a person, a search, everything), and closing a search | `pause.spec.ts` (four tests); `chat.spec.ts` "from Today, pausing the design search pauses it and says so in its own thread" | `workflows/test_candidate.py`, `test_search.py`, `test_resilience.py` | 6 |
-| Imports: CSV, PDF, pasted profiles and URLs | `imports.spec.ts` (14 tests) | `unit/test_imports.py`, `test_extract.py`; `integration/test_files.py` | 6 |
-| People, the person sheet, Activity | `people.spec.ts` (three tests); `rules.spec.ts` "recent decisions list what the recruiter approved and skipped" | `integration/test_people.py`, `test_decisions_api.py` | 6 |
+| Today: the morning brief, the digest and fit-line suggestions | `today.spec.ts` (eight tests); `shell.spec.ts` "Today greets a new recruiter with nothing waiting", "Today and the sidebar show an active recruiter's searches and what needs them" | `workflows/test_day.py`; `integration/test_today.py`; the schedule is a unit test | 6 (the day run is started through `/api/dev/day`) |
+| Limits: quiet hours, the daily limit | `limits.spec.ts` (six tests) | `workflows/test_candidate.py`; `test_settings.py` | 6 |
+| Pause and resume (a person, a search, everything), and closing a search | `pause.spec.ts` (nine tests); `chat.spec.ts` "from Today, pausing the design search pauses it and says so in its own thread" | `workflows/test_candidate.py`, `test_search.py`, `test_resilience.py` | 6 |
+| Imports: CSV, PDF, pasted profiles and URLs | `imports.spec.ts` (21 tests) | `unit/test_imports.py`, `test_extract.py`; `integration/test_files.py` | 6 |
+| People, the person sheet, Activity | `people.spec.ts` (eight tests); `rules.spec.ts` "recent decisions list what the recruiter approved and skipped" | `integration/test_people.py`, `test_decisions_api.py` | 6 |
 | Chat with the agent | `chat.spec.ts`, `conversation.spec.ts`; `responsive.spec.ts` "Today on a phone: the question fits, and the composer sends" | `integration/test_chat*.py`, `test_turns.py`; `api/tests/agents` | 6 |
 
 ### Settings and rules
 
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
-| Settings and the theme | `settings.spec.ts` (11 tests) | `integration/test_settings.py` | 6 |
+| Settings and the theme | `settings.spec.ts` (15 tests) | `integration/test_settings.py` | 6 |
 | Ground rules edits | `rules.spec.ts` "Ground rules edits save: autonomy, target, answers and hand-off" | `test_settings.py` | 6 |
 | Approve intros | `outreach.spec.ts`, `needs.spec.ts`, `journey.spec.ts` | `test_outreach.py` test_the_gate_by_autonomy | 6 |
 | Review everything | `autonomy.spec.ts` "under Review everything the intro, the follow-up and the answer to a reply each wait for the recruiter; an edited answer is what goes" | `workflows/test_candidate.py` test_review_everything_asks_before_each_step, test_an_opt_out_isnt_confirmed_when_you_review_everything | 6 |
 | Autopilot | `autopilot.spec.ts` "Autopilot sources, approves and writes on its own, and asks only about the hand-off" | `test_outreach.py` test_the_gate_by_autonomy | 6 |
-| Never contact: add by hand and lift | `rules.spec.ts` "the never-contact list takes an address, shows opt-outs, and gives an address back" | `integration/test_people.py` | 6 |
+| Never contact: add by hand and lift | `rules.spec.ts` "the never-contact list takes an address and gives it back"; an opt-out listed without Remove is `unsubscribe.spec.ts` | `integration/test_people.py` | 6 |
 
 ### Across the app
 
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
 | Isolation between two recruiters | `isolation.spec.ts` "a second recruiter sees none of the first one's data, and the first's links don't open" | `integration/test_isolation.py` (every route) | 6 |
-| The public site, legal pages, videos and links | `marketing.spec.ts` (10 tests); `links.spec.ts` "no public page has a broken link"; `videos.spec.ts`; `hosted/smoke.spec.ts` | none needed | 6, 8 |
-| The app shell: sidebar, shortcuts, not found, offline, API down | `shell.spec.ts` (16 tests); `auth.spec.ts` offline and unavailable tests | none needed | 6 |
+| The public site, legal pages, videos and links | `marketing.spec.ts` (12 tests); `links.spec.ts` "no public page has a broken link"; `videos.spec.ts`; `hosted/smoke.spec.ts` | none needed | 6, 8 |
+| The app shell: sidebar, shortcuts, not found, offline, API down | `shell.spec.ts` (31 tests); `auth.spec.ts` offline and unavailable tests | none needed | 6 |
 | The expired-people sweep | none; the recruiter doesn't see it directly | `workflows/test_day.py` test_the_sweep_deletes_expired_people | 3 |
 
 ### What isn't covered through the page
 
 - The real Neon Auth flow through the UI runs only in the hosted check; locally the `neon`
   project uses the stand-in.
-- A second open browser signed out by a password reset, per-account lockout, and a scheduled
-  check-in going out are proven at the integration or workflow tier only.
+- A second open browser signed out by a password reset, per-account lockout, and a check-in
+  going out on its own timer (rather than with Send now) are proven at the integration or
+  workflow tier only.
 - A rejected People Data Labs key isn't shown to the recruiter, by design: it's Parley's key, so
   it's logged (`sourcing.spec.ts` says so).
 

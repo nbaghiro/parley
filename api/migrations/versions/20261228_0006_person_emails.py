@@ -24,12 +24,41 @@ depends_on: str | Sequence[str] | None = None
 
 # `app.imports.FREE_MAIL` when this revision was written.
 FREE_MAIL = (
-    "aol.com", "att.net", "bell.net", "comcast.net", "fastmail.com", "gmail.com", "gmx.com",
-    "gmx.net", "googlemail.com", "hey.com", "hotmail.ca", "hotmail.com", "icloud.com", "live.ca",
-    "live.com", "mac.com", "mail.com", "me.com", "msn.com", "outlook.com", "proton.me",
-    "protonmail.com", "rogers.com", "sbcglobal.net", "shaw.ca", "sympatico.ca", "telus.net",
-    "verizon.net", "videotron.ca", "yahoo.ca", "yahoo.com", "yandex.com", "ymail.com", "zoho.com",
-)  # fmt: skip
+    "aol.com",
+    "att.net",
+    "bell.net",
+    "comcast.net",
+    "fastmail.com",
+    "gmail.com",
+    "gmx.com",
+    "gmx.net",
+    "googlemail.com",
+    "hey.com",
+    "hotmail.ca",
+    "hotmail.com",
+    "icloud.com",
+    "live.ca",
+    "live.com",
+    "mac.com",
+    "mail.com",
+    "me.com",
+    "msn.com",
+    "outlook.com",
+    "proton.me",
+    "protonmail.com",
+    "rogers.com",
+    "sbcglobal.net",
+    "shaw.ca",
+    "sympatico.ca",
+    "telus.net",
+    "verizon.net",
+    "videotron.ca",
+    "yahoo.ca",
+    "yahoo.com",
+    "yandex.com",
+    "ymail.com",
+    "zoho.com",
+)
 STATUSES = "'unknown', 'verified', 'risky', 'invalid'"
 SOURCES = "'paste', 'pdf', 'export', 'pdl', 'findymail', 'you'"
 

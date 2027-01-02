@@ -32,6 +32,7 @@ import {
     rubricTotal,
     sectionProblem,
     seenArgs,
+    rubricShares,
     weightWidth,
     type Criteria,
     type PartDraft,
@@ -343,6 +344,7 @@ function SectionView({ sectionKey, plan }: { sectionKey: PlanPart; plan: Plan })
         case "rubric": {
             const lines = brief.rubric.value;
             if (lines.length === 0) return <Empty>No rubric yet.</Empty>;
+            const shares = rubricShares(lines);
             return (
                 <div>
                     {lines.map((r, i) => (
@@ -360,7 +362,7 @@ function SectionView({ sectionKey, plan }: { sectionKey: PlanPart; plan: Plan })
                                 />
                             </span>
                             <span className="text-right font-mono text-[12.5px] text-mute">
-                                {r.weight}%
+                                {shares[i]}%
                             </span>
                         </div>
                     ))}

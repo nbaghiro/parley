@@ -9,7 +9,7 @@ import { useMe, useSession } from "@/lib/session";
 import { useRulesForm } from "@/lib/useRulesForm";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
-import { Field, FormNote } from "@/ui/Field";
+import { Field } from "@/ui/Field";
 import { Icon } from "@/ui/Icon";
 import { Link } from "@/ui/Link";
 import { ThemeSwitch } from "@/ui/ThemeSwitch";
@@ -18,7 +18,7 @@ import { cx } from "@/ui/cx";
 
 import { DeleteAccount } from "./DeleteAccount";
 import { GmailConnection } from "./GmailConnection";
-import { Section, Sentence, inlineInput } from "./RulesParts";
+import { SaveBar, Section, Sentence, inlineInput } from "./RulesParts";
 
 export function Settings() {
     const me = useMe();
@@ -34,20 +34,6 @@ export function Settings() {
     });
     const { form, errors, update } = rules;
     const briefId = useId();
-
-    const saveButton = (
-        <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-                rules.save().catch(() => undefined);
-            }}
-            busy={rules.saving}
-            disabled={!rules.dirty}
-        >
-            {rules.saving ? "Saving" : "Save changes"}
-        </Button>
-    );
 
     return (
         <>
@@ -183,17 +169,14 @@ export function Settings() {
                         <DeleteAccount />
                     </Section>
 
-                    <div className="mt-8 flex items-center justify-end gap-3 max-md:flex-wrap">
-                        {rules.result ? (
-                            <FormNote tone={rules.result.tone}>{rules.result.text}</FormNote>
-                        ) : null}
-                        {rules.dirty ? (
-                            <span className="text-[12.5px] text-faint">
-                                You have unsaved changes.
-                            </span>
-                        ) : null}
-                        {saveButton}
-                    </div>
+                    <SaveBar
+                        dirty={rules.dirty}
+                        saving={rules.saving}
+                        result={rules.result}
+                        onSave={() => {
+                            rules.save().catch(() => undefined);
+                        }}
+                    />
                 </div>
             </div>
         </>

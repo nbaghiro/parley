@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, test, followSystemTheme, MARKETING_HEADING } from "./helpers";
+import { expect, test, followSystemTheme, MARKETING_HEADING, expectNoSideScroll } from "./helpers";
 
 /* The marketing page at "/" for signed-out visitors, on the real stack. */
 
@@ -108,9 +108,7 @@ test("on a phone the home page fits, with the main nav and the hero's calls to a
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
     await expect(page.getByRole("heading", { name: MARKETING_HEADING })).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-        390,
-    );
+    await expectNoSideScroll(page);
     await expect(page.getByRole("navigation", { name: "Main" })).toBeInViewport({ ratio: 1 });
     await expect(hero(page).getByRole("link", { name: TRIAL })).toBeInViewport();
     await expect(hero(page).getByRole("link", { name: "How it works" })).toBeInViewport();
@@ -181,4 +179,18 @@ test("the public pages open signed out and link to each other", async ({ page })
         await page.getByRole("contentinfo").getByRole("link", { name }).click();
         await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
     }
+});
+
+test("the security page describes sign-in as it works: a password, a code or Google", async ({
+    page,
+}) => {
+    await page.goto("/security");
+    const signIn = page.locator("#sign-in");
+    await expect(signIn).toContainText("a password, a one-time email code or Google");
+    await expect(signIn).toContainText("held by our sign-in provider, Neon");
+    await expect(page.getByRole("main")).not.toContainText("no Parley password");
+    await expect(page.getByRole("main")).not.toContainText("has none of its own");
+    await expect(
+        page.getByRole("heading", { name: "Your Google and LinkedIn passwords stay with them" }),
+    ).toBeVisible();
 });

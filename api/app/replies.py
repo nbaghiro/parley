@@ -264,6 +264,7 @@ async def record_reply(
     subject: str | None = None,
     external_id: str | None = None,
     thread_id: str | None = None,
+    rfc_id: str | None = None,
     at: datetime | None = None,
     actor: Actor = "system",
 ) -> Message:
@@ -279,6 +280,7 @@ async def record_reply(
         body=body,
         external_id=external_id,
         thread_id=thread_id,
+        rfc_id=rfc_id,
         sent_at=received,
     )
     session.add(row)

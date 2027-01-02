@@ -113,6 +113,9 @@ describe("helpers", () => {
         expect(autonomyLine("autopilot")).toMatch(/only exceptions/);
         expect(sendingNote("everything")).toMatch(/until you approve it/);
         expect(sendingNote("autopilot")).toMatch(/grace period/);
+        // A closing note the recruiter accepts goes at once, as Ground rules says.
+        for (const autonomy of ["autopilot", "intros"] as const)
+            expect(sendingNote(autonomy)).toMatch(/apart from a closing note you accept/);
     });
 
     it("summarises a sequence", () => {

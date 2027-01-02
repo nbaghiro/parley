@@ -45,6 +45,9 @@ def _name(raw: str | None) -> str:
     status_code=201,
     response_model=FileOut,
     responses={**UNAUTHENTICATED, **errors(422)},
+    # Refused from its Content-Length, or once that much has arrived, before it's spooled.
+    # The margin is room for the multipart envelope; `extract` refuses a file over MAX_BYTES.
+    max_body_size=MAX_BYTES + 64 * 1024,
 )
 async def upload_file(file: UploadFile, user: CurrentUser, session: Session) -> FileOut:
     data = await file.read(MAX_BYTES + 1)

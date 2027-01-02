@@ -8,7 +8,8 @@
 Every address PDL gives is kept: the work email (`work_email`), the recommended personal one
 (`recommended_personal_email`) and the rest of `personal_emails` (plan section 10). No photo is
 mapped. A response at 400 or above raises `ProviderError` with its
-status.
+status: 401 and 403 are a refused key, 402 a key out of credits for the month, and 429 PDL's
+per-minute limit, with the wait it asks for.
 
 `credits()` reads what the key has left this month, per credit pool (`search`, `enrich`), from
 the `x-totallimit-remaining` header PDL puts on every answer. It sends a bare `HEAD` to each
@@ -177,7 +178,10 @@ def _city(location: str) -> str:
 
 
 def searched_cities(query: Query) -> list[str]:
-    """The cities a search filters on, each once."""
+    """The cities a search filters on, each once. None for a remote role, which takes people
+    wherever they are."""
+    if query.remote:
+        return []
     return list(dict.fromkeys(c for loc in query.locations if (c := _city(loc))))
 
 
@@ -216,6 +220,18 @@ def _parsed[M: BaseModel](shape: type[M], resp: httpx.Response) -> M:
         return shape.model_validate_json(resp.content)
     except ValidationError as e:
         raise ProviderError("pdl", "sent an answer Parley can't read") from e
+
+
+def _failed(resp: httpx.Response) -> ProviderError:
+    """An answer at 400 or above. A 429 carries the wait PDL asks for in `Retry-After`; a 402
+    means the key has used its credits for the month."""
+    wait = resp.headers.get("retry-after", "").strip()
+    return ProviderError(
+        "pdl",
+        f"answered {resp.status_code}",
+        status=resp.status_code,
+        retry_after=float(wait) if wait.isdigit() else None,
+    )
 
 
 # The endpoints whose credit pools `credits()` reads, by the pool PDL names.
@@ -274,7 +290,7 @@ class PDLProvider:
             # PDL answers 404 when nothing matches.
             return SearchPage(hits=[], total=0)
         if resp.status_code >= 400:
-            raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
+            raise _failed(resp)
         page = _parsed(_Search, resp)
         cities = searched_cities(query)
         hits = [
@@ -306,6 +322,6 @@ class PDLProvider:
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
-            raise ProviderError("pdl", f"answered {resp.status_code}", status=resp.status_code)
+            raise _failed(resp)
         record = _parsed(_Enriched, resp).data
         return _normalize(record) if record is not None and record.model_fields_set else None

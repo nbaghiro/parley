@@ -23,7 +23,7 @@ import {
     waitForCandidate,
     waitForDecisions,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Handing a person over: the recruiter takes over from the person sheet or from a reply card,
    and Parley stops writing to them. LinkedIn steps are always the recruiter's to send: the draft

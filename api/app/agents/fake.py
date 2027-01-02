@@ -15,8 +15,10 @@ Two ways to drive it:
     every request of section 3.3: a pasted or attached job description gets a brief and the
     plan card; "set the bar to 85", "change the title to ...", "add Go as a must-have" and
     "weight payments more" change the plan; "never mention the salary range" adds guidance;
-    "switch this search to autopilot" changes the rules; "start", "pause", "resume" and "close
-    the search, we filled it" control a search; "approve the top five" resolves person decisions;
+    "switch this search to autopilot" changes the rules; "suggest a target of 12" offers that
+    change as a suggestion to accept; "start", "pause", "resume" and "close
+    the search, we filled it" control a search, and "pause Marcus" or "resume Marcus" that
+    person; "approve the top five" resolves person decisions;
     "find more people like Priya" asks for more with a hint from Priya's profile; "make the reply
     to Fatima shorter" or "rewrite Daniel's intro" runs the Writer on that person's waiting
     draft; "what happened with Daniel?" reads and shows the person; a pasted profile, profile
@@ -29,7 +31,8 @@ Two ways to drive it:
     email step, falls back to a LinkedIn note when there's no usable address, and drafts from a
     template. Asked again after the address couldn't be checked, it drafts the email anyway.
     Given a draft to rewrite (`<asked>` with `current`), it keeps the channel and writes a new
-    version, shorter when the instructions say so. Given a reply (`<reply>`), it drafts an
+    version, shorter when the instructions say so, and writes a follow-up as the check-in a
+    "not now" reply agreed to when they ask for one. Given a reply (`<reply>`), it drafts an
     answer that fits the intent (confident only for "not now").
 - **Structured answers.** Brief parsing reads the description with simple patterns, scoring
   (`score`) checks each rubric line against the profile's words, years, seniority and location,
@@ -407,6 +410,8 @@ def _intent(latest: str) -> str:
         return "find_more"
     if "Attached file" in latest or not short:
         return "brief"
+    if _SUGGEST.search(latest):
+        return "suggest"
     if _GUIDANCE.search(latest):
         return "guidance"
     if _WEIGHT.search(latest):
@@ -514,6 +519,24 @@ def _flow_line(f: Flow) -> LLMTurn:
     if not f.called("show_plan"):
         return f.call("show_plan", {})
     return f.say(_after_plan(f.history))
+
+
+_SUGGEST = re.compile(r"\bsuggest (?:a |the )?target of (\d+)\b", re.I)
+
+
+def _flow_suggest(f: Flow) -> LLMTurn:
+    """A plan change offered for the recruiter to accept, not made: "suggest a target of 12"."""
+    found = _SUGGEST.search(f.latest)
+    assert found is not None
+    target = int(found.group(1))
+    search_id, first = f.target()
+    if first is not None:
+        return first
+    if not f.called("propose"):
+        why = f"About {target} people in outreach at a time keeps the pipeline full."
+        args = {"search_id": search_id or "", "change_json": json.dumps({"target": target})}
+        return f.call("propose", {**args, "why": why})
+    return f.say(f"I've suggested a target of {target}. Accept it on the card to apply it.")
 
 
 def _flow_section(f: Flow) -> LLMTurn:
@@ -682,14 +705,37 @@ def _flow_search_action(f: Flow, tool: str, done_text: str) -> LLMTurn:
     return f.say(done_text)
 
 
+_ONE_PERSON = re.compile(r"\b(?:pause|resume|unpause)\s+([A-Z][a-z]+(?: [A-Z][a-z]+)?)")
+
+
+def _flow_person_action(f: Flow, tool: str) -> LLMTurn | None:
+    """ "pause Marcus" in a search's thread: that person, found in the pipeline, not the search.
+    None when no one is named."""
+    if f.today or not _ONE_PERSON.search(f.latest):
+        return None
+    if not f.called("read_pipeline"):
+        return f.call("read_pipeline", {"filter": "all", "limit": 100})
+    person = _named(f.latest, (f.result("read_pipeline") or {}).get("people", []))
+    if person is None:
+        return f.say("I couldn't find that person in this search.")
+    name = first_name(str(person["name"]))
+    if not f.called(tool):
+        return f.call(tool, {"search_id": "", "candidate_id": str(person["candidate_id"])})
+    if tool == "pause":
+        return f.say(f"Paused {name}. Nothing goes to them until you resume them.")
+    return f.say(f"Resumed {name}. Their sequence picks up from where it stopped.")
+
+
 def _flow_pause(f: Flow) -> LLMTurn:
-    return _flow_search_action(
+    return _flow_person_action(f, "pause") or _flow_search_action(
         f, "pause", "Paused. Nothing is sent or sourced for it until you resume it."
     )
 
 
 def _flow_resume(f: Flow) -> LLMTurn:
-    return _flow_search_action(f, "resume", "Resumed. It picks up from where it stopped.")
+    return _flow_person_action(f, "resume") or _flow_search_action(
+        f, "resume", "Resumed. It picks up from where it stopped."
+    )
 
 
 def _flow_close(f: Flow) -> LLMTurn:
@@ -784,6 +830,7 @@ FLOWS: dict[str, Callable[[Flow], LLMTurn]] = {
     "brief": _flow_brief,
     "line": _flow_line,
     "section": _flow_section,
+    "suggest": _flow_suggest,
     "guidance": _flow_guidance,
     "start": _flow_start,
     "find_more": _flow_find_more,
@@ -1443,10 +1490,17 @@ def _article(word: str) -> str:
 
 
 def fake_message(
-    role: JsonObject, person: JsonObject, step: JsonObject, channel: str, *, short: bool = False
+    role: JsonObject,
+    person: JsonObject,
+    step: JsonObject,
+    channel: str,
+    *,
+    short: bool = False,
+    check_in: bool = False,
 ) -> JsonObject:
     """A message the way the Writer would draft it, from a template. `short` is the version a
-    recruiter gets after asking for a shorter one."""
+    recruiter gets after asking for a shorter one, and `check_in` the follow-up a "not now"
+    reply agreed to."""
     name = str(person.get("name", "")).strip()
     first = first_name(name) if name else "there"
     title = str(role.get("title") or "role").strip()
@@ -1476,6 +1530,13 @@ def fake_message(
             f"\n\n{sender}"
         )
         return {"subject": f"{title}{at}", "body": body.strip()}
+    if check_in:
+        body = (
+            f"Hi {first},\n\nYou said a while back that the timing wasn't right, so I'm checking "
+            f"in as promised. The {title} role{at} is still open. If it's still not a good time, "
+            f"no problem at all.\n\n{sender}"
+        )
+        return {"subject": "", "body": body.strip()}
     body = (
         f"Hi {first},\n\nI wanted to follow up on my note about the {title} role{at}. If now "
         f"isn't a good time, no problem. Would a short call next week work?\n\n{sender}"
@@ -1708,6 +1769,7 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
     status = str(person.get("email_status", "missing"))
     asked = _block_obj(trigger, "asked") or {}
     short = "short" in str(asked.get("instructions", "")).lower()
+    check_in = "check-in" in str(asked.get("instructions", "")).lower()
     for found in _results(history, "find_email"):
         email = found.get("email") or email
         status = str(found.get("email_status") or ("found" if email else "missing"))
@@ -1715,7 +1777,7 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
         status = str(checked.get("result", status))
 
     def draft(channel: str) -> LLMTurn:
-        text = fake_message(role, person, step, channel, short=short)
+        text = fake_message(role, person, step, channel, short=short, check_in=check_in)
         args = {"candidate_id": cid, "channel": channel, **text}
         return _call("draft_message", args, usage, n)
 

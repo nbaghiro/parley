@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Schema } from "@/lib/api/client";
 import { fixtureOf, fixturePlan } from "@/test/cards";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import {
     batchable,

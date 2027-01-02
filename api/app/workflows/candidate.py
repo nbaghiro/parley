@@ -16,13 +16,16 @@ thing that's next:
 
 Every signal only wakes the loop: the workflow re-reads Postgres, so a duplicate or late
 signal finds nothing new. `send_now` is the exception that carries meaning: it skips the wait
-for the next send and its grace period, and it's dropped once nothing is left to send early.
-`rules_changed` (the daily limit or quiet hours changed, or Gmail was connected again) and
-`resume` also do, for a send held by the limits, Gmail or a pause, while it stays approved: it's
-tried again straight away, since its grace period ran before it was held. Both flags live in
-the input, so they survive continue-as-new. What the workflow waits for is mirrored into
-`candidate.next_step`. A finished workflow is started again by the next reply (`app.temporal`),
-so a person who writes back weeks later is still read.
+for the next send and its grace period (a check-in it brings forward included), and it's
+dropped once nothing is left to send early. `rules_changed` (the daily limit or quiet hours
+changed, or Gmail was connected again) and `resume` also do, for a send held by the limits,
+Gmail or a pause, while it stays approved: it's tried again straight away, since its grace
+period ran before it was held. Text edited since then gets a fresh grace period first. The
+grace period runs from when the workflow first sees the email approved, and a pause doesn't
+stop it, so an email approved while paused goes as soon as Resume is pressed once its grace
+period is up. Both flags live in the input, so they survive continue-as-new. What the workflow
+waits for is mirrored into `candidate.next_step`. A finished workflow is started again by the
+next reply (`app.temporal`), so a person who writes back weeks later is still read.
 """
 
 from datetime import timedelta
@@ -285,12 +288,18 @@ class CandidateWorkflow(Woken):
             return False
 
         if v.not_now_reply_id is not None and v.not_now_at is not None:
-            at = v.not_now_at + timing.of(CHECK_IN_AFTER)
+            after = timing.of(CHECK_IN_AFTER)
+            if v.check_in_at is not None and workflow.patched("candidate-check-in-local-time"):
+                # The same wall-clock time in the recruiter's zone, across a clock change.
+                after = timing.of(v.check_in_at - v.not_now_at)
+            at = v.not_now_at + after
             if now < at and not self._input.send_now:
                 await self._show(NextStep(kind="check_in", label=f"Check in with {first}", at=at))
                 await self._wait(until(now, at))
                 return False
-            self._input.send_now = False
+            if not (self._input.send_now and workflow.patched("candidate-send-now-checks-in")):
+                # Send now carries on to the check-in it drafts, so that goes at once too.
+                self._input.send_now = False
             await workflow.execute_activity(
                 acts.check_in,
                 ReplyIn(candidate_id=cid, reply_id=v.not_now_reply_id),
@@ -368,7 +377,9 @@ class CandidateWorkflow(Woken):
             grace = timing.grace
             if workflow.patched("candidate-grace-from-approval"):
                 grace = until(now, self._input.approved_seen + timing.grace)
-            if grace > timedelta(0) and not retry:
+            if grace > timedelta(0) and (
+                not retry or workflow.patched("candidate-edit-while-held-gets-grace")
+            ):
                 await self._show(
                     NextStep(
                         kind="send",

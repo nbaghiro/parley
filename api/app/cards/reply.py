@@ -66,6 +66,7 @@ class ReplyAnswer(BaseModel):
     # The Gmail address it goes from; null while Gmail isn't connected.
     from_: str | None = Field(alias="from")
     held: checks.CheckName | None
+    held_reason: str | None
 
 
 class ReplyCard(CardData):
@@ -115,6 +116,7 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
         if answer.status in ("draft", "approved", "failed"):
             problem = await checks.problem(session, ctx)
         connection = await checks.gmail_connection(session, user.id)
+        held = await held_by(session, ctx)
         out_answer = ReplyAnswer(
             message_id=str(answer.id),
             channel=answer.channel,
@@ -124,7 +126,8 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
             due_at=answer.due_at,
             sent_at=answer.sent_at,
             from_=connection.handle if connection else None,
-            held=await held_by(session, ctx),
+            held=held.name if held else None,
+            held_reason=held.reason if held else None,
         )
     open_ = state == "open" and s.status != "closed"
     pending = answer is not None and answer.status in ("draft", "failed")

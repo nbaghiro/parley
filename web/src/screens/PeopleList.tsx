@@ -246,6 +246,7 @@ export function PeopleList({
                             <li key={row.candidate_id} className="border-b border-line">
                                 <button
                                     type="button"
+                                    data-candidate={row.candidate_id}
                                     onClick={() => {
                                         openCandidate(row.candidate_id);
                                     }}

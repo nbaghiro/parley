@@ -7,7 +7,7 @@ import { cardStore } from "@/lib/cards";
 import { resetSearches } from "@/lib/searches";
 import { AVERY, failure, fakeApi, type FakeHandler } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 let restore: (() => void)[] = [];
 

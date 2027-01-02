@@ -10,9 +10,3 @@ export function sparkPoints(values: readonly number[], width: number, height: nu
         )
         .join(" ");
 }
-
-/** Clamp a fit score to 0..100 and round it, so bars and labels agree. */
-export function clampFit(score: number): number {
-    if (!Number.isFinite(score)) return 0;
-    return Math.round(Math.min(100, Math.max(0, score)));
-}

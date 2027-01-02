@@ -172,6 +172,70 @@ async def test_a_search_pdl_fails_is_reported_not_charged(
     assert any("People Data Labs failed" in r.getMessage() for r in caplog.records)
 
 
+async def test_pdl_out_of_credits_is_an_error_for_parley_and_charges_nothing(
+    session: AsyncSession, make_user: MakeUser, caplog: pytest.LogCaptureFixture
+) -> None:
+    setup = await with_pdl(session, make_user, "out-of-credits")
+    with caplog.at_level("INFO", logger="parley.agents"):
+        ctx, out, failed = await run_tool(
+            session, setup.user, setup.search, "search_people", {"limit": 5}, role=SOURCER
+        )
+    assert not failed
+    assert out["found"] == []
+    assert ctx.credits == 0
+    assert ctx.inputs.pdl_out_of_credits
+    assert not ctx.inputs.searched
+    [logged] = [r for r in caplog.records if "People Data Labs" in r.getMessage()]
+    assert logged.levelname == "ERROR"
+    assert "no credits left" in logged.getMessage()
+
+
+async def test_a_rate_limited_search_is_asked_again_and_isnt_an_outage(
+    session: AsyncSession,
+    make_user: MakeUser,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = await with_pdl(session, make_user, "rate-limited")
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr("app.agents.tools.sourcer.asyncio.sleep", wait)
+    with caplog.at_level("INFO", logger="parley.agents"):
+        ctx, out, failed = await run_tool(
+            session, setup.user, setup.search, "search_people", {"limit": 3}, role=SOURCER
+        )
+    assert not failed
+    assert len(found(out)) == 3
+    assert out["errors"] == []
+    assert waits.count(fake_people.RETRY_AFTER) == 1
+    assert ctx.credits == 3
+    assert not [r for r in caplog.records if "People Data Labs" in r.getMessage()]
+
+
+async def test_a_search_pdl_matches_no_one_in_says_so_and_charges_nothing(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await with_pdl(session, make_user)
+    search = await session.get(Search, setup.search.id)
+    assert search is not None
+    criteria = search.brief.criteria.value.model_copy(update={"locations": ["Halifax"]})
+    search.brief = search.brief.model_copy(
+        update={"criteria": search.brief.criteria.model_copy(update={"value": criteria})}
+    )
+    await session.commit()
+    ctx, out, failed = await run_tool(
+        session, setup.user, setup.search, "search_people", {"limit": 5}, role=SOURCER
+    )
+    assert not failed
+    assert out["found"] == []
+    assert out["errors"] == []
+    assert ctx.inputs.no_match
+    assert ctx.credits == 0
+
+
 async def test_enriching_charges_one_credit_and_fills_in_the_address(
     session: AsyncSession, make_user: MakeUser
 ) -> None:

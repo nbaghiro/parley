@@ -3,6 +3,7 @@ brief, and the in-process fake used by tests and `make e2e`. Nothing calls a pro
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -255,18 +256,20 @@ def test_the_query_comes_from_the_brief() -> None:
     q = query_from_brief(brief)
     assert q.titles == ["Senior Backend Engineer"]
     assert q.locations == ["Toronto"]
+    assert q.remote
     assert q.keywords == ["Go or Java", "payments"]
     assert q.exclude == ["Acme"]
 
 
 async def test_the_fake_ranks_pages_and_steers_by_mode() -> None:
     fake = FakePeople("on")
-    first = await fake.search(QUERY, limit=3)
+    wide = replace(QUERY, remote=True)
+    first = await fake.search(wide, limit=3)
     assert len(first.hits) == 3
     assert first.cursor == "3"
     assert all(h.provider == "pdl" for h in first.hits)
     assert "Payments" in first.hits[0].title or "payments" in first.hits[0].skills
-    second = await fake.search(QUERY, limit=3, cursor=first.cursor)
+    second = await fake.search(wide, limit=3, cursor=first.cursor)
     assert not {h.provider_id for h in first.hits} & {h.provider_id for h in second.hits}
     assert all(e.endswith(".example") for h in POOL for e in h.emails)
     theo = await fake.enrich(linkedin="https://www.linkedin.com/in/theo-novak-fake")
@@ -289,6 +292,80 @@ async def test_the_fake_ranks_pages_and_steers_by_mode() -> None:
     enriched = await fake.enrich(linkedin="https://www.linkedin.com/in/ada-lovelace")
     assert enriched is not None
     assert enriched.name == "Ada Lovelace"
+
+
+async def test_the_fake_matches_every_group_of_the_query_like_pdl() -> None:
+    fake = FakePeople("on")
+
+    async def names(query: Query) -> set[str]:
+        return {h.name for h in (await fake.search(query, limit=25)).hits}
+
+    # Each group needs one of its words: "Senior", "Backend" or "Engineer" in the title, the
+    # city, and "payments" in the skills or summary.
+    assert await names(QUERY) == {"Amara Osei", "Jonah Whitfield", "Owen Fraser"}
+    assert await names(replace(QUERY, companies=["Harbour Bank"])) == {"Owen Fraser"}
+    # A remote role searches every city.
+    everywhere = await names(replace(QUERY, remote=True))
+    assert {"Amara Osei", "Mei Lin", "Elena Petrova"} <= everywhere
+    assert "Priyanka Rao" not in everywhere
+    # Nobody in Halifax is PDL's 404, read as an empty page, not everyone else.
+    nobody = await fake.search(replace(QUERY, locations=["Halifax, NS"]), limit=5)
+    assert nobody.hits == []
+    assert nobody.cursor is None
+
+
+async def test_the_fake_runs_out_of_credits_and_rate_limits_like_pdl() -> None:
+    with pytest.raises(ProviderError) as spent:
+        await FakePeople("out-of-credits").search(QUERY, limit=3)
+    assert spent.value.out_of_credits
+    assert not spent.value.rejected
+    assert str(spent.value) == "People Data Labs: answered 402"
+
+    user = uuid.uuid4()
+    fake_people.set_mode(user, "rate-limited")
+    fake = FakePeople(fake_people.mode_for(user), user)
+    with pytest.raises(ProviderError) as limited:
+        await fake.search(QUERY, limit=3)
+    assert limited.value.rate_limited
+    assert limited.value.retry_after == fake_people.RETRY_AFTER
+    # Asked again after the wait, it answers.
+    assert (await fake.search(QUERY, limit=3)).hits
+    assert fake_people.mode_for(user) == "on"
+
+
+@respx.mock
+async def test_pdl_out_of_credits_and_rate_limits_say_so() -> None:
+    respx.post(PDL_SEARCH).mock(return_value=Response(402, json={"error": {"type": "payment"}}))
+    with pytest.raises(ProviderError) as spent:
+        await pdl.PDLProvider("k").search(QUERY, limit=5)
+    assert spent.value.out_of_credits
+    assert not spent.value.rate_limited
+    respx.post(PDL_SEARCH).mock(return_value=Response(429, headers={"Retry-After": "30"}))
+    with pytest.raises(ProviderError) as limited:
+        await pdl.PDLProvider("k").search(QUERY, limit=5)
+    assert limited.value.rate_limited
+    assert limited.value.retry_after == 30.0
+    respx.get(PDL_ENRICH).mock(return_value=Response(429))
+    with pytest.raises(ProviderError) as unsaid:
+        await pdl.PDLProvider("k").enrich(email="x@y.example")
+    assert unsaid.value.retry_after is None
+
+
+def test_a_remote_role_searches_every_city() -> None:
+    q = Query(titles=["Engineer"], locations=["Toronto"], remote=True)
+    assert pdl.searched_cities(q) == []
+    must = pdl.es_query(q)["bool"]
+    assert isinstance(must, dict)
+    assert "location_locality" not in json.dumps(must)
+    brief = Brief(
+        criteria=Section[Criteria](
+            value=Criteria(titles=["Engineer"], locations=["Toronto", "Remote, Canada"])
+        )
+    )
+    q = query_from_brief(brief)
+    assert (q.locations, q.remote) == (["Toronto"], True)
+    q = query_from_brief(Brief(criteria=Section[Criteria](value=Criteria(locations=["Toronto"]))))
+    assert (q.locations, q.remote) == (["Toronto"], False)
 
 
 async def test_slow_mode_waits_before_every_answer(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,7 +9,7 @@ import { CommandPalette } from "@/app/CommandPalette";
 import { GmailReturn } from "@/app/GmailReturn";
 import { refreshWhenShown } from "@/lib/cards";
 import { isPlainKey, isTypingTarget } from "@/lib/keys";
-import { readFlag, writeFlag } from "@/lib/prefs";
+import { readFlag, writeFlag } from "@/lib/storage";
 import { navigate, type Route } from "@/lib/router";
 import { needsOf, useSearches } from "@/lib/searches";
 import { useMe } from "@/lib/session";

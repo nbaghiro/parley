@@ -9,8 +9,9 @@ Actions: `approve`, `skip` and `undo` (back to waiting), each refused with a rea
 stage doesn't allow it. `resolve` marks a hand-off handled. `log_reply {body}` records a reply
 the person sent on LinkedIn, which Parley can't read. `pause` and `resume` hold or release
 everything for this one person, and `send_now` sends what's next without waiting for its day or
-the grace period (the daily limit and quiet hours still apply). `cancel` stops an approved email
-that's waiting to go (its day, or the grace period) and puts it back as a draft to approve.
+the grace period. The daily limit and quiet hours still apply, so it's refused (and not offered)
+while either would hold the email. `cancel` stops an approved email that's waiting to go (its
+day, or the grace period) and puts it back as a draft to approve.
 `take_over`: the recruiter writes to this person from now on. Whatever Parley had waiting is
 cancelled and they're handed over.
 """
@@ -22,7 +23,17 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import addresses, candidates, decisions, outreach, replies, scoring, signals, status
+from app import (
+    addresses,
+    candidates,
+    checks,
+    decisions,
+    outreach,
+    replies,
+    scoring,
+    signals,
+    status,
+)
 from app.activity import record
 from app.cards import draft as draft_card
 from app.cards import reply as reply_card
@@ -211,10 +222,18 @@ async def card(session: AsyncSession, user: User, c: Candidate, p: Person, s: Se
         and s.status == "running"
         and user.paused_at is None
         and c.paused_at is None
-        and await something_to_send(session, c, s, user, waiting),
+        and await something_to_send(session, c, s, user, waiting)
+        and await held_by_limits(session, user, s) is None,
         can_cancel=open_search and waiting is not None,
         can_take_over=_can_take_over(c, open_search),
     )
+
+
+async def held_by_limits(session: AsyncSession, user: User, s: Search) -> checks.Check | None:
+    """The daily limit or quiet hours would hold an email sent now. Send now doesn't skip
+    them, and the next step already says when it goes, so it isn't offered."""
+    rules = effective_rules(user.rules, s.rules)
+    return await checks.limits(session, user.id, rules, datetime.now(UTC))
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> PersonCard:
@@ -302,6 +321,9 @@ async def send_now(session: AsyncSession, user: User, ref: Ref, args: Args) -> N
     waiting = await waiting_message(session, c)
     if not await something_to_send(session, c, s, user, waiting):
         raise ActionRefused(f"There's nothing waiting to go to {p.name}.")
+    held = await held_by_limits(session, user, s)
+    if held is not None:
+        raise ActionRefused(held.reason)
     signals.queue(session, signals.candidate_workflow(c.id), "send_now")
 
 

@@ -25,7 +25,7 @@ import {
     waitForCandidate,
     waitsOnRecruiter,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* More of what the recruiter asks Parley in a search's thread (FakeLLM's Planner,
    api/app/agents/fake.py): find more people like someone, rewrite a draft, what happened with a

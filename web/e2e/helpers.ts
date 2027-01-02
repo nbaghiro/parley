@@ -23,7 +23,7 @@ import {
 import createClient, { type Client } from "openapi-fetch";
 
 import type { components, paths } from "../src/lib/api/schema";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 const API_URL = process.env.E2E_API_URL ?? "http://localhost:8033";
 
@@ -791,11 +791,18 @@ export async function deliver(
     candidateId: string,
     body: string,
     kind: InboxKind = "reply",
-    options: { sync?: boolean } = {},
+    options: { sync?: boolean; thread?: boolean; headersOnly?: boolean } = {},
 ): Promise<Schemas["InboxDelivered"]> {
     return ok(
         apiAs(request, account).POST("/api/dev/gmail/inbox", {
-            body: { kind, candidate_id: candidateId, body, sync: options.sync ?? true },
+            body: {
+                kind,
+                candidate_id: candidateId,
+                body,
+                sync: options.sync ?? true,
+                thread: options.thread ?? true,
+                headers_only: options.headersOnly ?? false,
+            },
         }),
     );
 }
@@ -1038,6 +1045,38 @@ export function parleyTurns(page: Page, kind: "message" | "update" = "message") 
 /** A plan card by its title. */
 export function planCard(page: Page, title: string) {
     return page.getByRole("region", { name: `Plan: ${title}`, exact: true });
+}
+
+/** Ends quiet hours as the recruiter does, on Ground rules: the same start and end mean none. */
+export async function endQuietHours(page: Page): Promise<void> {
+    await page.goto("/rules");
+    await page.getByLabel("Don't send between").fill("00:00");
+    await page.getByLabel("and", { exact: true }).fill("00:00");
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
+}
+
+/** A people card in the thread by its title ("1 new person"), or every people card. Approving
+    retitles a card, so after that find it by its kind. */
+export function peopleCard(page: Page, title?: string) {
+    return title
+        ? page.getByRole("region", { name: title, exact: true })
+        : page.locator('[data-card="people"]');
+}
+
+/** A row on a people card, by the person's name. */
+export function peopleRow(card: Locator, name: string) {
+    return card
+        .locator("li[data-row]")
+        .filter({ has: card.page().getByRole("button", { name, exact: true }) });
+}
+
+/** Nothing on the page is wider than the viewport, so it doesn't scroll sideways on a phone. */
+export async function expectNoSideScroll(page: Page): Promise<void> {
+    const width = await page.evaluate(() =>
+        Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+    );
+    expect(width).toBeLessThanOrEqual(must(page.viewportSize()).width);
 }
 
 /** A person card by name. */

@@ -218,8 +218,8 @@ export function autonomyLine(autonomy: Autonomy): string {
 export function sendingNote(autonomy: Autonomy): string {
     if (autonomy === "everything") return "Nothing is sent to a candidate until you approve it.";
     if (autonomy === "autopilot")
-        return "Every send waits a short grace period you can cancel. Pause stops everything.";
-    return "Intros wait for your approval. Every send has a short grace period you can cancel.";
+        return "Every send waits a short grace period you can cancel, apart from a closing note you accept, which goes at once. Pause stops everything.";
+    return "Intros wait for your approval. Every send has a short grace period you can cancel, apart from a closing note you accept, which goes at once.";
 }
 
 /** "3 steps over 7 days" for a sequence. */

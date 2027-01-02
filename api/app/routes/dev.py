@@ -22,14 +22,16 @@ include them either way. With the flag on:
 - `GET /api/dev/gmail/expired-state` (signed in) answers a Gmail consent `state` for the
   signed-in recruiter that has already expired, so a spec can run the real callback on a stale
   link without waiting ten minutes.
-- `POST /api/dev/gmail/inbox {kind, candidate_id?, body?, sync?}` (signed in, and only with
-  `FAKE_PROVIDERS=true`) puts a message in the fake Gmail mailbox of the signed-in recruiter,
-  as if it had arrived: a candidate's `reply` (or an `auto_reply`) on the thread of the last
-  email sent to them, a `bounce` or a `complaint` about that email, or an `unrelated` email
-  nobody at Parley should touch. With `sync` (the default) the mailbox is
-  read straight away, by catching up on the last week of Parley's threads, so the reply is
-  recorded before the call returns (and anything recorded before isn't recorded again); the
-  reply is then read as it would be for a real one.
+- `POST /api/dev/gmail/inbox {kind, candidate_id?, body?, sync?, thread?, headers_only?}`
+  (signed in, and only with `FAKE_PROVIDERS=true`) puts a message in the fake Gmail mailbox of
+  the signed-in recruiter, as if it had arrived: a candidate's `reply` (or an `auto_reply`) on
+  the thread of the last email sent to them, a `bounce` or a `complaint` about that email, or
+  an `unrelated` email nobody at Parley should touch. `thread: false` files it off the thread,
+  and `headers_only` leaves only the headers to say what it is (see `InboxRequest`). With
+  `sync` (the default) the mailbox is read straight away, by catching up on the last week of
+  Parley's threads, so the reply is recorded before the call returns (and anything recorded
+  before isn't recorded again); the reply is then read as it would be for a real one. Mail off
+  the thread is only found by the mailbox workflow's own reads, so send it with `sync: false`.
 - `POST /api/dev/brief {allowance_spent?}` (signed in) writes the signed-in recruiter's
   morning brief now, as the day's run does once `brief_at` has passed, whatever the time and
   even if today's was already written. It records today's request first, so the worker doesn't
@@ -41,8 +43,9 @@ include them either way. With the flag on:
   triggers it now, so the worker runs their DayWorkflow as it would at `brief_at`: the morning
   brief, the digest, and the quiet-search and skip-pattern proposals.
 - `PUT /api/dev/people-search {mode}` (signed in) sets how the fake People Data Labs answers
-  the signed-in recruiter's searches (`off`, `on`, `refused`, `unreachable`, `empty`, `slow`;
-  see `app.providers.fake_people`). Only with `FAKE_PROVIDERS=true`.
+  the signed-in recruiter's searches (`off`, `on`, `refused`, `unreachable`, `out-of-credits`,
+  `rate-limited`, `empty`, `slow`; see `app.providers.fake_people`). Only with
+  `FAKE_PROVIDERS=true`.
 - `PUT /api/dev/temporal {reachable}` (signed in) makes every start and signal the API sends to
   the signed-in recruiter's workflows fail as if Temporal couldn't be reached, until it's set
   back, and then answers what it refused (workflow types for starts, names for signals). The
@@ -267,6 +270,11 @@ class InboxRequest(BaseModel):
     candidate_id: uuid.UUID | None = None
     body: str = Field("", max_length=10_000)
     sync: bool = True
+    # Off the thread, as Gmail files mail it can't thread (a bounce from another server).
+    thread: bool = True
+    # Only the headers say what it is: an out-of-office with an ordinary "Re:" subject, or a
+    # bounce that names the email in `References` and returns none of its headers.
+    headers_only: bool = False
 
 
 class InboxDelivered(BaseModel):
@@ -293,6 +301,7 @@ def inbox_mail(
     sent: Message,
     mailbox: str,
     body: str,
+    headers_only: bool = False,
 ) -> bytes:
     """The message as it would arrive, as raw RFC 2822 bytes."""
     original = header_id(sent.id, mailbox)
@@ -314,7 +323,8 @@ def inbox_mail(
         mail["References"] = original
         if kind == "auto_reply":
             mail["Auto-Submitted"] = "auto-replied"
-            mail.replace_header("Subject", f"Automatic reply: {subject}")
+            if not headers_only:
+                mail.replace_header("Subject", f"Automatic reply: {subject}")
         text = body or (
             "I'm out of the office until Monday." if kind == "auto_reply" else DEFAULT_REPLY
         )
@@ -352,8 +362,12 @@ def inbox_mail(
         f'Content-Type: multipart/report; report-type={report_type}; boundary="{boundary}"\r\n'
         f"\r\n--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n"
         f"\r\n--{boundary}\r\n{report}"
-        f"\r\n--{boundary}\r\nContent-Type: text/rfc822-headers\r\n\r\n{headers}"
-        f"\r\n--{boundary}--\r\n"
+        + (
+            ""
+            if headers_only
+            else f"\r\n--{boundary}\r\nContent-Type: text/rfc822-headers\r\n\r\n{headers}"
+        )
+        + f"\r\n--{boundary}--\r\n"
     )
     return raw.encode()
 
@@ -392,8 +406,10 @@ async def dev_gmail_inbox(
         sent=sent,
         mailbox=connection.handle,
         body=body.body,
+        headers_only=body.headers_only,
     )
-    thread = sent.thread_id if body.kind in ("reply", "auto_reply", "bounce") else None
+    threaded = body.thread and body.kind in ("reply", "auto_reply", "bounce")
+    thread = sent.thread_id if threaded else None
     connection_id = connection.id
     # The mailbox is read with its own sessions; this request's rows are already committed or
     # read-only, so it sees the same database.

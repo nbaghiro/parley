@@ -19,7 +19,6 @@ from app.errors import DATABASE_ERRORS, database_unavailable, refused
 from app.observability import RequestLog, configure_errors, configure_logging, internal_error
 from app.refusals import ActionRefused, BadArgs, CardNotFound, Changed
 from app.routes import (
-    act,
     activity,
     auth,
     cards,
@@ -139,7 +138,6 @@ def create_app() -> FastAPI:
         chat.router,
         messages.router,
         cards.router,
-        act.router,
         needs.router,
         decisions.router,
         people.router,

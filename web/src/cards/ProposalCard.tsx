@@ -1,6 +1,7 @@
 /* The proposal card: a change Parley suggests, such as a rubric change from the people the
    recruiter skipped, a search that has gone quiet, or a closing note. Accept applies it to the
-   search; Dismiss leaves everything as it is. Nothing changes until the recruiter answers. */
+   search; Dismiss leaves everything as it is. Nothing changes until the recruiter answers. The
+   closing note lists each person it goes to and the note itself, which sends at once on Accept. */
 
 import { useState } from "react";
 
@@ -55,6 +56,24 @@ export function ProposalCard({ card: proposal, act }: CardProps<CardOf<"proposal
                         ))}
                     </ul>
                 ) : null}
+                {open && proposal.notes.length ? (
+                    <ul
+                        aria-label="Closing notes"
+                        className="mt-2.5 mb-0 flex list-none flex-col gap-2 p-0"
+                    >
+                        {proposal.notes.map((note) => (
+                            <li
+                                key={note.name}
+                                className="rounded-[10px] bg-soft px-3 py-2.5 text-[13px]"
+                            >
+                                <b className="font-semibold">To {note.name}</b>
+                                <p className="mt-1 mb-0 whitespace-pre-line text-mute">
+                                    {note.body}
+                                </p>
+                            </li>
+                        ))}
+                    </ul>
+                ) : null}
                 {error ? (
                     <p role="alert" className="mt-2 mb-0 text-[13px] text-bad">
                         {error}
@@ -66,7 +85,9 @@ export function ProposalCard({ card: proposal, act }: CardProps<CardOf<"proposal
                     open
                         ? lines.length
                             ? "Nothing changes until you accept."
-                            : undefined
+                            : proposal.notes.length
+                              ? "The notes send as soon as you accept."
+                              : undefined
                         : proposalOutcome(proposal)
                 }
             >

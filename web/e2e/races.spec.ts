@@ -2,6 +2,8 @@ import {
     expect,
     test,
     activityOf,
+    contactedCandidate,
+    deliver,
     draftCard,
     messagesOf,
     openAs,
@@ -9,15 +11,17 @@ import {
     personCard,
     personSheet,
     readyRecruiter,
+    replyCard,
     resolvedDecisions,
     sentTo,
     sourced,
+    turnsOf,
     waitForCandidate,
     waitForDecisions,
     waitForSent,
     holds,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* The same decision answered twice at once, as a recruiter with Needs you open in two tabs
    does: both tabs press Approve together. Parley acts once: one CandidateWorkflow and one intro
@@ -122,4 +126,112 @@ test("two tabs approve the same person, then the same intro, at once: one draft,
         );
     }
     await other.close();
+});
+
+test("a reply answered in one tab refuses Take over in the other and shows the answered card there", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, candidateId, name } = await contactedCandidate(request);
+    await deliver(
+        request,
+        account,
+        candidateId,
+        "Could you tell me more about the on-call rotation?",
+    );
+    await waitForDecisions(request, account, "reply", 1, { candidate: candidateId });
+
+    const other = await page.context().newPage();
+    await openAs(page, account, "/needs?tab=replies");
+    await openAs(other, account, "/needs?tab=replies");
+    const mine = replyCard(page, name);
+    const stale = replyCard(other, name);
+    await expect(stale.getByRole("button", { name: "Take over", exact: true })).toBeVisible();
+
+    await mine.getByRole("button", { name: "Send answer" }).click();
+    await expect(mine.getByTestId("reply-status")).toHaveText(/^Approved\./);
+
+    await stale.getByRole("button", { name: "Take over", exact: true }).click();
+    await expect(stale).toContainText("Take over from Parley?");
+    await stale.getByRole("button", { name: "Take over", exact: true }).last().click();
+    await expect(stale.getByRole("alert")).toHaveText("This reply has already been answered.");
+    // The card reads itself again, so the stale tab offers nothing the reply no longer allows.
+    await expect(stale).not.toContainText("Take over from Parley?");
+    await expect(stale.getByRole("button", { name: "Take over", exact: true })).toHaveCount(0);
+    await expect(stale.getByRole("button", { name: "Send answer" })).toHaveCount(0);
+
+    const [answer] = await waitForSent(request, account, candidateId, 2);
+    expect(must(answer).text).toBeTruthy();
+    await holds(
+        () => sentTo(request, account, candidateId),
+        (rows) => rows.length === 2,
+        Date.now() + 3_000,
+        "the intro and one answer",
+    );
+    await other.close();
+});
+
+test("on a slow network, a double Approve approves once and a double Enter sends one message", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const [person] = await sourced(request, account, search.id);
+    const name = must(person).person_name;
+    const candidate = must(must(person).candidate_id);
+    await openAs(page, account, "/needs?tab=people");
+    const card = personCard(page, name);
+    const approve = card.getByRole("button", { name: "Approve", exact: true });
+    await expect(approve).toBeVisible();
+
+    // Throttled in the browser itself, so every request is slow and none is answered by the test.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Network.enable");
+    await cdp.send("Network.emulateNetworkConditions", {
+        offline: false,
+        latency: 1500,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+    });
+    const posts: string[] = [];
+    page.on("request", (r) => {
+        if (r.method() === "POST") posts.push(new URL(r.url()).pathname);
+    });
+
+    await approve.dblclick();
+    await expect(card.getByRole("status")).toBeVisible({ timeout: 15_000 });
+    expect(posts.filter((p) => p === "/api/act")).toHaveLength(1);
+    expect(
+        (await resolvedDecisions(request, account, "person")).filter(
+            (d) => d.candidate_id === candidate,
+        ),
+    ).toHaveLength(1);
+
+    const mine = async () =>
+        (await turnsOf(request, account, search.id)).filter((t) => t.speaker === "you").length;
+    const before = await mine();
+    await page.goto(`/searches/${search.id}`);
+    const box = page.getByLabel("Message Parley");
+    await box.fill("What happened overnight?");
+    await box.press("Enter");
+    await box.press("Enter");
+    await page.getByRole("button", { name: "Send", exact: true }).click({ force: true });
+    await expect
+        .poll(
+            async () =>
+                (await turnsOf(request, account, search.id)).filter(
+                    (t) => t.speaker === "you" && t.body === "What happened overnight?",
+                ).length,
+            { timeout: 20_000 },
+        )
+        .toBe(1);
+    expect(posts.filter((p) => p === "/api/chat")).toHaveLength(1);
+    await holds(
+        mine,
+        (n) => n === before + 1,
+        Date.now() + 3_000,
+        "one message from the recruiter",
+    );
 });

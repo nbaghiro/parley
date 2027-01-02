@@ -18,6 +18,7 @@ from app.agents.runtime import RunInputs
 from app.demo import PAYMENTS_JD, payments_brief
 from app.shapes import QuietHours, SearchRules, Section, Verdict
 from app.signals import RecordingClient
+from app.status import clock_label
 from app.tables import Activity, Decision, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
@@ -252,6 +253,40 @@ async def test_bad_edits_are_refused_with_a_reason(
     assert (status, body["detail"]["code"]) == (422, "bad_ref")
     status, body = await act(client, "approve", f"draft:message:{search.id}")
     assert status == 404
+
+
+async def test_oversized_sections_are_refused_and_the_title_is_kept(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    """The role title becomes the search's title, and the whole brief goes into every model
+    call for the search, so each section has a size limit."""
+    user = await make_user()
+    sign_in(client, user)
+    search = await payments_search(session, user)
+    key = f"plan:search:{search.id}"
+    line = {"line": "Payments", "weight": 100}
+    cases: list[dict[str, object]] = [
+        {"section": "role", "value": {"title": "x" * 201}},
+        {"section": "role", "value": {"title": "Staff Engineer", "salary": "x" * 201}},
+        {"section": "objective", "value": "x" * 4001},
+        {"section": "criteria", "value": {"must": ["x" * 201]}},
+        {"section": "criteria", "value": {"titles": ["Engineer"] * 51}},
+        {"section": "rubric", "value": [{**line, "line": "x" * 201}]},
+        {"section": "rubric", "value": [{**line, "detail": "x" * 1001}]},
+        {"section": "rubric", "value": [{**line, "weight": 5}] * 21},
+    ]
+    for args in cases:
+        status, body = await act(client, "edit_section", key, **args)
+        assert (status, body["detail"]["code"]) == (422, "bad_args"), args
+        assert body["detail"]["message"].startswith(f"{args['section']}"), body
+    await session.refresh(search)
+    assert search.title == "Payments"
+    assert search.brief.role.value == payments_brief().role.value
+    assert search.brief.objective.value == payments_brief().objective.value
+    status, _ = await act(client, "edit_section", key, section="role", value={"title": "x" * 200})
+    assert status == 200
+    await session.refresh(search)
+    assert search.brief.role.value.title == "x" * 200
 
 
 async def test_start_needs_a_title_and_a_rubric(
@@ -521,6 +556,31 @@ async def test_an_intro_approved_in_quiet_hours_shows_when_they_end(
         "quiet_hours",
         ends.isoformat().replace("+00:00", "Z"),
     )
+    # The card shows the send check's own words, so the two can't drift apart.
+    assert body["held_reason"] == (
+        f"It's within your quiet hours, so this goes at {clock_label(ends, 'UTC')}."
+    )
+
+
+async def test_an_approved_intro_held_by_a_pause_says_whose_pause_it_is(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup)
+    m = await outreach.message(session, setup, c, status="approved")
+    key = f"draft:message:{m.id}"
+
+    c.paused_at = datetime.now(UTC)
+    await session.commit()
+    [card] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert (card["held"], card["held_reason"]) == ("paused", "You paused Maya.")
+
+    setup.search.status = "paused"
+    c.paused_at = None
+    await session.commit()
+    [card] = (await client.get("/api/cards", params={"ref": key})).json()
+    assert (card["held"], card["held_reason"]) == ("paused", "This search is paused.")
 
 
 async def test_an_intro_held_by_the_daily_limit_goes_when_quiet_hours_end_the_next_morning(
@@ -548,6 +608,7 @@ async def test_an_intro_held_by_the_daily_limit_goes_when_quiet_hours_end_the_ne
         "daily_limit",
         morning.isoformat().replace("+00:00", "Z"),
     )
+    assert body["held_reason"] == "You've reached today's limit of 1 email, so this goes tomorrow."
 
 
 async def test_a_suggestion_overtaken_by_a_newer_change_is_withdrawn(

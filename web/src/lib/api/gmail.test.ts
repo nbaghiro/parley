@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import { setFetcher } from "./http";
 import {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { clampFit, sparkPoints } from "./spark";
+import { sparkPoints } from "./spark";
 
 describe("sparkPoints", () => {
     it("scales to the largest value inside 2px of padding", () => {
@@ -11,14 +11,5 @@ describe("sparkPoints", () => {
         expect(sparkPoints([], 20, 22)).toBe("");
         expect(sparkPoints([3], 20, 22)).toBe("0.0,2.0");
         expect(sparkPoints([0, 0], 20, 22)).toBe("0.0,20.0 20.0,20.0");
-    });
-});
-
-describe("clampFit", () => {
-    it("rounds and clamps", () => {
-        expect(clampFit(93.6)).toBe(94);
-        expect(clampFit(-4)).toBe(0);
-        expect(clampFit(140)).toBe(100);
-        expect(clampFit(Number.NaN)).toBe(0);
     });
 });

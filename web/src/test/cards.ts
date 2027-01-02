@@ -146,6 +146,7 @@ function proposal(id: string, fields: Partial<CardOf<"proposal">>): CardOf<"prop
         created_at: AT,
         can_accept: true,
         can_dismiss: true,
+        notes: [],
         ...fields,
     };
 }
@@ -418,6 +419,7 @@ const DRAFT_INTRO: CardOf<"draft"> = {
     sent_at: null,
     problem: "",
     held: null,
+    held_reason: null,
     guard: null,
     decision_id: null,
     created_at: AT,
@@ -452,6 +454,7 @@ const REPLY_ANSWER: NonNullable<CardOf<"reply">["answer"]> = {
     sent_at: null,
     from: "avery@northwind.example",
     held: null,
+    held_reason: null,
 };
 
 const REPLY_QUESTION: CardOf<"reply"> = {
@@ -652,6 +655,7 @@ export const FIXTURES: { title: string; note: string; card: CardOut }[] = [
         card: draft("fixture-held", {
             status: "approved",
             held: "quiet_hours",
+            held_reason: "It's within your quiet hours, so this goes at 8:00 AM.",
             due_at: new Date(Date.now() + 10 * 3600_000).toISOString(),
             can_approve: false,
             can_edit: false,

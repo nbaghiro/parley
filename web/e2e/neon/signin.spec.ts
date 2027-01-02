@@ -140,6 +140,47 @@ test("a recruiter signs in with an emailed code instead, after a wrong one", asy
     await expect(todayHeading(page, name)).toBeVisible();
 });
 
+test("four wrong codes spend the code, the page says to send a new one, and the new code signs in", async ({
+    page,
+    request,
+}) => {
+    const { email, name } = await account(request, "neon.tries");
+    await page.clock.install();
+    await page.goto("/signin");
+    await page.getByLabel("Email", { exact: true }).fill(email);
+    await page.getByRole("button", { name: "Email me a code instead" }).click();
+    await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    for (let attempt = 0; attempt < 3; attempt++) {
+        await page.getByLabel("Code").fill("111111");
+        await page.getByRole("button", { name: "Sign in", exact: true }).click();
+        await expect(page.getByRole("alert")).toHaveText(
+            "That code isn't right. Check the email and try again, or send a new code.",
+        );
+    }
+    await page.getByLabel("Code").fill("111111");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText(
+        "Too many wrong codes. Send a new one and try again.",
+    );
+    // The right code no longer works: the one that was sent is spent.
+    await page.getByLabel("Code").fill(CODE);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText(
+        "That code isn't right. Check the email and try again, or send a new code.",
+    );
+    await expect(sidebar(page)).toHaveCount(0);
+
+    await page.clock.fastForward("00:31");
+    await resendButton(page, false).click();
+    await expect(page.getByRole("status")).toHaveText(`A new code is on its way to ${email}.`);
+    await page.getByLabel("Code").fill(CODE);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(todayHeading(page, name)).toBeVisible();
+    const me = await page.request.get("/api/me");
+    expect(me.status()).toBe(200);
+    expect(await me.json()).toMatchObject({ user: { email } });
+});
+
 test("an address that never entered its code gets a new one when it signs in, and the code signs it in", async ({
     page,
     request,
@@ -217,12 +258,12 @@ test("changing the password from Settings signs in with the new one, ends the ot
     await signInWithPassword(page, email);
     await expect(page.getByTestId("account-email")).toHaveText(email);
     await page.getByRole("link", { name: "Change your password" }).click();
-    await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Change your password" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Back to Settings" })).toBeVisible();
     await page.getByRole("button", { name: "Email me a code" }).click();
     await page.getByLabel("Code").fill(CODE);
     await page.getByLabel("New password").fill("a changed password");
-    await page.getByRole("button", { name: "Set password and sign in" }).click();
+    await page.getByRole("button", { name: "Set new password" }).click();
     await expect(page).toHaveURL(/\/settings$/);
     await expect(page.getByTestId("account-email")).toHaveText(email);
 

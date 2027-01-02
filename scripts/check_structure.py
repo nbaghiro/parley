@@ -27,7 +27,7 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 RUFF_SELECT = frozenset(
     {
         *("E", "F", "I", "UP", "B", "ASYNC", "RUF", "SIM", "C4", "PIE", "RET"),
-        *("PTH", "PERF", "ERA", "PT", "ISC", "TID", "SLF", "LOG", "G", "PGH", "T20"),
+        *("PTH", "PERF", "ERA", "PT", "ISC", "TID", "SLF", "LOG", "G", "PGH", "T20", "ANN"),
     }
 )
 RUFF_LOOSENING = frozenset(
@@ -77,6 +77,11 @@ SUPPRESSIONS = re.compile(
             r"@ts-no" + r"check",
             r"pragma:\s*no\s*co" + r"ver",
             r"shellcheck\s+dis" + r"able",
+            r"/\*\s*es" + r"lint\s",
+            r"fmt:\s*(?:sk" + r"ip|of" + r"f)\b",
+            r"prettier-ig" + r"nore",
+            r"\b(?:v8|c8|istanbul)\s+ig" + r"nore\b",
+            r"pyright:\s*ig" + r"nore\b",
         ]
     )
 )
@@ -200,8 +205,13 @@ def check_coverage(pyproject: dict[str, object]) -> list[str]:
     ):
         errors.append("Makefile: confirm must run e2e with E2E_COVERAGE=web, then coverage-web")
     ci = CI.read_text()
-    if not re.search(r"E2E_COVERAGE: web\n\s*- run: make coverage-web", ci):
-        errors.append(".github/workflows/ci.yml: the e2e job must run make coverage-web after it")
+    if "E2E_COVERAGE: web" not in ci or "- run: make coverage-web" not in ci:
+        errors.append(
+            ".github/workflows/ci.yml: the e2e shards must record E2E_COVERAGE=web and "
+            "web-coverage must run make coverage-web on them"
+        )
+    if "- run: make coverage-api" not in ci:
+        errors.append(".github/workflows/ci.yml: api-coverage must run make coverage-api")
     return errors
 
 
@@ -214,6 +224,7 @@ def check_eslint() -> list[str]:
             "tseslint.configs.stylisticTypeChecked",
             "projectService:",
             'reportUnusedDisableDirectives: "error"',
+            "noInlineConfig: true",
             (
                 '"@typescript-eslint/consistent-type-assertions": '
                 '["error", { assertionStyle: "never" }]'
@@ -282,6 +293,20 @@ def check_makefile() -> list[str]:
             "Makefile: test-api must run every API test, the workflow tests included, under "
             "coverage, since the floor counts them"
         )
+    tiers = re.search(r"^API_TIERS = (.*)$", makefile, re.MULTILINE)
+    listed = tiers.group(1).split() if tiers else []
+    with_tests = sorted(
+        path.name
+        for path in (ROOT / "api" / "tests").iterdir()
+        if path.is_dir() and path.name != "migrations" and any(path.rglob("test_*.py"))
+    )
+    if sorted(listed) != with_tests:
+        errors.append(f"Makefile: API_TIERS must be the test directories {with_tests}")
+    if any((ROOT / "api" / "tests").glob("test_*.py")):
+        errors.append("api/tests: a test file outside a tier directory runs in no CI job")
+    matrix = re.search(r"^\s+tier: \[(.*)\]$", CI.read_text(), re.MULTILINE)
+    if matrix is None or [tier.strip() for tier in matrix.group(1).split(",")] != listed:
+        errors.append(".github/workflows/ci.yml: the api job's tiers must be API_TIERS, in order")
     if not re.search(r"mypy app tests migrations \.\./scripts", makefile):
         errors.append("Makefile: typecheck-api must run mypy over app, tests, migrations, scripts")
     check = re.search(r"^check:(.*)$", makefile, re.MULTILINE)

@@ -18,7 +18,7 @@ import {
     sourced,
 } from "./helpers";
 
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Ground rules (the recruiter's defaults and account-wide limits), the never-contact list, the
    record of recent decisions, and a Gmail connection that stops working, which shows in Needs
@@ -99,10 +99,7 @@ test("a new default autonomy on Ground rules shows on the plan of a search that 
     await expect(page.getByText("Autopilot: you approve only exceptions")).toBeVisible();
 });
 
-test("the never-contact list takes an address, shows opt-outs, and gives an address back", async ({
-    page,
-    request,
-}) => {
+test("the never-contact list takes an address and gives it back", async ({ page, request }) => {
     const account = await newAccount(request, "drafting");
     await openAs(page, account, "/rules");
     const card = page.getByRole("region", { name: "Never contact" });
@@ -110,6 +107,9 @@ test("the never-contact list takes an address, shows opt-outs, and gives an addr
     await card.getByRole("button", { name: "Add to the list" }).click();
     const list = card.getByRole("list", { name: "Never contact" });
     await expect(list).toContainText("someone@rival.example");
+    await expect(card.getByRole("status")).toHaveText(
+        "someone@rival.example is on the list. Parley won't contact them, and anything waiting for them has stopped.",
+    );
     await expect
         .poll(async () =>
             (await ok(apiAs(request, account).GET("/api/never-contact"))).map((n) => n.email),
@@ -118,6 +118,9 @@ test("the never-contact list takes an address, shows opt-outs, and gives an addr
 
     await card.getByRole("button", { name: "Remove someone@rival.example" }).click();
     await expect(list.getByText("someone@rival.example")).toHaveCount(0);
+    await expect(card.getByRole("status")).toHaveText("someone@rival.example is off the list.");
+    // The row that held Remove is gone, so focus goes to the input rather than the page.
+    await expect(card.getByLabel("Email address or LinkedIn profile URL")).toBeFocused();
     await expect
         .poll(async () => (await ok(apiAs(request, account).GET("/api/never-contact"))).length)
         .toBe(0);
@@ -261,6 +264,58 @@ test("Connect Gmail on Ground rules comes back to Ground rules, connected", asyn
             (c) => c.provider === "gmail",
         )?.status,
     ).toBe("ok");
+});
+
+test("an unsaved autonomy choice stays in view and is asked about before leaving Ground rules", async ({
+    page,
+    request,
+}) => {
+    const account = await newAccount(request, "drafting");
+    const before = (await ok(apiAs(request, account).GET("/api/settings"))).autonomy;
+    await openAs(page, account, "/rules");
+    const everything = page
+        .getByRole("radiogroup", { name: "Autonomy" })
+        .getByRole("radio", { name: /Review everything/ });
+    await everything.click();
+    // The save bar follows the recruiter down the page while the choice is unsaved.
+    await expect(page.getByText("You have unsaved changes.")).toBeInViewport();
+    await expect(page.getByRole("button", { name: "Save changes" })).toBeInViewport();
+    const leaveDialog = page.getByRole("alertdialog", {
+        name: "Leave without saving your changes?",
+    });
+
+    await sidebar(page).getByRole("link", { name: "Today" }).click();
+    await expect(leaveDialog).toBeVisible();
+    await leaveDialog.getByRole("button", { name: "Stay" }).click();
+    await expect(leaveDialog).toHaveCount(0);
+    await expect(page).toHaveURL(/\/rules$/);
+    await expect(everything).toBeChecked();
+
+    const gmail = page.getByRole("region", { name: "Gmail" });
+    await gmail.getByRole("button", { name: "Connect Gmail" }).click();
+    await expect(leaveDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(leaveDialog).toHaveCount(0);
+    await expect(everything).toBeChecked();
+    await expect(gmail.getByRole("button", { name: "Connect Gmail" })).toBeEnabled();
+
+    await sidebar(page).getByRole("link", { name: "Today" }).click();
+    await leaveDialog.getByRole("button", { name: "Leave" }).click();
+    await expect(page).toHaveURL(/\/$/);
+    expect((await ok(apiAs(request, account).GET("/api/settings"))).autonomy).toBe(before);
+    await sidebar(page).getByRole("link", { name: "Ground rules" }).click();
+    await expect(everything).not.toBeChecked();
+
+    // Leave before Connect Gmail goes to Google and comes back, with the choice dropped.
+    await everything.click();
+    await gmail.getByRole("button", { name: "Connect Gmail" }).click();
+    await leaveDialog.getByRole("button", { name: "Leave" }).click();
+    await expect(page).toHaveURL(/\/rules$/, { timeout: 15_000 });
+    await expect(
+        page.getByRole("region", { name: "Gmail" }).getByTestId("gmail-status"),
+    ).toHaveText(/^Connected/);
+    await expect(everything).not.toBeChecked();
+    expect((await ok(apiAs(request, account).GET("/api/settings"))).autonomy).toBe(before);
 });
 
 test("Gmail that stops working shows in Needs you with Reconnect, which connects it again", async ({

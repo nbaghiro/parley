@@ -7,8 +7,9 @@
 
 import type { CardOf } from "@/lib/api/conversation";
 import { firstName } from "@/lib/format";
+import { whenLabel } from "@/thread/days";
 
-import { BODY_MAX, HELD_REASONS, PAUSED, SUBJECT_MAX, atPhrase, whenLabel } from "./draft";
+import { BODY_MAX, SUBJECT_MAX } from "./draft";
 
 type Reply = CardOf<"reply">;
 type Intent = NonNullable<Reply["intent"]>;
@@ -107,17 +108,16 @@ export function replyStatusLine(
             const at = answer.sent_at ? whenLabel(answer.sent_at, now) : "";
             const what =
                 r.channel === "linkedin" ? "Answer marked sent on LinkedIn" : "Answer sent";
-            return { text: at ? `${what} ${atPhrase(at)}` : what, tone: "good" };
+            return { text: at ? `${what} ${at}` : what, tone: "good" };
         }
         if (r.problem) return { text: `Approved. ${r.problem}`, tone: "bad" };
-        if (answer.held === "paused") return { text: `Approved. ${PAUSED}`, tone: "neutral" };
-        if (answer.due_at && new Date(answer.due_at).getTime() > now.getTime()) {
-            const why = answer.held ? HELD_REASONS[answer.held] : undefined;
+        if (answer.held_reason)
             return {
-                text: `Approved.${why ? ` ${why}` : ""} Sends ${atPhrase(whenLabel(answer.due_at, now))}.`,
-                tone: "good",
+                text: `Approved. ${answer.held_reason}`,
+                tone: answer.held === "paused" ? "neutral" : "good",
             };
-        }
+        if (answer.due_at && new Date(answer.due_at).getTime() > now.getTime())
+            return { text: `Approved. Sends ${whenLabel(answer.due_at, now)}.`, tone: "good" };
         return { text: "Approved. Sending shortly.", tone: "good" };
     }
     if (r.problem) return { text: r.problem, tone: "bad" };

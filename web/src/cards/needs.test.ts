@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CardOf } from "@/lib/api/conversation";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import { itemsLabel, lineLabel, needsHref, toNeedsData } from "./needs";
 

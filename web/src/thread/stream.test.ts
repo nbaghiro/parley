@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ApiError, setFetcher, setTokenSource } from "@/lib/api/http";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import { SseParser, streamMessage, toStreamEvent, type StreamEvent } from "./stream";
 

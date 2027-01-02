@@ -50,6 +50,13 @@ def test_step_lines() -> None:
     assert step_line(NextStep(kind="none", label="Paused"), "Priya", TZ, NOW) == "Paused"
 
 
+def test_a_new_person_with_nothing_planned_says_whether_they_wait_for_approval() -> None:
+    assert step_line(None, "Priya", TZ, NOW, proposed=True) == "Waiting for your approval"
+    assert step_line(None, "Priya", TZ, NOW, proposed=False) == "Below the fit line"
+    follow = NextStep(kind="send", label="Intro to Priya", at=at(3, 14), until_reply=False)
+    assert step_line(follow, "Priya", TZ, NOW, proposed=True) == "Intro to Priya sends Thu 9:00 AM"
+
+
 def line(
     status: SearchStatus, next_send: datetime | None, needs: int, reason: ClosedReason | None = None
 ) -> str:

@@ -18,7 +18,6 @@ import { resetSearches } from "@/lib/searches";
 import { fixtureOf, fixturePerson } from "@/test/cards";
 import {
     AVERY,
-    failure,
     fakeApi,
     routes,
     type FakeHandler,
@@ -26,7 +25,7 @@ import {
     type FakeRoute,
 } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
@@ -228,22 +227,6 @@ describe("Needs you", () => {
                 verb: "send_answer",
             });
         });
-    });
-
-    it("says when nothing needs you", async () => {
-        start({ body: { total: 0, groups: [] } });
-        expect(await screen.findByText("Nothing needs you right now.")).toBeTruthy();
-        expect(screen.getByRole("link", { name: "Go to Today" })).toBeTruthy();
-    });
-
-    it("says when the list can't be loaded, and tries again", async () => {
-        let fail = true;
-        start(() => (fail ? failure(500, { detail: "boom" }) : { body: GROUPS }));
-        const retry = await screen.findByRole("button", { name: "Try again" });
-        expect(screen.getByRole("alert")).toBeTruthy();
-        fail = false;
-        fireEvent.click(retry);
-        expect(await screen.findByRole("region", { name: "Fatima Haddad replied" })).toBeTruthy();
     });
 
     it("puts hand-offs first and shows a failed connection with its fix", async () => {

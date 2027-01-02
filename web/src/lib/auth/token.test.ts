@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { jwt } from "@/test/jwt";
-import { must } from "@/test/must";
+import { jwt, must } from "@/test/helpers";
 
 import { TokenKeeper, expiresAt, isAlive, isFresh, readClaims } from "./token";
 

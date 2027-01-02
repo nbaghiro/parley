@@ -258,6 +258,7 @@ create table message (
   thread_id     text,
   due_at        timestamptz,
   sent_at       timestamptz,                    -- or received
+  rfc_id        text,                           -- inbound email: its own Message-ID
   created_at    timestamptz not null default now(),
   unique (candidate_id, key),
   check ((direction = 'in') = (status = 'received')),
@@ -585,7 +586,9 @@ the open decision `withdrawn` and cancels the draft.
 
 Two answers at once (two tabs, or a tab and chat) take turns. Each action first locks the row it
 acts on: the candidate for a person's card, the message for a draft (the candidate then the
-message when it's the intro, since discarding it skips the person), the reply for a reply, the
+message when it's the intro, since discarding it skips the person; a send takes the same
+order, so a Discard pressed while Gmail is taking the email waits and is refused), the reply
+for a reply, the
 search then the decision for a suggestion, and everyone listed then the decision for a
 `resume` card. It checks the state only after that lock, then
 resolves the decision, and a decision that turns out to be closed already refuses the second
@@ -618,8 +621,10 @@ The last three apply to email only. The address is chosen in `api/app/addresses.
 email has already gone to the person in this conversation, the one it went to (the first of
 those that hasn't bounced since); otherwise their personal addresses, then their work ones,
 leaving out any marked invalid. A follow-up threads under the last email sent to the same
-address, so one that moved to a new address after a bounce starts a new thread. Just before an email
-goes, Parley walks that list: an address that hasn't been checked, or was last checked more than
+address, so one that moved to a new address after a bounce starts a new thread. An answer goes
+on the person's reply's Gmail thread and names their email's Message-ID (`rfc_id`) in
+`In-Reply-To` and `References`, so their mail client threads it under what they wrote. Just
+before an email goes, Parley walks that list: an address that hasn't been checked, or was last checked more than
 30 days ago, is verified again, and the first that's verified is used. If none is, a risky one
 is used; if every one comes back invalid, the message is cancelled. Each check spends one of the
 search's provider credits; when the allowance is spent the email waits, unchecked and unsent,

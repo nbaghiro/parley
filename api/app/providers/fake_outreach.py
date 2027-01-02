@@ -14,6 +14,9 @@ A browser test can change the code in that URL to reach other states:
   refused, so a test can approve a draft before the grant goes bad);
 - a code containing `unreachable` connects, then every send fails as if Gmail couldn't be
   reached (a failure that's retried, since Gmail never saw the request);
+- a code containing `dailylimit` connects, then every send is refused as over Gmail's daily
+  sending limit (403, `limit="daily"`), and one containing `ratelimit` as sending too fast
+  (403, `limit="rate"`); the API tests use them to check how a send waits;
 - a code containing `timeout` connects, then every send times out waiting for Gmail's answer
   and nothing lands in Sent (Gmail may have taken it, so it's never sent again: the retries
   look in Sent twice, miss, and fail it for the recruiter to check);

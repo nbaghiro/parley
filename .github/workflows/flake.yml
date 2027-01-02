@@ -49,6 +49,7 @@ jobs:
             ${{ runner.temp }}/e2e.json
             web/test-results
             .e2e/*.log
+          include-hidden-files: true
           retention-days: 7
 
   workflows:
@@ -60,7 +61,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           api: "true"
-      # The time-skipping test server, cached as in ci.yml's unit-api job.
+      # The time-skipping test server, cached as in ci.yml's api job.
       - id: temporalio
         run: >-
           echo "version=$(awk '/^name = "temporalio"$/ { getline; gsub(/"/, "", $3); print $3 }'

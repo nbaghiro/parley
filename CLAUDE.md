@@ -68,8 +68,9 @@ These are the standard every change is held to.
 - **Before each commit.** `make install` points git at `scripts/hooks/` (`git config
   core.hooksPath scripts/hooks`), and the pre-commit hook there runs `make check`. Don't skip it
   with `--no-verify`. If the hook fails, fix what it reports.
-- **In CI.** The `check` job in `.github/workflows/ci.yml` runs `make check`, then a production
-  build of the web app.
+- **In CI.** `.github/workflows/ci.yml` runs its parts side by side: the `lint` job runs
+  `make lint structure` and the `typecheck` job `make typecheck schema-check`. The `image` job
+  builds the web app as Render does.
 - **By hand**, with `make check` or one of its parts (`make lint`, `make typecheck`,
   `make schema-check`, `make structure`).
 

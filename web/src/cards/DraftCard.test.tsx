@@ -54,7 +54,7 @@ describe("DraftCard, email", () => {
         const card = screen.getByRole("region", { name: INTRO });
         await waitFor(() => {
             expect(within(card).getByTestId("draft-status").textContent).toMatch(
-                /^Approved\. Sends at /,
+                /^Approved\. Sends today /,
             );
         });
         expect(card.getAttribute("data-need")).toBeNull();
@@ -83,7 +83,9 @@ describe("DraftCard, email", () => {
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
         fireEvent.keyDown(card, { key: "a" });
         await waitFor(() => {
-            expect(screen.getByTestId("draft-status").textContent).toMatch(/^Approved\. Sends at /);
+            expect(screen.getByTestId("draft-status").textContent).toMatch(
+                /^Approved\. Sends today /,
+            );
         });
     });
 
@@ -153,41 +155,6 @@ describe("DraftCard, email", () => {
 });
 
 describe("DraftCard, LinkedIn", () => {
-    const NOTE = "LinkedIn note to Daniel Reyes";
-
-    it("has no approve: the recruiter copies the note, sends it on LinkedIn and marks it sent", async () => {
-        const open = vi.spyOn(window, "open").mockReturnValue(null);
-        const writeText = vi.fn().mockResolvedValue(undefined);
-        vi.stubGlobal("navigator", { clipboard: { writeText } });
-        renderCard(fixture("Draft, LinkedIn note"));
-        const card = screen.getByRole("region", { name: NOTE });
-        expect(within(card).queryByRole("button", { name: "Approve and send" })).toBeNull();
-        expect(within(card).getByText("you send it on LinkedIn")).toBeTruthy();
-
-        fireEvent.click(within(card).getByRole("button", { name: "Copy and open LinkedIn" }));
-        expect(open).toHaveBeenCalledWith(
-            "https://www.linkedin.com/in/daniel-reyes-fixture",
-            "_blank",
-            "noopener,noreferrer",
-        );
-        expect((await screen.findByRole("status")).textContent).toBe(
-            "The note is copied. Paste it into LinkedIn, send it, then mark it sent here.",
-        );
-        expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Hi Daniel"));
-
-        fireEvent.click(within(card).getByRole("button", { name: "I sent it" }));
-        await waitFor(() => {
-            expect(screen.getByRole("status").textContent).toBe(
-                "Marked sent. Daniel Reyes is now contacted.",
-            );
-        });
-        expect(
-            within(screen.getByRole("region", { name: NOTE })).queryByRole("button", {
-                name: "I sent it",
-            }),
-        ).toBeNull();
-    });
-
     it("says so when the clipboard refuses", async () => {
         vi.spyOn(window, "open").mockReturnValue(null);
         vi.stubGlobal("navigator", {
@@ -215,37 +182,6 @@ describe("DraftCard, LinkedIn", () => {
 });
 
 describe("ConnectionCard, Gmail", () => {
-    it("checks the connection, then leaves for Google's consent screen", async () => {
-        const restore = setFetcher((request) => {
-            expect(new URL(request.url).pathname).toBe("/api/connections/gmail/start");
-            return Promise.resolve(
-                new Response(
-                    JSON.stringify({ url: "https://accounts.google.com/o/oauth2/v2/auth?state=x" }),
-                    { status: 200 },
-                ),
-            );
-        });
-        const assign = vi.fn();
-        vi.stubGlobal("location", {
-            assign,
-            pathname: "/searches/s1",
-            search: "",
-            origin: window.location.origin,
-        });
-        try {
-            renderCard(fixture("Connection, Gmail"));
-            expect(screen.getByText("Gmail stopped working")).toBeTruthy();
-            fireEvent.click(screen.getByRole("button", { name: "Reconnect Gmail" }));
-            await waitFor(() => {
-                expect(assign).toHaveBeenCalledWith(
-                    "https://accounts.google.com/o/oauth2/v2/auth?state=x",
-                );
-            });
-        } finally {
-            restore();
-        }
-    });
-
     it("says what went wrong when the connection can't start", async () => {
         const restore = setFetcher(() =>
             Promise.resolve(

@@ -1,4 +1,8 @@
-import { clampFit } from "@/lib/spark";
+/** Clamp a fit score to 0..100 and round it, so bars and labels agree. */
+function clampFit(score: number): number {
+    if (!Number.isFinite(score)) return 0;
+    return Math.round(Math.min(100, Math.max(0, score)));
+}
 
 /** The fit score as a short bar and a number, right-aligned in a candidate row; "Not scored"
     before the person has been scored. */

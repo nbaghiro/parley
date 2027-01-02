@@ -2,6 +2,7 @@
    received and scheduled, oldest first, and what's still waiting on the recruiter. */
 
 import type { PersonDetail, TimelineItem } from "@/lib/api/people";
+import { whenLabel } from "@/thread/days";
 
 type TimelineMessage = TimelineItem["message"];
 
@@ -26,17 +27,6 @@ export function shortDate(iso: string | null | undefined, now: Date = new Date()
     const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
     if (date.getFullYear() !== now.getFullYear()) opts.year = "numeric";
     return date.toLocaleDateString("en-US", opts);
-}
-
-/** "Thu 9:00 AM" for a time this week, otherwise "Nov 20, 9:00 AM". */
-export function whenLabel(iso: string | null | undefined, now: Date = new Date()): string {
-    if (!iso) return "";
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return "";
-    const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-    const days = Math.abs(date.getTime() - now.getTime()) / 86_400_000;
-    if (days < 6) return `${date.toLocaleDateString("en-US", { weekday: "short" })} ${time}`;
-    return `${shortDate(iso, now)}, ${time}`;
 }
 
 /** The one line a row shows: the subject, or the start of the body. */

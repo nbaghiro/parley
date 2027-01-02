@@ -7,6 +7,7 @@ import logging
 import sys
 import uuid
 from collections.abc import Iterator
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -163,16 +164,13 @@ def real_sentry(monkeypatch: pytest.MonkeyPatch) -> Iterator[Recorder]:
     real_init = sentry_sdk.init
     recorder = Recorder()
 
-    def init(**options: Any) -> None:
-        real_init(**options, transport=recorder.transport())
-
     def forget() -> None:
         for scope in (sentry_sdk.get_global_scope(), sentry_sdk.get_isolation_scope()):
             scope.clear_breadcrumbs()
         sentry_sdk.get_current_scope().clear_breadcrumbs()
 
     forget()
-    monkeypatch.setattr(sentry_sdk, "init", init)
+    monkeypatch.setattr(sentry_sdk, "init", partial(real_init, transport=recorder.transport()))
     yield recorder
     sentry_sdk.flush()
     real_init(dsn=None)

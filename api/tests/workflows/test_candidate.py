@@ -29,8 +29,9 @@ from app import (
 )
 from app.activity import RUN_FINISHED, tokens_today
 from app.agents.classify import classify
+from app.agents.engine import Usage
 from app.agents.roles import REWRITE
-from app.agents.runtime import RunInputs
+from app.agents.runtime import AgentLLM, RunInputs
 from app.cards import draft as draft_card
 from app.cards import person as person_card
 from app.cards import reply as reply_card
@@ -39,6 +40,7 @@ from app.db import get_sessionmaker
 from app.providers import gmail
 from app.providers.fake_outreach import FakeGmail
 from app.refusals import ActionRefused
+from app.replies import Reading
 from app.routes.connections import connect_gmail
 from app.shapes import CardRef, NextStep, QuietHours, Step
 from app.tables import (
@@ -63,10 +65,18 @@ DAY = timedelta(days=1)
 
 
 async def approved(
-    session: AsyncSession, flow: Flow, setup: outreach.Setup, **kw: Any
+    session: AsyncSession,
+    flow: Flow,
+    setup: outreach.Setup,
+    *,
+    name: str = "Maya Okafor",
+    company: str = "Lumen Pay",
+    email: str | object | None = ...,
 ) -> Candidate:
     """A candidate the recruiter approves, which starts their workflow."""
-    c = await outreach.candidate(session, setup, stage="new", **kw)
+    c = await outreach.candidate(
+        session, setup, stage="new", name=name, company=company, email=email
+    )
     p = await outreach.person_of(session, c)
     await candidates.decide(session, setup.search, [(c, p)], "approve", actor="you", why="Test")
     await flow.send(session)
@@ -786,6 +796,30 @@ async def test_not_now_is_answered_alone_and_checked_in_on_later(
     assert checked is not None
     assert checked.data["reply_id"] == str(got.id)
     await flow.keep("candidate-not-now-check-in", wf(c))
+
+
+async def test_send_now_on_a_check_in_sends_it_at_once(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    """Not on the follow-up's day, which Send now would otherwise leave it waiting for, and
+    written as the check-in rather than the plain follow-up."""
+    setup, c = await contacted(session, flow, make_user)
+    sign_in(client, setup.user)
+    got = await reply(session, setup, c, "Not right now, maybe in a few months.")
+    await eventually(lambda: status_of(c, f"answer:{got.id}"), lambda s: s == "approved")
+    await waiting_on(c, "send")
+    await flow.skip(GRACE)
+    await eventually(lambda: status_of(c, f"answer:{got.id}"), lambda s: s == "sent")
+    await waiting_on(c, "check_in")
+
+    await press(client, "send_now", person_key(c))
+    await eventually(lambda: status_of(c, "step:1"), lambda s: s == "sent")
+    assert sent_to("maya@") == 3
+    checked_in = await message(c, "step:1")
+    assert checked_in is not None
+    assert "follow up on my note" not in checked_in.body
+    assert "checking in" in checked_in.body.lower()
+    assert await stage_of(c) == "contacted"
 
 
 async def test_not_now_on_a_not_now_reply_plans_no_check_in(
@@ -1641,6 +1675,46 @@ async def test_a_held_send_cancelled_and_approved_again_keeps_its_grace_period(
     await flow.keep("candidate-held-cancelled-approved-again", wf(c))
 
 
+async def test_an_email_edited_while_held_gets_a_fresh_grace_period(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
+) -> None:
+    """Quiet hours held it after its grace period, but the new text hasn't had one: ending
+    quiet hours sends it a grace period after the edit, not at once."""
+    tz = "America/Toronto"
+    now = datetime.now(UTC).astimezone(ZoneInfo(tz))
+    start = (now - timedelta(hours=1)).strftime("%H:%M")
+    end = (now + timedelta(hours=2)).strftime("%H:%M")
+    quiet = QuietHours(**{"from": start, "to": end, "tz": tz})
+    setup = await outreach.ready(session, make_user, autonomy="autopilot", quiet_hours=quiet)
+    sign_in(client, setup.user)
+    c = await approved(session, flow, setup)
+    await waiting_on(c, "send")
+    await flow.skip(GRACE)
+    held = await eventually(
+        lambda: message(c, "step:0"),
+        lambda m: m is not None and m.due_at is not None and m.due_at > datetime.now(UTC),
+    )
+    assert held is not None
+    r = await client.post(
+        "/api/act",
+        json={"verb": "edit", "ref": draft_key(held), "args": {"body": "Edited while held."}},
+    )
+    assert r.status_code == 200, r.text
+    await flow.settle(wf(c))
+
+    rules = (await client.get("/api/settings")).json()
+    rules["quiet_hours"] = {"from": "00:00", "to": "00:00", "tz": tz}
+    r = await client.put("/api/settings", json=rules)
+    assert r.status_code == 200, r.text
+    await flow.settle(wf(c))
+    assert sent_to("maya@") == 0
+    assert await status_of(c, "step:0") == "approved"
+    await flow.skip(GRACE)
+    await eventually(lambda: status_of(c, "step:0"), lambda s: s == "sent")
+    [email] = [s for s in FakeGmail.sent if "maya@" in s.to]
+    assert "Edited while held." in email.text
+
+
 async def test_connecting_gmail_sends_an_email_held_for_it_at_once(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
@@ -1750,9 +1824,19 @@ async def test_a_reply_that_cant_be_read_after_a_hand_off_is_left_to_you(
     failing is tried a few times, then Parley stops and says so in the search's thread."""
     calls: list[str] = []
 
-    async def counted(*args: Any, **kwargs: Any) -> Any:
-        calls.append(str(kwargs.get("reply", "")))
-        return await classify(*args, **kwargs)
+    async def counted(
+        llm: AgentLLM,
+        *,
+        role: str,
+        candidate: str,
+        thread: list[dict[str, str]],
+        reply: str,
+        rules: list[str],
+    ) -> tuple[Reading, Usage]:
+        calls.append(reply)
+        return await classify(
+            llm, role=role, candidate=candidate, thread=thread, reply=reply, rules=rules
+        )
 
     monkeypatch.setattr("app.agents.work.classify", counted)
     setup, c = await contacted(session, flow, make_user)

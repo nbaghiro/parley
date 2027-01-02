@@ -106,6 +106,10 @@ def test_an_html_only_reply_is_read_as_text() -> None:
     assert item.text == "Sounds good & I'm free Tuesday.\nMaya"
 
 
+# Gmail wraps its attribution line when it's long, after the name or inside the address.
+GMAIL_ON = "On Fri, Jan 1, 2027 at 9:14 AM Avery Cole"
+
+
 @pytest.mark.parametrize(
     ("text", "kept"),
     [
@@ -113,6 +117,18 @@ def test_an_html_only_reply_is_read_as_text() -> None:
         ("Sure.\n\n-----Original Message-----\nFrom: x", "Sure."),
         ("Le mardi, Avery a écrit :\n> salut", ""),
         ("One\n\n\n\nTwo", "One\n\nTwo"),
+        (
+            "Thursday works.\n\n" + GMAIL_ON + " <avery.cole@example.com>\nwrote:\n\n> Hi there,",
+            "Thursday works.",
+        ),
+        (
+            "Thursday works.\n\n" + GMAIL_ON + " <\navery.cole@example.com> wrote:\n\n> Hi there,",
+            "Thursday works.",
+        ),
+        (
+            "On Friday I start somewhere new.\nThanks anyway.",
+            "On Friday I start somewhere new.\nThanks anyway.",
+        ),
     ],
 )
 def test_clean_reply(text: str, kept: str) -> None:

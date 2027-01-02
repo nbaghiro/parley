@@ -1,9 +1,11 @@
-# The toolchains a job needs, with their caches: uv and Python 3.13 for api/, Node 22 for web/,
-# and Playwright's Chromium for the browser tiers. Each part is opt-in, so a job only installs
-# what it runs. Dependencies install from the lockfiles (uv sync --locked, npm ci), so a lockfile
-# that doesn't match its manifest fails here.
+# The toolchains a job needs and its installed dependencies: uv and Python 3.13 with api/.venv,
+# Node 22 with web/node_modules, and Playwright's Chromium. Each part is opt-in. The installed
+# trees are cached by their lockfiles, and ci.yml's setup job fills those caches (save: true)
+# before the other jobs start, so they restore instead of installing. On a miss (flake.yml and
+# live.yml have no setup job) a part installs from its lockfile (uv sync --locked, npm ci), so a
+# lockfile that doesn't match its manifest fails here.
 name: setup
-description: Install Parley's toolchains and dependencies, with caches
+description: Install Parley's toolchains and dependencies, restored from the lockfile caches
 inputs:
   api:
     description: Install uv, Python and the API's locked dependencies
@@ -12,46 +14,94 @@ inputs:
     description: Install Node and the web app's locked dependencies
     default: "false"
   playwright:
-    description: Install Playwright's Chromium (needs web), cached by the lockfile
+    description: Install Playwright's Chromium and the system libraries it needs (needs web)
+    default: "false"
+  save:
+    description: Fill the caches the run's other jobs restore, skipping parts already cached
     default: "false"
 runs:
   using: composite
   steps:
+    # api/.venv links to the interpreter uv installs, so both are cached together. uv sync runs on
+    # a restored tree too: it checks the tree against uv.lock in well under a second.
     - if: inputs.api == 'true'
       uses: astral-sh/setup-uv@v6
       with:
         python-version: "3.13"
-        enable-cache: true
-        cache-dependency-glob: api/uv.lock
+        enable-cache: false
     - if: inputs.api == 'true'
+      id: python
+      shell: bash
+      run: echo "dir=$(uv python dir)" >> "$GITHUB_OUTPUT"
+    - if: inputs.api == 'true'
+      id: venv
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          api/.venv
+          ${{ steps.python.outputs.dir }}
+        key: venv-${{ runner.os }}-py3.13-${{ hashFiles('api/uv.lock', 'api/pyproject.toml') }}
+        lookup-only: ${{ inputs.save }}
+    - if: inputs.api == 'true' && !(inputs.save == 'true' && steps.venv.outputs.cache-hit == 'true')
       shell: bash
       working-directory: api
       run: uv sync --locked
+    - if: inputs.api == 'true' && inputs.save == 'true' && steps.venv.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          api/.venv
+          ${{ steps.python.outputs.dir }}
+        key: ${{ steps.venv.outputs.cache-primary-key }}
 
     - if: inputs.web == 'true'
       uses: actions/setup-node@v4
       with:
         node-version: "22"
-        cache: npm
-        cache-dependency-path: web/package-lock.json
     - if: inputs.web == 'true'
+      id: modules
+      uses: actions/cache/restore@v4
+      with:
+        path: web/node_modules
+        key: node-modules-${{ runner.os }}-node22-${{ hashFiles('web/package-lock.json', 'web/package.json') }}
+        lookup-only: ${{ inputs.save }}
+    - if: inputs.web == 'true' && steps.modules.outputs.cache-hit != 'true'
       shell: bash
       working-directory: web
       run: npm ci
+    - if: inputs.web == 'true' && inputs.save == 'true' && steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: web/node_modules
+        key: ${{ steps.modules.outputs.cache-primary-key }}
 
-    # The browser download is cached by the lockfile (which pins Playwright's version); the
-    # system libraries it needs come from apt either way.
+    # The lockfile pins Playwright's version, so it keys the browser download.
     - if: inputs.playwright == 'true'
       id: browsers
-      uses: actions/cache@v4
+      uses: actions/cache/restore@v4
       with:
         path: ~/.cache/ms-playwright
         key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+        lookup-only: ${{ inputs.save }}
     - if: inputs.playwright == 'true' && steps.browsers.outputs.cache-hit != 'true'
       shell: bash
       working-directory: web
-      run: npx playwright install --with-deps chromium
-    - if: inputs.playwright == 'true' && steps.browsers.outputs.cache-hit == 'true'
+      run: npx playwright install chromium
+    - if: inputs.playwright == 'true' && inputs.save == 'true' && steps.browsers.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.browsers.outputs.cache-primary-key }}
+    # The runner image has the libraries Chromium links against already, and `install-deps` also
+    # fetches optional fonts from apt, which has taken five minutes on a slow mirror. So it runs
+    # only when a library is missing.
+    - if: inputs.playwright == 'true' && inputs.save != 'true'
       shell: bash
-      working-directory: web
-      run: npx playwright install-deps chromium
+      run: |
+        missing="$(find ~/.cache/ms-playwright -type f \
+          \( -name chrome -o -name chrome-headless-shell -o -name headless_shell \) \
+          -exec ldd {} + | grep "not found" || true)"
+        if [[ -n "$missing" ]]; then
+          echo "Chromium is missing system libraries, so they're installed: $missing"
+          (cd web && npx playwright install-deps chromium)
+        fi

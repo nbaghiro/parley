@@ -98,6 +98,7 @@ jobs:
             web/playwright-report
             web/test-results
             .e2e/*.log
+          include-hidden-files: true
           retention-days: 7
 
   # The model adapters against real Claude and Gemini: a tool turn, a score, a reply

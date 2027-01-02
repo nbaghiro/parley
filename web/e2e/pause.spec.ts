@@ -31,7 +31,7 @@ import {
     messagesOf,
     quietAroundNow,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Pause works at three levels (one person, one search, everything) and holds the follow-up that
    was due; Resume picks up from the same point and the follow-up goes. Closing a search stops
@@ -153,6 +153,12 @@ test("while everything is paused, the search, the sidebar, the person and Today 
     await expect(searchLink).toContainText("Paused");
     await searchLink.click();
     await expectStatus(page, /^Paused · /);
+    // The search's own Pause would change nothing, so the menu points to Ground rules instead.
+    const menu = await openSearchMenu(page);
+    await expect(menu.getByRole("button", { name: "Pause", exact: true })).toHaveCount(0);
+    await expect(menu).toContainText("Everything is paused.");
+    await expect(menu.getByRole("link", { name: "Resume it on Ground rules" })).toBeVisible();
+    await closeSearchMenu(page);
 
     await page.goto("/people");
     // The workflow may have looked again since ("Paused"), or not yet ("Paused. Waiting…").
@@ -297,7 +303,7 @@ test("an intro approved while everything is paused says it's paused, not when it
     await expect(timeline).not.toContainText("Sends");
     await sheet.getByRole("button", { name: "Edit" }).click();
     await expect(draftCard(sheet, name).getByTestId("draft-status")).toHaveText(
-        "Approved. It's paused, so it waits until you resume. Cancel stops it.",
+        "Approved. You paused everything, so nothing is sent. Cancel stops it.",
     );
     await holds(
         () => sentTo(request, account, candidateId),
@@ -343,6 +349,14 @@ test("accepting the closing note sends it once to each person in conversation, l
         .getByRole("tablist", { name: "Kinds" })
         .getByRole("tab", { name: /^Suggestions/ })
         .click();
+    // Before Accept, the suggestion names who the note goes to and shows what it says.
+    const notes = proposalCards(page).first().getByRole("list", { name: "Closing notes" });
+    await expect(notes.getByRole("listitem")).toHaveCount(1);
+    await expect(notes.getByRole("listitem")).toContainText(`To ${c.name}`);
+    await expect(notes.getByRole("listitem")).toContainText(
+        `a quick note to let you know the ${c.search.title} role has been filled`,
+    );
+    await expect(notes).not.toContainText(other.name);
     await proposalCards(page).first().getByRole("button", { name: "Accept" }).click();
     await expect
         .poll(async () => (await openDecisions(request, c.account, { kind: "proposal" })).length)

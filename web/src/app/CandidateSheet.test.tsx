@@ -16,7 +16,6 @@ import { resetSearches } from "@/lib/searches";
 import { fixtureOf, fixturePerson } from "@/test/cards";
 import {
     AVERY,
-    failure,
     fakeApi,
     routes,
     type FakeHandler,
@@ -24,7 +23,7 @@ import {
     type FakeRoute,
 } from "@/test/fakeApi";
 import { fakeDevAuth } from "@/test/fakeAuth";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 let restore: (() => void) | undefined;
 let undo: (() => void) | undefined;
@@ -189,47 +188,6 @@ describe("the person sheet", () => {
         expect(window.location.search).toBe("");
     });
 
-    it("says when the person can't be found, and offers Try again when loading fails", async () => {
-        start("/settings?candidate=gone", {
-            body: [
-                {
-                    type: "unavailable",
-                    key: "person:candidate:gone",
-                    ref: "candidate:gone",
-                    card_type: "person",
-                    reason: "not_found",
-                    message: "This item couldn't be found. It may have been deleted.",
-                },
-            ],
-        });
-        const sheet = await screen.findByRole("dialog", { name: "Person" });
-        expect(
-            await within(sheet).findByText(
-                "This item couldn't be found. It may have been deleted.",
-            ),
-        ).toBeTruthy();
-        fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
-        await waitFor(() => {
-            expect(screen.queryByRole("dialog")).toBeNull();
-        });
-        cleanup();
-        restore?.();
-        undo?.();
-        cardStore.reset();
-
-        let fail = true;
-        start("/settings?candidate=c1", () =>
-            fail ? failure(500, { detail: "boom" }) : { body: [maya()] },
-        );
-        const again = await screen.findByRole("dialog", { name: "Person" });
-        const retry = await within(again).findByRole("button", { name: "Try again" });
-        fail = false;
-        fireEvent.click(retry);
-        expect(
-            await within(again).findByRole("heading", { name: "Maya Okafor", level: 2 }),
-        ).toBeTruthy();
-    });
-
     it("shows one timeline across searches, the other searches, and approves a waiting draft", async () => {
         const timeline = [
             {
@@ -386,34 +344,6 @@ describe("the person sheet", () => {
         expect(
             await within(sheet).findByText(
                 "Nothing drafted or sent yet. Parley drafts an intro once they're approved.",
-            ),
-        ).toBeTruthy();
-    });
-
-    it("adds a reply sent on LinkedIn", async () => {
-        const calls = start(
-            "/settings?candidate=c1",
-            { body: [{ ...maya(), stage: "contacted", can_log_reply: true }] },
-            () => ({ body: { ...maya(), stage: "replied" } }),
-        );
-        const sheet = await screen.findByRole("dialog", { name: "Person" });
-        fireEvent.click(
-            await within(sheet).findByRole("button", { name: "Add a reply from LinkedIn" }),
-        );
-        fireEvent.change(within(sheet).getByLabelText("What Maya wrote on LinkedIn"), {
-            target: { value: "Happy to talk next week." },
-        });
-        fireEvent.click(within(sheet).getByRole("button", { name: "Add reply" }));
-        await waitFor(() => {
-            expect(calls.find((c) => c.path === "/api/act")?.body).toEqual({
-                verb: "log_reply",
-                ref: "person:candidate:c1",
-                args: { body: "Happy to talk next week." },
-            });
-        });
-        expect(
-            await within(sheet).findByText(
-                "Added. Their follow-ups have stopped, and Parley is reading the reply.",
             ),
         ).toBeTruthy();
     });

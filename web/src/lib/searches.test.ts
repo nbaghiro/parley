@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SearchSummary } from "@/lib/api/endpoints";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import { needsOf, reloadSearches, resetSearches, useSearches } from "./searches";
 

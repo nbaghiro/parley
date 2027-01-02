@@ -142,9 +142,11 @@ class CandidateView(BaseModel):
     decision_message_id: str | None = None
     # A reply nobody has read yet.
     unread_reply_id: str | None = None
-    # A "not now" reply whose check-in hasn't happened, and when it arrived.
+    # A "not now" reply whose check-in hasn't happened, when it arrived, and when the check-in
+    # is due: `CHECK_IN_AFTER` later at the same wall-clock time in the recruiter's zone.
     not_now_reply_id: str | None = None
     not_now_at: datetime | None = None
+    check_in_at: datetime | None = None
 
 
 class SendResult(BaseModel):

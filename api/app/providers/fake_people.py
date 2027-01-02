@@ -16,13 +16,20 @@ accounts that search. The modes steer it into the states that are otherwise hard
 - `on`: searches and lookups answer from the pool;
 - `refused`: every search and lookup is refused (401), as if PDL had revoked Parley's key;
 - `unreachable`: every search and lookup fails as if PDL were down;
+- `out-of-credits`: every search and lookup answers 402, as when Parley's PDL account has used
+  its credits for the month;
+- `rate-limited`: the next search or lookup answers 429, asking to be retried after
+  `RETRY_AFTER` seconds, and the mode turns `on`, as when Parley goes past PDL's per-minute
+  limit;
 - `empty`: searches find nobody;
 - `slow`: every search and lookup answers after `SLOW_SECONDS`, so the status line Parley shows
   while it waits ("Searching People Data Labs", "Filling in <name>'s profile") stays up long
   enough for a browser test to read it.
 
-Like People Data Labs (`must_not`), a search leaves out people at the brief's excluded
-companies.
+A search matches like the real query (`app.providers.pdl.es_query`): every group the brief
+gives (titles, cities, companies, keywords) must match at least one word, and a remote role
+searches every city. When nobody matches, the answer is an empty page, as PDL's 404 is read.
+Like People Data Labs (`must_not`), it leaves out people at the brief's excluded companies.
 """
 
 import asyncio
@@ -33,10 +40,13 @@ from pathlib import Path
 from typing import Final, Literal, get_args
 
 from app.providers import storage
+from app.providers.pdl import searched_cities
 from app.providers.people import PersonHit, ProviderError, Query, SearchPage, excluded
 from app.shapes import CareerItem
 
-Mode = Literal["off", "on", "refused", "unreachable", "empty", "slow"]
+Mode = Literal[
+    "off", "on", "refused", "unreachable", "out-of-credits", "rate-limited", "empty", "slow"
+]
 MODES: tuple[Mode, ...] = get_args(Mode)
 
 
@@ -200,12 +210,12 @@ POOL: list[PersonHit] = [
     _person(
         9,
         "Nadia Haddad",
-        "Engineering Manager, Payments",
+        "Engineering Lead, Payments",
         "Fernpay",
         "Remote, Canada",
         13,
         ["payments", "leadership"],
-        "Manages the payments platform group; hands-on less than before.",
+        "Leads the payments platform group; hands-on less than before.",
         work=False,
     ),
     _person(
@@ -283,6 +293,23 @@ POOL: list[PersonHit] = [
 ]
 
 
+def _words(*texts: str) -> set[str]:
+    # Elasticsearch's standard analyser: lower-cased runs of letters and digits.
+    return {w for t in texts for w in re.findall(r"[a-z0-9]+", t.lower())}
+
+
+def _matches(person: PersonHit, query: Query) -> bool:
+    """Whether the person meets every `must` group of PDL's query: a `match` in each group
+    needs any one of its words in the field."""
+    groups = [
+        (query.titles, _words(person.title)),
+        (searched_cities(query), _words(person.location.split(",")[0])),
+        (query.companies, _words(person.company)),
+        (query.keywords, _words(person.summary, *person.skills)),
+    ]
+    return all(not wanted or _words(*wanted) & found for wanted, found in groups)
+
+
 def _relevance(person: PersonHit, query: Query) -> int:
     text = " ".join([person.title, person.summary, *person.skills]).lower()
     score = 0
@@ -299,16 +326,18 @@ def _relevance(person: PersonHit, query: Query) -> int:
     return score
 
 
-# How long a `slow` search takes to answer.
+# How long a `slow` search takes to answer, and how long `rate-limited` asks Parley to wait.
 SLOW_SECONDS = 2.0
+RETRY_AFTER = 1.0
 
 
 class FakePeople:
     key: Final = "pdl"
     name: Final = "People Data Labs"
 
-    def __init__(self, mode: Mode = "on") -> None:
+    def __init__(self, mode: Mode = "on", user_id: uuid.UUID | None = None) -> None:
         self.mode = mode
+        self.user_id = user_id
 
     async def _check(self) -> None:
         if self.mode == "slow":
@@ -317,14 +346,20 @@ class FakePeople:
             raise ProviderError(self.key, "answered 401", status=401)
         if self.mode == "unreachable":
             raise ProviderError(self.key, "couldn't be reached (ConnectError)")
+        if self.mode == "out-of-credits":
+            raise ProviderError(self.key, "answered 402", status=402)
+        if self.mode == "rate-limited":
+            self.mode = "on"
+            if self.user_id is not None:
+                set_mode(self.user_id, "on")
+            raise ProviderError(self.key, "answered 429", status=429, retry_after=RETRY_AFTER)
 
     async def search(self, query: Query, *, limit: int, cursor: str | None = None) -> SearchPage:
         await self._check()
         if self.mode == "empty":
             return SearchPage(hits=[], total=0)
-        pool = [p for p in POOL if not excluded(p, query.exclude)]
-        ranked = sorted(pool, key=lambda p: (-_relevance(p, query), p.provider_id or ""))
-        relevant = [p for p in ranked if _relevance(p, query) > 0] or ranked
+        pool = [p for p in POOL if not excluded(p, query.exclude) and _matches(p, query)]
+        relevant = sorted(pool, key=lambda p: (-_relevance(p, query), p.provider_id or ""))
         start = int(cursor) if cursor and cursor.isdigit() else 0
         page = [replace(p, provider=self.key) for p in relevant[start : start + limit]]
         end = start + len(page)

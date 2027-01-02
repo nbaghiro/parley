@@ -15,7 +15,7 @@ import {
     ok,
     stringIn,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 const API_URL = process.env.E2E_API_URL ?? "http://localhost:8033";
 const PDF_FIXTURE = fileURLToPath(new URL("./fixtures/job-description.pdf", import.meta.url));

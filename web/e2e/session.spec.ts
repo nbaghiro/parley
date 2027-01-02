@@ -9,7 +9,7 @@ import {
     openDemoAccounts,
     stringIn,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* The session over time, on the real stack. Tokens live 15 minutes (the dev issuer matches Neon
    Auth), so these specs move the browser's clock forward with page.clock instead of waiting:

@@ -22,7 +22,7 @@ import {
     firstName,
     holds,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* A person's sequence in their CandidateWorkflow, under "Approve intros": the Writer drafts the
    intro and asks a message decision; the recruiter edits and approves it; the send waits a grace

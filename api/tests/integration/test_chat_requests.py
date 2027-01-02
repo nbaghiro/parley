@@ -282,3 +282,23 @@ async def test_chat_answers_from_earlier_turns_and_the_pipeline(
     events, facts = await say(client, "How many people are in this search?", setup.search)
     assert facts == "There are 3 people in this search: 1 approved, 2 new."
     assert [e for e in events if e.event == "tool"] == []
+
+
+async def test_pausing_a_person_by_name_in_a_search_pauses_only_them(
+    client: AsyncClient, session: AsyncSession, make_user: MakeUser, llm: FakeLLM
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup, name="Priya Raman", stage="contacted")
+    sign_in(client, setup.user)
+
+    _, text = await say(client, "pause Priya", setup.search)
+    assert text == "Paused Priya. Nothing goes to them until you resume them."
+    await session.refresh(c)
+    await session.refresh(setup.search)
+    assert c.paused_at is not None
+    assert setup.search.status == "running"
+
+    _, text = await say(client, "resume Priya", setup.search)
+    assert text.startswith("Resumed Priya.")
+    await session.refresh(c)
+    assert c.paused_at is None

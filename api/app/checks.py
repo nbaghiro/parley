@@ -43,7 +43,7 @@ from app.activity import day_start
 from app.people import excluded
 from app.shapes import Rules, effective_rules
 from app.stage import IN_CONVERSATION
-from app.status import clock_label, first_name
+from app.status import clock_label, first_name, when
 from app.tables import Candidate, Connection, Message, Person, PersonEmail, Search, Stage, User
 
 CheckName = Literal[
@@ -270,6 +270,29 @@ def _gmail_check(connection: Connection | None, now: datetime) -> Check | None:
     return None
 
 
+async def limits(
+    session: AsyncSession, user_id: uuid.UUID, rules: Rules, now: datetime
+) -> Check | None:
+    """The mailbox's limits, which hold an email sent now even with Send now: the daily limit,
+    then quiet hours."""
+    tz = rules.quiet_hours.tz
+    if await sends_today(session, user_id, tz, now) >= rules.daily_limit:
+        emails = "email" if rules.daily_limit == 1 else "emails"
+        return Check(
+            "daily_limit",
+            f"You've reached today's limit of {rules.daily_limit} {emails}, so this goes tomorrow.",
+            _after_quiet_hours(rules, next_day(tz, now)),
+        )
+    ends = quiet_until(rules, now)
+    if ends is not None:
+        return Check(
+            "quiet_hours",
+            f"It's within your quiet hours, so this goes at {clock_label(ends, tz)}.",
+            ends,
+        )
+    return None
+
+
 async def send_checks(
     session: AsyncSession, ctx: Context, now: datetime, *, early: bool = False
 ) -> tuple[Check | None, Connection | None]:
@@ -283,31 +306,15 @@ async def send_checks(
     rules = ctx.rules
     day = None if early else await follow_up_day(session, ctx.message, rules)
     if day is not None and now < day:
-        return Check("schedule", "This follow-up goes on its day in the sequence.", day), None
+        goes = when(day, rules.quiet_hours.tz, now)
+        return Check(
+            "schedule", f"This follow-up waits for its day in the sequence and goes {goes}.", day
+        ), None
     if ctx.message.channel != "email":
         return None, None
-    tz = rules.quiet_hours.tz
-    if await sends_today(session, ctx.user.id, tz, now) >= rules.daily_limit:
-        emails = "email" if rules.daily_limit == 1 else "emails"
-        return (
-            Check(
-                "daily_limit",
-                f"You've reached today's limit of {rules.daily_limit} {emails}, so this goes "
-                "tomorrow.",
-                _after_quiet_hours(rules, next_day(tz, now)),
-            ),
-            None,
-        )
-    ends = quiet_until(rules, now)
-    if ends is not None:
-        return (
-            Check(
-                "quiet_hours",
-                f"It's within your quiet hours, so this goes at {clock_label(ends, tz)}.",
-                ends,
-            ),
-            None,
-        )
+    held = await limits(session, ctx.user.id, rules, now)
+    if held is not None:
+        return held, None
     connection = await gmail_connection(session, ctx.user.id)
     gmail = _gmail_check(connection, now)
     if gmail is not None:

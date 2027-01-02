@@ -111,6 +111,37 @@ test("a connected Gmail shows its address and disconnects after asking", async (
     expect(await gmailOf(request, account)).toBeUndefined();
 });
 
+test("Disconnect asks with focus on Keep it, and Escape closes it with focus back on Disconnect", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "active", "/settings");
+    const gmail = page.getByRole("region", { name: "Gmail" });
+    const disconnect = gmail.getByRole("button", { name: "Disconnect", exact: true });
+    const confirm = gmail.getByRole("group", { name: "Disconnect Gmail" });
+
+    await disconnect.focus();
+    await page.keyboard.press("Enter");
+    await expect(confirm.getByRole("button", { name: "Keep it" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(confirm).toHaveCount(0);
+    await expect(disconnect).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(confirm).toHaveCount(0);
+    await expect(disconnect).toBeFocused();
+    expect((await gmailOf(request, account))?.status).toBe("ok");
+
+    // Disconnecting from the keyboard leaves focus on Connect Gmail, where the card goes on.
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(confirm.getByRole("button", { name: "Disconnect" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(gmail.getByRole("button", { name: "Connect Gmail" })).toBeFocused();
+    expect(await gmailOf(request, account)).toBeUndefined();
+});
+
 test("the start failing says so and leaves Gmail as it was", async ({ page, request }) => {
     await signedInAt(page, request, "new", "/settings");
     await page.route("**/api/connections/gmail/start**", (route) =>

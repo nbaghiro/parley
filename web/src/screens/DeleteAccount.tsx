@@ -3,7 +3,7 @@
    account at Neon Auth, and clears the session cookie (.docs/data-model.md, section 6). It can't
    be undone, so the button only works once the recruiter has typed their own address. */
 
-import { useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, type SubmitEvent } from "react";
 
 import { deleteAccount } from "@/lib/api/endpoints";
 import { describeError } from "@/lib/api/http";
@@ -24,6 +24,19 @@ export function DeleteAccount() {
     const [busy, setBusy] = useState(false);
     const [problem, setProblem] = useState<string | null>(null);
     const confirmed = same(typed, me.user.email);
+    const opener = useRef<HTMLButtonElement>(null);
+    const refocus = useRef(false);
+    useEffect(() => {
+        if (refocus.current) opener.current?.focus();
+        refocus.current = false;
+    });
+
+    function cancel() {
+        refocus.current = true;
+        setOpen(false);
+        setTyped("");
+        setProblem(null);
+    }
 
     async function submit(event: SubmitEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -52,6 +65,12 @@ export function DeleteAccount() {
                         onSubmit={(e) => {
                             submit(e).catch(() => undefined);
                         }}
+                        onKeyDown={(e) => {
+                            if (e.key === "Escape" && !busy) {
+                                e.stopPropagation();
+                                cancel();
+                            }
+                        }}
                         className="flex flex-col gap-3"
                     >
                         {problem ? <FormNote>{problem}</FormNote> : null}
@@ -68,16 +87,7 @@ export function DeleteAccount() {
                             }}
                         />
                         <div className="flex justify-end gap-2">
-                            <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={busy}
-                                onClick={() => {
-                                    setOpen(false);
-                                    setTyped("");
-                                    setProblem(null);
-                                }}
-                            >
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={cancel}>
                                 Cancel
                             </Button>
                             <Button
@@ -94,6 +104,7 @@ export function DeleteAccount() {
                 ) : (
                     <div className="flex justify-end">
                         <Button
+                            ref={opener}
                             size="sm"
                             className="text-bad"
                             onClick={() => {

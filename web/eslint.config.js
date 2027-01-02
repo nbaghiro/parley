@@ -26,7 +26,7 @@ export default defineConfig(
             tseslint.configs.strictTypeChecked,
             tseslint.configs.stylisticTypeChecked,
         ],
-        linterOptions: { reportUnusedDisableDirectives: "error" },
+        linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" },
         languageOptions: {
             ecmaVersion: 2023,
             globals: globals.browser,

@@ -152,9 +152,12 @@ For each step:
    goes. The two fixed notes (an opt-out confirmation and a closing note) skip it.
 4. **Wait for the send time.** That's the step's day offset, then the send window: outside quiet
    hours and under the daily limit. `next_step` shows the time. A `send_now` signal skips the
-   wait; `pause` holds it. Send now is refused when nothing is waiting or due, and the workflow
-   drops it once nothing is left to send early, or once the step it drafted waits for the
-   recruiter (what they approve then goes at its own time, after its grace period). A send held
+   wait; `pause` holds it. Send now is refused, and the person sheet doesn't offer it, when
+   nothing is waiting or due, or while quiet hours or the day's limit would hold the email
+   anyway (the next step already says when it goes). On a "not now" check-in it carries on to
+   the step the check-in drafts, so that goes at once too. The workflow drops it once nothing
+   is left to send early, or once the step it drafted waits for the recruiter (what they
+   approve then goes at its own time, after its grace period). A send held
    by a pause (the person's, the search's or the whole account's) shows `Paused` on the person
    sheet and in the People list, rather than the time Parley looks again. Changing the sequence
    wakes everyone whose sequence is still running, so a step they wait for moves to its new
@@ -168,12 +171,14 @@ For each step:
    (the limits changed, or Gmail was connected again) or a `resume` retries a send the limits,
    Gmail or a pause held, without a second grace period, since the grace period ran before it
    was held, and only while that message stays approved: one cancelled and approved again
-   waits for its time and grace period like any other.
+   waits for its time and grace period like any other. Text edited while it was held hasn't had
+   a grace period, so it gets one first.
 5. **Grace period.** Wait a short grace period (configurable, a few minutes in production),
    during which `cancel` stops the send. It runs from when the workflow first sees the email
    approved (an edit starts it again), so an email approved for a later time (its day, quiet
    hours, the day's limit) goes at that time: the grace period is over by then, and `cancel`
-   stops it until it goes.
+   stops it until it goes. A pause doesn't stop the grace period either, so an email approved
+   while paused goes as soon as Resume is pressed once its grace period is up.
 6. **Send** (an activity), with the checks in `data-model.md` section 4.3 and the two-phase send.
 7. **Wait for a reply** until the next step's day, or a `reply_received` signal.
 
@@ -196,8 +201,9 @@ When a reply arrives:
      (two-phase, like outreach: a retry looks in Sent before sending again),
      and set stage `handed_off` once they mark it handled.
    - `not_now`: if the rules allow, draft and send (or gate) a short answer, then set a check-in
-     timer and `next_step` to `check_in`. The check-in is the sequence's next step written as a
-     check-in, so a not-now after the last step gets no check-in, and the Writer is told not to
+     timer and `next_step` to `check_in`. The check-in is due 90 days after the reply at the same
+     wall-clock time in the recruiter's zone, so a clock change in between doesn't move it. It's
+     the sequence's next step written as a check-in, so a not-now after the last step gets no check-in, and the Writer is told not to
      offer one. A not-now the recruiter closes with Not now on the reply card gets none either.
    - `question`: draft an answer (keyed `answer:{reply id}`). Send it alone if `question` is in
      the rules' `answers` and the Writer marked its confidence high. Otherwise create a `reply`

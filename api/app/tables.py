@@ -360,6 +360,8 @@ class Message(Base):
     due_at: Mapped[datetime | None] = _at()
     # When it was sent, or received.
     sent_at: Mapped[datetime | None] = _at()
+    # Inbound email: its own Message-ID, which an answer to it names in In-Reply-To.
+    rfc_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
 
 

@@ -4,9 +4,8 @@ import {
     expect,
     test,
     INTRO_AND_FOLLOW_UP,
-    NO_QUIET,
     apiAs,
-    changeRules,
+    endQuietHours,
     draftCard,
     finished,
     holds,
@@ -26,7 +25,7 @@ import {
     type SeededAccount,
     heldForLater,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* What reaches Gmail when the send itself goes wrong or the recruiter changes something while an
    approved email waits. Every count here is what the fake Gmail stored in the sender's mailbox
@@ -170,7 +169,7 @@ test("Gmail disconnected while an intro waits for quiet hours: nothing goes, and
     );
 
     // Quiet hours end while Gmail is gone: the intro stays approved, and says why.
-    await changeRules(request, account, (r) => ({ ...r, quiet_hours: NO_QUIET }));
+    await endQuietHours(page);
     await holds(
         () => sentTo(request, account, candidate),
         (rows) => rows.length === 0,
@@ -218,7 +217,7 @@ test("a person added to Never contact while their intro waits gets nothing, and 
     request,
 }) => {
     test.slow();
-    const { account, searchId, candidate, personId } = await heldIntro(request);
+    const { account, searchId, candidate, name, personId } = await heldIntro(request);
     const address = must(
         (
             await ok(
@@ -236,7 +235,7 @@ test("a person added to Never contact while their intro waits gets nothing, and 
     await card.getByRole("button", { name: "Add to the list" }).click();
     await expect(card.getByRole("list", { name: "Never contact" })).toContainText(address);
 
-    await changeRules(request, account, (r) => ({ ...r, quiet_hours: NO_QUIET }));
+    await endQuietHours(page);
     await waitForCandidate(
         request,
         account,
@@ -257,8 +256,21 @@ test("a person added to Never contact while their intro waits gets nothing, and 
         (await openDecisions(request, account)).filter((d) => d.candidate_id === candidate),
     ).toHaveLength(0);
 
-    // After a reload Ground rules lists them as added by the recruiter, with Remove.
-    await page.reload();
+    // Needs you has nothing about them, and their sheet has nothing waiting on the recruiter.
+    await page.goto("/needs");
+    await expect(
+        page
+            .getByRole("progressbar", { name: "Cleared" })
+            .or(page.getByText("Nothing needs you right now.")),
+    ).toBeVisible();
+    await expect(page.getByRole("main")).not.toContainText(name);
+    await page.goto(`/people?candidate=${candidate}`);
+    const sheet = personSheet(page);
+    await expect(sheet.getByText("Cancelled")).toBeVisible();
+    await expect(sheet.getByRole("region", { name: "Waiting on you" })).toHaveCount(0);
+
+    // Back on Ground rules they're listed as added by the recruiter, with Remove.
+    await page.goto("/rules");
     const list = page
         .getByRole("region", { name: "Never contact" })
         .getByRole("list", { name: "Never contact" });

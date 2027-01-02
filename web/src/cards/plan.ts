@@ -171,6 +171,26 @@ export function rubricTotal(lines: readonly { weight: number }[]): number {
     return lines.reduce((sum, l) => sum + (Number.isFinite(l.weight) ? l.weight : 0), 0);
 }
 
+/** Each line's share of the total weight, in whole percent that add up to 100 (largest
+    remainder), since scoring divides by the total: 40 among four 20s counts for a third. */
+export function rubricShares(lines: readonly { weight: number }[]): number[] {
+    const weights = lines.map((l) => (Number.isFinite(l.weight) ? Math.max(0, l.weight) : 0));
+    const total = weights.reduce((sum, w) => sum + w, 0);
+    if (total === 0) return weights.map(() => 0);
+    const exact = weights.map((w) => (w / total) * 100);
+    const shares = exact.map(Math.floor);
+    let left = 100 - shares.reduce((sum, s) => sum + s, 0);
+    const order = exact
+        .map((e, i) => ({ i, rest: e - Math.floor(e) }))
+        .sort((a, b) => b.rest - a.rest);
+    for (const { i } of order) {
+        if (left <= 0) break;
+        shares[i] = (shares[i] ?? 0) + 1;
+        left--;
+    }
+    return shares;
+}
+
 /** Bar widths for the rubric, relative to the heaviest line so the shape reads at a glance. */
 export function weightWidth(weight: number, lines: readonly { weight: number }[]): number {
     const max = Math.max(0, ...lines.map((l) => l.weight));

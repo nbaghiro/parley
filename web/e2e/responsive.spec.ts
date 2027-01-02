@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 
 import {
     expect,
@@ -19,8 +19,9 @@ import {
     signedInAt,
     uniqueEmail,
     expectStatus,
+    expectNoSideScroll,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Every screen at phone width (390 by 844), on the real stack: nothing scrolls sideways, and the
    screen's main control can be reached and used. The sidebar drawer (shell.spec), the marketing
@@ -31,14 +32,6 @@ const PHONE = { width: 390, height: 844 };
 test.beforeEach(async ({ page }) => {
     await page.setViewportSize(PHONE);
 });
-
-/** Nothing on the page is wider than the phone. */
-async function expectNoSideScroll(page: Page): Promise<void> {
-    const width = await page.evaluate(() =>
-        Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
-    );
-    expect(width).toBeLessThanOrEqual(PHONE.width);
-}
 
 /** The element sits inside the phone's width. */
 async function expectInsideWidth(locator: Locator): Promise<void> {
@@ -90,7 +83,11 @@ test("Needs you on a phone: the tabs fit, J moves through the cards and A approv
     await expectInsideWidth(tabs);
 
     await tabs.getByRole("tab", { name: /^People/ }).click();
-    await expect(reviewItems(page).first().locator('[data-card="person"]')).toBeVisible();
+    const card = reviewItems(page).first().locator('[data-card="person"]');
+    await expect(card).toBeVisible();
+    // The status pill takes its own line, so the name shows whole.
+    const name = card.locator("header b").first();
+    expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await page.keyboard.press("j");
     const focused = await page.evaluate(
         () =>

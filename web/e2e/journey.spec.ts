@@ -26,7 +26,7 @@ import {
     waitForSent,
     expectStatus,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* One recruiter's first search on the fake tier, each step built on the one before it and driven
    through the page, moving between screens from the sidebar: a new account connects Gmail and

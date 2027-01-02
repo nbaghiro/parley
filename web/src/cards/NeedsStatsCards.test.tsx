@@ -6,7 +6,7 @@ import { CardStore, relatedTo } from "@/lib/cards";
 import { parseTab } from "@/lib/needs";
 import { FIXTURES } from "@/test/cards";
 import { fakeApi } from "@/test/fakeApi";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import { CardView, ThreadCard } from "./registry";
 

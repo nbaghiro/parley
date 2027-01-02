@@ -54,6 +54,52 @@ async def test_a_sourcing_round_finds_scores_and_proposes(
     assert finished.data["role"] == "sourcer"
 
 
+async def test_a_round_that_finds_no_one_says_so_once_per_plan(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    fake_people.set_mode(setup.user.id, "on")
+    criteria = setup.search.brief.criteria.value.model_copy(update={"locations": ["Halifax"]})
+    await searches.edit_section(session, setup.search, "criteria", criteria.model_dump(), by="you")
+    await session.commit()
+    first = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
+    again = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:2")
+    assert first is not None
+    assert again == first
+    turn = await session.get(Turn, first)
+    assert turn is not None
+    assert turn.body.startswith("People Data Labs found no one who matches this plan.")
+    assert await session.scalar(select(func.count()).select_from(Candidate)) == 0
+
+    # Once the plan changes, a round that still finds nobody says so again.
+    await searches.edit_section(
+        session,
+        setup.search,
+        "criteria",
+        {**criteria.model_dump(), "locations": ["Regina"]},
+        by="you",
+    )
+    await session.commit()
+    third = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:3")
+    assert third not in (None, first)
+
+
+async def test_a_round_while_pdl_has_no_credits_says_so_once_and_asks_nothing(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    fake_people.set_mode(setup.user.id, "out-of-credits")
+    first = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")
+    again = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:2")
+    assert first is not None
+    assert again == first
+    turn = await session.get(Turn, first)
+    assert turn is not None
+    assert turn.body.startswith("People Data Labs has no credits left on Parley's account")
+    assert await session.scalar(select(func.count()).select_from(Decision)) == 0
+    assert await credits.spent(session, setup.search.id) == 0
+
+
 async def test_a_paused_search_isnt_sourced(session: AsyncSession, make_user: MakeUser) -> None:
     setup = await outreach.ready(session, make_user)
     fake_people.set_mode(setup.user.id, "on")

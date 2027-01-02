@@ -134,14 +134,16 @@ export class CardStore {
     }
 
     /** Run an action and put the refreshed card in place. Rejects with the API's error. An
-      edit refused because another tab or Parley changed that part first (`changed`) reads the
-      card again, so the latest value shows. */
+      action refused because another tab or Parley got there first (`changed`, or
+      `action_refused` for one the card's state no longer allows) reads the card again, so the
+      latest state shows. */
     async act(key: string, verb: string, args: Record<string, unknown> = {}): Promise<CardOut> {
         let card: CardOut;
         try {
             card = await this.actor(verb, key, args);
         } catch (error) {
-            if (errorCode(error) === "changed") this.request(key, true);
+            const code = errorCode(error);
+            if (code === "changed" || code === "action_refused") this.request(key, true);
             throw error;
         }
         this.land(key, card);

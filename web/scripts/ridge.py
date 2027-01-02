@@ -13,7 +13,10 @@ on the crests, dark forest, fog, and horizontal pixel-stretch streaks. Determini
 import sys
 
 import numpy as np
+from numpy.typing import NDArray
 from PIL import Image, ImageFilter
+
+Array = NDArray[np.float32]
 
 W, H = 2560, 1600
 rng = np.random.default_rng(int(sys.argv[2]) if len(sys.argv) > 2 else 7)
@@ -21,12 +24,12 @@ yy = np.arange(H)[:, None].astype(np.float32)
 xx = np.arange(W)[None, :].astype(np.float32)
 
 
-def mix(a, b, t):
+def mix(a: Array, b: Array, t: Array | float) -> Array:
     t = np.clip(t, 0, 1)[..., None]
     return a * (1 - t) + b * t
 
 
-def fractal(n, octaves, rough, seed_scale=1.0):
+def fractal(n: int, octaves: int, rough: float, seed_scale: float = 1.0) -> Array:
     out = np.zeros(n, np.float32)
     amp, freq = 1.0, 2
     for _ in range(octaves):
@@ -41,7 +44,7 @@ def fractal(n, octaves, rough, seed_scale=1.0):
     return out / np.abs(out).max() * seed_scale
 
 
-def col(*c):
+def col(*c: float) -> Array:
     return np.array(c, np.float32)
 
 
@@ -61,19 +64,19 @@ img[:] = mix(col(*TONE[0]), col(*TONE[1]), yy / (H * 0.3))
 
 
 def layer(
-    base,
-    amp,
-    octaves,
-    rough,
-    body,
-    crest,
-    gold,
-    gold_amt,
-    trees,
-    tree_dark,
-    spikes=0.0,
-    ridged=False,
-):
+    base: float,
+    amp: float,
+    octaves: int,
+    rough: float,
+    body: Array,
+    crest: Array,
+    gold: Array,
+    gold_amt: float,
+    trees: float,
+    tree_dark: Array,
+    spikes: float = 0.0,
+    ridged: bool = False,
+) -> Array:
     global img
     n = fractal(W, octaves, rough, 1.0)
     if ridged:
@@ -118,7 +121,7 @@ def layer(
 FOG_TINT = col(214, 219, 222)
 
 
-def fog(center, spread, strength, tint=FOG_TINT):
+def fog(center: float, spread: float, strength: float, tint: Array = FOG_TINT) -> None:
     global img
     t = np.exp(-(((yy - center * H) / (spread * H)) ** 2)) * strength
     wob = (fractal(W, 5, 0.6, 0.35) + 1)[None, :]

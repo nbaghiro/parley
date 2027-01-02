@@ -32,7 +32,7 @@ import {
     sidebar,
     expectStatus,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* A search's plan, from the description to Start: the recruiter pastes or attaches the role on
    New search, Parley (FakeLLM's Planner) drafts the plan card, the recruiter changes it in chat
@@ -213,6 +213,13 @@ test("every part of the plan is edited on the card, and a reload shows what was 
         ...lines.slice(2),
         { line: "Ledger design", detail: "", weight: 25 },
     ];
+    // Scoring divides by the total, so the card shows each line's share, and the shares add up
+    // to 100 whatever the weights add up to.
+    const total = rubricAfter.reduce((sum, l) => sum + l.weight, 0);
+    const shares = [...(await rubric.innerText()).matchAll(/(\d+)%/g)].map((m) => Number(m[1]));
+    expect(shares).toHaveLength(rubricAfter.length);
+    expect(shares.reduce((sum, n) => sum + n, 0)).toBe(100);
+    expect(Math.abs(must(shares[0]) - (40 * 100) / total)).toBeLessThan(1);
 
     const guidance = part(card, "Guidance");
     await guidance.getByRole("button", { name: "Edit guidance" }).click();
@@ -296,7 +303,7 @@ test("every part of the plan is edited on the card, and a reload shows what was 
     await expect(part(again, "Objective")).toContainText("payouts reconciliation");
     await expect(part(again, "Who to look for")).toContainText("Postgres");
     await expect(part(again, "How I'll score")).toContainText("Ledger design");
-    await expect(part(again, "How I'll score")).toContainText("25%");
+    await expect(part(again, "How I'll score")).toContainText(`${String(shares.at(-1))}%`);
     await expect(part(again, "Guidance")).toContainText("Keep intros under 120 words.");
     await expect(part(again, "Autonomy")).toContainText("Review everything");
     await expect(part(again, "Sequence")).toContainText("Day 2");
@@ -520,9 +527,13 @@ test("a guidance line from chat in one tab shows on the plan in another, and an 
     const guidance = part(planCard(other, must(summary).title), "Guidance");
     await expect(guidance).toBeVisible();
 
+    const chip = page.getByRole("button", { name: "Never mention the salary range", exact: true });
+    await expect(chip).toBeVisible();
     await send(page, "Never mention the salary range.");
     await replied(page);
     await expect(guidance).toContainText("Never mention the salary range.");
+    // The suggestion isn't offered again once the plan holds it.
+    await expect(chip).toHaveCount(0);
 
     await guidance.getByRole("button", { name: "Edit guidance" }).click();
     const box = guidance.getByLabel("Standing instructions for Parley's writing");

@@ -17,6 +17,7 @@ The Sourcer never writes in a thread. What the round found goes back to the acti
 reads it from the tool's result.
 """
 
+import asyncio
 import logging
 import uuid
 from dataclasses import replace
@@ -37,6 +38,8 @@ from app.providers.people import (
     PeopleProvider,
     PersonHit,
     ProviderError,
+    Query,
+    SearchPage,
     excluded,
     excluded_domain,
     people_search,
@@ -54,6 +57,10 @@ MAX_PAGES = 3
 # Companies left out that go to the provider with the query. The rest are still dropped here.
 PROVIDER_EXCLUDES = 25
 ENRICH_ON_IMPORT = 10
+# A search PDL turns away for going past its per-minute limit (429) is asked again after the
+# wait it gives, or `RATE_WAIT` seconds, up to `RATE_RETRIES` times.
+RATE_RETRIES = 2
+RATE_WAIT = 10.0
 
 
 class Input(BaseModel):
@@ -332,13 +339,32 @@ def _hit(hit: PersonHit) -> Incoming:
 
 
 def _provider_failed(ctx: RunContext, error: ProviderError) -> None:
-    """People Data Labs failed. A refused key is Parley's to fix, so it's logged as an error
-    (and reaches Sentry); an outage is a warning. Either way the next round tries again."""
+    """People Data Labs failed. A refused key, or an account out of credits, is Parley's to fix,
+    so it's logged as an error (and reaches Sentry); a rate limit that outlasted the retries is
+    only noted; an outage is a warning. Whatever it was, the next round tries again."""
     extra = {"run_id": str(ctx.run_id), "status": error.status}
     if error.rejected:
         log.error("People Data Labs refused Parley's key: %s", error, extra=extra)
+    elif error.out_of_credits:
+        log.error("People Data Labs has no credits left on Parley's key: %s", error, extra=extra)
+    elif error.rate_limited:
+        log.info("People Data Labs is rate limiting Parley: %s", error, extra=extra)
     else:
         log.warning("People Data Labs failed: %s", error, extra=extra)
+
+
+async def _page(
+    provider: PeopleProvider, query: Query, *, limit: int, cursor: str | None
+) -> SearchPage:
+    attempt = 0
+    while True:
+        try:
+            return await provider.search(query, limit=limit, cursor=cursor)
+        except ProviderError as e:
+            if not e.rate_limited or attempt >= RATE_RETRIES:
+                raise
+            attempt += 1
+            await asyncio.sleep(min(e.retry_after or RATE_WAIT, 60.0))
 
 
 def _hit_view(hit_id: str, hit: PersonHit) -> JsonObject:
@@ -403,11 +429,12 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
             size = limit if left is None else min(limit, left - charged)
             if size <= 0:
                 break
-            page = await provider.search(query, limit=size, cursor=cursor)
+            page = await _page(provider, query, limit=size, cursor=cursor)
             ctx.charge(len(page.hits))
             charged += len(page.hits)
             # Kept on a sourcing round's ledger row, so a retry of the round doesn't pay again.
             ctx.inputs.searched = True
+            ctx.inputs.no_match = cursor is None and not page.hits
             for hit in page.hits:
                 marks = {m for m in (hit.linkedin, *hit.emails, hit.provider_id) if m}
                 if (
@@ -443,6 +470,7 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
     except ProviderError as e:
         errors.append(str(e))
         _provider_failed(ctx, e)
+        ctx.inputs.pdl_out_of_credits = e.out_of_credits
 
     # A failed provider isn't a failed tool: what was found before it failed stays, and the
     # model reads the error from the result.

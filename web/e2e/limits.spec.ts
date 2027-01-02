@@ -24,14 +24,15 @@ import {
     holds,
     heldForLater,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* The mailbox's limits hold sends at every autonomy level: quiet hours and the daily limit both
    wait on the real clock (TIME_SCALE doesn't shorten them), so an approved email stays approved
-   with the time it will go, and nothing reaches Gmail, not even with Send now. Changing the
-   limits in Ground rules wakes the held sends, which go once the new rules allow them. */
+   with the time it will go, and nothing reaches Gmail. Send now doesn't skip them, so the person
+   sheet doesn't offer it while they hold an email. Changing the limits in Ground rules wakes the
+   held sends, which go once the new rules allow them. */
 
-test("an intro approved in quiet hours waits, Send now doesn't override them, and ending them in Ground rules sends it", async ({
+test("an intro approved in quiet hours waits, Send now isn't offered, and ending them in Ground rules sends it", async ({
     page,
     request,
 }) => {
@@ -63,16 +64,9 @@ test("an intro approved in quiet hours waits, Send now doesn't override them, an
     await sheet.getByRole("button", { name: "Edit" }).click();
     await expect(
         draftCard(sheet, must(person).person_name).getByTestId("draft-status"),
-    ).toContainText("It's within your quiet hours.");
-    await sheet.getByRole("button", { name: "Send now" }).click();
-    await expect(sheet.getByRole("status")).toHaveText("Sending now.");
-    // Send now leaves nothing to observe when it's held again, so this one watches for a while.
-    await holds(
-        () => sentTo(request, account, candidate),
-        (rows) => rows.length === 0,
-        Date.now() + 5_000,
-        "nothing sent",
-    );
+    ).toContainText("It's within your quiet hours, so this goes at ");
+    await expect(sheet.getByRole("button", { name: "Send now" })).toHaveCount(0);
+    expect(await sentTo(request, account, candidate)).toHaveLength(0);
 
     // The same start and end mean no quiet hours.
     await page.goto("/rules");
@@ -104,7 +98,9 @@ test.describe("in the recruiter's time zone", () => {
         const card = draftCard(page, name);
         await card.getByRole("button", { name: "Approve and send" }).click();
         const status = card.getByTestId("draft-status");
-        await expect(status).toContainText(/^Approved\. It's within your quiet hours\. Sends /);
+        await expect(status).toContainText(
+            /^Approved\. It's within your quiet hours, so this goes at /,
+        );
         const clock = /\d{1,2}:\d{2} [AP]M/;
         const onCard = must(clock.exec(await status.innerText()))[0];
 
@@ -137,7 +133,9 @@ test.describe("in the recruiter's time zone", () => {
         const card = replyCard(page, name);
         await card.getByRole("button", { name: "Send answer" }).click();
         const status = card.getByTestId("reply-status");
-        await expect(status).toContainText(/^Approved\. It's within your quiet hours\. Sends /);
+        await expect(status).toContainText(
+            /^Approved\. It's within your quiet hours, so this goes at /,
+        );
         const clock = /\d{1,2}:\d{2} [AP]M/;
         const onCard = must(clock.exec(await status.innerText()))[0];
 
@@ -170,7 +168,7 @@ test.describe("in the recruiter's time zone", () => {
         const hour = Number(quiet.to.slice(0, 2));
         const shown = `${String(hour % 12 || 12)}:${quiet.to.slice(3)} ${hour < 12 ? "AM" : "PM"}`;
         await expect(card.getByTestId("draft-status")).toContainText(
-            new RegExp(`quiet hours\\. Sends (tomorrow )?at ${shown}\\. Cancel stops it\\.`),
+            new RegExp(`quiet hours, so this goes at ${shown}\\. Cancel stops it\\.`),
         );
 
         await waitForSent(request, account, candidate, 1, 180_000);
@@ -217,8 +215,21 @@ test("the daily limit holds the next intro once today's sends are used, and rais
     expect(await outboxOf(request, account)).toHaveLength(1);
     expect((await candidateRow(request, account, search.id, held)).stage).toBe("approved");
 
+    // The person sheet says it goes tomorrow and why, and offers no Send now.
+    await openAs(page, account, `/people?candidate=${held}`);
+    const sheet = personSheet(page);
+    await expect(sheet.getByTestId("next-step")).toContainText(
+        /^Intro to \S+ sends tomorrow 12:00 AM unless/,
+    );
+    await expect(sheet.getByRole("button", { name: "Send now" })).toHaveCount(0);
+    await sheet.getByRole("button", { name: "Edit" }).click();
+    const name = must(asked.find((d) => d.candidate_id === held)).person_name;
+    await expect(draftCard(sheet, name).getByTestId("draft-status")).toContainText(
+        "Approved. You've reached today's limit of 1 email, so this goes tomorrow. Cancel stops it.",
+    );
+
     // Ground rules says the limit is used; raising it lets the held intro go.
-    await openAs(page, account, "/rules");
+    await page.goto("/rules");
     await expect(page.getByRole("main")).toContainText("1 of 1 sent today");
     await page.getByLabel("Send at most").fill("5");
     await page.getByRole("button", { name: "Save changes" }).first().click();

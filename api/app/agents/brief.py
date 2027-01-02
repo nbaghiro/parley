@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.agents.engine import Usage
 from app.agents.runtime import AgentLLM
-from app.shapes import Brief, Criteria, Role, RubricLine, Source, dump
+from app.shapes import OBJECTIVE_MAX, RUBRIC_MAX, Brief, Criteria, Role, RubricLine, Source, dump
 
 PROMPT = (Path(__file__).parent / "prompts" / "brief.md").read_text(encoding="utf-8")
 DRAFTED = ("role", "objective", "criteria", "rubric", "line")
@@ -26,9 +26,9 @@ class BriefDraft(BaseModel):
 
     title: str = Field(description="A short name for the search")
     role: Role
-    objective: str
+    objective: str = Field(max_length=OBJECTIVE_MAX)
     criteria: Criteria
-    rubric: list[RubricLine]
+    rubric: list[RubricLine] = Field(max_length=RUBRIC_MAX)
     line: int = Field(description="The fit score needed to be proposed, 0 to 100")
 
 

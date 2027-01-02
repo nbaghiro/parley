@@ -82,8 +82,9 @@ class DraftCard(CardData):
     # Why it can't go as things stand, or why it didn't send; empty when nothing's wrong.
     problem: str
     # What an approved email is waiting on: `quiet_hours`, `daily_limit`, `gmail`, `schedule`,
-    # `paused`. Null when it isn't held.
+    # `paused`, and the send check's reason, worded for the recruiter. Null when it isn't held.
     held: checks.CheckName | None
+    held_reason: str | None
     decision_id: str | None
     # Why the Guard held this message back for the recruiter; null when it didn't.
     guard: str | None
@@ -130,11 +131,11 @@ async def failure_reason(session: AsyncSession, m: Message) -> str:
     return str(row.data.get("reason") or "") if row else ""
 
 
-async def held_by(session: AsyncSession, ctx: Context) -> checks.CheckName | None:
+async def held_by(session: AsyncSession, ctx: Context) -> checks.Check | None:
     if ctx.message.status != "approved" or ctx.message.channel != "email":
         return None
     check, _ = await checks.send_checks(session, ctx, datetime.now(UTC))
-    return check.name if check is not None and check.defers else None
+    return check if check is not None and check.defers else None
 
 
 async def card(session: AsyncSession, ctx: Context) -> DraftCard:
@@ -148,6 +149,7 @@ async def card(session: AsyncSession, ctx: Context) -> DraftCard:
     if m.status in ("draft", "approved", "failed"):
         standing = await checks.problem(session, ctx)
     problem = standing
+    held = await held_by(session, ctx)
     if m.status in ("failed", "cancelled"):
         reason = await failure_reason(session, m)
         problem = reason or standing
@@ -182,7 +184,8 @@ async def card(session: AsyncSession, ctx: Context) -> DraftCard:
         due_at=m.due_at,
         sent_at=m.sent_at,
         problem=problem,
-        held=await held_by(session, ctx),
+        held=held.name if held else None,
+        held_reason=held.reason if held else None,
         decision_id=str(decision.id) if decision else None,
         guard=str(decision.payload.get("guard") or "") or None if decision else None,
         created_at=m.created_at,

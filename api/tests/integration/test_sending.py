@@ -9,22 +9,30 @@ the in-process fake: its refresh token steers it (`fake-refresh-dailylimit` answ
 mailbox over its daily limit, and so on).
 """
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import checks, outreach, sending
 from app.activity import RUN_FINISHED, record
 from app.agents import credits
+from app.cards import draft as draft_card
+from app.cards.base import Ref
+from app.db import get_sessionmaker
 from app.providers import gmail
-from app.providers.fake_outreach import FakeGmail
+from app.providers.fake_outreach import FakeGmail, FakeMillionVerifier
+from app.providers.millionverifier import Verification
+from app.refusals import ActionRefused
 from app.settings import get_settings
-from app.tables import Activity, Candidate, Connection, Decision, Json, Message, Person
+from app.tables import Activity, Candidate, Connection, Decision, Json, Message, Person, User
 from tests import outreach as rows
 from tests.conftest import MakeUser
+from tests.helpers import sign_in
 
 
 @pytest.fixture
@@ -570,3 +578,84 @@ async def test_a_step_taken_out_of_the_sequence_is_cancelled_not_sent(
     await rows.message(session, kept, other, status="sent", key="step:0", sent_at=now)
     still = await rows.message(session, kept, other, status="approved", key="step:1")
     assert (await sending.prepare(session, still.id, now=now, early=True)).outcome == "ready"
+
+
+async def test_discarding_an_intro_while_gmail_sends_it_says_it_has_gone(
+    session: AsyncSession, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discard holds the person, then the message; the send holds the message across the Gmail
+    call, then updates the person. Pressed during that call, Discard waits for the send and
+    is refused, and the email is recorded as sent."""
+    setup, m = await approved(session, make_user)
+    assert (await sending.prepare(session, m.id)).outcome == "ready"
+    await session.commit()
+    in_gmail, release = asyncio.Event(), asyncio.Event()
+    send = FakeGmail.send
+
+    async def slow_send(
+        self: FakeGmail, refresh_token: str, raw: bytes, *, thread_id: str | None
+    ) -> gmail.Sent:
+        in_gmail.set()
+        await release.wait()
+        return await send(self, refresh_token, raw, thread_id=thread_id)
+
+    monkeypatch.setattr(FakeGmail, "send", slow_send)
+
+    async def deliver() -> bool:
+        async with get_sessionmaker()() as s:
+            sent = await sending.deliver(s, m.id, fresh=True)
+            await s.commit()
+            return sent
+
+    async def discard() -> str:
+        async with get_sessionmaker()() as s:
+            user = await s.get(User, setup.user.id)
+            assert user is not None
+            try:
+                await draft_card.discard(s, user, Ref("message", str(m.id)), {})
+            except ActionRefused as e:
+                return str(e)
+            await s.commit()
+            return "discarded"
+
+    delivering = asyncio.create_task(deliver())
+    await in_gmail.wait()
+    discarding = asyncio.create_task(discard())
+    await asyncio.sleep(0.5)
+    release.set()
+    assert await delivering
+    assert await discarding == "This message has already gone, so it can't be discarded."
+    assert await session.scalar(select(Message.status).where(Message.id == m.id)) == "sent"
+
+
+async def test_pausing_while_an_address_is_checked_waits_for_the_check_without_deadlocking(
+    session: AsyncSession, make_user: MakeUser, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`prepare` holds the recruiter's row across the verifier call, so Pause waits for it.
+    Both take that row before any message's, so they queue rather than deadlock."""
+    setup, m = await approved(session, make_user, verified=None)
+    sign_in(client, setup.user)
+    in_check, release = asyncio.Event(), asyncio.Event()
+    verify = FakeMillionVerifier.verify
+
+    async def slow_verify(self: FakeMillionVerifier, email: str) -> Verification:
+        in_check.set()
+        await release.wait()
+        return await verify(self, email)
+
+    monkeypatch.setattr(FakeMillionVerifier, "verify", slow_verify)
+
+    async def prepare() -> str:
+        async with get_sessionmaker()() as s:
+            out = await sending.prepare(s, m.id)
+            await s.commit()
+            return out.outcome
+
+    preparing = asyncio.create_task(prepare())
+    await in_check.wait()
+    pausing = asyncio.create_task(client.post("/api/settings/pause"))
+    await asyncio.sleep(0.5)
+    assert not pausing.done()
+    release.set()
+    assert await preparing == "ready"
+    assert (await pausing).status_code == 200

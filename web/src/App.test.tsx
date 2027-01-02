@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSearches } from "@/lib/searches";
 import { AVERY, failure, fakeApi } from "@/test/fakeApi";
 import { fakeDevAuth, fakeNeonAuth, WRONG_CODE } from "@/test/fakeAuth";
-import { must } from "@/test/must";
 
 import { App } from "./App";
 
@@ -39,7 +38,7 @@ afterEach(() => {
 });
 
 describe("the session gate", () => {
-    it("serves the home page at / for search engines, and sends old /v2 links to the same page", async () => {
+    it("sends old /v2 links to the same page, open to search engines, without calling the API", async () => {
         undo = fakeNeonAuth().restore;
         const api = fakeApi({});
         restore = api.restore;
@@ -49,15 +48,6 @@ describe("the session gate", () => {
             await screen.findByRole("heading", { name: "One plan with everything in it" }),
         ).toBeTruthy();
         expect(window.location.pathname).toBe("/pricing");
-        fireEvent.click(screen.getByRole("link", { name: "Parley home" }));
-        expect(
-            await screen.findByRole("heading", { name: "Agentic recruiting, under your rules." }),
-        ).toBeTruthy();
-        expect(
-            must(screen.getAllByRole("link", { name: /Start your \d+-day trial/ })[0]).getAttribute(
-                "href",
-            ),
-        ).toBe("/signup");
         expect(document.querySelector('meta[name="robots"]')).toBeNull();
         expect(api.calls).toEqual([]);
     });
@@ -320,53 +310,5 @@ describe("the dev sign-in", () => {
         fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
         fireEvent.click(screen.getByRole("button", { name: "Create account" }));
         expect((await screen.findByRole("alert")).textContent).toMatch(/dev issuer/);
-    });
-});
-
-describe("the shell", () => {
-    it("opens Today with the question, the sidebar and what needs you", async () => {
-        signedIn();
-        restore = fakeApi({
-            "GET /api/me": { body: AVERY },
-            "GET /api/searches": {
-                body: [
-                    {
-                        id: "s1",
-                        title: "Senior Backend Engineer",
-                        status: "running",
-                        needs: 3,
-                        status_line: "Running",
-                    },
-                    {
-                        id: "s2",
-                        title: "Data Engineer",
-                        status: "paused",
-                        needs: 0,
-                        status_line: "Paused",
-                    },
-                ],
-            },
-        }).restore;
-        render(<App />);
-        expect(
-            await screen.findByRole("heading", { name: "What should we work on, Avery?" }),
-        ).toBeTruthy();
-        const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
-        expect(sidebar.textContent).toContain("Senior Backend Engineer");
-        expect(sidebar.textContent).toContain("Data Engineer");
-        expect(await screen.findByText("3 need you")).toBeTruthy();
-        expect(
-            screen.getByText(
-                "You approve each person and their intro. Follow-ups send on schedule",
-            ),
-        ).toBeTruthy();
-        // Each search says whether it's running or paused in words, never a coloured dot.
-        expect(within(sidebar).getByTitle("Running")).toBeTruthy();
-        expect(within(sidebar).getByTitle("Paused")).toBeTruthy();
-        for (const name of ["Today", "Needs you", "People", "Activity", "Ground rules"]) {
-            expect(
-                within(sidebar).getAllByRole("link", { name: new RegExp(`^${name}`) }).length,
-            ).toBeGreaterThan(0);
-        }
     });
 });

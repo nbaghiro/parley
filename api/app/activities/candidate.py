@@ -9,7 +9,8 @@ Sent folder, and never sends it again.
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Text, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,7 @@ from app.stage import MOVES, set_stage
 from app.status import first_name
 from app.tables import Activity, Candidate, Decision, Message, Person, Search, User
 from app.workflows.shared import (
+    CHECK_IN_AFTER,
     AskIn,
     CandidateView,
     LookIn,
@@ -47,6 +49,17 @@ CHECK_IN_INSTRUCTIONS = (
     "Earlier they said now wasn't a good time. This is the check-in they agreed to: keep it "
     "short, friendly and easy to say no to."
 )
+
+
+def check_in_time(not_now_at: datetime, tz: str) -> datetime:
+    """`CHECK_IN_AFTER` after a "not now" reply, at the same wall-clock time in `tz`. A time the
+    clocks skip that night is read as the later of its two readings."""
+    zone = ZoneInfo(tz)
+    local = not_now_at.astimezone(zone)
+    naive = datetime.combine(local.date() + CHECK_IN_AFTER, local.time())
+    readings = [naive.replace(tzinfo=zone, fold=fold).astimezone(UTC) for fold in (0, 1)]
+    real = [r for r in readings if r.astimezone(zone).replace(tzinfo=None) == naive]
+    return min(real) if real else max(readings)
 
 
 async def _found(
@@ -220,6 +233,7 @@ async def look(inp: LookIn) -> CandidateView:
                 )
             )
             not_now = None if checked else latest_in
+        not_now_at = not_now.sent_at or not_now.created_at if not_now else None
         taken_over = await session.scalar(
             select(Decision.id)
             .where(
@@ -263,7 +277,8 @@ async def look(inp: LookIn) -> CandidateView:
             else None,
             unread_reply_id=str(unread) if unread else None,
             not_now_reply_id=str(not_now.id) if not_now else None,
-            not_now_at=not_now.sent_at or not_now.created_at if not_now else None,
+            not_now_at=not_now_at,
+            check_in_at=check_in_time(not_now_at, rules.quiet_hours.tz) if not_now_at else None,
         )
 
 

@@ -123,6 +123,9 @@ async def for_searches(
     search_of: dict[uuid.UUID, uuid.UUID] = {}
     funnels = {s_id: Funnel() for s_id in ids}
     interested: set[uuid.UUID] = set()
+    # Anyone chosen, or at or above the line while still open. Everyone contacted joins below, so
+    # someone who declined after an intro still counts.
+    qualified: set[uuid.UUID] = set()
     for c_id, s_id, stage, fit, created_at in people:
         search_of[c_id] = s_id
         f = funnels[s_id]
@@ -131,7 +134,7 @@ async def for_searches(
         if stage in CHOSEN or (
             stage not in ("skipped", "declined") and fit is not None and fit >= brief.line.value
         ):
-            f.qualified += 1
+            qualified.add(c_id)
         if stage == "interested":
             interested.add(c_id)
         if stage == "handed_off":
@@ -195,6 +198,8 @@ async def for_searches(
 
     for c_id in contacted:
         funnels[search_of[c_id]].contacted += 1
+    for c_id in qualified | contacted:
+        funnels[search_of[c_id]].qualified += 1
     for c_id in replied:
         funnels[search_of[c_id]].replied += 1
     for c_id in interested:

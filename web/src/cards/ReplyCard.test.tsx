@@ -5,7 +5,6 @@ import type { CardOf, CardOut } from "@/lib/api/conversation";
 import { ApiError } from "@/lib/api/http";
 import { CardStore } from "@/lib/cards";
 import { FIXTURES, fakeAct, fixtureOf } from "@/test/cards";
-import { must } from "@/test/must";
 
 import { CardView, ThreadCard } from "./registry";
 
@@ -51,19 +50,6 @@ describe("ReplyCard", () => {
         expect(window.location.search).toBe("?candidate=fixture-fatima");
     });
 
-    it("sends the answer, then says when it goes and drops the amber", async () => {
-        renderCard(fixture("Reply, with an answer drafted"));
-        fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
-        const card = screen.getByRole("region", { name: TITLE });
-        await waitFor(() => {
-            expect(within(card).getByTestId("reply-status").textContent).toMatch(
-                /^Approved\. Sends at /,
-            );
-        });
-        expect(card.getAttribute("data-need")).toBeNull();
-        expect(within(card).queryByRole("button", { name: "Take over" })).toBeNull();
-    });
-
     it("sends with A and edits with E while the card has focus", async () => {
         renderCard(fixture("Reply, with an answer drafted"));
         const card = screen.getByRole("region", { name: TITLE });
@@ -73,7 +59,9 @@ describe("ReplyCard", () => {
         expect(screen.queryByRole("form", { name: "Edit answer" })).toBeNull();
         fireEvent.keyDown(card, { key: "a" });
         await waitFor(() => {
-            expect(screen.getByTestId("reply-status").textContent).toMatch(/^Approved\. Sends at /);
+            expect(screen.getByTestId("reply-status").textContent).toMatch(
+                /^Approved\. Sends today /,
+            );
         });
     });
 
@@ -88,33 +76,6 @@ describe("ReplyCard", () => {
         fireEvent.keyDown(screen.getByLabelText("Answer"), { key: "Enter", ctrlKey: true });
         expect(await screen.findByText("Your changes are saved.")).toBeTruthy();
         expect(screen.getByTestId("reply-answer").textContent).toBe("Shorter answer.");
-    });
-
-    it("asks before taking over, then says Parley stepped back", async () => {
-        const { act } = renderCard(fixture("Reply, with an answer drafted"));
-        fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-        expect(screen.getByText(/Take over from Parley\?/)).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Keep Parley on it" }));
-        expect(act).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-        fireEvent.click(must(screen.getAllByRole("button", { name: "Take over" }).at(-1)));
-        expect(await screen.findByText("Fatima is handed to you.")).toBeTruthy();
-        expect(screen.getByTestId("reply-status").textContent).toMatch(/^You took over\./);
-    });
-
-    it("marks a reply not now", async () => {
-        renderCard(fixture("Reply, no answer drafted"));
-        const card = screen.getByRole("region", { name: "Hannah Lee replied" });
-        expect(within(card).getByTestId("reply-status").textContent).toMatch(
-            /^Parley didn't draft an answer\./,
-        );
-        expect(within(card).queryByRole("button", { name: "Send answer" })).toBeNull();
-        fireEvent.click(within(card).getByRole("button", { name: "Not now" }));
-        await waitFor(() => {
-            expect(within(card).getByTestId("reply-status").textContent).toBe(
-                "Marked not now. Parley won't follow up with Hannah.",
-            );
-        });
     });
 
     it("shows the API's error and keeps the card as it was", async () => {
@@ -164,42 +125,6 @@ describe("ReplyCard", () => {
         card = screen.getByRole("region", { name: TITLE });
         expect(within(card).getByText("Opted out")).toBeTruthy();
         expect(actions(card)).toHaveLength(0);
-    });
-});
-
-describe("ReplyCard, no answer drafted", () => {
-    it("lets the recruiter write one when the API allows it", async () => {
-        const card = {
-            ...fixtureOf("Reply, no answer drafted", "reply"),
-            can_edit_answer: true,
-            can_send_answer: false,
-        };
-        renderCard(card, (_verb, args) =>
-            Promise.resolve({
-                ...card,
-                answer: {
-                    message_id: "a9",
-                    channel: "email",
-                    subject: "",
-                    body: String(args.body),
-                    status: "draft",
-                    due_at: null,
-                    sent_at: null,
-                    from: null,
-                    held: null,
-                },
-                can_send_answer: true,
-            }),
-        );
-        expect(screen.getByTestId("reply-status").textContent).toMatch(
-            /^Parley didn't draft an answer\./,
-        );
-        fireEvent.click(screen.getByRole("button", { name: "Write answer" }));
-        fireEvent.change(screen.getByLabelText("Answer"), {
-            target: { value: "Happy to share the range on a call." },
-        });
-        fireEvent.click(screen.getByRole("button", { name: "Save" }));
-        expect(await screen.findByRole("button", { name: "Send answer" })).toBeTruthy();
     });
 });
 

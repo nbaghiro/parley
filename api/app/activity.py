@@ -203,7 +203,7 @@ def _stage_text(row: Activity, name: str, to: str) -> str | None:
         "resumed": f"Resumed {name}",
         "restarted": f"Picked up {name} again after an exclusion was lifted",
         "skipped": f"Skipped {name}",
-        "new": f"Moved {name} back to review",
+        "new": f"Moved {name} back to waiting",
         "interested": f"{name} is interested",
         "handed_off": None if you else f"Handed {name} to you",
         "declined": f"Declined {name}" if you else f"{name} declined",

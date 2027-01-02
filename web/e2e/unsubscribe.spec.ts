@@ -11,8 +11,9 @@ import {
     messagesOf,
     openAs,
     sentTo,
+    expectNoSideScroll,
 } from "./helpers";
-import { must } from "../src/test/must";
+import { must } from "../src/test/helpers";
 
 /* Unsubscribing on the real stack: an approved person gets an intro from the recruiter's Gmail
    with the footer and an unsubscribe link, and following the link puts them on never contact. The fake
@@ -47,16 +48,6 @@ async function expectScheme(page: Page, scheme: keyof typeof SCHEMES): Promise<v
     expect(colours).toEqual(SCHEMES[scheme]);
 }
 
-/** At phone width (390px, where most people open it from a mail app) nothing scrolls sideways. */
-async function expectFitsAPhone(page: Page): Promise<void> {
-    await page.setViewportSize({ width: 390, height: 844 });
-    const widths = await page.evaluate(() => ({
-        scroll: document.documentElement.scrollWidth,
-        client: document.documentElement.clientWidth,
-    }));
-    expect(widths.scroll).toBeLessThanOrEqual(widths.client);
-}
-
 const INVALID =
     "This unsubscribe link isn't valid. To stop hearing from the recruiter, reply to their email and ask them to stop.";
 
@@ -87,7 +78,9 @@ test("an intro goes out with the footer and an unsubscribe link, and following i
         await expect(candidate.getByText(`won't email ${must(email).to} again.`)).toBeVisible();
         await expectScheme(candidate, scheme);
     }
-    await expectFitsAPhone(candidate);
+    // At phone width, where most people open it from a mail app.
+    await candidate.setViewportSize({ width: 390, height: 844 });
+    await expectNoSideScroll(candidate);
     await candidate.close();
 
     const list = await ok(apiAs(request, account).GET("/api/never-contact"));
@@ -108,6 +101,7 @@ test("an intro goes out with the footer and an unsubscribe link, and following i
     const never = page.getByRole("region", { name: "Never contact" });
     const row = never.getByRole("listitem").filter({ hasText: must(email).to });
     await expect(row).toContainText("Unsubscribed");
+    await expect(row).toContainText("Stays on the list");
     await expect(never.getByRole("button", { name: `Remove ${must(email).to}` })).toHaveCount(0);
 });
 
@@ -126,6 +120,7 @@ for (const scheme of ["light", "dark"] as const) {
 
 test("a broken unsubscribe link fits a phone", async ({ page }) => {
     await page.goto("/u/not-a-real-token");
-    await expectFitsAPhone(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectNoSideScroll(page);
     await expect(page.locator("p")).toHaveText(INVALID);
 });

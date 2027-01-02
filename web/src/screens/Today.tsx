@@ -257,6 +257,11 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                             ) : summary?.body.trim() ? (
                                 <div className="[&_.prose-parley]:text-center [&_.prose-parley]:text-mute">
                                     <Prose text={summary.body} />
+                                    {needsCard?.status === "ready" && waiting === 0 ? (
+                                        <p className="m-0 mt-2 text-[14px] text-mute">
+                                            Everything from this morning is done.
+                                        </p>
+                                    ) : null}
                                 </div>
                             ) : today ? (
                                 <p className="m-0 text-[14px] text-mute">

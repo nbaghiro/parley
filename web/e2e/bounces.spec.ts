@@ -20,7 +20,8 @@ import {
    report or an abuse report into the recruiter's mailbox (POST /api/dev/gmail/inbox), the
    mailbox is read, and app/mail.py's record_bounce puts the person on the never-contact list.
    That declines them and stops their follow-ups. The recruiter sees why on Ground rules' Never
-   contact and on the person sheet. */
+   contact and on the person sheet. A bounce is matched even when Gmail files it off the
+   thread and only its References header names the email. */
 
 const CASES: {
     kind: Extract<InboxKind, "bounce" | "complaint">;
@@ -84,3 +85,39 @@ for (const c of CASES) {
         expect(await sentTo(request, account, candidateId)).toHaveLength(1);
     });
 }
+
+test("a bounce Gmail files in a thread of its own, naming the email only in its headers, still puts the person on Never contact", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, personId } = await contactedCandidate(request, {
+        sequence: INTRO_AND_FOLLOW_UP,
+    });
+    // Off Parley's threads, so only the mailbox workflow's own read finds it.
+    await deliver(request, account, candidateId, "", "bounce", {
+        sync: false,
+        thread: false,
+        headersOnly: true,
+    });
+    await eventually(
+        () => ok(apiAs(request, account).GET("/api/never-contact")),
+        (rows) => rows.some((n) => n.person_id === personId && n.reason === "bounced"),
+        60_000,
+        "the bounce recorded",
+    );
+    await openAs(page, account, `/people?candidate=${candidateId}`);
+    await expect(personSheet(page).getByTestId("next-step")).toContainText(
+        "Their address bounced. Parley won't email them again.",
+    );
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        finished,
+        30_000,
+        "the sequence stopped",
+    );
+    expect(await sentTo(request, account, candidateId)).toHaveLength(1);
+});

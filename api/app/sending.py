@@ -50,7 +50,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import addresses, checks, crypto, outreach, signals
+from app import addresses, candidates, checks, crypto, outreach, signals
 from app.activity import record
 from app.agents import credits
 from app.checks import Check, Context
@@ -409,9 +409,13 @@ async def deliver(
     (see the module docstring). `stop` is a check the message now fails. A message left
     `sending` means the caller should try again later (Gmail's answer is still unknown)."""
     at = now or datetime.now(UTC)
-    message = await session.get(Message, message_id, with_for_update=True)
+    message = await session.get(Message, message_id)
     if message is None:
         return False
+    # The person's row before the message's, the order every action on a person takes, so a
+    # Discard pressed during the Gmail call waits for it rather than deadlocking with it.
+    await candidates.lock(session, [message.candidate_id])
+    await session.refresh(message, with_for_update=True)
     if message.status == "sent":
         return True
     if message.status != "sending":
@@ -441,10 +445,12 @@ async def deliver(
     parent = await outreach.thread_parent(session, message)
     thread_id = parent.thread_id if parent else None
     reply_id = outreach.answer_reply_id(message.key)
+    in_reply_to: str | None = None
     if reply_id is not None:
         reply = await session.get(Message, reply_id)
         if reply is not None and reply.user_id == message.user_id:
             thread_id = reply.thread_id or thread_id
+            in_reply_to = reply.rfc_id
     try:
         raw = outreach.render(
             user=ctx.user,
@@ -456,6 +462,7 @@ async def deliver(
             message=message,
             replying_to=parent,
             at=at,
+            in_reply_to=in_reply_to,
         ).raw()
     except (ValueError, TypeError, UnicodeError) as e:
         log.warning("rendering message %s failed: %s", message.id, e)

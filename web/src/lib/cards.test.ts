@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CardOf, CardOut } from "@/lib/api/conversation";
 import { ApiError } from "@/lib/api/http";
 import { fixturePlan } from "@/test/cards";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import { CardStore, changedByReply, refreshWhenShown, relatedTo } from "./cards";
 
@@ -139,16 +139,19 @@ describe("CardStore", () => {
 });
 
 describe("a card another tab changed", () => {
-    it("reads the card again when an action is refused because the part changed", async () => {
-        const load = vi.fn(() => Promise.resolve([plan("running")]));
-        const refused = new ApiError(409, { code: "changed", message: "Changed." });
-        const store = new CardStore(load, () => Promise.reject(refused));
-        store.put(plan());
-        await expect(store.act("plan:search:s1", "edit_section")).rejects.toBe(refused);
-        await store.flush();
-        expect(load).toHaveBeenCalledWith(["plan:search:s1"]);
-        expect(store.get("plan:search:s1")).toMatchObject({ card: { status: "running" } });
-    });
+    it.each(["changed", "action_refused"])(
+        "reads the card again when an action is refused (%s)",
+        async (code) => {
+            const load = vi.fn(() => Promise.resolve([plan("running")]));
+            const refused = new ApiError(409, { code, message: "Refused." });
+            const store = new CardStore(load, () => Promise.reject(refused));
+            store.put(plan());
+            await expect(store.act("plan:search:s1", "edit_section")).rejects.toBe(refused);
+            await store.flush();
+            expect(load).toHaveBeenCalledWith(["plan:search:s1"]);
+            expect(store.get("plan:search:s1")).toMatchObject({ card: { status: "running" } });
+        },
+    );
 
     it("reads the cards on screen again when the tab comes back to the front", async () => {
         const load = vi.fn(() => Promise.resolve([plan("running")]));

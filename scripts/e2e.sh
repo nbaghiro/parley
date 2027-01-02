@@ -194,11 +194,20 @@ EOF
 fi
 
 PIDS=()
+# Workflows a run leaves running (mailbox polls, day runs, people waiting on a step) keep firing
+# timers on the test clock with no worker to take them, until the dev server falls over. They
+# end with the run.
+end_workflows() {
+  (cd "$ROOT" && docker compose exec -T temporal temporal workflow terminate \
+    --namespace "$TEMPORAL_NAMESPACE" --query 'ExecutionStatus="Running"' \
+    --reason "e2e run ended" --yes --address localhost:7233) >/dev/null 2>&1 || true
+}
 cleanup() {
   for pid in "${PIDS[@]:-}"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   wait 2>/dev/null || true
+  if [[ ${#PIDS[@]} -gt 0 ]]; then end_workflows; fi
   PIDS=()
 }
 trap cleanup EXIT INT TERM

@@ -24,7 +24,7 @@ import {
     expectStatus,
     firstName,
 } from "../helpers";
-import { must } from "../../src/test/must";
+import { must } from "../../src/test/helpers";
 
 /* One new recruiter's first search, end to end, on the real model and the real People Data Labs
    (`make e2e-live`). Gmail, Findymail and MillionVerifier are the in-process fakes, so every

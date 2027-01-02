@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { TimelineItem } from "@/lib/api/people";
-import { must } from "@/test/must";
+import { must } from "@/test/helpers";
 
 import {
     historyLine,
@@ -61,7 +61,7 @@ describe("the timeline", () => {
         expect(statusLine(must(ITEMS[0]).message, now)).toBe("Sent Nov 18");
         expect(statusLine(must(ITEMS[1]).message, now)).toBe("Replied Nov 20");
         expect(statusLine(must(ITEMS[2]).message, now)).toBe("Draft, waiting for you");
-        expect(statusLine(must(ITEMS[3]).message, now)).toMatch(/^Sends Sat /);
+        expect(statusLine(must(ITEMS[3]).message, now)).toMatch(/^Sends tomorrow /);
         expect(statusLine(must(ITEMS[4]).message, now)).toBe("Didn't send");
         expect(statusLine(must(ITEMS[5]).message, now)).toBe("Cancelled");
     });

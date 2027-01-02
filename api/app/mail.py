@@ -169,9 +169,15 @@ def clean_reply(content: str) -> str:
     cut, and line endings are made plain."""
     lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     kept: list[str] = []
-    for line in lines:
+    for i, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith(">") or QUOTE_HEADER.match(stripped):
+        # Gmail wraps a long "On ... wrote:" line, so its end can be on the next line.
+        wrapped = f"{stripped} {lines[i + 1].strip()}" if i + 1 < len(lines) else stripped
+        if (
+            stripped.startswith(">")
+            or QUOTE_HEADER.match(stripped)
+            or (stripped.lower().startswith("on ") and QUOTE_HEADER.match(wrapped))
+        ):
             break
         kept.append(line.rstrip())
     out = "\n".join(kept).strip()
@@ -380,6 +386,7 @@ async def record_reply(session: AsyncSession, user_id: uuid.UUID, item: Reply) -
                 subject=item.subject or None,
                 external_id=item.gmail_id,
                 thread_id=item.thread_id,
+                rfc_id=item.rfc_id,
                 at=item.received_at,
             )
     except IntegrityError:

@@ -16,7 +16,8 @@ from datetime import datetime
 from typing import Annotated, Literal, get_args, overload
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic_core import PydanticCustomError
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
@@ -210,26 +211,31 @@ class Section[T](Shape):
     at: datetime | None = None
 
 
+# The brief goes into every model call for its search, so each part has a size limit.
+Short = Annotated[str, Field(max_length=200)]
+Items = Annotated[list[Short], Field(max_length=50)]
+
+
 class Role(Shape):
-    title: str = ""
-    company: str = ""
-    location: str = ""
-    level: str = ""
-    salary: str = ""
+    title: Short = ""
+    company: Short = ""
+    location: Short = ""
+    level: Short = ""
+    salary: Short = ""
 
 
 class Criteria(Shape):
-    must: list[str] = Field(default_factory=list)
-    nice: list[str] = Field(default_factory=list)
-    titles: list[str] = Field(default_factory=list)
-    companies: list[str] = Field(default_factory=list)
-    locations: list[str] = Field(default_factory=list)
-    exclude: list[str] = Field(default_factory=list)
+    must: Items = Field(default_factory=list)
+    nice: Items = Field(default_factory=list)
+    titles: Items = Field(default_factory=list)
+    companies: Items = Field(default_factory=list)
+    locations: Items = Field(default_factory=list)
+    exclude: Items = Field(default_factory=list)
 
 
 class RubricLine(Shape):
-    line: str = Field(min_length=1)
-    detail: str = ""
+    line: str = Field(min_length=1, max_length=200)
+    detail: str = Field("", max_length=1000)
     weight: int = Field(ge=0, le=100)
 
 
@@ -247,6 +253,8 @@ class Source(Shape):
 
 
 Guidance = Annotated[str, Field(min_length=1, max_length=500)]
+OBJECTIVE_MAX = 4000
+RUBRIC_MAX = 20
 
 
 class Brief(Shape):
@@ -265,6 +273,22 @@ class Brief(Shape):
         default_factory=lambda: Section[list[Guidance]](value=[])
     )
     source: Section[Source] = Field(default_factory=lambda: Section[Source](value=Source()))
+
+    @field_validator("objective")
+    @classmethod
+    def _objective_fits(cls, objective: Section[str]) -> Section[str]:
+        if len(objective.value) > OBJECTIVE_MAX:
+            raise PydanticCustomError(
+                "too_long", f"Keep it to {OBJECTIVE_MAX:,} characters or fewer."
+            )
+        return objective
+
+    @field_validator("rubric")
+    @classmethod
+    def _rubric_fits(cls, rubric: Section[list[RubricLine]]) -> Section[list[RubricLine]]:
+        if len(rubric.value) > RUBRIC_MAX:
+            raise PydanticCustomError("too_long", f"Keep it to {RUBRIC_MAX} lines or fewer.")
+        return rubric
 
 
 def brief_view(brief: Brief) -> dict[str, JsonValue]:
