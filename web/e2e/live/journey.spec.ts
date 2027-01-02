@@ -107,6 +107,9 @@ test("a new recruiter connects Gmail, sets the email footer and turns off quiet 
     await page.getByLabel("Don't send between").fill("00:00");
     await page.getByLabel("and", { exact: true }).fill("00:00");
     await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(
+        page.getByRole("status").filter({ hasText: "Your rules are saved." }),
+    ).toBeVisible();
     await expect(page.getByTestId("quiet-now")).toContainText("It isn't quiet hours now.");
 });
 
