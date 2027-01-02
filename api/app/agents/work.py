@@ -164,6 +164,8 @@ def round_line(search: Search, scored: dict[str, str]) -> str:
     )
     if approved and not asked:
         return f"{found}. {approved} reached your line, and I've started on them.{later}"
+    if not asked and not approved and not waiting:
+        return f"{found}. Nobody reached your line."
     if not asked:
         return f"{found}.{later}"
     above = f"{asked} {'is' if asked == 1 else 'are'} above your line and waiting for you"
@@ -178,7 +180,10 @@ async def post_round(
     """The round's update in the search's thread, if it found anything worth saying."""
     posted: uuid.UUID | None = None
     scored = ctx.inputs.scored
-    if any(v in ("asked", "approved", "waiting") for v in scored.values()):
+    above = any(v in ("asked", "approved", "waiting") for v in scored.values())
+    # A round that paid for a new search says what it found, even when nobody reached the line.
+    searched_now = ctx.inputs.searched and not ctx.inputs.searched_before
+    if above or (searched_now and "below" in scored.values()):
         asked = any(v == "asked" for v in scored.values())
         round_turn = await turns.write_turn(
             session,
@@ -192,7 +197,9 @@ async def post_round(
                     type=people_card.TYPE,
                     ref=people_card.ref_of(search, "proposed" if asked else "approved"),
                 )
-            ],
+            ]
+            if above
+            else [],
             key=key,
             run_id=ctx.run_id,
         )

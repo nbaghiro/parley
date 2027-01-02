@@ -54,6 +54,26 @@ async def test_a_sourcing_round_finds_scores_and_proposes(
     assert finished.data["role"] == "sourcer"
 
 
+async def test_a_search_that_finds_only_people_below_the_line_says_so(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    fake_people.set_mode(setup.user.id, "on")
+    rubric = [{"line": "Mainframe COBOL", "detail": "", "weight": 100}]
+    await searches.edit_section(session, setup.search, "rubric", rubric, by="you")
+    await session.commit()
+    turn_id = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:0")
+    found = await session.scalar(select(func.count()).select_from(Candidate))
+    assert turn_id is not None
+    turn = await session.get(Turn, turn_id)
+    assert turn is not None
+    assert (
+        turn.body
+        == f"Scored {found} new people for {setup.search.title}. Nobody reached your line."
+    )
+    assert turn.cards == []
+
+
 async def test_a_round_that_finds_no_one_says_so_once_per_plan(
     session: AsyncSession, make_user: MakeUser
 ) -> None:
