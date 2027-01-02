@@ -53,6 +53,27 @@ async def lock(session: AsyncSession, search: Search) -> None:
     await session.refresh(search, with_for_update={"key_share": True})
 
 
+async def wake_account(session: AsyncSession, user_id: uuid.UUID) -> None:
+    """After "Pause everything" lifts: wake the workflows of every open search and of everyone
+    still in a sequence, so they carry on straight away."""
+    open_ = (
+        await session.scalars(
+            select(Search.id).where(Search.user_id == user_id, Search.status != "closed")
+        )
+    ).all()
+    for search_id in open_:
+        signals.queue(session, signals.search_workflow(search_id), "resume")
+    working = await session.scalars(
+        select(Candidate.id).where(
+            Candidate.user_id == user_id,
+            Candidate.search_id.in_(open_),
+            Candidate.stage.in_(IN_OUTREACH),
+        )
+    )
+    for candidate_id in working.all():
+        signals.queue(session, signals.candidate_workflow(candidate_id), "resume")
+
+
 async def create(
     session: AsyncSession, user: User, title: str, *, actor: Actor, run_id: uuid.UUID | None = None
 ) -> Search:

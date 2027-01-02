@@ -52,17 +52,21 @@ const SECTIONS: LegalSection[] = [
                         </>,
                         <>
                             <B>Price.</B> ${PLAN.monthly} per user per month, or ${PLAN.annual} per
-                            user per year, in {PLAN.currency}. Sales taxes are added where they
-                            apply.
+                            user per year, in {PLAN.currency}. Prices don't include taxes; you're
+                            responsible for any that apply to your purchase.
                         </>,
                         <>
                             <B>Renewal.</B> Plans renew automatically at the end of each month or
                             year and are charged to your payment method on file until you cancel.
+                            Our payment processor, Stripe, charges your card and emails you a
+                            receipt for each payment. If you choose a plan during your trial, the
+                            first payment is taken when the trial ends.
                         </>,
                         <>
-                            <B>Cancelling.</B> You can cancel at any time by writing to{" "}
-                            <Mail to={SUPPORT_EMAIL} />. Your plan stays active until the end of the
-                            period you've paid for, and you won't be charged again.
+                            <B>Cancelling.</B> You can cancel at any time from Billing in Settings,
+                            which opens Stripe's billing page for your account. Your plan stays
+                            active until the end of the period you've paid for, and you won't be
+                            charged again.
                         </>,
                         <>
                             <B>Refunds.</B> Payments aren't refundable, except where the law

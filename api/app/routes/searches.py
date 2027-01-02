@@ -18,7 +18,7 @@ A move that isn't allowed answers 409 `action_refused` with a message that can b
 """
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -156,7 +156,9 @@ def _soonest(steps: list[NextStep]) -> NextStep | None:
 
 def _line(user: User, search: Search, pipeline: Pipeline, steps: list[NextStep], needs: int) -> str:
     # Pause everything holds every running search, so it reads as paused.
-    paused = search.status == "running" and user.paused_at is not None
+    paused = search.status == "running" and (
+        user.paused_at is not None or user.plan_ended(datetime.now(UTC))
+    )
     return status.search_line(
         status="paused" if paused else search.status,
         closed_reason=search.closed_reason,

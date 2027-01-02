@@ -22,6 +22,7 @@ dependencies = [
     "httpx2>=2.16",
     "boto3>=1.35",
     "temporalio>=1.9",
+    "stripe>=17.2,<18",
 ]
 
 [dependency-groups]

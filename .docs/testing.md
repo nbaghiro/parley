@@ -169,9 +169,15 @@ without a model, so Today looks the same whatever time the seed runs.
   `Stealth` (nothing found) or `Unreachable` (as if Findymail were down).
 - **MillionVerifier** calls an address containing `invalid` invalid, `catchall` risky and
   `unverifiable` a failure, and everything else verified.
+- **Stripe** (`api/app/providers/fake_stripe.py`) is a real `StripeClient` whose HTTP client
+  answers in process, so the SDK sends and parses what it would with Stripe. Its Checkout page
+  (under `/api/dev/stripe/`) has "Pay with test card", which posts signed webhooks to the API
+  and returns to Settings; its portal page cancels, undoes a cancel and switches plans, and its
+  test helpers fail a renewal, pay it or end the period ([`billing.md`](billing.md)).
 
-`FAKE_PROVIDERS=true` fakes all four; a comma-separated list such as
-`gmail,findymail,millionverifier` fakes only those, which is how the live suite keeps mail fake.
+`FAKE_PROVIDERS=true` fakes all five; a comma-separated list such as
+`gmail,findymail,millionverifier,stripe` fakes only those, which is how the live suite keeps
+mail and payments fake.
 
 `api/tests/fixtures/job-description.pdf` is a sample description for upload tests, and
 `api/tests/fixtures/imports/` holds invented people in LinkedIn's layouts for the import tests.
@@ -199,6 +205,8 @@ refuses (`api/app/routes/dev.py`). Besides minting tokens and listing the demo a
 - `POST /api/dev/day` sets the recruiter's daily schedule in Temporal and triggers it now, so
   the worker runs their whole `DayWorkflow`.
 - `PUT /api/dev/people-search {mode}` sets the fake People Data Labs mode above.
+- `PUT /api/dev/trial {ends_in_days}` moves the recruiter's trial end; at zero or less the trial
+  ends straight away and everything pauses for billing, as the worker's hourly pass would do.
 - `PUT /api/dev/temporal {reachable, slow}` makes every start and signal the API sends to the
   recruiter's workflows fail as if Temporal couldn't be reached, until it's set back, and then
   answers what it refused. The API logs and drops them, as it does in a real outage, and the
@@ -549,7 +557,10 @@ for Neon Auth (every code is 000000), not Neon itself. Real Neon Auth is checked
 | A new account's time zone | `neon/signin.spec.ts` "a new account starts in the browser's time zone, and signing in from another zone keeps it", "an account Continue with Google creates starts in the browser's time zone" | `test_sign_in.py` test_a_new_account_takes_the_browsers_time_zone_and_keeps_it (an unknown zone falls back), test_google_brings_the_browsers_time_zone_through_the_redirects; `lib/auth/neon.test.ts` (a zone Ground rules doesn't offer isn't sent) | 6 |
 | A stranger's sign-up name after the owner's reset | No screen shows Neon's copy of the name, so this is API only | `test_sign_in.py` test_a_strangers_sign_up_name_doesnt_survive_the_owners_password_reset (stand-in), test_neon_renames_a_strangers_sign_up_after_the_owners_reset (Better Auth's `update-user` on the Neon fake) | 2 |
 | Sign-out and sessions | `neon/signin.spec.ts` "signing out ends the session, so a reload stays signed out"; `auth.spec.ts` "a session survives a reload, and signing out ends it"; `settings.spec.ts` "signing out from Settings returns to sign in"; `session.spec.ts` | `test_sign_in.py` | 6 |
-| Delete account | `neon/signin.spec.ts` "deleting the account from Settings signs out, and the password no longer signs in"; `hosted/smoke.spec.ts` | `integration/test_me.py` test_deleting_the_account_removes_everything_and_stops_its_workflows; `workflows/test_resilience.py` (a deleted account) | 6, 8 |
+| The trial, choosing a plan and the renewal date | `billing.spec.ts` "a new account sees its trial in Settings, and choosing monthly keeps the rest of it", "a recruiter pays monthly near the trial's end, sees the renewal date, then cancels in the portal" (the trial note in the shell, the fake Checkout, "Monthly, renews", then "Cancels" and the plan ending) | `integration/test_billing.py` (Checkout keeps or skips the trial, the customer is reused, a second Checkout is refused); `unit/test_fake_stripe.py`; `lib/api/billing.test.ts` | 6 (fake Stripe) |
+| A trial that ended pauses everything, and a plan lifts it | `billing.spec.ts` "a trial that ended pauses the searches and says so, and choosing a plan lifts it" | `test_billing.py` test_a_trial_that_ran_out_pauses_everything_and_choosing_a_plan_lifts_it, test_a_pause_of_your_own_stays_after_choosing_a_plan, test_reading_the_account_records_a_trial_that_ran_out | 6 |
+| Stripe's webhooks: signatures, redelivery, order, a failed payment | A failed renewal's note is `lib/api/billing.test.ts`; no spec drives the portal's "Renewal payment fails" yet | `test_billing.py` test_a_webhook_with_a_bad_or_stale_signature_is_refused, test_the_same_event_twice_is_handled_once, test_events_out_of_order_leave_the_account_as_stripe_has_it, test_a_subscription_that_ended_before_its_events_arrived_grants_no_plan, test_a_failed_renewal_shows_a_note_and_keeps_the_plan_until_it_is_paid | 2 |
+| Delete account | `neon/signin.spec.ts` "deleting the account from Settings signs out, and the password no longer signs in"; `hosted/smoke.spec.ts` | `integration/test_me.py` test_deleting_the_account_removes_everything_and_stops_its_workflows; `test_billing.py` test_deleting_the_account_cancels_the_subscription_first; `workflows/test_resilience.py` (a deleted account) | 6, 8 |
 
 ### First run
 
@@ -712,9 +723,9 @@ contacted has to hold in code, not only in configuration.
 - **Every tier below 7 reaches nothing.** The pytest setup blanks the provider and model keys, so
   a local `.env` can't reach a live service, and `make e2e` runs with `FAKE_PROVIDERS=true` and
   FakeLLM.
-- **The live journey keeps mail fake.** On a paid or trial PDL key the people the journey finds
+- **The live journey keeps mail and payments fake.** On a paid or trial PDL key the people the journey finds
   come with their real addresses, so the fake Gmail is what stops a send reaching them.
-  `scripts/e2e.sh` sets `FAKE_PROVIDERS=gmail,findymail,millionverifier` for `make e2e-live`,
+  `scripts/e2e.sh` sets `FAKE_PROVIDERS=gmail,findymail,millionverifier,stripe` for `make e2e-live`,
   which is also what `live.yml` runs, and refuses to start the live stack if that list doesn't
   fake Gmail. The fake Gmail keeps every message in its own mailbox, so a person PDL returns is
   scored and drafted to but never sent anything. The journey checks this: the intro it sends is

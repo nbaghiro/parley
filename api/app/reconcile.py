@@ -32,8 +32,8 @@ signal to a running workflow only makes it read Postgres again. Each query reads
 a time in id order, through an index, and what a batch queued is delivered before the next is
 read. `keep_reconciling` also sets every recruiter's daily schedule on each pass (`sync`, which
 the worker points at `app.temporal.sync_schedules`), so a lost schedule comes back within the
-hour. Under TIME_SCALE the hour shrinks like every other wait (`every`), to no less than
-`MIN_EVERY`.
+hour, and first ends every trial that ran out without a plan (`app.billing.end_lapsed_trials`).
+Under TIME_SCALE the hour shrinks like every other wait (`every`), to no less than `MIN_EVERY`.
 """
 
 import asyncio
@@ -47,7 +47,7 @@ from sqlalchemy import ColumnElement, Select, Text, cast, func, or_, select, tex
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from app import candidates, outreach, signals
+from app import billing, candidates, outreach, signals
 from app.agents import work
 from app.db import get_sessionmaker
 from app.settings import get_settings
@@ -238,6 +238,12 @@ async def keep_reconciling(
     """Reconcile now and then every `every` until `stop` is set, setting the daily schedules
     with `sync` on each pass. A failed pass or sync is logged, and the next still runs."""
     while not stop.is_set():
+        try:
+            ended = await billing.end_lapsed_trials()
+            if ended:
+                log.info("%d trials ended without a plan", ended)
+        except Exception:
+            log.exception("ending lapsed trials failed")
         try:
             n = await reconcile()
             log.info("reconciled %d workflows", n)

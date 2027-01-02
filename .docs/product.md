@@ -247,7 +247,7 @@ Settled product decisions. Sign-in is in `auth.md` and hosting in `deploy.md`.
 | Agents | One assistant called Parley. The Planner talks to the recruiter, and the other roles work for it. Each role runs on Claude or Gemini, set by the `LLM_*` settings (`agents.md` section 5) |
 | People data | Included in the plan, on Parley's own People Data Labs key (`pdl.md`). Apollo was dropped on 2026-12-05 (`integrations.md`) |
 | Stack | FastAPI, SQLAlchemy, Postgres 18, Temporal, React, Vite, Tailwind. One API process, one Temporal worker, one database |
-| Pricing | Decided 2026-11-29. One plan: $99 per recruiter per month, or $990 a year, in USD with taxes added. A 14-day trial starts at sign-up and includes everything. When it ends without a plan chosen, searches pause and nothing more is sent; data stays until the account is deleted. Cancelling keeps access to the end of the paid period. Billing isn't built yet (`plan.md`) |
+| Pricing | Decided 2026-11-29. One plan: $99 per recruiter per month, or $990 a year, in USD, without sales tax (Parley doesn't collect it yet). A 14-day trial starts at sign-up and includes everything. When it ends without a plan chosen, searches pause and nothing more is sent; data stays until the account is deleted. A plan chosen during the trial is first charged when the trial ends. Cancelling keeps access to the end of the paid period (`billing.md`) |
 | Company | Parley is operated by GalleoApp, Inc. (Vancouver, BC). The Privacy Policy and Terms name it, with British Columbia law. The company, contact addresses, price, trial and the legal pages' date live in `web/src/lib/site.ts` |
 
 The public pages (home, how it works, pricing, security, privacy, terms, contact) are in

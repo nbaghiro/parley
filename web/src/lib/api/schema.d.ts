@@ -229,6 +229,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/billing/checkout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Checkout */
+        post: operations["start_checkout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/billing/portal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open Portal */
+        post: operations["open_portal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cards": {
         parameters: {
             query?: never;
@@ -546,6 +580,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/trial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Dev Trial
+         * @description Move the signed-in recruiter's trial end, and end the trial as the worker's pass would
+         *     when that's now or earlier.
+         */
+        put: operations["dev_trial"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files": {
         parameters: {
             query?: never;
@@ -610,10 +665,11 @@ export interface paths {
         post?: never;
         /**
          * Delete Account
-         * @description Delete the account (`.docs/data-model.md` section 6): every workflow and the daily
-         *     schedule stop, Google's grant is revoked, the files go, the user row goes with everything
-         *     that hangs off it, and so does the Neon Auth account and its sessions. The cookie is
-         *     cleared.
+         * @description Delete the account (`.docs/data-model.md` section 6): the Stripe subscription is
+         *     cancelled first (when Stripe can't be reached nothing is deleted, so nobody is charged for an
+         *     account that's gone), every workflow and the daily schedule stop, Google's grant is revoked,
+         *     the files go, the user row goes with everything that hangs off it, and so does the Neon Auth
+         *     account and its sessions. The cookie is cleared.
          */
         delete: operations["delete_account"];
         options?: never;
@@ -904,6 +960,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/stripe/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stripe Webhook */
+        post: operations["stripe_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/today": {
         parameters: {
             query?: never;
@@ -1034,6 +1107,33 @@ export interface components {
              */
             type: string;
         };
+        /** BillingOut */
+        BillingOut: {
+            /** Cancels At */
+            cancels_at: string | null;
+            /** First Payment Due */
+            first_payment_due: boolean;
+            last_refund: components["schemas"]["RefundOut"] | null;
+            /** Paid Until */
+            paid_until: string | null;
+            /** Payment Failed */
+            payment_failed: boolean;
+            /**
+             * Plan
+             * @enum {string}
+             */
+            plan: "trial" | "monthly" | "annual" | "ended";
+            /**
+             * Trial Ends At
+             * Format: date-time
+             */
+            trial_ends_at: string;
+        };
+        /** BillingPage */
+        BillingPage: {
+            /** Url */
+            url: string;
+        };
         /** Body_upload_file */
         Body_upload_file: {
             /** File */
@@ -1097,6 +1197,14 @@ export interface components {
             title: string;
             /** To */
             to: string | null;
+        };
+        /** CheckoutRequest */
+        CheckoutRequest: {
+            /**
+             * Plan
+             * @enum {string}
+             */
+            plan: "monthly" | "annual";
         };
         /** Close */
         Close: {
@@ -2391,6 +2499,21 @@ export interface components {
              */
             status: "missing" | "found" | "verified" | "risky" | "invalid";
         };
+        /** Received */
+        Received: {
+            /** Received */
+            received: boolean;
+        };
+        /** RefundOut */
+        RefundOut: {
+            /** Amount */
+            amount: number;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
         /** ReplyAnswer */
         ReplyAnswer: {
             /** Body */
@@ -3221,6 +3344,11 @@ export interface components {
              */
             verified: boolean;
         };
+        /** TrialClock */
+        TrialClock: {
+            /** Ends In Days */
+            ends_in_days: number;
+        };
         /** TurnOut */
         TurnOut: {
             /** Attachments */
@@ -3296,6 +3424,7 @@ export interface components {
         };
         /** UserOut */
         UserOut: {
+            billing: components["schemas"]["BillingOut"];
             /**
              * Created At
              * Format: date-time
@@ -3311,16 +3440,8 @@ export interface components {
             name: string;
             /** Paused At */
             paused_at: string | null;
-            /**
-             * Plan
-             * @enum {string}
-             */
-            plan: "trial" | "monthly" | "annual" | "ended";
-            /**
-             * Trial Ends At
-             * Format: date-time
-             */
-            trial_ends_at: string;
+            /** Paused By */
+            paused_by: ("you" | "billing") | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -4045,6 +4166,131 @@ export interface operations {
             };
             /** @description Too Many Requests */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_checkout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckoutRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingPage"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    open_portal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingPage"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4850,6 +5096,48 @@ export interface operations {
             };
         };
     };
+    dev_trial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrialClock"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     upload_file: {
         parameters: {
             query?: never;
@@ -4997,6 +5285,15 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5849,6 +6146,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     read_usage: {
@@ -5871,6 +6177,55 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    stripe_webhook: {
+        parameters: {
+            query?: never;
+            header?: {
+                "stripe-signature"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Received"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

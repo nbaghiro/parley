@@ -1,5 +1,7 @@
 """The search workflow's activities (`.docs/agents.md` section 2.1)."""
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
@@ -39,7 +41,7 @@ async def look(search_id: str) -> SearchView:
         asked = await work.pending_more(session, search.id)
         return SearchView(
             status=search.status,
-            paused=user.paused_at is not None,
+            paused=user.paused_at is not None or user.plan_ended(datetime.now(UTC)),
             active=await candidates.in_outreach(session, search.id),
             target=rules.target,
             waiting=len(await _unproposed(session, user, search)),

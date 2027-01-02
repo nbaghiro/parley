@@ -57,6 +57,10 @@ os.environ.update(
             "MILLIONVERIFIER_API_KEY",
             "PDL_API_KEY",
             "SENTRY_DSN",
+            "STRIPE_SECRET_KEY",
+            "STRIPE_WEBHOOK_SECRET",
+            "STRIPE_PRICE_MONTHLY",
+            "STRIPE_PRICE_ANNUAL",
         ],
         "",
     )

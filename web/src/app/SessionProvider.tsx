@@ -125,7 +125,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     const setPaused = useCallback((pausedAt: string | null) => {
         setMe((current) =>
-            current ? { ...current, user: { ...current.user, paused_at: pausedAt } } : current,
+            current
+                ? {
+                      ...current,
+                      user: {
+                          ...current.user,
+                          paused_at: pausedAt,
+                          paused_by: pausedAt ? "you" : null,
+                      },
+                  }
+                : current,
         );
     }, []);
 

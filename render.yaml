@@ -55,6 +55,16 @@ envVarGroups:
         sync: false
       - key: MILLIONVERIFIER_API_KEY
         sync: false
+      # Billing (.docs/billing.md): a restricted key, the webhook endpoint's signing secret and
+      # the plan's two price ids.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PRICE_MONTHLY
+        sync: false
+      - key: STRIPE_PRICE_ANNUAL
+        sync: false
       # The Gmail OAuth client (send and read scopes), separate from sign-in with Google.
       - key: GOOGLE_CLIENT_ID
         sync: false

@@ -39,7 +39,7 @@ async def test_the_first_request_creates_the_recruiter(
     assert me["user"]["email"] == "riley@example.com"
     assert me["user"]["name"] == "Riley Morgan"
     assert me["rules"]["autonomy"] == "intros"
-    assert me["user"]["plan"] == "trial"
+    assert me["user"]["billing"]["plan"] == "trial"
     assert me["user"]["paused_at"] is None
     assert me["rules"]["footer"]["name"] == "Riley Morgan"
     assert me["connections"] == []

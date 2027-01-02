@@ -71,7 +71,10 @@ def is_paused(user: User, search: Search, candidate: Candidate) -> bool:
     """Nothing runs for this candidate: everything is paused, their search is, or they are. The
     candidate workflow, the person sheet and the People list all read it from here."""
     return (
-        user.paused_at is not None or search.status == "paused" or candidate.paused_at is not None
+        user.paused_at is not None
+        or user.plan_ended(datetime.now(UTC))
+        or search.status == "paused"
+        or candidate.paused_at is not None
     )
 
 

@@ -22,6 +22,7 @@ import { Card } from "@/ui/Card";
 import { EmptyRow } from "@/ui/EmptyState";
 import { inputClass } from "@/ui/Field";
 import { Icon } from "@/ui/Icon";
+import { Link } from "@/ui/Link";
 import { Pill } from "@/ui/Pill";
 import { TopBar } from "@/ui/TopBar";
 import { cx } from "@/ui/cx";
@@ -494,6 +495,7 @@ function PauseEverything() {
     const me = useMe();
     const { setPaused } = useSession();
     const paused = me.user.paused_at !== null;
+    const ended = me.user.billing.plan === "ended";
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -523,20 +525,35 @@ function PauseEverything() {
                 <div className="flex flex-wrap items-center gap-3 px-4 py-3">
                     <Icon name={paused ? "pause" : "play"} size={15} />
                     <p className="m-0 min-w-0 flex-1 text-[13.5px]" data-testid="pause-state">
-                        {paused
-                            ? "Everything is paused. Nothing sends and no new work starts until you resume, and each search picks up where it stopped."
-                            : "Parley is working within these rules. Pausing stops every send and all new work at once."}
+                        {ended ? (
+                            <>
+                                Everything is paused because your trial or plan has ended.{" "}
+                                <Link
+                                    to="/settings#billing"
+                                    className="font-medium underline underline-offset-[3px]"
+                                >
+                                    Choose a plan in Settings
+                                </Link>{" "}
+                                to carry on.
+                            </>
+                        ) : paused ? (
+                            "Everything is paused. Nothing sends and no new work starts until you resume, and each search picks up where it stopped."
+                        ) : (
+                            "Parley is working within these rules. Pausing stops every send and all new work at once."
+                        )}
                     </p>
-                    <Button
-                        size="sm"
-                        variant={paused ? "primary" : "default"}
-                        busy={busy}
-                        onClick={() => {
-                            toggle().catch(() => undefined);
-                        }}
-                    >
-                        {paused ? "Resume everything" : "Pause everything"}
-                    </Button>
+                    {ended ? null : (
+                        <Button
+                            size="sm"
+                            variant={paused ? "primary" : "default"}
+                            busy={busy}
+                            onClick={() => {
+                                toggle().catch(() => undefined);
+                            }}
+                        >
+                            {paused ? "Resume everything" : "Pause everything"}
+                        </Button>
+                    )}
                 </div>
                 {error ? (
                     <p

@@ -24,8 +24,14 @@ ANTHROPIC_MODEL = "claude-opus-5-5"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 LLMProvider = Literal["anthropic", "gemini", "fake"]
-FakeProvider = Literal["gmail", "pdl", "findymail", "millionverifier"]
-FAKE_PROVIDERS: tuple[FakeProvider, ...] = ("gmail", "pdl", "findymail", "millionverifier")
+FakeProvider = Literal["gmail", "pdl", "findymail", "millionverifier", "stripe"]
+FAKE_PROVIDERS: tuple[FakeProvider, ...] = (
+    "gmail",
+    "pdl",
+    "findymail",
+    "millionverifier",
+    "stripe",
+)
 LLMRole = Literal["chat", "source", "write", "calls"]
 LLM_ROLES: tuple[LLMRole, ...] = ("chat", "source", "write", "calls")
 
@@ -164,6 +170,14 @@ class Settings(BaseSettings):
     pdl_api_key: str = ""
     millionverifier_api_key: str = ""
 
+    # Stripe billing (`.docs/billing.md`): a restricted key (`rk_...`), the webhook endpoint's
+    # signing secret, and the ids of the plan's monthly and annual prices. With FAKE_PROVIDERS
+    # faking `stripe` none is needed; production refuses to start without them.
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_price_monthly: str = ""
+    stripe_price_annual: str = ""
+
     # Neon Auth (`.docs/auth.md`). The API verifies the JWTs Neon issues for a session
     # cookie against `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the
     # default is the `dev` branch of the `parley` Neon project, and production points at `main`.
@@ -220,9 +234,9 @@ class Settings(BaseSettings):
         return self.app_url.startswith("https://")
 
     # The model provider. `fake` swaps both for the scripted FakeLLM, and `fake_providers`
-    # swaps Gmail, People Data Labs, Findymail and MillionVerifier for in-process fakes: `true`
-    # for all four, or a comma-separated list of them (`make e2e-live` fakes everything but
-    # `pdl`, so searches are real and nothing can be sent to a real person).
+    # swaps Gmail, People Data Labs, Findymail, MillionVerifier and Stripe for in-process fakes:
+    # `true` for all five, or a comma-separated list of them (`make e2e-live` fakes everything
+    # but `pdl`, so searches are real and nothing can be sent to a real person or charged).
     # The end-to-end stack (`make e2e`) runs with both; production refuses either.
     llm: LLMProvider = "anthropic"
     fake_providers: Annotated[frozenset[FakeProvider], NoDecode] = frozenset()
@@ -380,6 +394,20 @@ class Settings(BaseSettings):
             errors.append(
                 "MILLIONVERIFIER_API_KEY must be set: every email is verified before it's sent"
             )
+        stripe_unset = [
+            name.upper()
+            for name in (
+                "stripe_secret_key",
+                "stripe_webhook_secret",
+                "stripe_price_monthly",
+                "stripe_price_annual",
+            )
+            if not getattr(self, name)
+        ]
+        if stripe_unset:
+            errors.append(
+                f"{', '.join(stripe_unset)} must be set: recruiters choose a plan through Stripe"
+            )
         if not (self.google_client_id and self.google_client_secret):
             errors.append(
                 "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set: approved email is sent "
@@ -407,6 +435,11 @@ class Settings(BaseSettings):
             warnings.append(
                 "CLIENT_IP_HEADER isn't set: behind a proxy the sign-in rate limits key on the "
                 "proxy's address, so every visitor shares one limit"
+            )
+        if self.stripe_secret_key.startswith(("sk_test_", "rk_test_")):
+            warnings.append(
+                "STRIPE_SECRET_KEY is a test-mode key: recruiters can choose a plan with a test "
+                "card, and nobody is charged"
             )
         if not self.findymail_api_key:
             warnings.append(

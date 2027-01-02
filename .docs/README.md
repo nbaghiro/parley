@@ -15,6 +15,7 @@ by section, so keep section numbers stable or update the citations.
 | [integrations.md](integrations.md) | Every outside service and whose account it runs on, the recruiter's mailbox, email finding, the sources we won't use, and why Apollo isn't used |
 | [pdl.md](pdl.md) | People Data Labs: its terms and what they require of Parley, plans and prices, the APIs, how Parley spends credits, and privacy |
 | [linkedin.md](linkedin.md) | LinkedIn in Parley today (manual notes and InMails) and the checklist for its partner APIs |
+| [billing.md](billing.md) | The trial, plans through Stripe Checkout and the Customer Portal, the webhooks and the state machine, the fake Stripe, and setting Stripe up in a sandbox |
 | [deploy.md](deploy.md) | The Render services in `render.yaml`, their configuration, the checks around a deploy, and recovery |
 | [testing.md](testing.md) | The test tiers and what each costs, the e2e stack and fakes, the flow map, coverage, workflow histories, the live tier, CI, the rules for tests and review rounds |
 

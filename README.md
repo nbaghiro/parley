@@ -86,8 +86,8 @@ The switches that matter most locally:
 - `LLM` picks the model provider for every agent role: `anthropic`, `gemini` or `fake` (the
   scripted FakeLLM, which needs no key). `.docs/agents.md` section 5 covers the per-role
   overrides and the model names.
-- `FAKE_PROVIDERS=true` swaps Gmail, People Data Labs, Findymail and MillionVerifier for
-  in-process fakes. `.docs/testing.md` ("The fakes") lists their modes.
+- `FAKE_PROVIDERS=true` swaps Gmail, People Data Labs, Findymail, MillionVerifier and Stripe
+  for in-process fakes. `.docs/testing.md` ("The fakes") lists their modes.
 - `PDL_API_KEY` is the People Data Labs key every search runs on. Without it, sourcing only
   scores the people a recruiter imports.
 

@@ -53,6 +53,7 @@ TABLES = {
     "turn",
     "decision",
     "activity",
+    "stripe_event",
 }
 
 
