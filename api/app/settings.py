@@ -6,9 +6,10 @@ defaults (see `production_errors`).
 """
 
 import logging
+import ssl
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -63,9 +64,9 @@ def asyncpg_url(value: str) -> str:
     scheme picks psycopg, which isn't installed, and asyncpg refuses both options. So the scheme
     becomes `postgresql+asyncpg`, `sslmode` becomes asyncpg's `ssl` with the same value, and
     `channel_binding`, which asyncpg has no option for, is dropped, as is `sslrootcert=system`
-    (asyncpg already checks against the system's certificates). Any other libpq option asyncpg
-    doesn't take (`application_name`, `options`, a certificate file) is refused by name, since
-    asyncpg would fail on it at the first connection."""
+    (`engine_options` checks a verifying mode against the system's certificates). Any other
+    libpq option asyncpg doesn't take (`application_name`, `options`, a certificate file) is
+    refused by name, since asyncpg would fail on it at the first connection."""
     if not value:
         return value
     url = make_url(value)
@@ -88,6 +89,30 @@ def asyncpg_url(value: str) -> str:
     return url.set(drivername="postgresql+asyncpg", query=query).render_as_string(
         hide_password=False
     )
+
+
+VERIFYING_SSL = ("verify-ca", "verify-full")
+
+
+def engine_options(url: str) -> dict[str, Any]:
+    """The `url` and `connect_args` to build an async engine from. For `ssl=verify-ca` or
+    `verify-full`, asyncpg on its own looks for `PGSSLROOTCERT` or `~/.postgresql/root.crt` and
+    fails the first connection when neither exists, as in the API's image. So those modes are
+    taken out of the URL and passed as an SSL context built from the system's certificates,
+    which checks the hostname for `verify-full` and only the chain for `verify-ca`. Any other
+    URL is passed through unchanged."""
+    if not url:
+        return {"url": url, "connect_args": {}}
+    parsed = make_url(url)
+    mode = parsed.query.get("ssl")
+    if mode not in VERIFYING_SSL:
+        return {"url": url, "connect_args": {}}
+    context = ssl.create_default_context()
+    context.check_hostname = mode == "verify-full"
+    return {
+        "url": parsed.difference_update_query(["ssl"]).render_as_string(hide_password=False),
+        "connect_args": {"ssl": context},
+    }
 
 
 class Settings(BaseSettings):

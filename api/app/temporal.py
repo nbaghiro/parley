@@ -14,8 +14,8 @@ daily schedules, and the worker (`.docs/agent-runtime.md` sections 1 and 2).
   waits at most `REQUEST_DEADLINE` in total for everything the request queued; what hasn't gone
   by then carries on in the background, retries included, and the response doesn't wait for it.
   Each workflow's signals go one at a time in the order they were queued, across requests too.
-  A send still going after `BACKGROUND_DEADLINE` is logged and dropped, and recovered the same
-  way as a refused call. `drain(...)` waits for the rest when the API stops.
+  A send still going `BACKGROUND_DEADLINE` after it was queued is logged and dropped, and
+  recovered the same way as a refused call. `drain(...)` waits for the rest when the API stops.
 - `day_schedule(...)` and `set_day_schedule(...)` keep one schedule per recruiter, id
   `user:{id}:day`, that starts `DayWorkflow` at `brief_at` in their time zone.
   `sync_schedules(...)` sets them all and removes those whose recruiter is gone; the worker
@@ -52,6 +52,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import Worker
 
 from app.db import get_sessionmaker
+from app.observability import current_user_id
 from app.settings import Settings, get_settings
 from app.signals import Args, Signal, WorkflowClient, day_workflow
 from app.tables import User
@@ -74,11 +75,15 @@ RETRYABLE = frozenset(
 ATTEMPTS = 3
 # How long a request waits, in total, for the starts and signals it queued.
 REQUEST_DEADLINE = timedelta(seconds=2)
-# How long one start or signal may take in the background, retries included, before it's
-# logged and dropped.
+# How long one start or signal may take, retries included, counted from when it was queued
+# (so the wait behind earlier signals to its workflow and for a free slot counts too), before
+# it's logged and dropped.
 BACKGROUND_DEADLINE = timedelta(seconds=60)
-# How many workflows' signals the API sends at once.
+# How many starts and signals the API sends at once, and how many of those for one recruiter.
 PARALLEL_SENDS = 16
+USER_SENDS = 8
+# How many workflows' signals may wait in the background before new ones are dropped.
+MAX_PENDING = 2000
 # How long the API, asked to stop, waits for the sends still going.
 SHUTDOWN_DRAIN = timedelta(seconds=10)
 DAY_SCHEDULE = re.compile(
@@ -166,8 +171,15 @@ class Bounded:
     """The API's workflow client: a request waits at most `deadline` in total for its sends,
     and the rest go on in the background (`app.signals.deliver` hands over the whole batch).
     Each workflow's signals are sent in order, one at a time, including those queued by later
-    requests while earlier ones are still going. A failed send is logged and the next one
-    still goes."""
+    requests while earlier ones are still going. That order holds within this API process,
+    which is why the API runs as one (`.docs/deploy.md`). A failed send is logged and the next
+    one still goes.
+
+    `background` counts from when a signal was queued, so time spent behind earlier signals
+    to the same workflow, or waiting for a free slot, counts too. A signal older than that is
+    logged and dropped unsent. At most `PARALLEL_SENDS` go at once, and at most `USER_SENDS`
+    of those for one recruiter, so one account's bulk action leaves slots for everyone else.
+    Past `MAX_PENDING` workflows waiting, a new one is logged and dropped."""
 
     def __init__(
         self,
@@ -178,11 +190,17 @@ class Bounded:
         self.inner = inner
         self.deadline = deadline
         self.background = background
-        # Every unfinished send, so none is garbage collected mid-flight, and the last one
+        # Every unfinished task, with the signals it hasn't sent yet, so none is garbage
+        # collected mid-flight and `drain` can say what it gave up on. And the last task
         # queued for each workflow, which the next one for that workflow waits on.
-        self.pending: set[asyncio.Task[None]] = set()
+        self.pending: dict[asyncio.Task[None], list[Signal]] = {}
         self._last: dict[str, asyncio.Task[None]] = {}
         self._parallel = asyncio.Semaphore(PARALLEL_SENDS)
+        # Each recruiter's own limit, and how many of their tasks use it, so it's removed
+        # once they have none.
+        self._per_user: dict[str, tuple[asyncio.Semaphore, int]] = {}
+        self._batches = 0
+        self._closed = False
 
     async def send(self, signal: Signal) -> None:
         await self.send_all([signal])
@@ -191,7 +209,18 @@ class Bounded:
         by_workflow: dict[str, list[Signal]] = {}
         for signal in batch:
             by_workflow.setdefault(signal.workflow_id, []).append(signal)
-        tasks = [self._queue(workflow_id, queued) for workflow_id, queued in by_workflow.items()]
+        if not by_workflow:
+            return
+        # The recruiter whose request this is; a batch sent outside a signed-in request is
+        # limited on its own.
+        self._batches += 1
+        owner = current_user_id() or f"batch:{self._batches}"
+        queued_at = asyncio.get_running_loop().time()
+        tasks = [
+            task
+            for workflow_id, queued in by_workflow.items()
+            if (task := self._queue(workflow_id, queued, owner, queued_at)) is not None
+        ]
         if not tasks:
             return
         _, going = await asyncio.wait(tasks, timeout=self.deadline.total_seconds())
@@ -202,13 +231,22 @@ class Bounded:
                 self.deadline.total_seconds(),
             )
 
-    def _queue(self, workflow_id: str, queued: list[Signal]) -> asyncio.Task[None]:
-        task = asyncio.create_task(self._send_in_turn(self._last.get(workflow_id), queued))
+    def _queue(
+        self, workflow_id: str, queued: list[Signal], owner: str, queued_at: float
+    ) -> asyncio.Task[None] | None:
+        if self._closed or len(self.pending) >= MAX_PENDING:
+            why = "the API is stopping" if self._closed else f"{MAX_PENDING} workflows are waiting"
+            for signal in queued:
+                log.error("signal %s to %s dropped unsent: %s", signal.name, workflow_id, why)
+            return None
+        task = asyncio.create_task(
+            self._send_in_turn(self._last.get(workflow_id), queued, owner, queued_at)
+        )
         self._last[workflow_id] = task
-        self.pending.add(task)
+        self.pending[task] = queued
 
         def settled(done: asyncio.Task[None]) -> None:
-            self.pending.discard(done)
+            self.pending.pop(done, None)
             if self._last.get(workflow_id) is done:
                 del self._last[workflow_id]
             if not done.cancelled() and done.exception() is not None:
@@ -217,27 +255,67 @@ class Bounded:
         task.add_done_callback(settled)
         return task
 
-    async def _send_in_turn(self, before: asyncio.Task[None] | None, queued: list[Signal]) -> None:
-        if before is not None:
-            await asyncio.wait({before})
-        async with self._parallel:
-            for signal in queued:
+    async def _send_in_turn(
+        self,
+        before: asyncio.Task[None] | None,
+        queued: list[Signal],
+        owner: str,
+        queued_at: float,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        limit, users = self._per_user.get(owner, (asyncio.Semaphore(USER_SENDS), 0))
+        self._per_user[owner] = (limit, users + 1)
+        try:
+            if before is not None:
+                await asyncio.wait({before})
+            # `queued` is also what `drain` reports as unsent, so each signal leaves it once
+            # it has been tried or dropped.
+            while queued:
+                signal = queued[0]
                 try:
-                    async with asyncio.timeout(self.background.total_seconds()):
-                        await self.inner.send(signal)
+                    async with limit, self._parallel:
+                        left = self.background.total_seconds() - (loop.time() - queued_at)
+                        if left <= 0:
+                            log.error(
+                                "signal %s to %s dropped unsent: queued %.0fs ago",
+                                signal.name,
+                                signal.workflow_id,
+                                loop.time() - queued_at,
+                            )
+                            continue
+                        async with asyncio.timeout(left):
+                            await self.inner.send(signal)
                 except Exception:
                     log.exception("signal %s to %s failed", signal.name, signal.workflow_id)
+                finally:
+                    if queued and queued[0] is signal:
+                        queued.pop(0)
+        finally:
+            limit, users = self._per_user[owner]
+            if users == 1:
+                del self._per_user[owner]
+            else:
+                self._per_user[owner] = (limit, users - 1)
 
     async def drain(self, within: timedelta) -> None:
-        """Wait up to `within` for the sends still going, then cancel and log the rest."""
-        if not self.pending:
+        """Wait up to `within` for the sends still going, including any queued meanwhile, then
+        cancel the rest and log each signal left unsent. A signal queued after this returns is
+        logged and dropped."""
+        loop = asyncio.get_running_loop()
+        stop = loop.time() + within.total_seconds()
+        while self.pending and (left := stop - loop.time()) > 0:
+            await asyncio.wait(set(self.pending), timeout=left)
+        self._closed = True
+        unsent = dict(self.pending)
+        if not unsent:
             return
-        _, left = await asyncio.wait(set(self.pending), timeout=within.total_seconds())
-        for task in left:
+        for task in unsent:
             task.cancel()
-        if left:
-            log.error("stopped with signals to %d workflows unsent", len(left))
-            await asyncio.wait(left)
+        log.error("stopped with signals to %d workflows unsent", len(unsent))
+        for queued in unsent.values():
+            for signal in queued:
+                log.error("signal %s to %s unsent at shutdown", signal.name, signal.workflow_id)
+        await asyncio.wait(unsent)
 
 
 class TemporalClient:

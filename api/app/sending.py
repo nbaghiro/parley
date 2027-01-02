@@ -83,6 +83,9 @@ NOT_IN_SENT = "message.not_in_sent"
 # How long a send waits, at least, after Gmail says the mailbox's sending limit is reached, and
 # after Parley's project runs out of its daily Gmail API quota.
 LIMIT_WAIT = timedelta(hours=1)
+# The longest a mailbox's sending limit holds its email before Gmail is asked again: inside
+# the window `checks.gmail_limited_until` reads, so the card still explains the hold.
+LONGEST_LIMIT_HOLD = checks.GMAIL_LIMIT_WINDOW - timedelta(hours=1)
 CANCELS: frozenset[str] = frozenset({"stage", "do_not_contact", "excluded", "address"})
 UNRENDERABLE = (
     "Parley couldn't turn it into an email, so nothing went to Gmail. Edit the subject and "
@@ -564,8 +567,19 @@ async def _refused(
     elif error.limit == "mailbox":
         # The mailbox reached Gmail's sending limit, which can hold for hours: this email and
         # the rest wait until the time Gmail gave (at least `LIMIT_WAIT`), and the card says
-        # Gmail's limit holds them (`checks.limits`).
+        # Gmail's limit holds them (`checks.limits`). The card reads the hold back only from
+        # the last `GMAIL_LIMIT_WINDOW` of activity, so a time further off than that (a
+        # suspended mailbox, or a date misread) is brought inside it: the hold then lasts as
+        # long as the card's explanation, and the next attempt asks Gmail again.
         until = max(at + LIMIT_WAIT, error.retry_at or at)
+        longest = at + LONGEST_LIMIT_HOLD
+        if until > longest:
+            log.warning(
+                "gmail gave a sending-limit retry time %s, holding until %s instead",
+                until.isoformat(),
+                longest.isoformat(),
+            )
+            until = longest
         m.due_at = until
         await record(
             session,

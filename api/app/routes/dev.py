@@ -57,6 +57,7 @@ include them either way. With the flag on:
 """
 
 import asyncio
+import contextlib
 import re
 import secrets
 import uuid
@@ -517,7 +518,9 @@ class TemporalOutage(TemporalReach):
 # Longer than a request's deadline on its sends, as an RPC to a Temporal that doesn't answer is.
 SLOW = 30.0
 _UNREACHABLE: dict[uuid.UUID, list[str]] = {}
-_SLOW: set[uuid.UUID] = set()
+# The recruiters in slow mode, each with the event `reachable: true` sets, so the sends still
+# hanging for them stop at once and give their slots back.
+_SLOW: dict[uuid.UUID, asyncio.Event] = {}
 # The mailbox workflows of the recruiters in `_UNREACHABLE`, read when the outage starts: a
 # disconnect signals `stop` after its connection row is gone.
 _MAILBOXES: dict[str, uuid.UUID] = {}
@@ -542,7 +545,8 @@ async def _owner(workflow_id: str) -> uuid.UUID | None:
 
 class _Outage:
     """The API's workflow client, failing every start and signal for a recruiter in
-    `_UNREACHABLE` the way an unreachable Temporal does, after `SLOW` for one in `_SLOW`."""
+    `_UNREACHABLE` the way an unreachable Temporal does. For one in `_SLOW` it first hangs for
+    `SLOW`, or until they're set reachable again, whichever comes first."""
 
     def __init__(self, inner: signals.WorkflowClient) -> None:
         self.inner = inner
@@ -553,8 +557,10 @@ class _Outage:
             refused = _UNREACHABLE.get(owner)
             if refused is not None:
                 refused.append(signal.name)
-                if owner in _SLOW:
-                    await asyncio.sleep(SLOW)
+                reachable = _SLOW.get(owner)
+                if reachable is not None:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(reachable.wait(), SLOW)
                 raise ConnectionError("Temporal can't be reached (PUT /api/dev/temporal)")
         await self.inner.send(signal)
 
@@ -577,7 +583,8 @@ async def dev_temporal(body: TemporalReach, user: auth.CurrentUser) -> TemporalO
     API's starts and signals fail; the worker is untouched."""
     _install_outage()
     if body.reachable:
-        _SLOW.discard(user.id)
+        if (slow := _SLOW.pop(user.id, None)) is not None:
+            slow.set()
         for workflow_id in [w for w, owner in _MAILBOXES.items() if owner == user.id]:
             del _MAILBOXES[workflow_id]
         return TemporalOutage(reachable=True, refused=_UNREACHABLE.pop(user.id, []))
@@ -586,7 +593,7 @@ async def dev_temporal(body: TemporalReach, user: auth.CurrentUser) -> TemporalO
         _MAILBOXES.update({signals.mailbox_workflow(c): user.id for c in mine})
     _UNREACHABLE.setdefault(user.id, [])
     if body.slow:
-        _SLOW.add(user.id)
-    else:
-        _SLOW.discard(user.id)
+        _SLOW.setdefault(user.id, asyncio.Event())
+    elif (slow := _SLOW.pop(user.id, None)) is not None:
+        slow.set()
     return TemporalOutage(reachable=False, slow=body.slow, refused=[])

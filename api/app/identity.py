@@ -57,7 +57,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.db import get_engine
-from app.settings import get_settings
+from app.settings import engine_options, get_settings
 
 log = logging.getLogger("parley.identity")
 
@@ -186,7 +186,9 @@ def neon_auth_engine() -> AsyncEngine:
     if not url:
         return get_engine()
     if url not in _engines:
-        _engines[url] = create_async_engine(url, pool_pre_ping=True, pool_size=2, max_overflow=2)
+        _engines[url] = create_async_engine(
+            **engine_options(url), pool_pre_ping=True, pool_size=2, max_overflow=2
+        )
     return _engines[url]
 
 

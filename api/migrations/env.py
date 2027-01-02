@@ -7,7 +7,7 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.settings import asyncpg_url, get_settings
+from app.settings import asyncpg_url, engine_options, get_settings
 from app.tables import User
 
 config = context.config
@@ -36,7 +36,7 @@ def _run(connection: Connection) -> None:
 
 
 async def run_online() -> None:
-    engine = create_async_engine(url())
+    engine = create_async_engine(**engine_options(url()))
     async with engine.connect() as connection:
         await connection.run_sync(_run)
     await engine.dispose()

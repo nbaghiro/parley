@@ -1,11 +1,14 @@
 import inspect
+import ssl
+from pathlib import Path
 
 import asyncpg
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.settings import DEV_SECRET_KEY, NEON_DEV_AUTH_URL, Settings
+from app.settings import DEV_SECRET_KEY, NEON_DEV_AUTH_URL, Settings, engine_options
 from tests.helpers import production
 
 
@@ -219,6 +222,61 @@ def _connect_keywords(url: str) -> set[str]:
 def test_every_option_left_in_the_url_is_one_asyncpg_connect_takes(neon: str) -> None:
     url = Settings(database_url=neon).database_url
     assert _connect_keywords(url) <= set(inspect.signature(asyncpg.connect).parameters)
+
+
+async def _asyncpg_ssl(url: str, monkeypatch: pytest.MonkeyPatch, home: Path) -> object:
+    """Connect with the engine's arguments for `url`, in a container with no `~/.postgresql`
+    and no `PGSSLROOTCERT`, as the API's image is, to a local port nothing listens on. asyncpg
+    reads its TLS settings before it opens the socket, so a refused connection means they were
+    accepted, where a setting it can't use raises `ClientConfigurationError` first."""
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("PGSSLROOTCERT", "PGSSLCRL", "PGSSLMODE"):
+        monkeypatch.delenv(name, raising=False)
+    local = make_url(Settings(database_url=url).database_url).set(host="127.0.0.1", port=9)
+    options = engine_options(local.render_as_string(hide_password=False))
+    engine = create_async_engine(**options)
+    _, params = engine.dialect.create_connect_args(engine.url)
+    params |= options["connect_args"]
+    with pytest.raises(ConnectionRefusedError):
+        await asyncpg.connect(**params, timeout=5)
+    return params.get("ssl")
+
+
+async def test_neons_default_url_connects_with_tls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mode = await _asyncpg_ssl(
+        "postgresql://u:pw@h/neondb?sslmode=require&channel_binding=require", monkeypatch, tmp_path
+    )
+    assert mode == "require"
+
+
+@pytest.mark.parametrize(
+    "neon",
+    [
+        "postgresql://u:pw@h/neondb?sslmode=verify-full&sslrootcert=system",
+        "postgresql://u:pw@h/neondb?sslmode=verify-full&channel_binding=require",
+    ],
+)
+async def test_verify_full_checks_the_system_certificates_and_the_hostname(
+    neon: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    context = await _asyncpg_ssl(neon, monkeypatch, tmp_path)
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+    assert context.cert_store_stats()["x509_ca"] > 0
+
+
+async def test_verify_ca_checks_the_chain_but_not_the_hostname(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    context = await _asyncpg_ssl(
+        "postgresql://u:pw@h/neondb?sslmode=verify-ca", monkeypatch, tmp_path
+    )
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert not context.check_hostname
 
 
 @pytest.mark.parametrize(

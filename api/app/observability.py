@@ -112,6 +112,12 @@ def set_user(user_id: uuid.UUID) -> None:
         sentry_sdk.set_user({"id": str(user_id)})
 
 
+def current_user_id() -> str | None:
+    """The signed-in recruiter of the request this runs in, once sign-in has named them."""
+    ctx = _context.get()
+    return ctx.user_id if ctx else None
+
+
 class ContextFilter(logging.Filter):
     """Puts the process, request id and recruiter on every record."""
 

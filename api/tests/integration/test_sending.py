@@ -119,6 +119,23 @@ async def test_a_mailbox_over_gmails_sending_limit_holds_every_email_until_gmail
     assert other.due_at == m.due_at
 
 
+async def test_a_gmail_limit_days_away_holds_only_as_long_as_the_card_can_explain_it(
+    session: AsyncSession, make_user: MakeUser, now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gmail's retry time is brought inside `GMAIL_LIMIT_WINDOW`, so for as long as the email
+    is held, the card still finds the limit that holds it."""
+    monkeypatch.setattr(fake_outreach, "MAIL_LIMIT_FOR", timedelta(days=5))
+    setup, m = await approved(session, make_user, token="fake-refresh-dailylimit")
+    assert (await sending.send_now(session, m.id, now=now)).outcome == "held"
+    await session.refresh(m)
+    assert m.due_at == now + sending.LONGEST_LIMIT_HOLD
+    [row] = await session.scalars(select(Activity).where(Activity.verb == checks.GMAIL_LIMITED))
+    assert row.data["until"] == m.due_at.isoformat()
+    assert m.due_at < row.created_at + checks.GMAIL_LIMIT_WINDOW
+    just_before = m.due_at - timedelta(minutes=1)
+    assert await checks.gmail_limited_until(session, setup.user.id, just_before) == m.due_at
+
+
 async def test_a_gmail_limit_recorded_days_ago_no_longer_holds_sends(
     session: AsyncSession, make_user: MakeUser, now: datetime
 ) -> None:
