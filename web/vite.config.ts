@@ -40,6 +40,11 @@ export default defineConfig(({ mode }) => ({
             "/temporal": { target: temporalUiTarget, changeOrigin: true, ws: true },
         },
     },
+    build: {
+        // Fonts stay files under /assets rather than data: URLs in the CSS, so render.yaml's
+        // font-src can stay 'self' (scripts/csp_check.py holds this).
+        assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
+    },
     preview: {
         port: 8030,
         strictPort: true,

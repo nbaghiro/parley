@@ -38,8 +38,10 @@ check failed. They start with a warning when `SENTRY_DSN`, `FINDYMAIL_API_KEY` o
 
 `DATABASE_URL` can be pasted as Neon gives it (`postgresql://...?sslmode=require&channel_binding=require`).
 Settings rewrites it for asyncpg: the scheme becomes `postgresql+asyncpg://`, `sslmode` becomes
-`ssl` and `channel_binding` is dropped (`asyncpg_url` in `api/app/settings.py`). The API, the
-worker and the migrations all read it through Settings. Use the direct host, without `-pooler`.
+`ssl` and `channel_binding` is dropped, as is `sslrootcert=system` (`asyncpg_url` in
+`api/app/settings.py`). Other libpq options asyncpg doesn't take, such as `application_name` or
+`options`, are refused at startup with their names. The API, the worker and the migrations all
+read it through Settings. Use the direct host, without `-pooler`.
 
 In production the API also checks at startup that `DATABASE_URL` (or `NEON_AUTH_DATABASE_URL`)
 is the database Neon Auth writes to and that its role can SELECT and DELETE on
@@ -229,7 +231,9 @@ Look at its history in the Temporal Cloud UI first. Workflow ids are `search:{id
 ### Temporal unreachable
 
 The API keeps serving. Signals and starts it can't deliver are tried three times, then logged
-and dropped (`api/app/temporal.py`). The worker's client reconnects by itself, and workflows
+and dropped (`api/app/temporal.py`). When Temporal is slow, a request waits at most two seconds
+for its sends and the rest go on in the background for up to a minute each; a deploy gives those
+ten seconds to finish before the API stops. The worker's client reconnects by itself, and workflows
 carry on from their histories once Temporal is back. What the API dropped is picked up by the
 workflows' own re-reads of Postgres and by the worker's hourly reconcile; restart the worker to
 reconcile at once. Daily schedules live in Temporal Cloud and fire on their own. The worker sets

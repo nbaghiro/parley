@@ -119,6 +119,28 @@ async def test_a_mailbox_over_gmails_sending_limit_holds_every_email_until_gmail
     assert other.due_at == m.due_at
 
 
+async def test_a_gmail_limit_recorded_days_ago_no_longer_holds_sends(
+    session: AsyncSession, make_user: MakeUser, now: datetime
+) -> None:
+    """The lookup reads only the last `GMAIL_LIMIT_WINDOW` of activity, so it stays cheap when
+    there's no hold. Gmail's limit is a rolling day, so an older row can't still apply."""
+    setup, _ = await approved(session, make_user)
+    await record(
+        session,
+        user_id=setup.user.id,
+        actor="system",
+        verb=checks.GMAIL_LIMITED,
+        data={"until": (now + timedelta(hours=3)).isoformat()},
+    )
+    await session.commit()
+    assert await checks.gmail_limited_until(session, setup.user.id, now) is not None
+
+    [row] = await session.scalars(select(Activity).where(Activity.verb == checks.GMAIL_LIMITED))
+    row.created_at = now - checks.GMAIL_LIMIT_WINDOW - timedelta(hours=1)
+    await session.commit()
+    assert await checks.gmail_limited_until(session, setup.user.id, now) is None
+
+
 async def test_google_refusing_parleys_oauth_client_keeps_the_connection_and_waits(
     session: AsyncSession, make_user: MakeUser, now: datetime
 ) -> None:

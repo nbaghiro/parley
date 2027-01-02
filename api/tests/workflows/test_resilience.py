@@ -869,9 +869,9 @@ class Hanging(OutboundInterceptor):
 async def test_a_pause_temporal_doesnt_answer_returns_at_once_and_still_holds_the_search(
     session: AsyncSession, flow: Flow, make_user: MakeUser, client: AsyncClient
 ) -> None:
-    """The API's sends give up at their deadline (`app.temporal.Bounded`), so Pause answers
-    straight away while Temporal hangs. The search workflow never got `pause`, and still stops
-    sourcing: each turn reads the search's status from Postgres first."""
+    """The API waits on its sends only until the request's deadline (`app.temporal.Bounded`),
+    so Pause answers straight away while Temporal hangs. The search workflow never got `pause`,
+    and still stops sourcing: each turn reads the search's status from Postgres first."""
     setup = await ready(session, make_user)
     sign_in(client, setup.user)
     await start(session, flow, setup.search)
@@ -881,13 +881,16 @@ async def test_a_pause_temporal_doesnt_answer_returns_at_once_and_still_holds_th
     config = flow.env.client.config()
     config["interceptors"] = [hung]
     slow = TemporalClient(Client(**config), task_queue=flow.queue, times=Timing(), schedules=False)
-    signals.use_client(Bounded(slow, timedelta(seconds=0.5)))
+    bounded = Bounded(slow, timedelta(seconds=0.5))
+    signals.use_client(bounded)
     began = asyncio.get_running_loop().time()
     r = await client.post(f"/api/searches/{setup.search.id}/pause")
     assert r.status_code == 200, r.text
     assert asyncio.get_running_loop().time() - began < 5
     assert hung.tries == ["pause"]
 
+    # The hanging send is still going in the background; stopping gives up on it.
+    await bounded.drain(timedelta(0))
     signals.use_client(flow.client)
     before = await people_count()
     await flow.skip(3 * DAY)

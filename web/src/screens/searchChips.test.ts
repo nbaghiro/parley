@@ -95,6 +95,15 @@ describe("searchChips", () => {
         expect(searchChips(skippedOnly, NOW)).toEqual(["Lower the fit line to 65"]);
     });
 
+    it("doesn't count someone declined by a never-contact entry as approved", () => {
+        const neverContacted = search({
+            status: "running",
+            started_at: "2026-11-28T11:00:00Z",
+            pipeline: { ...NOBODY, found: 9, declined: 1 },
+        });
+        expect(searchChips(neverContacted, NOW)).toEqual(["Lower the fit line to 65"]);
+    });
+
     it("offers a fit line only inside 0 to 100", () => {
         const top = search({ brief: { ...BRIEF, line: { ...BRIEF.line, value: 98 } } });
         expect(searchChips(top, NOW)).toEqual(["Never mention the salary range"]);

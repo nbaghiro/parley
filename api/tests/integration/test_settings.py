@@ -1,14 +1,16 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import cards, decisions
+from app import cards, decisions, signals
 from app.agents import credits
 from app.shapes import Origin, SearchRules
-from app.signals import RecordingClient
+from app.signals import RecordingClient, Signal
 from app.tables import Activity, Candidate, Message, Person, Search, User
+from app.temporal import Bounded
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import card, resolve, sign_in
@@ -106,6 +108,56 @@ async def test_pause_everything(client: AsyncClient, make_user: MakeUser) -> Non
     assert r.json()["paused_at"] is None
     words = (await client.get("/api/activity")).json()["entries"]
     assert [e["text"] for e in words] == ["Resumed everything", "Paused everything"]
+
+
+class _SlowTemporal:
+    """Temporal up but slow: each send takes a second, then reaches `to`."""
+
+    def __init__(self, to: RecordingClient) -> None:
+        self.to = to
+
+    async def send(self, signal: Signal) -> None:
+        await asyncio.sleep(1)
+        await self.to.send(signal)
+
+
+async def test_resume_everything_answers_at_the_deadline_and_still_tells_everyone(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession, sent: RecordingClient
+) -> None:
+    """While Temporal is slow, Resume everything for 20 people in outreach answers within the
+    request's deadline, and every search and person still hears `resume` afterwards."""
+    user = await make_user()
+    sign_in(client, user)
+    search = Search(user_id=user.id, title="Running", status="running")
+    session.add(search)
+    await session.flush()
+    for n in range(20):
+        person = Person(
+            user_id=user.id,
+            name=f"Person {n}",
+            emails=[outreach.address(user, f"p{n}@x.co")],
+            origin=Origin(kind="paste", fetched_at=datetime.now(UTC)),
+        )
+        session.add(person)
+        await session.flush()
+        session.add(
+            Candidate(user_id=user.id, search_id=search.id, person_id=person.id, stage="contacted")
+        )
+    await session.commit()
+    assert (await client.post("/api/settings/pause")).status_code == 200
+
+    bounded = Bounded(_SlowTemporal(sent), timedelta(seconds=0.5))
+    signals.use_client(bounded)
+    began = asyncio.get_running_loop().time()
+    r = await client.post("/api/settings/resume")
+    assert r.status_code == 200, r.text
+    assert asyncio.get_running_loop().time() - began < 3
+    assert sent.named("resume") == []
+
+    await bounded.drain(timedelta(seconds=10))
+    told = {s.workflow_id for s in sent.named("resume")}
+    assert len(told) == 21
+    assert f"search:{search.id}" in told
 
 
 async def _held_send(session: AsyncSession, user: User) -> tuple[Search, Candidate]:

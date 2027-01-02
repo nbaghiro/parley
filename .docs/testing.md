@@ -203,8 +203,8 @@ refuses (`api/app/routes/dev.py`). Besides minting tokens and listing the demo a
   answers what it refused. The API logs and drops them, as it does in a real outage, and the
   worker's reconcile is what starts a workflow whose start was lost
   (`e2e/restart/worker.spec.ts`). With `slow` each one hangs for 30 seconds first, as an RPC
-  to an overloaded Temporal does, and the API's two-second deadline on a send is what ends it
-  (`e2e/temporal.spec.ts`). The worker itself is untouched.
+  to an overloaded Temporal does: the request answers after the API's two-second deadline and
+  the send hangs on in the background (`e2e/temporal.spec.ts`). The worker itself is untouched.
 
 ## CI
 
@@ -409,8 +409,10 @@ What the tests hold the code to, and where it differs from the plan:
 
 - **A signal Temporal can't take is dropped, not delivered later.** `TemporalClient.send` tries
   three times on UNAVAILABLE, DEADLINE_EXCEEDED or RESOURCE_EXHAUSTED, then `signals.deliver`
-  logs the failure and the request still commits. In the API each send, retries included, gives
-  up after two seconds (`temporal.Bounded`), so a Temporal that hangs doesn't hold the response. A waiting workflow finds the change at its
+  logs the failure and the request still commits. In the API a request waits at most two
+  seconds in total for its sends (`temporal.Bounded`); the rest carry on in the background,
+  retries included, each workflow's signals in the order they were queued, and a send still
+  going after a minute is logged and dropped. A waiting workflow finds a dropped change at its
   next re-read of Postgres (`RECHECK`, six hours), and reconcile, hourly in the worker, starts a
   workflow whose start was dropped. A dropped `send_now` or `rules_changed` loses its meaning:
   the send goes at its usual time. The plan expected delivery once Temporal is back; the test
@@ -521,7 +523,8 @@ add an entry to `AT_REVISION` under the revision before it.
    namespace, starts and stops cleanly on SIGTERM.
 4. `web/` built as Render builds it, from an empty env folder with Render's `VITE_*` values,
    holds no dev issuer (the dev adapter, `/api/dev/` routes, the demo accounts) and no localhost
-   URL.
+   URL, and `render.yaml`'s Content-Security-Policy allows every inline script in its
+   `index.html` and every font in its CSS (`scripts/csp_check.py`).
 
 Every value is a placeholder, so nothing reaches a real service.
 

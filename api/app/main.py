@@ -39,7 +39,7 @@ from app.routes import (
 from app.routes import settings as settings_routes
 from app.settings import get_settings
 from app.stage import StageError
-from app.temporal import Bounded, TemporalClient
+from app.temporal import SHUTDOWN_DRAIN, Bounded, TemporalClient
 
 
 def operation_id(route: APIRoute) -> str:
@@ -85,13 +85,16 @@ def create_app() -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Signals to workflows go to Temporal; the client connects on first use, so the API
         # starts even while Temporal is down (signals are then logged and dropped, and the
-        # workflows' own re-reads of Postgres catch up). Each send gives up after
-        # REQUEST_DEADLINE, so a slow Temporal doesn't hold the response.
+        # workflows' own re-reads of Postgres catch up). A request waits at most
+        # REQUEST_DEADLINE for its sends and the rest carry on in the background, so a slow
+        # Temporal doesn't hold the response. Stopping waits a little for those.
+        sender = Bounded(TemporalClient(settings=settings))
         if settings.environment != "test":
-            signals.use_client(Bounded(TemporalClient(settings=settings)))
+            signals.use_client(sender)
         if settings.environment == "production":
             await identity.refuse_without_neon_auth()
         yield
+        await sender.drain(SHUTDOWN_DRAIN)
         await dispose_engine()
         await identity.dispose_neon_auth_engine()
 

@@ -17,10 +17,11 @@ import { must } from "../src/test/helpers";
 
 /* Temporal up but slow to answer. PUT /api/dev/temporal {reachable: false, slow: true} makes every
    start and signal the API sends for this account hang for 30 seconds before it's refused, as
-   an RPC to an overloaded Temporal does. The API gives each send two seconds
-   (app.temporal.Bounded) and then logs and drops it, so what the recruiter did is saved and
-   confirmed straight away; the workflows' own re-reads of Postgres and the worker's reconcile
-   bring the change through (api/tests/workflows/test_resilience.py). */
+   an RPC to an overloaded Temporal does. A request waits at most two seconds for its sends
+   (app.temporal.Bounded) and the rest carry on in the background, so what the recruiter did is
+   saved and confirmed straight away. A send that's refused is logged, and the workflows' own
+   re-reads of Postgres and the worker's reconcile bring the change through
+   (api/tests/workflows/test_resilience.py). */
 
 // Well under the 30 seconds a send hangs for, and over the API's two-second deadline.
 const PROMPT = 5_000;
@@ -63,8 +64,10 @@ test("while Temporal is slow, Disconnect, Pause and a plan edit in chat still an
         timeout: PROMPT,
     });
     expect((await searchOf(request, account, running.id)).brief.rubric.value).not.toEqual(before);
-    // Each of those signals hung and was dropped at the deadline. Only this account's sends are
-    // slowed, so a failure above leaves nothing behind for other specs.
+    // Disconnect's and Pause's signals were still hanging in the background when each answer
+    // came. The rubric change goes to the same search workflow, so it waits its turn behind
+    // Pause. Only this account's sends are slowed, so a failure above leaves nothing behind
+    // for other specs.
     const refused = await temporalReachable(request, account, true);
-    expect(refused).toEqual(expect.arrayContaining(["stop", "pause", "rubric_changed"]));
+    expect(refused).toEqual(expect.arrayContaining(["stop", "pause"]));
 });

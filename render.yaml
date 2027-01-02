@@ -147,9 +147,9 @@ services:
         name: Strict-Transport-Security
         value: max-age=31536000
       # The app loads only its own scripts, styles and self-hosted fonts and talks only to /api
-      # on this origin. The sha256 is index.html's inline theme script; scripts/image_check.sh
-      # fails when the built script no longer matches it. Styles allow inline for the ones
-      # Radix adds; images allow https for Google profile pictures.
+      # on this origin. The sha256 is index.html's inline theme script; scripts/csp_check.py
+      # (make image-check) fails when a built inline script or font isn't allowed here. Styles
+      # allow inline for the ones Radix adds; images allow https for Google profile pictures.
       - path: /*
         name: Content-Security-Policy
         value: "default-src 'self'; script-src 'self' 'sha256-iqH/OQE0eP5sProw0TpKap308A3UA+5DqkkcZwSZqzM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"

@@ -11,6 +11,7 @@ import asyncio
 import uuid
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +21,14 @@ from app.agents.roles import SOURCER
 from app.agents.runtime import RunInputs
 from app.agents.tools import sourcer
 from app.providers import fake_people, storage
-from app.providers.people import PersonHit, query_from_brief
+from app.providers.people import (
+    PeopleProvider,
+    PersonHit,
+    ProviderError,
+    Query,
+    SearchPage,
+    query_from_brief,
+)
 from app.shapes import Exclude, FileRef, Profile
 from app.tables import Candidate, Decision, Json, Person, Search
 from tests import outreach
@@ -261,6 +269,41 @@ async def test_a_rate_limited_search_waits_out_the_minute_and_isnt_an_outage(
     assert 0.3 <= waited <= 1.31
     assert ctx.credits == 3
     assert not [r for r in caplog.records if "People Data Labs" in r.getMessage()]
+
+
+class _AlwaysLimited:
+    """People Data Labs refusing every search for its per-minute limit, with no wait given."""
+
+    rate_window = 0.2
+
+    async def search(self, query: Query, *, limit: int, cursor: str | None) -> SearchPage:
+        raise ProviderError("pdl", "answered 429", status=429)
+
+
+async def test_a_run_waits_out_rate_limits_only_up_to_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three searches in one run against a limit that never lifts wait no longer than the
+    run's budget in total, so the round ends well inside its activity timeout. The search past
+    the budget gets the refusal at once."""
+    monkeypatch.setattr(sourcer, "RATE_BUDGET", 3.0)
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr("app.agents.tools.sourcer.asyncio.sleep", wait)
+    inputs = RunInputs()
+    provider = cast(PeopleProvider, _AlwaysLimited())
+    for _ in range(3):
+        with pytest.raises(ProviderError) as refused:
+            await sourcer.search_page(
+                provider, cast(Query, None), limit=5, cursor=None, inputs=inputs
+            )
+        assert refused.value.rate_limited
+    assert sum(waits) <= 3.0
+    assert len(waits) == 2
+    assert inputs.rate_waited == pytest.approx(sum(waits))
 
 
 async def test_a_search_pdl_matches_no_one_in_says_so_and_charges_nothing(

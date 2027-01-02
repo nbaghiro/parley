@@ -67,7 +67,7 @@ const RETURN_ERRORS: Record<string, string> = {
 
 /** The code step, kept for this tab so a reload comes back to it with the address and the resend
     countdown. The password is never kept: a confirmation code that needs it to be sent again
-    asks for it (`resend`). Cleared once the session opens, on "Use a different email", and
+    asks for it on the code step (`resend`). Cleared once the session opens, on "Use a different email", and
     ignored once the code has expired. */
 interface KeptStep {
     purpose: Purpose;
@@ -193,6 +193,9 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
         mode === "signin" && search.get("account") === "exists" ? ACCOUNT_EXISTS : null,
     );
     const [busy, setBusy] = useState<"submit" | "code" | "resend" | null>(null);
+    // Back on the code step after a reload, a confirmation code needs the password to be sent
+    // again, so Send a new code asks for it in place.
+    const [askPassword, setAskPassword] = useState(false);
     const { wait, markSent } = useCooldown(kept?.sentAt ?? null);
     const codeRef = useRef<HTMLInputElement>(null);
     // The API has opened the session but couldn't load the recruiter (it was down, or couldn't
@@ -381,12 +384,17 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
     }
 
     async function resend() {
-        if (purpose === "verify" && !password) {
+        if (purpose === "verify" && !password && !askPassword) {
             // Back after a reload: sending the confirmation code again takes the password, which
-            // isn't kept, so the form asks for it with the name and address filled in.
-            changeAddress();
-            setNotice("Enter your password again and we'll send a new code.");
+            // isn't kept, so the code step asks for it, on whichever page this is.
+            setAskPassword(true);
+            setNotice("Enter your password and we'll send a new code.");
             return;
+        }
+        if (askPassword) {
+            const missing = checkPassword(password);
+            setErrors(missing ? { password: missing } : {});
+            if (missing) return;
         }
         await attempt(
             "resend",
@@ -400,6 +408,7 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
                     return;
                 }
                 toCode(purpose);
+                setAskPassword(false);
                 setNotice(`A new code is on its way to ${address}.`);
                 setBusy(null);
                 codeRef.current?.focus();
@@ -410,6 +419,7 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
 
     function changeAddress() {
         signedIn.current = false;
+        setAskPassword(false);
         clearSession(keptKey(mode));
         setStep("form");
         setProblem(null);
@@ -529,20 +539,42 @@ function PasswordForm({ mode, auth, local }: { mode: Mode; auth: NeonAuthClient;
                         {busy === "submit" ? working : label}
                     </Button>
                 </form>
-                <div className="mt-4 flex items-center gap-2 text-[13px] text-mute">
-                    <span>Didn't get it?</span>
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        busy={busy === "resend"}
-                        disabled={wait > 0}
-                        onClick={() => {
-                            resend().catch(() => undefined);
-                        }}
-                    >
-                        {wait > 0 ? `Send a new code in ${String(wait)}s` : "Send a new code"}
-                    </Button>
-                </div>
+                <form
+                    noValidate
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        resend().catch(() => undefined);
+                    }}
+                    className="mt-4 flex flex-col gap-3"
+                >
+                    {askPassword ? (
+                        <Field
+                            label="Password"
+                            name="password"
+                            type="password"
+                            autoComplete="current-password"
+                            autoFocus
+                            value={password}
+                            error={errors.password}
+                            hint="A new confirmation code needs your password."
+                            onChange={(e) => {
+                                setPassword(e.target.value);
+                            }}
+                        />
+                    ) : null}
+                    <div className="flex items-center gap-2 text-[13px] text-mute">
+                        <span>Didn't get it?</span>
+                        <Button
+                            type="submit"
+                            variant="ghost"
+                            size="sm"
+                            busy={busy === "resend"}
+                            disabled={wait > 0}
+                        >
+                            {wait > 0 ? `Send a new code in ${String(wait)}s` : "Send a new code"}
+                        </Button>
+                    </div>
+                </form>
             </AuthLayout>
         );
     }

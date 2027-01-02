@@ -18,8 +18,9 @@ read; the API and the worker install `app.temporal.TemporalClient` with `use_cli
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,6 +58,14 @@ class Signal:
 
 class WorkflowClient(Protocol):
     async def send(self, signal: Signal) -> None: ...
+
+
+@runtime_checkable
+class BatchClient(WorkflowClient, Protocol):
+    """A client that takes everything a transaction queued at once, and logs its own failures
+    (`app.temporal.Bounded`)."""
+
+    async def send_all(self, batch: Sequence[Signal]) -> None: ...
 
 
 class RecordingClient:
@@ -159,6 +168,9 @@ async def deliver(session: AsyncSession) -> list[Signal]:
     """Send what was queued on `session`. Call after the commit. A failure is logged and the
     rest still go: workflows re-read Postgres on their next wake-up."""
     pending = session.info.pop("signals", [])
+    if isinstance(_client, BatchClient):
+        await _client.send_all(pending)
+        return list(pending)
     for signal in pending:
         try:
             await _client.send(signal)

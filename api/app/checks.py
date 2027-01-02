@@ -80,6 +80,10 @@ PAUSE_RETRY = timedelta(minutes=10)
 # Gmail refused a send because the mailbox reached its sending limit (`app.sending`); `until`
 # is when sending may start again. It has no wording, so the Activity screen doesn't show it.
 GMAIL_LIMITED = "gmail.limited"
+# How far back a `GMAIL_LIMITED` row is looked for. Gmail's sending limit is a rolling 24 hours,
+# so no hold reaches further, and the bound keeps the lookup to a few days of the recruiter's
+# activity (ix_activity_user_id_created_at) when there's none.
+GMAIL_LIMIT_WINDOW = timedelta(days=2)
 
 STAGE_WORDS: dict[Stage, str] = {
     "new": "waiting for a decision",
@@ -287,11 +291,15 @@ def _gmail_check(connection: Connection | None, now: datetime) -> Check | None:
 async def gmail_limited_until(
     session: AsyncSession, user_id: uuid.UUID, now: datetime
 ) -> datetime | None:
-    """When Gmail will take sends again, if it said this mailbox reached its sending limit and
-    that time hasn't come."""
+    """When Gmail will take sends again, if it said this mailbox reached its sending limit in
+    the last `GMAIL_LIMIT_WINDOW` and that time hasn't come."""
     until = await session.scalar(
         select(Activity.data["until"].astext)
-        .where(Activity.user_id == user_id, Activity.verb == GMAIL_LIMITED)
+        .where(
+            Activity.user_id == user_id,
+            Activity.created_at > now - GMAIL_LIMIT_WINDOW,
+            Activity.verb == GMAIL_LIMITED,
+        )
         .order_by(Activity.created_at.desc())
         .limit(1)
     )

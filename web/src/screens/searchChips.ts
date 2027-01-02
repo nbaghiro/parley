@@ -38,7 +38,8 @@ function byStatus(search: Search, now: Date): string[] {
     }
 }
 
-/** Everyone the recruiter approved, wherever they are now. */
+/** The people the recruiter approved, wherever they are now. Declined is left out: a never-contact
+    entry declines someone at any stage, new included, so it doesn't say they were approved. */
 function approvedEver(p: Search["pipeline"]): number {
-    return p.approved + p.contacted + p.replied + p.interested + p.handed_off + p.declined;
+    return p.approved + p.contacted + p.replied + p.interested + p.handed_off;
 }

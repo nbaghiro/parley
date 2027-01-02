@@ -68,6 +68,8 @@ test("a new recruiter signs up with a password and the emailed code, and lands o
     page,
 }) => {
     const email = uniqueEmail("neon.signup");
+    // The resend cooldown is 30 seconds of the browser's clock, moved forward rather than waited.
+    await page.clock.install();
     await page.goto("/signup");
     await expect(page.getByRole("heading", { name: "Create your account" })).toBeVisible();
     await expect(page.getByText("Local build")).toHaveCount(0);
@@ -82,6 +84,19 @@ test("a new recruiter signs up with a password and the emailed code, and lands o
     await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
     await expect(page.getByText(`We sent a 6-digit code to ${email}`)).toBeVisible();
     await expect(page.getByRole("button", { name: /^Send a new code in \d+s$/ })).toBeVisible();
+    // The password isn't kept across the reload, so a new code asks for it on this step and
+    // goes out without signing up again.
+    await page.clock.fastForward("00:31");
+    await page.getByRole("button", { name: "Send a new code", exact: true }).click();
+    await expect(page.getByRole("status")).toHaveText(
+        "Enter your password and we'll send a new code.",
+    );
+    await page.getByLabel("Password").fill(PASSWORD);
+    const resent = page.waitForResponse((r) => r.url().endsWith("/api/auth/sign-in"));
+    await page.getByRole("button", { name: "Send a new code", exact: true }).click();
+    expect((await resent).status()).toBe(200);
+    await expect(page.getByRole("status")).toHaveText(`A new code is on its way to ${email}.`);
+    await expect(page).toHaveURL(/\/signup$/);
     await page.getByLabel("Code").fill(CODE);
     await page.getByRole("button", { name: "Create account" }).click();
     await expect(todayHeading(page, "Quinn Alvarez")).toBeVisible();

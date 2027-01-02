@@ -35,18 +35,53 @@ NEON_DEV_AUTH_URL = (
 )
 
 
+# The query parameters asyncpg takes in a URL: SQLAlchemy passes each one to `asyncpg.connect`
+# as a keyword, and `prepared_statement_cache_size` to its own adapter.
+ASYNCPG_QUERY = frozenset(
+    {
+        "ssl",
+        "direct_tls",
+        "timeout",
+        "command_timeout",
+        "statement_cache_size",
+        "max_cached_statement_lifetime",
+        "max_cacheable_statement_size",
+        "passfile",
+        "service",
+        "servicefile",
+        "target_session_attrs",
+        "krbsrvname",
+        "gsslib",
+        "prepared_statement_cache_size",
+    }
+)
+
+
 def asyncpg_url(value: str) -> str:
     """A Postgres URL in the form the async engine takes. Neon's console and `neon
     connection-string` give `postgresql://...?sslmode=require&channel_binding=require`: the
     scheme picks psycopg, which isn't installed, and asyncpg refuses both options. So the scheme
     becomes `postgresql+asyncpg`, `sslmode` becomes asyncpg's `ssl` with the same value, and
-    `channel_binding`, which asyncpg has no option for, is dropped. Anything else is unchanged."""
+    `channel_binding`, which asyncpg has no option for, is dropped, as is `sslrootcert=system`
+    (asyncpg already checks against the system's certificates). Any other libpq option asyncpg
+    doesn't take (`application_name`, `options`, a certificate file) is refused by name, since
+    asyncpg would fail on it at the first connection."""
     if not value:
         return value
     url = make_url(value)
     if url.drivername not in ("postgres", "postgresql", "postgresql+asyncpg"):
         return value
-    query = {k: v for k, v in url.query.items() if k not in ("sslmode", "channel_binding")}
+    query = {
+        k: v
+        for k, v in url.query.items()
+        if k not in ("sslmode", "channel_binding") and (k, v) != ("sslrootcert", "system")
+    }
+    refused = sorted(k for k in query if k not in ASYNCPG_QUERY)
+    if refused:
+        raise ValueError(
+            f"The database URL has {', '.join(refused)}, which asyncpg doesn't take. Remove "
+            "them from the URL; sslmode and channel_binding can stay."
+        )
     mode = url.query.get("sslmode")
     if mode is not None and "ssl" not in query:
         query["ssl"] = mode if isinstance(mode, str) else mode[-1]

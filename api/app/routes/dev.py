@@ -50,9 +50,10 @@ include them either way. With the flag on:
   sends to the signed-in recruiter's workflows fail as if Temporal couldn't be reached, until
   it's set back, and then answers what it refused (workflow types for starts, names for
   signals). With `slow` each one hangs for `SLOW` before it's refused, as a Temporal that's up
-  but not answering does, so the API's deadline (`app.temporal.Bounded`) is what ends it. The
-  API logs and drops them as it does in an outage, and the worker's reconcile (`app.reconcile`)
-  is what recovers a lost start. The worker itself is untouched.
+  but not answering does: the request answers at the API's deadline (`app.temporal.Bounded`)
+  and the send goes on hanging in the background. The API logs and drops what's refused as it
+  does in an outage, and the worker's reconcile (`app.reconcile`) is what recovers a lost
+  start. The worker itself is untouched.
 """
 
 import asyncio
@@ -513,7 +514,7 @@ class TemporalOutage(TemporalReach):
     refused: list[str]
 
 
-# Longer than the API's deadline on a send, as an RPC to a Temporal that doesn't answer is.
+# Longer than a request's deadline on its sends, as an RPC to a Temporal that doesn't answer is.
 SLOW = 30.0
 _UNREACHABLE: dict[uuid.UUID, list[str]] = {}
 _SLOW: set[uuid.UUID] = set()
@@ -559,8 +560,8 @@ class _Outage:
 
 
 def _install_outage() -> None:
-    """Put `_Outage` in front of Temporal, under the API's deadline when it has one, so a slow
-    outage is cut short the way a real one is."""
+    """Put `_Outage` in front of Temporal, under the API's deadline when it has one, so a
+    request during a slow outage answers the way it does in a real one."""
     current = signals.client()
     if isinstance(current, temporal.Bounded):
         if not isinstance(current.inner, _Outage):

@@ -262,7 +262,7 @@ describe("sign-up, reloaded on the code step", () => {
         expect(sessionStorage.getItem("parley.auth.code.signup")).toBeNull();
     });
 
-    it("asks for the password again to send a new code, with the name and address kept", async () => {
+    it("asks for the password on the code step to send a new code, and never signs up again", async () => {
         const auth = fakeNeonAuth({ unverified: true });
         undo = auth.restore;
         restore = fakeApi({}).restore;
@@ -277,15 +277,53 @@ describe("sign-up, reloaded on the code step", () => {
         await act(async () => {
             await vi.advanceTimersByTimeAsync(31_000);
         });
-        fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
-        expect(
-            await screen.findByText("Enter your password again and we'll send a new code."),
-        ).toBeTruthy();
-        expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("Avery Chen");
-        expect(screen.getByLabelText<HTMLInputElement>("Work email").value).toBe(
-            "avery@northwind.example",
+        await askedForThePasswordAndResent(auth.log);
+        expect(auth.log.calls.filter((c) => c.method === "signUp")).toHaveLength(1);
+    });
+});
+
+/** On the code step after a reload: Send a new code asks for the password there, and with it
+    sends a new confirmation code by signing in, staying on the code step. */
+async function askedForThePasswordAndResent(log: { calls: { method: string; args: unknown }[] }) {
+    fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
+    expect(await screen.findByText("Enter your password and we'll send a new code.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Check your email" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send a new code" }));
+    expect(await screen.findByText("Enter your password.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "correct horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send a new code" }));
+    expect(
+        await screen.findByText("A new code is on its way to avery@northwind.example."),
+    ).toBeTruthy();
+    expect(log.calls.at(-1)).toEqual({
+        method: "signIn",
+        args: { email: "avery@northwind.example", password: "correct horse" },
+    });
+    expect(screen.getByRole("heading", { name: "Check your email" })).toBeTruthy();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.getByLabelText("Code")).toBeTruthy();
+}
+
+describe("a password reset, reloaded on the confirmation code step", () => {
+    it("asks for the password on the code step to send a new confirmation code", async () => {
+        const auth = fakeNeonAuth({ unverified: true });
+        undo = auth.restore;
+        restore = fakeApi({}).restore;
+        // resetPassword answered `verify` (the address was never confirmed), then the page reloaded.
+        sessionStorage.setItem(
+            "parley.auth.code.reset",
+            JSON.stringify({
+                purpose: "verify",
+                email: "avery@northwind.example",
+                name: "",
+                sentAt: Date.now() - 60_000,
+            }),
         );
-        expect(screen.getByLabelText<HTMLInputElement>("Password").value).toBe("");
+        at("/reset-password");
+        render(<App />);
+        await screen.findByRole("heading", { name: "Check your email" });
+        await askedForThePasswordAndResent(auth.log);
+        expect(auth.log.calls.filter((c) => c.method === "requestReset")).toEqual([]);
     });
 });
 

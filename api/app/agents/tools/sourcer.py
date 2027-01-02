@@ -30,7 +30,15 @@ from starlette.concurrency import run_in_threadpool
 from app import addresses, candidates, imports, people, signals
 from app.agents import credits, profiles, scorer
 from app.agents.engine import JsonObject
-from app.agents.runtime import AnyTool, Effect, LLMError, RunContext, Tool, ToolFailed
+from app.agents.runtime import (
+    AnyTool,
+    Effect,
+    LLMError,
+    RunContext,
+    RunInputs,
+    Tool,
+    ToolFailed,
+)
 from app.imports import Imported, emails_in
 from app.people import Incoming
 from app.providers import storage
@@ -59,9 +67,12 @@ PROVIDER_EXCLUDES = 25
 ENRICH_ON_IMPORT = 10
 # A search PDL turns away for going past its per-minute limit (429) is asked again after the
 # wait it gives or, as PDL documents none, once the provider's window (a minute) has passed
-# since the first refusal, up to `RATE_RETRIES` times. No single wait is longer than `MAX_WAIT`.
+# since the first refusal, up to `RATE_RETRIES` times. No single wait is longer than `MAX_WAIT`,
+# and a run waits `RATE_BUDGET` seconds at most in all, well inside a round's 15-minute activity
+# timeout (`app.workflows.search.ROUND`); past that the refusal goes to the model.
 RATE_RETRIES = 2
 MAX_WAIT = 65.0
+RATE_BUDGET = 150.0
 
 
 class Input(BaseModel):
@@ -354,8 +365,8 @@ def _provider_failed(ctx: RunContext, error: ProviderError) -> None:
         log.warning("People Data Labs failed: %s", error, extra=extra)
 
 
-async def _page(
-    provider: PeopleProvider, query: Query, *, limit: int, cursor: str | None
+async def search_page(
+    provider: PeopleProvider, query: Query, *, limit: int, cursor: str | None, inputs: RunInputs
 ) -> SearchPage:
     attempt = 0
     loop = asyncio.get_running_loop()
@@ -374,7 +385,11 @@ async def _page(
             wait = e.retry_after
             if wait is None:
                 wait = window_opened + provider.rate_window - now + 1.0
-            await asyncio.sleep(min(max(wait, 0.0), MAX_WAIT))
+            wait = min(max(wait, 0.0), MAX_WAIT)
+            if inputs.rate_waited + wait > RATE_BUDGET:
+                raise
+            inputs.rate_waited += wait
+            await asyncio.sleep(wait)
 
 
 def _hit_view(hit_id: str, hit: PersonHit) -> JsonObject:
@@ -446,7 +461,7 @@ async def search_people(ctx: RunContext, args: SearchInput) -> JsonObject:
             size = limit if left is None else min(limit, left - charged)
             if size <= 0:
                 break
-            page = await _page(provider, query, limit=size, cursor=cursor)
+            page = await search_page(provider, query, limit=size, cursor=cursor, inputs=ctx.inputs)
             ctx.charge(len(page.hits))
             charged += len(page.hits)
             # Kept on a sourcing round's ledger row, so a retry of the round doesn't pay again.

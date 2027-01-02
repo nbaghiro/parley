@@ -190,6 +190,8 @@ class RunInputs:
     hits: dict[str, PersonHit] = field(default_factory=dict)
     no_match: bool = False
     pdl_out_of_credits: bool = False
+    # Seconds this run has waited out People Data Labs' rate limit (`sourcer.RATE_BUDGET`).
+    rate_waited: float = 0.0
 
     def progress(self) -> Json:
         """A sourcing round's progress, copied onto its ledger row at each committed step, so

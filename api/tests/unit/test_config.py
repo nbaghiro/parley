@@ -1,5 +1,9 @@
+import inspect
+
+import asyncpg
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.engine import make_url
 
 from app.settings import DEV_SECRET_KEY, NEON_DEV_AUTH_URL, Settings
 from tests.helpers import production
@@ -196,3 +200,37 @@ def test_neons_connection_string_is_rewritten_for_asyncpg() -> None:
     ready = "postgresql+asyncpg://u:p@h/db?ssl=verify-full"
     assert Settings(database_url=ready).database_url == ready
     assert Settings(neon_auth_database_url="").neon_auth_database_url == ""
+
+
+def _connect_keywords(url: str) -> set[str]:
+    """The keywords SQLAlchemy's asyncpg dialect hands `asyncpg.connect` from the URL's query
+    (it passes each one through), less the one its adapter takes itself."""
+    return set(make_url(url).query) - {"prepared_statement_cache_size"}
+
+
+@pytest.mark.parametrize(
+    "neon",
+    [
+        "postgresql://u:pw@h/neondb?sslmode=verify-full&sslrootcert=system",
+        "postgresql://u:pw@h/neondb?sslmode=require&channel_binding=require",
+        "postgresql://u:pw@h/neondb?sslmode=verify-full&target_session_attrs=read-write",
+    ],
+)
+def test_every_option_left_in_the_url_is_one_asyncpg_connect_takes(neon: str) -> None:
+    url = Settings(database_url=neon).database_url
+    assert _connect_keywords(url) <= set(inspect.signature(asyncpg.connect).parameters)
+
+
+@pytest.mark.parametrize(
+    ("query", "named"),
+    [
+        ("sslmode=verify-full&sslrootcert=/etc/ssl/neon.pem", "sslrootcert"),
+        ("sslmode=require&options=endpoint%3Dep-x", "options"),
+        ("application_name=parley&sslmode=require", "application_name"),
+        ("sslmode=require&sslcert=a.pem&sslkey=a.key", "sslcert, sslkey"),
+    ],
+)
+def test_a_libpq_option_asyncpg_doesnt_take_is_refused_by_name(query: str, named: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        Settings(database_url=f"postgresql://u:pw@h/neondb?{query}")
+    assert f"The database URL has {named}, which asyncpg doesn't take." in str(refused.value)

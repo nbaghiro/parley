@@ -15,7 +15,8 @@
 #      `e2e` namespace, and check it starts, then stops cleanly on SIGTERM as Render stops it.
 #   5. Build web/ with Render's environment from an empty env folder (not the repository's .env)
 #      and check the bundle holds no dev issuer (the dev adapter, /api/dev routes, the demo
-#      accounts) and no localhost URL.
+#      accounts) and no localhost URL, and that render.yaml's Content-Security-Policy allows its
+#      inline scripts and fonts (scripts/csp_check.py).
 #
 # Every value here is a placeholder, so nothing reaches a real service: no keys are read from
 # .env. The containers join docker compose's network to reach Postgres and Temporal by name, so
@@ -63,19 +64,6 @@ NETWORK="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{
 say "Building api/Dockerfile as $IMAGE"
 docker build --quiet -t "$IMAGE" api >/dev/null
 pass "built"
-csp="$(grep -F "script-src" render.yaml)"
-while IFS= read -r hash; do
-  [[ -n "$hash" ]] || continue
-  grep -qF "'sha256-$hash'" <<<"$csp" ||
-    die "index.html's inline script hashes to sha256-$hash, which render.yaml's Content-Security-Policy doesn't allow"
-done < <(python3 - "$WORK/dist/index.html" <<'PY'
-import base64, hashlib, re, sys
-html = open(sys.argv[1], encoding="utf-8").read()
-for body in re.findall(r"<script>(.*?)</script>", html, re.S):
-    print(base64.b64encode(hashlib.sha256(body.encode()).digest()).decode())
-PY
-)
-pass "render.yaml's Content-Security-Policy allows the built index.html's inline script"
 
 say "ENVIRONMENT=production with no settings"
 for process in API worker; do
@@ -226,5 +214,8 @@ done
 pass "no dev issuer, demo accounts or localhost URL in the bundle"
 grep -rqF "support@galleo.app" "$WORK/dist" || die "the bundle is missing Render's VITE_SUPPORT_EMAIL"
 pass "Render's VITE_* settings are in the bundle"
+python3 scripts/csp_check.py "$WORK/dist" render.yaml ||
+  die "render.yaml's Content-Security-Policy would refuse part of the bundle (above)"
+pass "render.yaml's Content-Security-Policy allows the inline scripts and fonts"
 
 printf '\nimage-check passed\n'
