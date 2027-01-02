@@ -336,10 +336,10 @@ async def test_tightening_the_default_autonomy_puts_emails_approved_alone_back_f
     assert kept.status == "approved"
     assert [s.workflow_id for s in sent.named("rules_changed")] == [f"search:{setup.search.id}"]
 
-    # Loosening it again leaves the draft for the recruiter.
+    # Loosening it again releases the draft, as the gate would have approved it alone.
     await _put(client, autonomy="autopilot")
     await session.refresh(auto)
-    assert auto.status == "draft"
+    assert auto.status == "approved"
 
 
 async def test_dropping_an_intent_from_the_default_answers_puts_its_answer_back(

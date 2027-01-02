@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.activity import record
 from app.shapes import Origin
-from app.stage import MOVES, StageError, set_stage
+from app.stage import ENDED, MOVES, StageError, set_stage
 from app.tables import Activity, Candidate, Person, Search
 from tests.conftest import MakeUser
 
@@ -76,9 +76,10 @@ async def test_disallowed_moves_raise(session: AsyncSession, make_user: MakeUser
         await set_stage(session, c, "new", actor="you", why="")
 
 
-def test_declined_is_reachable_from_every_other_stage_and_final() -> None:
-    assert all("declined" in moves for stage, moves in MOVES.items() if stage != "declined")
-    assert MOVES["declined"] == frozenset()
+def test_declined_and_bounced_are_reachable_from_every_other_stage_and_final() -> None:
+    for end in ENDED:
+        assert all(end in moves for stage, moves in MOVES.items() if stage not in ENDED)
+        assert MOVES[end] == frozenset()
 
 
 async def test_record_keeps_run_id_and_data(session: AsyncSession, make_user: MakeUser) -> None:

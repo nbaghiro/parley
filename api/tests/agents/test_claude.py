@@ -74,7 +74,7 @@ def test_streamed_requests_follow_plan_7_2() -> None:
     assert names == sorted(PLANNER.allowed)
     assert "read_search" in names
     assert "decide" in names
-    assert "send" not in " ".join(names)
+    assert [n for n in names if "send" in n] == ["send_now"]
 
 
 def test_the_prefix_is_byte_stable_between_requests() -> None:
