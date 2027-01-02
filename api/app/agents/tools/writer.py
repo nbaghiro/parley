@@ -57,7 +57,7 @@ class DraftInput(Input):
     )
     body: str = Field(
         description="The message, without a sign-off block, postal address or unsubscribe line: "
-        "Parley adds the footer. A LinkedIn note is at most 300 characters, an InMail 1,900"
+        "Parley adds the footer. A LinkedIn note is at most 200 characters, an InMail 1,900"
     )
 
 

@@ -94,7 +94,7 @@ from app.agents.runtime import (
     TurnDone,
 )
 from app.imports import emails_in, normalize_linkedin, parse_linkedin_pdf, parse_profile_text
-from app.replies import INMAIL_BODY_MAX, INMAIL_SUBJECT_MAX
+from app.replies import INMAIL_BODY_MAX, INMAIL_SUBJECT_MAX, NOTE_MAX
 from app.settings import get_settings
 from app.status import first_name
 from app.tables import Json
@@ -1604,7 +1604,7 @@ def fake_message(
             f"Hi {first}, I'm hiring {_article(title)} {title}{at} and {work} stood out. "
             "Open to a short chat?"
         )
-        return {"subject": "", "body": body[:300]}
+        return {"subject": "", "body": body[:NOTE_MAX]}
     if number == 0 and short:
         body = (
             f"Hi {first},\n\nI'm hiring {_article(title)} {title}{at}. Open to a short call?"

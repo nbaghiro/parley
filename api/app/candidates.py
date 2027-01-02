@@ -95,13 +95,14 @@ async def owned(
 
 async def lock(session: AsyncSession, ids: Sequence[uuid.UUID]) -> None:
     """Hold these candidates' rows, in id order, and read them afresh. Every action on a person
-    takes this first, so two at once queue here and the second sees the first's stage."""
+    takes this first, so two at once queue here and the second sees the first's stage. The lock
+    is FOR NO KEY UPDATE, so rows that only point at a candidate can still be written."""
     if ids:
         rows = await session.scalars(
             select(Candidate)
             .where(Candidate.id.in_(ids))
             .order_by(Candidate.id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         rows.all()

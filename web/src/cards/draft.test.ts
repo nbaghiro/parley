@@ -298,7 +298,7 @@ describe("editing", () => {
         expect(
             draftEditErrors("linkedin", { subject: "", body: "x".repeat(LINKEDIN_NOTE_MAX + 1) })
                 .body,
-        ).toBe("LinkedIn notes are limited to 300 characters. This one has 301.");
+        ).toBe("LinkedIn notes are limited to 200 characters. This one has 201.");
     });
 
     it("holds an InMail to LinkedIn's subject and message limits", () => {
@@ -331,8 +331,8 @@ describe("editing", () => {
     });
 
     it("counts a LinkedIn note against the limit", () => {
-        expect(noteCounter("  Hi Maya  ")).toEqual({ text: "7 of 300", over: false });
-        expect(noteCounter("x".repeat(301)).over).toBe(true);
+        expect(noteCounter("  Hi Maya  ")).toEqual({ text: "7 of 200", over: false });
+        expect(noteCounter("x".repeat(201)).over).toBe(true);
         expect(noteCounter("x".repeat(1_901), INMAIL_BODY_MAX)).toEqual({
             text: "1,901 of 1,900",
             over: true,

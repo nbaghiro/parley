@@ -183,7 +183,7 @@ def test_check_text_holds_an_inmail_to_linkedin_limits() -> None:
         BadArgs, match=r"InMails are limited to 1,900 characters\. This one has 1,901\."
     ):
         check_text("linkedin", "Payments", "x" * 1_901, inmail=True)
-    # A connection note stays at 300 characters and has no subject.
+    # A connection note stays at 200 characters and has no subject.
     assert check_text("linkedin", "Payments", "Hi Maya") == (None, "Hi Maya")
-    with pytest.raises(BadArgs, match="LinkedIn notes are limited to 300 characters"):
-        check_text("linkedin", "", "x" * 301)
+    with pytest.raises(BadArgs, match="LinkedIn notes are limited to 200 characters"):
+        check_text("linkedin", "", "x" * 201)

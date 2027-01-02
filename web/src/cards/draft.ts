@@ -12,9 +12,9 @@ type Draft = CardOf<"draft">;
 /** What an edit is checked against: an email, a LinkedIn connection note or an InMail. */
 export type DraftKind = Draft["channel"] | "inmail";
 
-/** LinkedIn caps a connection request note at 300 characters, and an InMail's subject at 200
+/** LinkedIn caps a connection request note at 200 characters, and an InMail's subject at 200
     and its message at 1,900. */
-export const LINKEDIN_NOTE_MAX = 300;
+export const LINKEDIN_NOTE_MAX = 200;
 export const INMAIL_SUBJECT_MAX = 200;
 export const INMAIL_BODY_MAX = 1_900;
 export const SUBJECT_MAX = 200;
@@ -216,7 +216,7 @@ export function editArgs(
     return Object.keys(args).length ? args : null;
 }
 
-/** "212 of 300", for the LinkedIn note counter; "212 of 1,900" for an InMail's. */
+/** "112 of 200", for the LinkedIn note counter; "212 of 1,900" for an InMail's. */
 export function noteCounter(
     body: string,
     max: number = LINKEDIN_NOTE_MAX,

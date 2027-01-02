@@ -461,7 +461,7 @@ The recruiter's defaults, plus settings that only exist at account level:
   - `intros`: they approve each person and the first message;
   - `autopilot`: they approve only exceptions.
 - `target` is how many people Parley keeps in outreach for a search.
-- `sequence` is the outreach steps, day 0 first. A `linkedin` step is a connection note (300
+- `sequence` is the outreach steps, day 0 first. A `linkedin` step is a connection note (200
   characters, no subject) unless `inmail` is true, when it's an InMail: a subject of up to 200
   characters and a message of up to 1,900, LinkedIn's own limits. Only a LinkedIn step can be an
   InMail, and a step stored before the field existed reads as a note. Parley never sends on

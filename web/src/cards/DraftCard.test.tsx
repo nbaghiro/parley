@@ -144,10 +144,10 @@ describe("DraftCard, LinkedIn", () => {
         fireEvent.click(screen.getByRole("button", { name: "Edit" }));
         expect(screen.queryByLabelText("Subject")).toBeNull();
         fireEvent.change(screen.getByLabelText("Note"), { target: { value: "x".repeat(305) } });
-        expect(screen.getByText("305 of 300")).toBeTruthy();
+        expect(screen.getByText("305 of 200")).toBeTruthy();
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
         expect(screen.getByRole("alert").textContent).toBe(
-            "LinkedIn notes are limited to 300 characters. This one has 305.",
+            "LinkedIn notes are limited to 200 characters. This one has 305.",
         );
         expect(act).not.toHaveBeenCalled();
     });

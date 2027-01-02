@@ -13,10 +13,9 @@ Updated 2026-12-05 after the research in `research/people-data/report.md`.
 > it, sends it from LinkedIn and marks it sent. Replies are pasted into the person's sheet. InMail
 > credits are the recruiter's own, and Parley doesn't track them.
 >
-> The limits Parley drafts to: a note of 300 characters, and an InMail subject of 200 characters
+> The limits Parley drafts to: a note of 200 characters, and an InMail subject of 200 characters
 > with a message of 1,900. LinkedIn's help page on invitations says a note "can be up to 200
-> characters" (checked 2027-01-02), so a note over 200 may not fit a free account; Parley still
-> allows 300, which Premium and Recruiter seats have been reported to take. The InMail figures
+> characters" (checked 2027-01-02), so Parley keeps notes to 200 to fit every account. The InMail figures
 > come from LinkedIn's InMail guidance and several third-party summaries; some summaries give
 > 2,000 for the message, so 1,900 is the safer of the two.
 

@@ -57,7 +57,7 @@ SUBJECT_MAX = 200
 BODY_MAX = 10_000
 LINKEDIN_MESSAGE_MAX = 8_000
 # LinkedIn's own limits: a connection note, and an InMail's subject and message.
-NOTE_MAX = 300
+NOTE_MAX = 200
 INMAIL_SUBJECT_MAX = 200
 INMAIL_BODY_MAX = 1_900
 
@@ -342,7 +342,7 @@ def check_text(
     channel: Channel, subject_line: str, body: str, *, note: bool = True, inmail: bool = False
 ) -> tuple[str | None, str]:
     """The subject and body, trimmed, or `BadArgs` saying what's wrong. On LinkedIn, `note` is a
-    first note (300 characters), `inmail` an InMail (a subject and up to 1,900 characters), and
+    first note (200 characters), `inmail` an InMail (a subject and up to 1,900 characters), and
     an answer in a conversation already going is a message."""
     body = body.strip()
     if not body:

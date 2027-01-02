@@ -167,7 +167,8 @@ async def fail(
 
 
 async def _lock_user(session: AsyncSession, user_id: uuid.UUID) -> None:
-    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    # FOR NO KEY UPDATE, so rows that only point at the user can still be written meanwhile.
+    await session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
 
 
 async def mark_connection_failed(
