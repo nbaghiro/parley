@@ -4,9 +4,10 @@
 - **The sequence** is the effective rules' `sequence`. Each outbound message has a `key` that
   makes it exactly-once: `step:0` is the intro, `step:2` the second follow-up, and
   `answer:{inbound id}` the answer to a reply. A retried draft finds the existing row.
-- **Email status** lives on the person (`email_status`, `email_checked_at`). Cards show
+- **Email status** lives on each of the person's addresses (`app.addresses`). Cards show
   `missing` without an address and `found` for one that hasn't been checked.
-- **Finding and verifying** a work address, through Findymail and MillionVerifier.
+- **Finding and verifying** addresses, through Findymail and MillionVerifier. A found address is
+  added beside the person's others.
 - **The email as sent**: the body, then the recruiter's footer with their postal address
   (CAN-SPAM) and an unsubscribe link, with `List-Unsubscribe` headers for one-click
   unsubscribe (RFC 8058). The unsubscribe link is signed, so it can't be forged.
@@ -23,18 +24,16 @@ from typing import Literal
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto
+from app import addresses, crypto
 from app.providers.findymail import EmailFinder
 from app.providers.millionverifier import EmailVerifier, Verification
 from app.settings import get_settings
-from app.shapes import Rules, Step
-from app.tables import Candidate, Message, Person, User
+from app.shapes import Channel, Rules, Step
+from app.tables import Candidate, Message, Person, PersonEmail, User
 
-EmailStatus = Literal["missing", "found", "verified", "risky", "invalid"]
+AddressState = Literal["missing", "found", "verified", "risky", "invalid"]
 # Messages that haven't gone and are still the recruiter's (or the workflow's) to act on.
 PENDING = ("draft", "approved", "failed")
-# A verification older than this is done again before a send.
-VERIFY_MAX_AGE = timedelta(days=30)
 STEP_PREFIX = "step:"
 ANSWER_PREFIX = "answer:"
 
@@ -97,12 +96,16 @@ def is_final_note(message: Message) -> bool:
     return is_confirmation(message) or is_closing(message)
 
 
+def is_inmail(message: Message) -> bool:
+    """A LinkedIn InMail: the only LinkedIn message with a subject."""
+    return message.channel == "linkedin" and message.subject is not None
+
+
 def steps_only() -> ColumnElement[bool]:
     return Message.key.like(f"{STEP_PREFIX}%")
 
 
 async def sent_steps(session: AsyncSession, candidate_id: uuid.UUID) -> int:
-    """How many sequence steps have gone to the candidate."""
     found = await session.scalar(
         select(func.count())
         .select_from(Message)
@@ -147,8 +150,9 @@ class StepInfo:
     number: int  # 0 for the intro
     total: int
     day: int
-    channel: Literal["email", "linkedin"]
+    channel: Channel
     label: str
+    inmail: bool = False
 
 
 def sequence_day(days: int) -> timedelta:
@@ -162,7 +166,7 @@ def step_info(sequence: list[Step], number: int) -> StepInfo | None:
         return None
     step = sequence[number]
     label = step.label.strip() or ("Intro" if number == 0 else "Follow-up")
-    return StepInfo(number, len(sequence), step.day, step.channel, label)
+    return StepInfo(number, len(sequence), step.day, step.channel, label, step.inmail)
 
 
 def label_of(message: Message, sequence: list[Step]) -> str:
@@ -193,60 +197,38 @@ async def due_for(
     return max(at, first + sequence_day(step.day))
 
 
-# --- email status ----------------------------------------------------------------------------
-
-
-def email_status(person: Person) -> EmailStatus:
-    if not person.email:
+def email_status(row: PersonEmail | None) -> AddressState:
+    if row is None:
         return "missing"
-    if person.email_status == "unknown":
+    if row.status == "unknown":
         return "found"
-    status: EmailStatus = person.email_status  # type: ignore[assignment]
-    return status
+    return row.status
 
 
-def needs_verifying(person: Person, now: datetime) -> bool:
-    """The address hasn't been checked, or the last check is older than 30 days."""
-    return person.email_checked_at is None or now - person.email_checked_at > VERIFY_MAX_AGE
-
-
-async def find_email(session: AsyncSession, person: Person, finder: EmailFinder) -> str | None:
-    """Look for the person's work address and store it. Returns it, or None when nobody was
-    found or the address already belongs to another of the recruiter's people. Raises
-    `ProviderError` when the finder fails."""
-    company = str(person.profile.get("company", ""))
+async def find_email(
+    session: AsyncSession, person: Person, finder: EmailFinder
+) -> tuple[bool, PersonEmail | None]:
+    """Look for an address for the person and add it beside their others. Returns whether the
+    finder found one (what Findymail charges for) and its row, which is None when nobody was
+    found or the address belongs to another of the recruiter's people. Raises `ProviderError`
+    when the finder fails."""
+    company = person.profile.company
     found = await finder.find(name=person.name, company=company, linkedin=person.linkedin)
     if found is None:
-        return None
-    taken = await session.scalar(
-        select(Person.id).where(
-            Person.user_id == person.user_id,
-            Person.id != person.id,
-            Person.email == found.email,
-        )
-    )
-    if taken is not None:
-        return None
-    person.email = found.email
-    person.email_status = "unknown"
-    person.email_checked_at = None
-    await session.flush()
-    return found.email
+        return False, None
+    return True, await addresses.add(session, person, found.email, source="findymail")
 
 
 async def verify_email(
-    person: Person, verifier: EmailVerifier, now: datetime | None = None
+    row: PersonEmail, verifier: EmailVerifier, now: datetime | None = None
 ) -> Verification:
-    """Check the person's address and store the result. Raises `ProviderError` when the
-    verifier fails."""
-    assert person.email
-    verification = await verifier.verify(person.email)
-    person.email_status = verification.result
-    person.email_checked_at = now or datetime.now(UTC)
+    """Check one address and store the result. Raises `ProviderError` when the verifier
+    fails."""
+    verification = await verifier.verify(row.email)
+    row.status = verification.result
+    row.checked_at = now or datetime.now(UTC)
     return verification
 
-
-# --- unsubscribe -----------------------------------------------------------------------------
 
 UNSUBSCRIBE_PREFIX = "u1"
 
@@ -278,9 +260,6 @@ def parse_unsubscribe(token: str) -> Unsubscribe | None:
 def unsubscribe_url(user_id: uuid.UUID, candidate_id: uuid.UUID, email: str) -> str:
     base = get_settings().api_url.rstrip("/")
     return f"{base}/u/{unsubscribe_token(user_id, candidate_id, email)}"
-
-
-# --- the email as sent -----------------------------------------------------------------------
 
 
 def footer_text(user: User, rules: Rules, unsubscribe: str) -> str:
@@ -325,6 +304,7 @@ def render(
     sender: str,
     candidate: Candidate,
     person: Person,
+    address: str,
     message: Message,
     replying_to: Message | None = None,
     at: datetime | None = None,
@@ -332,10 +312,9 @@ def render(
 ) -> Rendered:
     """The email exactly as Gmail is given it. `in_reply_to` is the Message-ID of the
     person's email an answer replies to; without it a follow-up replies to `replying_to`."""
-    assert person.email
-    unsubscribe = unsubscribe_url(user.id, candidate.id, person.email)
+    unsubscribe = unsubscribe_url(user.id, candidate.id, address)
     text = f"{message.body.strip()}\n\n{footer_text(user, rules, unsubscribe)}\n"
-    to = formataddr((one_line(person.name), person.email))
+    to = formataddr((one_line(person.name), address))
     redirect = get_settings().send_redirect.strip()
     if redirect:
         # Local testing (SEND_REDIRECT): the email goes to the tester, saying who it was for.
@@ -362,7 +341,10 @@ def render(
 
 
 async def thread_parent(session: AsyncSession, message: Message) -> Message | None:
-    """The latest email already sent to the same candidate, which a follow-up threads under."""
+    """The latest email already sent to the same candidate at the same address, which a
+    follow-up threads under. One going to a new address (the last one bounced) starts a new
+    thread."""
+    same = [Message.address == message.address] if message.address else []
     return await session.scalar(
         select(Message)
         .where(
@@ -371,6 +353,7 @@ async def thread_parent(session: AsyncSession, message: Message) -> Message | No
             Message.direction == "out",
             Message.status == "sent",
             Message.id != message.id,
+            *same,
         )
         .order_by(Message.sent_at.desc())
         .limit(1)

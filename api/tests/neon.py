@@ -1,12 +1,13 @@
 """A faked Neon Auth server for `respx`, shaped by what `scripts/neon_auth_check.py` recorded
-against the `dev` branch (`.docs/neon-auth-plan.md`, section 9).
+against the `dev` branch (`.docs/auth.md`, section 9).
 
 It keeps accounts, codes and sessions in memory and answers the Better Auth endpoints
 `app.identity.Neon` calls, with Neon's status codes, error codes and cookies: the session in
 `__Secure-neon-auth.session_token` (a URL-encoded `<token>.<signature>`), a JWT in
-`set-auth-jwt` on `get-session`, the Google challenge under both of Neon's names, and
-`delete-user` answering 404. It also serves the key set, so the JWTs it signs pass
-`app.auth.verify_token`. Every code is `CODE`. Set `down` to make every call answer 503.
+`set-auth-jwt` on `get-session`, the Google challenge under both of Neon's names,
+`delete-user` answering 404, and `update-user` as Better Auth's source has it (not recorded
+on `dev`). It also serves the key set, so the JWTs it signs pass `app.auth.verify_token`.
+Every code is `CODE`. Set `down` to make every call answer 503.
 """
 
 import base64
@@ -15,7 +16,6 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -54,8 +54,7 @@ class FakeNeon:
     down: bool = False
     delete_enabled: bool = False
     renew: bool = False  # answer get-session with the cookie sent again, as on renewal
-
-    # --- helpers for tests
+    bad_jwt: bool = False  # answer get-session with a `set-auth-jwt` that isn't a JWT
 
     def add(
         self, email: str, password: str | None = "correct horse", *, verified: bool = True
@@ -64,7 +63,7 @@ class FakeNeon:
         self.accounts[email] = account
         return account
 
-    def jwks(self) -> dict[str, Any]:
+    def jwks(self) -> dict[str, list[dict[str, str]]]:
         raw = self.key.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw
         )
@@ -98,8 +97,6 @@ class FakeNeon:
             r.url.path.removeprefix(httpx.URL(self.base).path).lstrip("/") for r in self.requests
         ]
 
-    # --- the server
-
     @staticmethod
     def _error(status: int, code: str) -> httpx.Response:
         return httpx.Response(status, json={"message": code.lower(), "code": code})
@@ -110,7 +107,7 @@ class FakeNeon:
             "SameSite=None; Partitioned"
         )
 
-    def _signed_in(self, account: Account, body: dict[str, Any]) -> httpx.Response:
+    def _signed_in(self, account: Account, body: dict[str, object]) -> httpx.Response:
         cookie = self.open(account)
         return httpx.Response(
             200,
@@ -146,7 +143,7 @@ class FakeNeon:
             return httpx.Response(200, json=self.jwks())
         if request.headers.get("origin") != auth.origin(get_settings().app_url):
             return self._error(403, "INVALID_ORIGIN")
-        body: dict[str, Any] = json.loads(request.content) if request.content else {}
+        body: dict[str, str] = json.loads(request.content) if request.content else {}
         email = str(body.get("email", "")).lower()
         account = self.accounts.get(email)
         match (request.method, path):
@@ -213,7 +210,7 @@ class FakeNeon:
                         200, content=b"null", headers={"content-type": "application/json"}
                     )
                 cookie, owner = found
-                headers = {"set-auth-jwt": self.mint(owner)}
+                headers = {"set-auth-jwt": "not-a-jwt" if self.bad_jwt else self.mint(owner)}
                 if self.renew:
                     headers["set-cookie"] = self._session_cookie(cookie)
                 expires = time.strftime(
@@ -246,6 +243,22 @@ class FakeNeon:
                     200,
                     json={"url": url, "redirect": True},
                     headers=[("set-cookie", c) for c in cookies],
+                )
+            case ("POST", "update-user"):
+                # Better Auth's `update-user`: the session's account, `name` or `image` only,
+                # `{"status": true}`, and the session cookie set again.
+                found = self._live(request)
+                if found is None:
+                    return self._error(401, "UNAUTHORIZED")
+                if "email" in body:
+                    return self._error(400, "EMAIL_CAN_NOT_BE_UPDATED")
+                if "name" not in body:
+                    return httpx.Response(400, json={"message": "No fields to update"})
+                found[1].name = body["name"]
+                return httpx.Response(
+                    200,
+                    json={"status": True},
+                    headers={"set-cookie": self._session_cookie(found[0])},
                 )
             case ("POST", "delete-user"):
                 if not self.delete_enabled:

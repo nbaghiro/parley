@@ -13,7 +13,8 @@ implies; leave a field empty rather than guess.
 - `criteria.must`: the requirements a person must meet, short and concrete ("Go or Java in
   production", "6+ years backend"). `nice`: the things that help. `titles`: job titles worth
   searching for. `companies`: companies named or clearly implied as good sources.
-  `locations`: where people can be. `exclude`: anything the description rules out.
+  `locations`: where people can be, one place each ("Toronto"), plus "Remote" when the role
+  takes people working remotely. `exclude`: anything the description rules out.
 - `rubric`: three to six lines a profile can be scored on from its evidence, each with a short
   `detail` saying what "met" looks like and a `weight`; the weights add up to 100. Use only
   job-related criteria. Never use age, gender, ethnicity, religion, disability, family status,

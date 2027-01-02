@@ -6,16 +6,22 @@ defaults (see `production_errors`).
 """
 
 import logging
+import ssl
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy import make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEV_SECRET_KEY = "dev-only-secret-key-do-not-use-in-production"
+
+ANTHROPIC_MODEL = "claude-opus-5-5"
+# The fastest Flash model that passed `make smoke-llm` (tool turn, scoring, classification).
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 LLMProvider = Literal["anthropic", "gemini", "fake"]
 FakeProvider = Literal["gmail", "pdl", "findymail", "millionverifier"]
@@ -23,9 +29,90 @@ FAKE_PROVIDERS: tuple[FakeProvider, ...] = ("gmail", "pdl", "findymail", "millio
 LLMRole = Literal["chat", "source", "write", "calls"]
 LLM_ROLES: tuple[LLMRole, ...] = ("chat", "source", "write", "calls")
 
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
 NEON_DEV_AUTH_URL = (
     "https://ep-lingering-pine-bewzbzg8.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
 )
+
+
+# The query parameters asyncpg takes in a URL: SQLAlchemy passes each one to `asyncpg.connect`
+# as a keyword, and `prepared_statement_cache_size` to its own adapter.
+ASYNCPG_QUERY = frozenset(
+    {
+        "ssl",
+        "direct_tls",
+        "timeout",
+        "command_timeout",
+        "statement_cache_size",
+        "max_cached_statement_lifetime",
+        "max_cacheable_statement_size",
+        "passfile",
+        "service",
+        "servicefile",
+        "target_session_attrs",
+        "krbsrvname",
+        "gsslib",
+        "prepared_statement_cache_size",
+    }
+)
+
+
+def asyncpg_url(value: str) -> str:
+    """A Postgres URL in the form the async engine takes. Neon's console and `neon
+    connection-string` give `postgresql://...?sslmode=require&channel_binding=require`: the
+    scheme picks psycopg, which isn't installed, and asyncpg refuses both options. So the scheme
+    becomes `postgresql+asyncpg`, `sslmode` becomes asyncpg's `ssl` with the same value, and
+    `channel_binding`, which asyncpg has no option for, is dropped, as is `sslrootcert=system`
+    (`engine_options` checks a verifying mode against the system's certificates). Any other
+    libpq option asyncpg doesn't take (`application_name`, `options`, a certificate file) is
+    refused by name, since asyncpg would fail on it at the first connection."""
+    if not value:
+        return value
+    url = make_url(value)
+    if url.drivername not in ("postgres", "postgresql", "postgresql+asyncpg"):
+        return value
+    query = {
+        k: v
+        for k, v in url.query.items()
+        if k not in ("sslmode", "channel_binding") and (k, v) != ("sslrootcert", "system")
+    }
+    refused = sorted(k for k in query if k not in ASYNCPG_QUERY)
+    if refused:
+        raise ValueError(
+            f"The database URL has {', '.join(refused)}, which asyncpg doesn't take. Remove "
+            "them from the URL; sslmode and channel_binding can stay."
+        )
+    mode = url.query.get("sslmode")
+    if mode is not None and "ssl" not in query:
+        query["ssl"] = mode if isinstance(mode, str) else mode[-1]
+    return url.set(drivername="postgresql+asyncpg", query=query).render_as_string(
+        hide_password=False
+    )
+
+
+VERIFYING_SSL = ("verify-ca", "verify-full")
+
+
+def engine_options(url: str) -> dict[str, Any]:
+    """The `url` and `connect_args` to build an async engine from. For `ssl=verify-ca` or
+    `verify-full`, asyncpg on its own looks for `PGSSLROOTCERT` or `~/.postgresql/root.crt` and
+    fails the first connection when neither exists, as in the API's image. So those modes are
+    taken out of the URL and passed as an SSL context built from the system's certificates,
+    which checks the hostname for `verify-full` and only the chain for `verify-ca`. Any other
+    URL is passed through unchanged."""
+    if not url:
+        return {"url": url, "connect_args": {}}
+    parsed = make_url(url)
+    mode = parsed.query.get("ssl")
+    if mode not in VERIFYING_SSL:
+        return {"url": url, "connect_args": {}}
+    context = ssl.create_default_context()
+    context.check_hostname = mode == "verify-full"
+    return {
+        "url": parsed.difference_update_query(["ssl"]).render_as_string(hide_password=False),
+        "connect_args": {"ssl": context},
+    }
 
 
 class Settings(BaseSettings):
@@ -40,6 +127,11 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://parley:parley@localhost:8032/parley"
     test_database_url: str = "postgresql+asyncpg://parley:parley@localhost:8032/parley_test"
+
+    @field_validator("database_url", "test_database_url", "neon_auth_database_url")
+    @classmethod
+    def _asyncpg(cls, value: str) -> str:
+        return asyncpg_url(value)
 
     # Seals provider keys and OAuth tokens at rest, signs unsubscribe links, and derives the
     # development issuer's signing key.
@@ -68,13 +160,13 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     findymail_api_key: str = ""
     # People Data Labs, the people search every recruiter's searches run on
-    # (`.docs/connections.md` section 3). Unset, sourcing only scores imported people.
+    # (`.docs/integrations.md` section 3). Unset, sourcing only scores imported people.
     pdl_api_key: str = ""
     millionverifier_api_key: str = ""
 
-    # Neon Auth (plan section 13, M1a). The API verifies the bearer JWTs it issues against
-    # `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the default is the
-    # `dev` branch of the `parley` Neon project, and production points at `main`.
+    # Neon Auth (`.docs/auth.md`). The API verifies the JWTs Neon issues for a session
+    # cookie against `{neon_auth_url}/.well-known/jwks.json`. A public URL, not a secret; the
+    # default is the `dev` branch of the `parley` Neon project, and production points at `main`.
     neon_auth_url: str = NEON_DEV_AUTH_URL
     # The database of the branch NEON_AUTH_URL belongs to, where Neon keeps its `neon_auth`
     # tables (`app.identity.neon_auth_engine`). Empty means DATABASE_URL, which is right in
@@ -141,8 +233,8 @@ class Settings(BaseSettings):
     llm_write: LLMProvider | None = None
     llm_calls: LLMProvider | None = None
 
-    anthropic_model: str = "claude-opus-5-5"
-    gemini_model: str = "gemini-3.5-flash-lite"
+    anthropic_model: str = ANTHROPIC_MODEL
+    gemini_model: str = GEMINI_MODEL
 
     @field_validator("fake_providers", mode="before")
     @classmethod
@@ -162,9 +254,17 @@ class Settings(BaseSettings):
         """Whether `provider` is the in-process fake (`FAKE_PROVIDERS`)."""
         return provider in self.fake_providers
 
-    @field_validator("llm_chat", "llm_source", "llm_write", "llm_calls", mode="before")
+    @field_validator(
+        "llm_chat",
+        "llm_source",
+        "llm_write",
+        "llm_calls",
+        "session_cookie_secure",
+        "log_format",
+        mode="before",
+    )
     @classmethod
-    def _blank_role_is_unset(cls, value: object) -> object:
+    def _blank_is_unset(cls, value: object) -> object:
         return None if value == "" else value
 
     def provider_for(self, role: LLMRole) -> LLMProvider:
@@ -180,14 +280,14 @@ class Settings(BaseSettings):
 
     # Tokens one recruiter's agent runs may spend per day, in their time zone, summed from the
     # `run.finished` activity rows. Past it, agent work pauses until tomorrow and the chat says
-    # so (`.docs/agent-runtime.md` section 4.5).
+    # so (`.docs/agents.md` section 4.5).
     daily_tokens: int = Field(2_000_000, ge=1)
     # A chat thread's context is folded into a summary turn once its turns pass this many
     # tokens (estimated), keeping the newest `fold_keep` turns as they are.
     fold_tokens: int = Field(12_000, ge=200)
     fold_keep: int = Field(6, ge=2, le=40)
 
-    # Temporal (`.docs/agent-runtime.md`): the dev server from docker compose locally, Temporal
+    # Temporal (`.docs/agents.md`): the dev server from docker compose locally, Temporal
     # Cloud in production, where TEMPORAL_API_KEY turns on TLS and API-key auth.
     temporal_address: str = "localhost:8036"
     temporal_namespace: str = "default"
@@ -208,8 +308,7 @@ class Settings(BaseSettings):
     # How often a running search tops up its pipeline when nothing asks sooner.
     source_every_hours: float = Field(24.0, gt=0, le=24 * 7)
     # The worker starts any workflow that should be running and isn't (a start the API couldn't
-    # deliver), as it starts and hourly. `make e2e` turns it off, so the seeded demo accounts
-    # stay still for the specs that read them.
+    # deliver), as it starts and hourly (`app.reconcile`).
     reconcile_workflows: bool = True
 
     # Logs (app.observability): one JSON object per line with `json`, plain text with `text`.
@@ -229,6 +328,8 @@ class Settings(BaseSettings):
         if self.environment != "production":
             return []
         errors: list[str] = []
+        if make_url(self.database_url).host in LOCAL_HOSTS:
+            errors.append("DATABASE_URL must point at the production database, not localhost")
         if self.secret_key == DEV_SECRET_KEY or len(self.secret_key) < 32:
             errors.append("SECRET_KEY must be set to a random value of at least 32 characters")
         if not self.app_url.startswith("https://"):
@@ -269,7 +370,7 @@ class Settings(BaseSettings):
             errors.append("FAKE_PROVIDERS must be off")
         if self.time_scale != 1:
             errors.append("TIME_SCALE must be 1: it shortens every wait, sequence days included")
-        if self.temporal_address.startswith(("localhost", "127.0.0.1")):
+        if self.temporal_address.startswith(LOCAL_HOSTS):
             errors.append("TEMPORAL_ADDRESS must point at Temporal Cloud, not a local dev server")
         elif not self.temporal_api_key:
             errors.append("TEMPORAL_API_KEY must be set to reach Temporal Cloud")
@@ -302,9 +403,14 @@ class Settings(BaseSettings):
             warnings.append(
                 "SENTRY_DSN isn't set: errors are written to the logs but nobody is alerted"
             )
+        if not self.client_ip_header:
+            warnings.append(
+                "CLIENT_IP_HEADER isn't set: behind a proxy the sign-in rate limits key on the "
+                "proxy's address, so every visitor shares one limit"
+            )
         if not self.findymail_api_key:
             warnings.append(
-                "FINDYMAIL_API_KEY isn't set: Parley can't find work emails, so the Writer "
+                "FINDYMAIL_API_KEY isn't set: Parley can't find email addresses, so the Writer "
                 "writes on LinkedIn when a candidate has no address"
             )
         return warnings

@@ -1,7 +1,7 @@
 # Apollo.io on one platform account (research notes, 6 December 2026)
 
 Scope: whether Parley could use Apollo on its own key and contract, so recruiters never need an
-Apollo account. Official integrations only, no scraping. These notes feed `.docs/apollo.md`.
+Apollo account. Official integrations only, no scraping. These notes feed `.docs/integrations.md` section 7.
 
 Labels: **[Confirmed]** is a primary source (Apollo's docs, terms or pages, a court or regulator,
 a government registry). **[Vendor claim]** is Apollo's marketing. **[Third party]** is a review
@@ -248,10 +248,10 @@ with admin-level permission to authorise. It does not solve the platform-account
 | (a) Data Reseller agreement, platform key | Yes, if signed | No | Documented programme and key type; price, retention and pass-through terms unknown |
 | (b) OAuth partner | Yes | Yes, with admin permission | Brings back the per-recruiter setup; useful later for customers who already pay for Apollo |
 | (c) Free search, enrich elsewhere | No, on standard terms | No | Showing Apollo results to customers is distribution; and the search hit (first name, masked last name, title, company) is too thin to key a PDL match reliably |
-| (d) Don't use | n/a | n/a | Matches `connections.md`; PDL stays the only platform source |
+| (d) Don't use | n/a | n/a | Matches `integrations.md`; PDL stays the only platform source |
 
 Recommendation: (d) for launch, with one call to Apollo's reseller team so that (a) has a real
-price and terms if a bake-off later shows PDL gaps. Details in `.docs/apollo.md`.
+price and terms if a bake-off later shows PDL gaps. Details in `.docs/integrations.md` section 7.
 
 ## Gaps
 

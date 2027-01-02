@@ -1,7 +1,7 @@
-"""Fit, proposed and the one-line reason (plan section 4.3)."""
+"""Fit, proposed and the one-line reason."""
 
 from app import scoring
-from app.shapes import Brief, RubricLine, Section, Verdict, dump
+from app.shapes import Brief, RubricLine, Section, Verdict
 
 RUBRIC = [
     RubricLine(line="Payments or ledger experience", weight=35),
@@ -76,9 +76,9 @@ def test_reason_keeps_the_case_of_acronyms_and_one_word_lines() -> None:
     assert scoring.reason([v("SQL", "partial")], rubric) == "Partly meets SQL."
 
 
-def test_score_reads_the_brief_and_the_stored_column() -> None:
+def test_score_reads_the_brief() -> None:
     brief = Brief(rubric=Section[list[RubricLine]](value=RUBRIC), line=Section[int](value=60))
-    raw = [*dump([v(r.line, "met", "yes") for r in RUBRIC]), {"junk": True}]
-    scored = scoring.score("new", raw, brief)
+    verdicts = [v(r.line, "met", "yes") for r in RUBRIC]
+    scored = scoring.score("new", verdicts, brief)
     assert (scored.fit, scored.proposed) == (100, True)
-    assert scoring.score("skipped", raw, brief).proposed is False
+    assert scoring.score("skipped", verdicts, brief).proposed is False

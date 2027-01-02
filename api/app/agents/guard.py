@@ -1,4 +1,4 @@
-"""The Guard (`.docs/agent-runtime.md` section 4.4): one structured call that checks an outbound
+"""The Guard (`.docs/agents.md` section 4.4): one structured call that checks an outbound
 message before it sends without the recruiter approving it. It sees the message, the effective
 rules, the brief including `guidance`, and the person's last inbound message, never the drafting
 history. It returns pass or fail with a reason; the candidate workflow's `guard` activity turns a
@@ -11,7 +11,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, Usage
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
 from app.shapes import Brief, Rules
 
 PROMPT = (Path(__file__).parent / "prompts" / "guard.md").read_text(encoding="utf-8")

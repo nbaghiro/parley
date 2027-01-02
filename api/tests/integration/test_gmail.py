@@ -1,6 +1,8 @@
-"""Connecting Gmail (plan sections 6 and 9): the start route, the callback the web app posts
-Google's answer to, reconnecting, and disconnecting. The fake Gmail skips the consent screen;
-one test runs the real adapter against `respx`."""
+"""`/api/connections` (`.docs/integrations.md` section 1), which is Gmail alone: People Data Labs,
+Findymail and MillionVerifier run on Parley's own keys, so a recruiter has no key to save.
+Connecting Gmail covers the start route, the callback the web app posts Google's answer to,
+reconnecting, and disconnecting. The fake Gmail skips the consent screen; one test runs the real
+adapter against `respx`."""
 
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
@@ -15,9 +17,9 @@ from app import crypto
 from app.providers import gmail
 from app.providers.fake_outreach import FakeGmail
 from app.sending import send_now
-from app.settings import Settings
+from app.settings import get_settings
 from app.signals import RecordingClient
-from app.tables import Activity, Connection
+from app.tables import Activity, Connection, Message
 from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
@@ -62,7 +64,9 @@ async def test_connecting_saves_the_sealed_grant_and_comes_back(
     }
 
     row = await session.scalar(select(Connection).where(Connection.provider == "gmail"))
-    assert row is not None and row.handle == "avery@example.com" and row.status == "ok"
+    assert row is not None
+    assert row.handle == "avery@example.com"
+    assert row.status == "ok"
     assert gmail.refresh_token_of(row.secret) == "fake-refresh-fake-gmail-ok"
     with pytest.raises(crypto.Unsealable):
         crypto.unseal(row.secret)  # sealed for OAuth, not as a plain key
@@ -72,7 +76,8 @@ async def test_connecting_saves_the_sealed_grant_and_comes_back(
     ]
     assert "fake-refresh" not in str(listed)
     saved = await session.scalar(select(Activity).where(Activity.verb == "connection.connected"))
-    assert saved is not None and saved.data == {"provider": "gmail", "replaced": False}
+    assert saved is not None
+    assert saved.data == {"provider": "gmail", "replaced": False}
 
 
 @pytest.mark.parametrize(
@@ -98,8 +103,8 @@ async def test_what_comes_back_when_it_doesnt_connect(
     assert await session.scalar(select(Connection)) is None
 
 
-async def test_a_forged_or_stale_state_connects_nothing(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+async def test_a_forged_state_connects_nothing(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     sign_in(client, await make_user())
     url = await start(client, "https://evil.example/steal")
@@ -108,13 +113,10 @@ async def test_a_forged_or_stale_state_connects_nothing(
     assert answer["location"] == "/settings?gmail=failed&reason=state"
     answer = await finish(client, url, state="")
     assert answer["location"] == "/settings?gmail=failed&reason=state"
-    monkeypatch.setattr("app.routes.connections.time.time", lambda: 10**10)
-    answer = await finish(client, url)
-    assert answer["location"] == "/settings?gmail=failed&reason=expired"
     assert await session.scalar(select(Connection)) is None
 
 
-async def test_the_dev_issuer_hands_out_an_expired_state_for_the_e2e_specs(
+async def test_an_expired_state_connects_nothing(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     sign_in(client, await make_user())
@@ -138,7 +140,8 @@ async def test_a_consent_started_on_another_account_is_never_attached_to_it(
     url = await start(client)
     sign_in(client, victim)
     answer = await finish(client, url)
-    assert answer["outcome"] == "failed" and answer["reason"] == "account"
+    assert answer["outcome"] == "failed"
+    assert answer["reason"] == "account"
     assert await session.scalar(select(Connection)) is None
 
     # Without the victim's sign-in there's no way in at all.
@@ -156,7 +159,8 @@ async def test_a_state_works_once(
     assert (await finish(client, url))["outcome"] == "connected"
     await client.delete("/api/connections/gmail")
     answer = await finish(client, url)
-    assert answer["outcome"] == "failed" and answer["reason"] == "used"
+    assert answer["outcome"] == "failed"
+    assert answer["reason"] == "used"
     assert await session.scalar(select(Connection)) is None
 
 
@@ -180,28 +184,38 @@ async def test_a_refused_grant_waits_in_needs_you_until_gmail_is_reconnected(
     outcome = await send_now(session, m.id)
     assert outcome.outcome == "held"
     await session.refresh(m)
-    assert m.status == "approved" and m.due_at is not None and m.due_at > datetime.now(UTC)
+    assert m.status == "approved"
+    assert m.due_at is not None
+    assert m.due_at > datetime.now(UTC)
     assert setup.connection is not None
     await session.refresh(setup.connection)
-    assert setup.connection.status == "failed" and setup.connection.failure
+    assert setup.connection.status == "failed"
+    assert setup.connection.failure
     needs = (await client.get("/api/needs")).json()
     [group] = [g for g in needs["groups"] if g["key"] == "connections"]
     [item] = group["items"]
     assert item["key"] == "connection:connection:gmail"
-    assert item["data"]["status"] == "failed" and item["data"]["name"] == "Gmail"
+    assert item["data"]["status"] == "failed"
+    assert item["data"]["name"] == "Gmail"
 
     url = await start(client)
     assert (await finish(client, url))["outcome"] == "connected"
-    await session.refresh(setup.connection)
-    assert setup.connection.status == "ok" and setup.connection.failure is None
+    fixed = await session.get(Connection, setup.connection.id, populate_existing=True)
+    assert fixed is not None
+    assert fixed.status == "ok"
+    assert fixed.failure is None
     assert (await client.get("/api/needs/count")).json()["total"] == 0
     [signal] = sent.named("reconnected")
     assert signal.workflow_id == f"mailbox:{setup.connection.id}"
+    # The held email's sequence is told, so it's tried now rather than when its hold runs out.
+    [woken] = sent.named("rules_changed")
+    assert woken.workflow_id == f"candidate:{c.id}"
     m.due_at = datetime.now(UTC)
     await session.commit()
     assert (await send_now(session, m.id)).outcome == "ready"
-    await session.refresh(m)
-    assert m.status == "sent"
+    sent_now = await session.get(Message, m.id, populate_existing=True)
+    assert sent_now is not None
+    assert sent_now.status == "sent"
 
 
 async def test_connecting_gmail_starts_its_mailbox_workflow(
@@ -211,23 +225,18 @@ async def test_connecting_gmail_starts_its_mailbox_workflow(
     url = await start(client)
     assert (await finish(client, url))["outcome"] == "connected"
     [started] = sent.named("MailboxWorkflow")
-    assert started.kind == "start" and started.workflow_id.startswith("mailbox:")
+    assert started.kind == "start"
+    assert started.workflow_id.startswith("mailbox:")
 
 
 async def test_disconnecting_revokes_and_removes_it(
-    client: AsyncClient, make_user: MakeUser, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
 ) -> None:
     setup = await outreach.ready(session, make_user)
     sign_in(client, setup.user)
-    revoked: list[str] = []
-
-    async def revoke(self: object, token: str) -> None:
-        revoked.append(token)
-
-    monkeypatch.setattr(FakeGmail, "revoke", revoke)
     r = await client.delete("/api/connections/gmail")
     assert r.status_code == 204
-    assert revoked == ["fake-refresh-ok"]
+    assert FakeGmail.revoked == ["fake-refresh-ok"]
     assert await session.scalar(select(Connection)) is None
 
 
@@ -235,26 +244,47 @@ async def test_without_google_set_up_the_start_route_says_so(
     client: AsyncClient, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sign_in(client, await make_user())
-    off = Settings(fake_providers=False, google_client_id="", google_client_secret="")
-    monkeypatch.setattr(gmail, "get_settings", lambda: off)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "fake_providers", settings.fake_providers - {"gmail"})
     r = await client.get("/api/connections/gmail/start")
-    assert r.status_code == 503 and r.json()["detail"]["code"] == "gmail_unavailable"
+    assert r.status_code == 503
+    assert r.json()["detail"]["code"] == "gmail_unavailable"
+
+
+async def test_gmail_comes_back_to_the_allowed_web_origin_it_started_on(
+    client: AsyncClient, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_origin = "https://parley-web-x.onrender.com"
+    monkeypatch.setattr(get_settings(), "trusted_origins", (web_origin,))
+    sign_in(client, await make_user())
+    r = await client.get("/api/connections/gmail/start", params={"origin": web_origin})
+    assert r.json()["url"].startswith(f"{web_origin}/connect/gmail?")
+    r = await client.get("/api/connections/gmail/start", params={"origin": "https://evil.example"})
+    assert r.json()["url"].startswith(f"{get_settings().app_url}/connect/gmail?")
 
 
 @respx.mock
 async def test_the_google_adapter_end_to_end(
     client: AsyncClient, make_user: MakeUser, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = Settings(fake_providers=False, google_client_id="cid", google_client_secret="csecret")
-    monkeypatch.setattr(gmail, "get_settings", lambda: real)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "fake_providers", settings.fake_providers - {"gmail"})
+    monkeypatch.setattr(settings, "google_client_id", "cid")
+    monkeypatch.setattr(settings, "google_client_secret", "csecret")
+    monkeypatch.setattr(settings, "trusted_origins", ("https://parley-web-x.onrender.com",))
     sign_in(client, await make_user())
-    url = await start(client)
+    r = await client.get(
+        "/api/connections/gmail/start", params={"origin": "https://parley-web-x.onrender.com"}
+    )
+    url = r.json()["url"]
     parts = urlsplit(url)
     assert f"{parts.scheme}://{parts.netloc}{parts.path}" == gmail.AUTH_URL
     query = parse_qs(parts.query)
-    assert query["client_id"] == ["cid"] and query["access_type"] == ["offline"]
-    assert query["prompt"] == ["consent"] and query["login_hint"] == ["avery@example.com"]
-    assert query["redirect_uri"] == ["http://localhost:8030/connect/gmail"]
+    assert query["client_id"] == ["cid"]
+    assert query["access_type"] == ["offline"]
+    assert query["prompt"] == ["consent"]
+    assert query["login_hint"] == ["avery@example.com"]
+    assert query["redirect_uri"] == ["https://parley-web-x.onrender.com/connect/gmail"]
     assert set(query["scope"][0].split()) == {"openid", "email", *gmail.SCOPES}
 
     token = respx.post(gmail.TOKEN_URL).mock(
@@ -276,9 +306,31 @@ async def test_the_google_adapter_end_to_end(
     )
     assert r.json()["outcome"] == "connected"
     form = parse_qs(token.calls[0].request.content.decode())
-    assert form["grant_type"] == ["authorization_code"] and form["code"] == ["real-code"]
-    assert form["redirect_uri"] == ["http://localhost:8030/connect/gmail"]
+    assert form["grant_type"] == ["authorization_code"]
+    assert form["code"] == ["real-code"]
+    # The code is exchanged with the redirect the consent screen was sent with.
+    assert form["redirect_uri"] == ["https://parley-web-x.onrender.com/connect/gmail"]
     assert form["client_secret"] == ["csecret"]
     row = await session.scalar(select(Connection))
-    assert row is not None and row.handle == "avery.chen@gmail.com"
+    assert row is not None
+    assert row.handle == "avery.chen@gmail.com"
     assert gmail.refresh_token_of(row.secret) == "rt-1"
+
+
+async def test_theres_no_provider_key_to_save(client: AsyncClient, make_user: MakeUser) -> None:
+    sign_in(client, await make_user())
+    assert (await client.get("/api/connections")).json() == []
+    for provider in ("pdl", "apollo", "findymail"):
+        r = await client.put(f"/api/connections/{provider}", json={"key": "a-key-12345678"})
+        assert r.status_code == 405, provider
+
+
+async def test_removing_a_connection_that_isnt_there(
+    client: AsyncClient, make_user: MakeUser
+) -> None:
+    sign_in(client, await make_user())
+    r = await client.delete("/api/connections/gmail")
+    assert r.status_code == 404
+    assert r.json()["detail"]["code"] == "not_found"
+    r = await client.delete("/api/connections/pdl")
+    assert r.status_code == 422

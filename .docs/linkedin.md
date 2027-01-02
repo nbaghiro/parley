@@ -1,10 +1,36 @@
-# LinkedIn: registration and partner applications
+# LinkedIn
 
-Notes for registering Parley with LinkedIn and applying for the APIs we need, written
-2026-12-02. `connections.md` section 5 explains why LinkedIn works this way in the product;
-this doc is the checklist for getting access. Details below come from LinkedIn's developer
-docs as of this date. Partner programmes change, so check each link again before applying.
-Updated 2026-12-05 after the research in `research/people-data/report.md`.
+How LinkedIn works in Parley today, and the checklist for registering with LinkedIn and applying
+for its partner APIs later. The partner details come from LinkedIn's developer docs as of
+2026-12-02, updated 2026-12-05 after the research in `research/people-data/report.md`. Partner
+programmes change, so check each link again before applying.
+
+## LinkedIn in Parley today
+
+On 2027-01-02 Naib decided that connecting a LinkedIn account, and Parley sending and reading
+LinkedIn messages, wait until LinkedIn's permission and a legal review are in place. That
+replaced the 2026-11-29 decision to describe a LinkedIn connection that sends and reads
+messages, and the public site, Security, Privacy and Terms now say LinkedIn is manual. The
+levels below are that later work.
+
+- **Manual steps.** A sequence's LinkedIn step is a connection note or an InMail (`inmail` on
+  the step, chosen on the plan card or in Ground rules). Parley drafts it, and the recruiter
+  opens the profile from the card, copies the text (an InMail a part at a time), sends it from
+  LinkedIn and presses "I sent it". Replies are pasted into the person's sheet with "Add a
+  reply from LinkedIn". InMail credits are the recruiter's own, and Parley doesn't track them.
+- **Always a decision.** A LinkedIn step waits for the recruiter at every autonomy level, even
+  Autopilot, and LinkedIn follow-ups never send on a timer. That also matches the Messages API's
+  consent rules (level 2), so nothing changes in the product if that access is granted.
+- **The limits Parley drafts to:** a note of 200 characters, and an InMail subject of 200
+  characters with a message of 1,900 (`check_text` in `api/app/replies.py`). LinkedIn's help
+  page on invitations says a note "can be up to 200 characters" (checked 2027-01-02), so Parley
+  keeps notes to 200 to fit every account. The InMail figures come from LinkedIn's InMail
+  guidance and several third-party summaries; some summaries give 2,000 for the message, so
+  1,900 is the safer of the two.
+- **No automation of the recruiter's session.** Sending from a personal account through an
+  unofficial integration (Unipile, HeyReach and similar tools) breaches LinkedIn's User
+  Agreement section 8.2 and puts the recruiter's account at risk, and so does scraping profiles
+  with a browser extension. Pin lists Unipile as a subprocessor.
 
 ## What we want, and what LinkedIn allows
 
@@ -56,9 +82,9 @@ Self-serve, so it can be built straight away.
 - In the app's Products tab, add **Sign In with LinkedIn using OpenID Connect**.
 - Scopes: `openid`, `profile`, `email`. The userinfo endpoint returns the member ID, name,
   picture and email.
-- In Parley: an optional "Connect LinkedIn" in Settings that stores the member ID on a
-  `linkedin` connection row. It identifies the recruiter's account now, and the Messages API
-  connection reuses it later.
+- In Parley, once connecting LinkedIn is allowed: an optional "Connect LinkedIn" in Settings
+  that stores the member ID on a `linkedin` connection row. It identifies the recruiter's
+  account, and the Messages API connection reuses it later.
 
 ## Level 2: Messages API
 
@@ -121,6 +147,8 @@ through the front door, which makes it the level most worth the effort.
 
 ## Order of work
 
+All of this waits for LinkedIn's permission and the legal review (LinkedIn in Parley today).
+
 1. Company Page and developer app.
 2. Build Sign In with LinkedIn (level 1).
 3. Decide whether Parley posts jobs to LinkedIn; if yes, start the partner conversation for Job
@@ -137,6 +165,8 @@ Record each step here as it happens: date, who we spoke to, what was submitted, 
 
 ## Sources
 
+- [Personalize invitations to connect](https://www.linkedin.com/help/linkedin/answer/46662)
+- [Improve InMail response rates: keep readability in mind](https://business.linkedin.com/sales-solutions/resources/improve-inmail-response-rates/keep-readability-in-mind)
 - [Getting access to LinkedIn APIs](https://learn.microsoft.com/en-us/linkedin/shared/authentication/getting-access)
 - [Messages API](https://learn.microsoft.com/en-us/linkedin/shared/integrations/communications/messages)
 - [Recruiter System Connect overview](https://learn.microsoft.com/en-au/linkedin/talent/recruiter-system-connect)

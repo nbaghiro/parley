@@ -1,4 +1,4 @@
-"""Brief parsing (`.docs/agent-runtime.md` section 4.4): a job description in, a search brief
+"""Brief parsing (`.docs/agents.md` section 4.4): a job description in, a search brief
 out.
 
 One structured call returns a `BriefDraft`, and `apply_draft` writes it into the search's
@@ -13,8 +13,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, Usage
-from app.shapes import Brief, Criteria, Role, RubricLine, Source, dump
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
+from app.shapes import OBJECTIVE_MAX, RUBRIC_MAX, Brief, Criteria, Role, RubricLine, Source, dump
 
 PROMPT = (Path(__file__).parent / "prompts" / "brief.md").read_text(encoding="utf-8")
 DRAFTED = ("role", "objective", "criteria", "rubric", "line")
@@ -25,9 +26,9 @@ class BriefDraft(BaseModel):
 
     title: str = Field(description="A short name for the search")
     role: Role
-    objective: str
+    objective: str = Field(max_length=OBJECTIVE_MAX)
     criteria: Criteria
-    rubric: list[RubricLine]
+    rubric: list[RubricLine] = Field(max_length=RUBRIC_MAX)
     line: int = Field(description="The fit score needed to be proposed, 0 to 100")
 
 
@@ -65,7 +66,7 @@ def apply_draft(current: Brief, draft: BriefDraft, source: Source) -> Applied:
     written: list[str] = []
     kept: list[str] = []
     for section in DRAFTED:
-        if raw[section].get("by") == "you":
+        if getattr(current, section).by == "you":
             kept.append(section)
             continue
         raw[section] = {"value": drafted[section], "by": "parley", "at": at}

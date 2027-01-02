@@ -47,11 +47,15 @@ line-length = 100
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF", "SIM"]
+select = [
+    "E", "F", "I", "UP", "B", "ASYNC", "RUF", "SIM", "C4", "PIE", "RET", "PTH", "PERF", "ERA",
+    "PT", "ISC", "TID", "SLF", "LOG", "G", "PGH", "T20", "ANN",
+]
 
 [tool.mypy]
 python_version = "3.13"
 strict = true
+warn_unreachable = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
@@ -63,13 +67,17 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "../scripts"]
 # The migration tests build databases of their own, so they run as their own tier
 # (`make test-migrations` passes `-m migrations`, which overrides this).
-addopts = ["-m", "not migrations"]
+addopts = ["-m", "not migrations", "--strict-markers"]
+xfail_strict = true
+# A test still running after five minutes prints every thread's stack, so a hang in CI says where.
+faulthandler_timeout = 300
+filterwarnings = ["error"]
 markers = ["migrations: the migration tier (tests/migrations), run by make test-migrations"]
 
-# Coverage for `make test-api` (.docs/testing-plan.md section 3.3). Branch coverage over app/,
+# Coverage for `make test-api` (.docs/testing.md, Coverage). Branch coverage over app/,
 # leaving out the entry points the unit tier can't reach: the live model smoke test runs only as
 # `make smoke-llm`, and the worker's main and the schema export are booted by `make image-check`
 # and `make gen-api`. SQLAlchemy's async engine runs queries in greenlets, so coverage follows

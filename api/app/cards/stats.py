@@ -1,4 +1,4 @@
-"""The `stats` card (plan section 5): the funnel, the reply rate and a 12-day trend.
+"""The `stats` card (`.docs/product.md`, Cards): the funnel, the reply rate and a 12-day trend.
 
 Ref: `search:<id>` for one search, or `user:<id>` for the recruiter's open searches together,
 which also lists each search on a row of its own (the Today table in the design). The numbers
@@ -6,20 +6,18 @@ are derived on every load (`app.stats`), so the card is never stale. It has no a
 """
 
 import uuid
-from datetime import date, datetime
-from typing import Any, Literal
+from datetime import UTC, date, datetime
+from typing import Literal
 
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import stats
-from app.cards.base import CardData, CardNotFound, Ref, key_of
-from app.shapes import Rules
-from app.tables import Search, User
+from app.cards.base import Action, CardData, Ref, card_search, key_of, ref_uuid
+from app.refusals import CardNotFound
+from app.tables import Json, Search, SearchStatus, User
 
 TYPE = "stats"
-SearchStatus = Literal["draft", "running", "paused", "closed"]
 
 
 class FunnelOut(BaseModel):
@@ -93,28 +91,17 @@ def funnel_out(f: stats.Funnel) -> FunnelOut:
 async def _scope(
     session: AsyncSession, user: User, ref: Ref
 ) -> tuple[Literal["search", "user"], list[Search]]:
-    try:
-        ident = uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
-    if ref.kind == "user":
-        if ident != user.id:
-            raise CardNotFound
-        return "user", await stats.open_searches(session, user.id)
     if ref.kind == "search":
-        search = await session.scalar(
-            select(Search).where(Search.id == ident, Search.user_id == user.id)
-        )
-        if search is None:
-            raise CardNotFound
-        return "search", [search]
-    raise CardNotFound
+        return "search", [await card_search(session, user, ref_uuid(ref, "search"))]
+    if ref_uuid(ref, "user") != user.id:
+        raise CardNotFound
+    return "user", await stats.open_searches(session, user.id)
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> StatsCard:
     scope, searches = await _scope(session, user, ref)
-    tz = Rules.model_validate(user.rules).quiet_hours.tz
-    now = datetime.now().astimezone()
+    tz = user.rules.quiet_hours.tz
+    now = datetime.now(UTC)
     found = await stats.for_searches(session, user.id, searches, tz, now)
     numbers = found.total
     search = searches[0] if scope == "search" else None
@@ -153,9 +140,9 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> StatsCard:
     )
 
 
-def view(card: StatsCard) -> dict[str, Any]:
+def view(card: StatsCard) -> Json:
     """What the Planner's `read_stats` tool returns: the card's numbers, without its key."""
     return card.model_dump(mode="json", exclude={"key", "ref", "type"})
 
 
-ACTIONS: dict[str, Any] = {}
+ACTIONS: dict[str, Action] = {}

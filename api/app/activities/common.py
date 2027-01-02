@@ -1,6 +1,6 @@
 """Activities every workflow uses, and the helpers behind them.
 
-- `post_update`: Parley posts in a thread on its own (`.docs/agent-runtime.md` section 3.4),
+- `post_update`: Parley posts in a thread on its own (`.docs/agents.md` section 3.4),
   through `app.turns.write_turn`, keyed so a retried activity posts once.
 - `set_next_step`: mirrors what a candidate workflow is waiting for into
   `candidate.next_step`, the line the web app shows.
@@ -17,8 +17,9 @@ from email.utils import format_datetime, formataddr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
-from app import crypto, outreach
+from app import crypto, outreach, sending, turns
 from app.activity import record
 from app.db import get_sessionmaker
 from app.providers.gmail import GmailError, gmail_client, refresh_token_of
@@ -43,8 +44,6 @@ async def post(
     key: str,
 ) -> Turn:
     """Post an update in the thread, once per key."""
-    from app import turns
-
     return await turns.write_turn(
         session,
         user_id=user_id,
@@ -79,14 +78,22 @@ async def _keyed(session: AsyncSession, user_id: uuid.UUID, verb: str, key: str)
     return found is not None
 
 
-async def emailed(session: AsyncSession, user_id: uuid.UUID, key: str) -> bool:
-    return await _keyed(session, user_id, "recruiter.emailed", key)
+class NotInSentYet(ApplicationError):
+    """A note an earlier attempt gave Gmail isn't in Sent yet: look again, never send again."""
 
 
 def recruiter_message_id(user_id: uuid.UUID, key: str, sender: str) -> str:
     """The Message-ID of the note for `key`: the same on every attempt, so a retry can look for
     it in the Sent folder."""
     return outreach.header_id(uuid.uuid5(uuid.NAMESPACE_URL, f"{user_id}:{key}"), sender)
+
+
+def _attempt_time() -> datetime:
+    """When this try runs: a retried activity's own scheduled time, which is the workflow's
+    clock, so `LOOK_AGAIN` is measured the way its retries are spaced."""
+    if activity.in_activity() and activity.info().attempt > 1:
+        return activity.info().current_attempt_scheduled_time
+    return datetime.now(UTC)
 
 
 async def email_recruiter(
@@ -97,9 +104,10 @@ async def email_recruiter(
     brief). Commits.
 
     Two-phase like outreach: a `recruiter.emailing` row is committed before Gmail is called.
-    When a retry finds it, Sent is searched for the note's Message-ID first, so a send Gmail
-    took but never confirmed isn't sent again. A failed search raises, to be retried."""
-    if await emailed(session, user.id, key):
+    When a retry finds it, Sent is searched for the note's Message-ID, and the note is never
+    sent again. A failed search, or a miss soon after the attempt, raises to be retried, and a
+    miss `LOOK_AGAIN` after it gives up."""
+    if await _keyed(session, user.id, "recruiter.emailed", key):
         return True
     connection = await session.scalar(
         select(Connection).where(
@@ -116,14 +124,26 @@ async def email_recruiter(
     except crypto.Unsealable:
         return False
     rfc_id = recruiter_message_id(user.id, key, connection.handle)
-    if await _keyed(session, user.id, "recruiter.emailing", key):
+    tried_at = await session.scalar(
+        select(Activity.created_at).where(
+            Activity.user_id == user.id,
+            Activity.verb == "recruiter.emailing",
+            Activity.data["key"].astext == key,
+        )
+    )
+    if tried_at is not None:
         if await gmail.find_sent(token, mailbox=connection.handle, rfc_id=rfc_id) is not None:
             return await _sent(session, user, key)
-    else:
-        await record(
-            session, user_id=user.id, actor="system", verb="recruiter.emailing", data={"key": key}
-        )
-        await session.commit()
+        # Gmail's search can trail a send, so a miss soon after the attempt is looked at again.
+        # Still missing `LOOK_AGAIN` later, it's given up rather than risk a second note.
+        if _attempt_time() - tried_at < sending.LOOK_AGAIN:
+            raise NotInSentYet("The note isn't in Sent yet; looking again.")
+        log.warning("a note to the recruiter (%s) may not have gone: it isn't in Sent", key)
+        return False
+    await record(
+        session, user_id=user.id, actor="system", verb="recruiter.emailing", data={"key": key}
+    )
+    await session.commit()
     email = EmailMessage(policy=outreach.SEND_POLICY)
     email["From"] = formataddr(("Parley", connection.handle))
     email["To"] = formataddr((outreach.one_line(user.name), user.email))

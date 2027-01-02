@@ -9,8 +9,9 @@ Actions: `approve`, `skip` and `undo` (back to waiting), each refused with a rea
 stage doesn't allow it. `resolve` marks a hand-off handled. `log_reply {body}` records a reply
 the person sent on LinkedIn, which Parley can't read. `pause` and `resume` hold or release
 everything for this one person, and `send_now` sends what's next without waiting for its day or
-the grace period (the daily limit and quiet hours still apply). `cancel` stops an approved email
-that's waiting to go (its day, or the grace period) and puts it back as a draft to approve.
+the grace period. The daily limit and quiet hours still apply, so it's refused (and not offered)
+while either would hold the email. `cancel` stops an approved email that's waiting to go (its
+day, or the grace period) and puts it back as a draft to approve.
 `take_over`: the recruiter writes to this person from now on. Whatever Parley had waiting is
 cancelled and they're handed over.
 """
@@ -22,26 +23,37 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import candidates, decisions, outreach, replies, scoring, signals, status
+from app import (
+    addresses,
+    candidates,
+    checks,
+    decisions,
+    drafts,
+    outreach,
+    replies,
+    scoring,
+    signals,
+    status,
+)
 from app.activity import record
 from app.cards import draft as draft_card
 from app.cards import reply as reply_card
-from app.cards.base import ActionRefused, Args, BadArgs, CardData, CardNotFound, Ref, key_of
-from app.cards.people import Reach, SearchStatus, Stage, reach_of
-from app.shapes import Brief, NextStep, Origin, Profile, Rules, effective_rules
-from app.stage import MOVES, set_stage
-from app.tables import Candidate, Message, Person, Search, User
+from app.cards.base import Args, CardData, Ref, key_of, ref_uuid
+from app.cards.people import Reach, left_out, reach_of
+from app.people import elsewhere
+from app.refusals import ActionRefused, BadArgs
+from app.shapes import NextStep, Origin, Profile, VerdictResult, effective_rules
+from app.stage import CONTACTED, IN_OUTREACH, MOVES, set_stage
+from app.tables import Candidate, DoNotContact, Message, Person, Search, SearchStatus, Stage, User
 
 TYPE = "person"
-# Stages where Parley has something to send or is waiting on the person.
-SENDING_STAGES = ("approved", "contacted", "replied", "interested")
 
 
 class VerdictLine(BaseModel):
     line: str
     weight: int
     # Null when this rubric line hasn't been scored for the person.
-    result: Literal["met", "partial", "missed"] | None
+    result: VerdictResult | None
     evidence: str
 
 
@@ -63,11 +75,12 @@ class PersonCard(CardData):
     reach: Reach
     origin: Origin
     # Never contact: why, or null.
-    do_not_contact: Literal["opted_out", "bounced", "complained", "by_you"] | None
+    do_not_contact: DoNotContact | None
     next_step: NextStep | None
-    # The next step in words, in the recruiter's time zone: "Follow-up sends Thu 9:00 unless
-    # Priya replies".
+    # The next step in words, in the recruiter's time zone: "Follow-up to Priya sends Thu 9:00 AM
+    # unless Priya replies".
     next_step_line: str
+    # They're paused, their search is, or everything is (`candidates.is_paused`).
     paused: bool
     # The approved email waiting to go (its day or the grace period), which `cancel` stops.
     waiting_message_id: str | None
@@ -94,9 +107,15 @@ def ref_of(candidate: Candidate) -> str:
 
 
 async def _owned(session: AsyncSession, user: User, ref: Ref) -> tuple[Candidate, Person, Search]:
-    if ref.kind != "candidate":
-        raise CardNotFound
-    return await candidates.owned(session, user, ref.id)
+    return await candidates.owned(session, user, ref_uuid(ref, "candidate"))
+
+
+async def _locked(session: AsyncSession, user: User, ref: Ref) -> tuple[Candidate, Person, Search]:
+    """The candidate with their row held (`candidates.lock`), so what an action checks next
+    is what the action before it left."""
+    c, p, s = await _owned(session, user, ref)
+    await candidates.lock(session, [c.id])
+    return c, p, s
 
 
 async def waiting_message(session: AsyncSession, c: Candidate) -> Message | None:
@@ -116,14 +135,16 @@ async def waiting_message(session: AsyncSession, c: Candidate) -> Message | None
 
 
 async def something_to_send(
-    session: AsyncSession, c: Candidate, s: Search, user: User | None, waiting: Message | None
+    session: AsyncSession, c: Candidate, s: Search, user: User, waiting: Message | None
 ) -> bool:
     """Whether Send now has anything to act on: an approved email waiting, a sequence step
-    not yet drafted, or the check-in a "not now" reply asked for."""
+    not yet drafted, or the check-in a "not now" reply asked for. The intro is drafted as soon
+    as someone is approved, so when the recruiter approves it first (Review everything, Approve
+    intros, or a LinkedIn intro) there's nothing to bring forward until it's written."""
     if waiting is not None:
         return True
     if c.stage in ("approved", "contacted"):
-        rules = effective_rules(user.rules if user else {}, s.rules)
+        rules = effective_rules(user.rules, s.rules)
         held = await session.scalar(
             select(Message.id)
             .where(
@@ -133,7 +154,14 @@ async def something_to_send(
             )
             .limit(1)
         )
-        return held is None and await outreach.sent_steps(session, c.id) < len(rules.sequence)
+        if held is not None:
+            return False
+        n = await outreach.sent_steps(session, c.id)
+        if n >= len(rules.sequence):
+            return False
+        if n > 0:
+            return True
+        return rules.sequence[0].channel == "email" and drafts.gate_for(rules, 0) == "approve"
     if c.stage == "replied":
         latest = await session.scalar(
             select(Message.intent)
@@ -149,9 +177,9 @@ def _can_take_over(c: Candidate, open_search: bool) -> bool:
     return open_search and "handed_off" in MOVES[c.stage] and c.stage != "new"
 
 
-async def card(session: AsyncSession, c: Candidate, p: Person, s: Search) -> PersonCard:
-    brief = Brief.model_validate(s.brief)
-    verdicts = scoring.verdicts_of(c.verdicts)
+async def card(session: AsyncSession, user: User, c: Candidate, p: Person, s: Search) -> PersonCard:
+    brief = s.brief
+    verdicts = c.verdicts
     scored = scoring.score(c.stage, c.verdicts, brief)
     open_ = await decisions.open_for(session, user_id=c.user_id, candidate_id=c.id)
     person_d = next((d for d in open_ if d.kind == "person"), None)
@@ -160,11 +188,13 @@ async def card(session: AsyncSession, c: Candidate, p: Person, s: Search) -> Per
     ref = ref_of(c)
     open_search = s.status != "closed"
     stage = c.stage
-    user = await session.get(User, c.user_id)
-    tz = Rules.model_validate(user.rules if user else {}).quiet_hours.tz
-    step = NextStep.model_validate(c.next_step) if c.next_step else None
+    tz = user.rules.quiet_hours.tz
+    step = c.next_step
     waiting = await waiting_message(session, c)
-    working = open_search and stage in SENDING_STAGES
+    working = open_search and stage in IN_OUTREACH
+    # Another search has them: the sheet says which, in place of the next step.
+    held = await elsewhere(session, c, approved=True) if stage in ("new", "skipped") else None
+    out = left_out(user.rules, p) or held is not None
     return PersonCard(
         key=key_of(TYPE, ref),
         ref=ref,
@@ -174,56 +204,60 @@ async def card(session: AsyncSession, c: Candidate, p: Person, s: Search) -> Per
         search_title=s.title,
         search_status=s.status,
         name=p.name,
-        profile=Profile.model_validate(p.profile),
+        profile=p.profile,
         fit=c.fit,
         line=brief.line.value,
-        proposed=scoring.proposed(stage, c.fit, brief.line.value),
+        proposed=scoring.proposed(stage, c.fit, brief.line.value) and not out,
         reason=scored.reason,
         stage=stage,
         verdicts=[
             VerdictLine(line=x.line, weight=x.weight, result=x.result, evidence=x.evidence)
             for x in scoring.lines(verdicts, brief.rubric.value)
         ],
-        reach=reach_of(p),
-        origin=Origin.model_validate(p.origin),
+        reach=reach_of(p, (await addresses.sent_to(session, [c.id])).get(c.id, [])),
+        origin=p.origin,
         do_not_contact=p.do_not_contact,
         next_step=step,
-        next_step_line=status.step_line(step, p.name, tz),
-        paused=c.paused_at is not None,
+        next_step_line=held.note(p.name, tz) if held else status.step_line(step, p.name, tz),
+        paused=candidates.is_paused(user, s, c),
         waiting_message_id=str(waiting.id) if waiting else None,
         decision_id=str(chosen.id) if chosen else None,
         handoff_why=str(handoff_d.payload.get("why") or "") if handoff_d else None,
         created_at=c.created_at,
-        can_approve=open_search
-        and stage in candidates.FROM["approve"]
-        and p.do_not_contact is None,
+        can_approve=open_search and stage in candidates.FROM["approve"] and not out,
         can_skip=open_search and stage in candidates.FROM["skip"],
         can_undo=open_search and stage in candidates.FROM["undo"],
         can_resolve=open_search and handoff_d is not None,
-        can_log_reply=open_search and stage in replies.REPLYABLE_STAGES,
+        can_log_reply=open_search and stage in CONTACTED,
         can_pause=working and c.paused_at is None,
         can_resume=open_search and c.paused_at is not None,
         can_send_now=working
         and s.status == "running"
+        and user.paused_at is None
         and c.paused_at is None
-        and await something_to_send(session, c, s, user, waiting),
+        and await something_to_send(session, c, s, user, waiting)
+        and await held_by_limits(session, user, s) is None,
         can_cancel=open_search and waiting is not None,
         can_take_over=_can_take_over(c, open_search),
     )
 
 
+async def held_by_limits(session: AsyncSession, user: User, s: Search) -> checks.Check | None:
+    """The daily limit or quiet hours would hold an email sent now. Send now doesn't skip
+    them, and the next step already says when it goes, so it isn't offered."""
+    rules = effective_rules(user.rules, s.rules)
+    return await checks.limits(session, user.id, rules, datetime.now(UTC))
+
+
 async def load(session: AsyncSession, user: User, ref: Ref) -> PersonCard:
-    return await card(session, *await _owned(session, user, ref))
+    return await card(session, user, *await _owned(session, user, ref))
 
 
 async def _decide(session: AsyncSession, user: User, ref: Ref, choice: candidates.Choice) -> None:
     c, p, s = await _owned(session, user, ref)
-    why = {
-        "approve": "Approved from their profile",
-        "skip": "Skipped from their profile",
-        "undo": "Moved back from their profile",
-    }[choice]
-    await candidates.decide(session, s, [(c, p)], choice, actor="you", why=why)
+    # The person card is decided from the sheet, Needs you and Approve all alike, so the
+    # activity line names no place.
+    await candidates.decide(session, s, [(c, p)], choice, actor="you")
 
 
 async def approve(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
@@ -239,7 +273,7 @@ async def undo(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
 
 
 async def resolve(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    c, p, s = await _owned(session, user, ref)
+    c, p, s = await _locked(session, user, ref)
     if s.status == "closed":
         raise ActionRefused("This search is closed, so its people can't change.")
     await replies.mark_handoff_done(session, user, c, p)
@@ -254,7 +288,7 @@ async def log_reply(session: AsyncSession, user: User, ref: Ref, args: Args) -> 
 
 
 async def pause(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    c, p, _ = await _owned(session, user, ref)
+    c, p, _ = await _locked(session, user, ref)
     if c.paused_at is not None:
         return
     c.paused_at = datetime.now(UTC)
@@ -271,7 +305,7 @@ async def pause(session: AsyncSession, user: User, ref: Ref, args: Args) -> None
 
 
 async def resume(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    c, p, _ = await _owned(session, user, ref)
+    c, p, _ = await _locked(session, user, ref)
     if c.paused_at is None:
         return
     c.paused_at = None
@@ -291,13 +325,18 @@ async def send_now(session: AsyncSession, user: User, ref: Ref, args: Args) -> N
     c, p, s = await _owned(session, user, ref)
     if s.status != "running":
         raise ActionRefused("The search isn't running, so nothing is sent for it.")
-    if c.stage not in SENDING_STAGES:
+    if user.paused_at is not None:
+        raise ActionRefused("Everything is paused. Resume it first.")
+    if c.stage not in IN_OUTREACH:
         raise ActionRefused(f"There's nothing waiting to go to {p.name}.")
     if c.paused_at is not None:
         raise ActionRefused(f"{p.name} is paused. Resume them first.")
     waiting = await waiting_message(session, c)
-    if not await something_to_send(session, c, s, await session.get(User, c.user_id), waiting):
+    if not await something_to_send(session, c, s, user, waiting):
         raise ActionRefused(f"There's nothing waiting to go to {p.name}.")
+    held = await held_by_limits(session, user, s)
+    if held is not None:
+        raise ActionRefused(held.reason)
     signals.queue(session, signals.candidate_workflow(c.id), "send_now")
 
 
@@ -315,15 +354,18 @@ async def take_over(session: AsyncSession, user: User, ref: Ref, args: Args) -> 
         raise ActionRefused("This search is closed, so its people can't change.")
     reply_d = await decisions.open_one(session, user_id=user.id, kind="reply", candidate_id=c.id)
     if reply_d is not None:
+        # The reply card holds the reply's row first, as its own buttons do.
         await reply_card.take_over(
             session, user, Ref("message", str(reply_d.payload["reply_id"])), {}
         )
         return
+    await candidates.lock(session, [c.id])
     if not _can_take_over(c, True):
         words = {
             "approved": "hasn't been written to yet. Pause or skip them instead",
             "handed_off": "already handed to you",
             "declined": "declined",
+            "bounced": "unreachable at every address",
             "skipped": "skipped",
         }.get(c.stage, "not in a conversation")
         raise ActionRefused(f"{p.name} is {words}.")

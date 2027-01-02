@@ -1,5 +1,5 @@
 """`CandidateWorkflow` (`candidate:{id}`): one person's sequence in one search, from approval to
-a final stage (`.docs/agent-runtime.md` section 2.2).
+a final stage (`.docs/agents.md` section 2.2).
 
 Each turn of the loop reads the candidate from Postgres (`candidate.look`) and does the one
 thing that's next:
@@ -16,16 +16,19 @@ thing that's next:
 
 Every signal only wakes the loop: the workflow re-reads Postgres, so a duplicate or late
 signal finds nothing new. `send_now` is the exception that carries meaning: it skips the wait
-for the next send and its grace period, and it's dropped once nothing is left to send early.
-`rules_changed` (the daily limit or quiet hours changed) also does, for a send held by those
-limits only: it's tried again straight away. Both flags live in the input, so they survive
-continue-as-new. What the
-workflow waits for is mirrored into `candidate.next_step`. A finished workflow is started again
-by the next reply (`app.temporal`), so a person who writes back weeks later is still read.
+for the next send and its grace period (a check-in it brings forward included), and it's
+dropped once nothing is left to send early. `rules_changed` (the daily limit or quiet hours
+changed, or Gmail was connected again) and `resume` also do, for a send held by the limits,
+Gmail or a pause, while it stays approved: it's tried again straight away, since its grace
+period ran before it was held. Text edited since then gets a fresh grace period first. The
+grace period runs from when the workflow first sees the email approved, and a pause doesn't
+stop it, so an email approved while paused goes as soon as Resume is pressed once its grace
+period is up. Both flags live in the input, so they survive continue-as-new. What the workflow
+waits for is mirrored into `candidate.next_step`. A finished workflow is started again by the
+next reply (`app.temporal`), so a person who writes back weeks later is still read.
 """
 
 from datetime import timedelta
-from typing import Any
 
 from temporalio import workflow
 from temporalio.exceptions import ActivityError
@@ -35,7 +38,8 @@ from app.workflows.base import AFTER_FAILURE, AGENT, AGENT_RETRY, QUICK, QUICK_R
 with workflow.unsafe.imports_passed_through():
     from app.activities import candidate as acts
     from app.activities import common
-    from app.shapes import NextStep, dump
+    from app.shapes import NextStep
+    from app.status import first_name
     from app.workflows.shared import (
         CHECK_IN_AFTER,
         MAX_ITERATIONS,
@@ -50,14 +54,10 @@ with workflow.unsafe.imports_passed_through():
         until,
     )
 
-FINAL_STAGES = ("new", "skipped", "declined", "handed_off")
+FINAL_STAGES = ("new", "skipped", "declined", "bounced", "handed_off")
 DRAFTABLE = ("approved", "contacted")
 # Drafts that came back empty in a row before Parley stops trying for this person.
 EMPTY_DRAFTS = 3
-
-
-def first_name(name: str) -> str:
-    return name.split()[0] if name.split() else name
 
 
 @workflow.defn(name="CandidateWorkflow")
@@ -66,54 +66,55 @@ class CandidateWorkflow(Woken):
         super().__init__()
         self._input = CandidateInput(candidate_id="")
 
-    # --- signals: each one wakes the loop ------------------------------------------------
-
     @workflow.signal(name="decided")
-    def decided(self, args: dict[str, Any] | None = None) -> None:
+    def decided(self, args: object = None) -> None:
         self._signal()
 
     @workflow.signal(name="edit")
-    def edit(self, args: dict[str, Any] | None = None) -> None:
+    def edit(self, args: object = None) -> None:
+        # Changed text gets a fresh grace period.
+        self._input.approved_id = None
         self._signal()
 
     @workflow.signal(name="send_now")
-    def send_now(self, args: dict[str, Any] | None = None) -> None:
+    def send_now(self, args: object = None) -> None:
         self._input.send_now = True
         self._signal()
 
     @workflow.signal(name="cancel")
-    def cancel(self, args: dict[str, Any] | None = None) -> None:
+    def cancel(self, args: object = None) -> None:
         self._signal()
 
     @workflow.signal(name="take_over")
-    def take_over(self, args: dict[str, Any] | None = None) -> None:
+    def take_over(self, args: object = None) -> None:
         self._signal()
 
     @workflow.signal(name="stop")
-    def stop(self, args: dict[str, Any] | None = None) -> None:
+    def stop(self, args: object = None) -> None:
         self._signal()
 
     @workflow.signal(name="reply_received")
-    def reply_received(self, args: dict[str, Any] | None = None) -> None:
+    def reply_received(self, args: object = None) -> None:
         self._signal()
 
     @workflow.signal(name="pause")
-    def pause(self, args: dict[str, Any] | None = None) -> None:
+    def pause(self, args: object = None) -> None:
         self._signal()
 
     @workflow.signal(name="resume")
-    def resume(self, args: dict[str, Any] | None = None) -> None:
-        self._signal()
-
-    @workflow.signal(name="rules_changed")
-    def rules_changed(self, args: dict[str, Any] | None = None) -> None:
-        # A send held for quiet hours or the daily limit is tried again now instead of at the
-        # time it was held until. Nothing else skips a grace period.
-        if self._input.held_id is not None:
+    def resume(self, args: object = None) -> None:
+        # A send a pause held had its grace period before it was held: it goes at once.
+        if self._input.held_id is not None and workflow.patched("candidate-resume-sends-held"):
             self._input.retry_send = True
         self._signal()
 
-    # --- the loop ------------------------------------------------------------------------
+    @workflow.signal(name="rules_changed")
+    def rules_changed(self, args: object = None) -> None:
+        # A send held for quiet hours, the daily limit or Gmail is tried again now instead of at
+        # the time it was held until. Nothing else skips a grace period.
+        if self._input.held_id is not None:
+            self._input.retry_send = True
+        self._signal()
 
     @workflow.run
     async def run(self, inp: CandidateInput) -> None:
@@ -125,7 +126,7 @@ class CandidateWorkflow(Woken):
                 if await self._turn():
                     return
             except ActivityError as e:
-                workflow.logger.warning("candidate %s: %s", inp.candidate_id, e.cause or e)
+                workflow.logger.error("candidate %s: %s", inp.candidate_id, e.cause or e)
                 await self._wait(self._input.timing.of(AFTER_FAILURE))
             if workflow.info().is_continue_as_new_suggested():
                 break
@@ -137,10 +138,7 @@ class CandidateWorkflow(Woken):
     async def _show(self, step: NextStep | None) -> None:
         await workflow.execute_activity(
             common.set_next_step,
-            NextStepIn(
-                candidate_id=self._input.candidate_id,
-                next_step=dump(step) if step is not None else None,
-            ),
+            NextStepIn(candidate_id=self._input.candidate_id, next_step=step),
             start_to_close_timeout=QUICK,
             retry_policy=QUICK_RETRY,
         )
@@ -158,6 +156,17 @@ class CandidateWorkflow(Woken):
         )
         if not v.exists:
             return True
+        held = self._input.held_id
+        if (
+            held is not None
+            and (v.pending is None or v.pending.id != held or v.pending.status != "approved")
+            and workflow.patched("candidate-forget-hold-when-unapproved")
+        ):
+            # The held send was cancelled, edited back to a draft or has gone: approved again
+            # later, it waits for its time and grace period like any other.
+            self._input.held_id = None
+        if v.pending is None or v.pending.status != "approved":
+            self._input.approved_id = None
         first = first_name(v.name)
         if v.pending is not None and v.pending.status == "sending":
             # An attempt Gmail never confirmed: settle it before anything else, even when the
@@ -221,11 +230,24 @@ class CandidateWorkflow(Woken):
 
         if v.paused:
             self._input.send_now = False
+            p = v.pending
+            if (
+                p is not None
+                and p.status == "approved"
+                and self._input.approved_id != p.id
+                and workflow.patched("candidate-grace-counts-while-paused")
+            ):
+                # The grace period runs while paused too, so Resume after it sends at once.
+                self._input.approved_id, self._input.approved_seen = p.id, workflow.now()
             await self._show(NextStep(kind="none", label="Paused"))
             await self._recheck()
             return False
 
         if v.decision_id is not None:
+            if workflow.patched("candidate-send-now-ends-at-a-decision"):
+                # Send now got as far as the recruiter: what they approve later gets its grace
+                # period like any approved email.
+                self._input.send_now = False
             await self._show(
                 NextStep(
                     kind="wait_you",
@@ -266,12 +288,18 @@ class CandidateWorkflow(Woken):
             return False
 
         if v.not_now_reply_id is not None and v.not_now_at is not None:
-            at = v.not_now_at + timing.of(CHECK_IN_AFTER)
+            after = timing.of(CHECK_IN_AFTER)
+            if v.check_in_at is not None and workflow.patched("candidate-check-in-local-time"):
+                # The same wall-clock time in the recruiter's zone, across a clock change.
+                after = timing.of(v.check_in_at - v.not_now_at)
+            at = v.not_now_at + after
             if now < at and not self._input.send_now:
                 await self._show(NextStep(kind="check_in", label=f"Check in with {first}", at=at))
                 await self._wait(until(now, at))
                 return False
-            self._input.send_now = False
+            if not (self._input.send_now and workflow.patched("candidate-send-now-checks-in")):
+                # Send now carries on to the check-in it drafts, so that goes at once too.
+                self._input.send_now = False
             await workflow.execute_activity(
                 acts.check_in,
                 ReplyIn(candidate_id=cid, reply_id=v.not_now_reply_id),
@@ -304,12 +332,16 @@ class CandidateWorkflow(Woken):
         if p.status in ("draft", "failed") or p.channel != "email":
             # Nobody is deciding on it (it was held back, or the send failed): ask.
             self._input.asks += 1
-            await workflow.execute_activity(
+            asked = await workflow.execute_activity(
                 acts.ask,
                 AskIn(candidate_id=cid, message_id=p.id, key=f"message:{p.key}:{self._input.asks}"),
                 start_to_close_timeout=QUICK,
                 retry_policy=QUICK_RETRY,
             )
+            if asked is None and workflow.patched("candidate-wait-when-nothing-asked"):
+                # The message changed under the ask. Look again after a signal or the re-read,
+                # not at once: a message the ask can't settle would otherwise loop.
+                await self._recheck()
             return False
 
         if p.needs_guard:
@@ -324,21 +356,40 @@ class CandidateWorkflow(Woken):
             return False
 
         label = f"{p.label} to {first}"
+        step = p.key.startswith("step:")
         early = self._input.send_now
         retry = self._input.retry_send and self._input.held_id == p.id
         self._input.retry_send = False
-        if p.status == "approved" and not early:
+        if not early:
             now = workflow.now()
+            if self._input.approved_id != p.id or self._input.approved_seen is None:
+                self._input.approved_id, self._input.approved_seen = p.id, now
             if p.due_at is not None and now < p.due_at and not retry:
-                await self._show(NextStep(kind="send", label=label, at=p.due_at, message_id=p.id))
+                await self._show(
+                    NextStep(
+                        kind="send", label=label, at=p.due_at, message_id=p.id, until_reply=step
+                    )
+                )
                 await self._wait(until(now, p.due_at))
                 return False
-            # A held send already had its grace period before it was held.
-            if timing.grace > timedelta(0) and not retry:
+            # The grace period runs from the approval, so an email held for a later time (its
+            # day, quiet hours) goes at that time. A held send had its grace period already.
+            grace = timing.grace
+            if workflow.patched("candidate-grace-from-approval"):
+                grace = until(now, self._input.approved_seen + timing.grace)
+            if grace > timedelta(0) and (
+                not retry or workflow.patched("candidate-edit-while-held-gets-grace")
+            ):
                 await self._show(
-                    NextStep(kind="send", label=label, at=now + timing.grace, message_id=p.id)
+                    NextStep(
+                        kind="send",
+                        label=label,
+                        at=now + grace,
+                        message_id=p.id,
+                        until_reply=step,
+                    )
                 )
-                if await self._wait(timing.grace):
+                if await self._wait(grace):
                     # Cancelled, edited or stopped: look again before anything goes.
                     return False
         self._input.send_now = False
@@ -355,6 +406,12 @@ class CandidateWorkflow(Woken):
                 await self._recheck()
                 return False
             self._input.held_id = p.id
-            await self._show(NextStep(kind="send", label=label, at=at, message_id=p.id))
+            if result.check == "paused":
+                # Resuming sends it at once; the time is only when Parley looks again.
+                await self._show(NextStep(kind="none", label="Paused"))
+            else:
+                await self._show(
+                    NextStep(kind="send", label=label, at=at, message_id=p.id, until_reply=step)
+                )
             await self._wait(until(workflow.now(), at))
         return False

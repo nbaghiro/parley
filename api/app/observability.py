@@ -1,4 +1,4 @@
-"""Structured logs and error reporting (plan section 13, M6), for the API and the worker.
+"""Structured logs and error reporting (`.docs/agents.md` section 7), for the API and the worker.
 
 **Logs.** `configure_logging(process)` sends every log record to stdout, one per line. With
 `LOG_FORMAT=json` (the default in production) each line is a JSON object: `ts`, `level`,
@@ -16,8 +16,10 @@ token and, base64 encoded, the candidate's address, so it's written as `/u/{toke
 and a signed file link `/api/files/raw/<token>` as `/api/files/raw/{token}`,
 in the request line and the error line. Both log formatters and Sentry's `before_send` and
 `before_breadcrumb` also replace any `/u/<token>` found in a message, an extra or a URL, so a
-line from another library (httpx, uvicorn) can't carry one out either. The same goes for the
-`neon_auth_session_verifier` in the URL the API fetches to finish a Google sign-in.
+line from another library (httpx, uvicorn) can't carry one out either. The same goes for
+credentials and lookups in a query string (`neon_auth_session_verifier`, `api=`, `key=`,
+`email=` and the like) and for any email address. httpx's own request lines, which carry
+MillionVerifier's key and PDL's lookups in the URL, are logged only at warning and above.
 
 **Errors.** An exception no route handles becomes a 500 with the usual `{code, message}` body
 plus the `request_id`, so the recruiter can quote it, and is logged with its traceback. With
@@ -38,10 +40,12 @@ import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, TextIO
 
+import sentry_sdk
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from sentry_sdk.integrations.logging import LoggingIntegration
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.settings import Settings, get_settings
@@ -55,9 +59,17 @@ _REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,100}$")
 # signed link to a stored file (app.providers.storage, served by /api/files/raw).
 _SECRET_PATH = re.compile(r"^(/u|/api/files/raw)/[^/?#]+")
 _ANY_SECRET_PATH = re.compile(r"(/u|/api/files/raw)/[^/?#\s\"'<>]+")
-# Query parameters that carry a credential: the one-use verifier Neon hands back after Google,
-# which httpx's request log line would otherwise print with the URL.
-_SECRET_QUERY = re.compile(r"(neon_auth_session_verifier)=[^&#\s\"'<>]+")
+# Query parameters that carry a credential or say who a candidate is: Neon's one-use verifier
+# after Google, MillionVerifier's key and the address it checks, PDL's enrich lookups. httpx's
+# request log is quieted (`configure_logging`); this catches a URL logged some other way.
+_SECRET_QUERY = re.compile(
+    r"(?<![\w-])(neon_auth_session_verifier|api|api_key|apikey|key|token|access_token"
+    r"|refresh_token|client_secret|secret|password|email|profile|name|company|phone)"
+    r"=[^&#\s\"'<>]+",
+    re.IGNORECASE,
+)
+# An email address anywhere in a line, URL-encoded or not.
+_EMAIL = re.compile(r"[\w.%+-]+(?:@|%40)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _STANDARD = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime"}
 # Ours, written under their own names above, and uvicorn's terminal-colour copy of the message.
 _SKIP = {"process_name", "request_id", "user_id", "color_message"}
@@ -78,17 +90,17 @@ def safe_path(path: str) -> str:
     return _SECRET_PATH.sub(r"\1/{token}", path)
 
 
-def _scrub(text: Any) -> Any:
-    """`safe_path` applied anywhere inside a string, such as a URL or a log message."""
-    if not isinstance(text, str):
-        return text
+def _scrub_text(text: str) -> str:
+    """`safe_path` applied anywhere inside a string, such as a URL or a log message, with
+    credentials in query strings and email addresses taken out too."""
     # Anywhere, not only at the start: a URL has its host in front. Redacting a `/u/` segment of
     # some other path too costs nothing.
-    return _SECRET_QUERY.sub(r"\1={redacted}", _ANY_SECRET_PATH.sub(r"\1/{token}", text))
+    text = _ANY_SECRET_PATH.sub(r"\1/{token}", text)
+    return _EMAIL.sub("{email}", _SECRET_QUERY.sub(r"\1={redacted}", text))
 
 
-def current() -> RequestContext | None:
-    return _context.get()
+def _scrub(value: object) -> object:
+    return _scrub_text(value) if isinstance(value, str) else value
 
 
 def set_user(user_id: uuid.UUID) -> None:
@@ -96,13 +108,14 @@ def set_user(user_id: uuid.UUID) -> None:
     ctx = _context.get()
     if ctx is not None:
         ctx.user_id = str(user_id)
-    try:
-        import sentry_sdk
+    if sentry_sdk.is_initialized():
+        sentry_sdk.set_user({"id": str(user_id)})
 
-        if sentry_sdk.is_initialized():
-            sentry_sdk.set_user({"id": str(user_id)})
-    except ImportError:  # pragma: no cover - sentry-sdk is a dependency
-        pass
+
+def current_user_id() -> str | None:
+    """The signed-in recruiter of the request this runs in, once sign-in has named them."""
+    ctx = _context.get()
+    return ctx.user_id if ctx else None
 
 
 class ContextFilter(logging.Filter):
@@ -128,7 +141,7 @@ def _install_record_factory() -> None:
     base = logging.getLogRecordFactory()
     stamp = ContextFilter()
 
-    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+    def factory(*args: object, **kwargs: object) -> logging.LogRecord:
         record = base(*args, **kwargs)
         stamp.filter(record)
         return record
@@ -139,11 +152,11 @@ def _install_record_factory() -> None:
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        out: dict[str, Any] = {
+        out: dict[str, object] = {
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname.lower(),
             "logger": record.name,
-            "message": _scrub(record.getMessage()),
+            "message": _scrub_text(record.getMessage()),
             "process": getattr(record, "process_name", _process),
         }
         for key in ("request_id", "user_id"):
@@ -166,7 +179,7 @@ class TextFormatter(logging.Formatter):
         super().__init__("%(asctime)s %(levelname)s %(name)s %(message)s")
 
     def format(self, record: logging.LogRecord) -> str:
-        line = _scrub(super().format(record))
+        line = _scrub_text(super().format(record))
         request_id = getattr(record, "request_id", None)
         return f"{line} [{request_id}]" if request_id else line
 
@@ -177,19 +190,25 @@ def log_format(settings: Settings) -> str:
     return "json" if settings.environment == "production" else "text"
 
 
+class StdoutHandler(logging.StreamHandler[TextIO]):
+    """Ours, so configuring again replaces it rather than adding a second."""
+
+    def __init__(self) -> None:
+        super().__init__(sys.stdout)
+
+
 def configure_logging(process: str, settings: Settings | None = None) -> None:
     """Send every record to stdout in the configured format. Safe to call more than once."""
     global _process
     settings = settings or get_settings()
     _process = process
     _install_record_factory()
-    handler = logging.StreamHandler(sys.stdout)
+    handler = StdoutHandler()
     handler.setFormatter(JsonFormatter() if log_format(settings) == "json" else TextFormatter())
     root = logging.getLogger()
     for existing in list(root.handlers):
-        if getattr(existing, "_parley", False):
+        if isinstance(existing, StdoutHandler):
             root.removeHandler(existing)
-    handler._parley = True  # type: ignore[attr-defined]
     root.addHandler(handler)
     root.setLevel(settings.log_level.upper())
     # uvicorn's own loggers go through ours, so they're JSON too. Its access log repeats what
@@ -199,10 +218,14 @@ def configure_logging(process: str, settings: Settings | None = None) -> None:
         logger.handlers = []
         logger.propagate = True
     logging.getLogger("uvicorn.access").disabled = True
+    # httpx logs every URL it fetches at INFO, and providers put keys and candidates' addresses
+    # in query strings.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 if TYPE_CHECKING:
-    from sentry_sdk._types import DataCollectionUserOptions, Event
+    from sentry_sdk._types import Breadcrumb, BreadcrumbHint, DataCollectionUserOptions, Event, Hint
 
 # What Sentry may collect. The SQLAlchemy, asyncpg and Anthropic integrations switch on by
 # themselves, and by default they record query parameters and model inputs and outputs, which
@@ -225,7 +248,7 @@ PRIVATE: "DataCollectionUserOptions" = {
 _QUERY_DATA = ("db.params", "db.paramstyle", "db.cursor")
 
 
-def private_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any] | None) -> dict[str, Any]:
+def private_breadcrumb(crumb: "Breadcrumb", hint: "BreadcrumbHint | None") -> "Breadcrumb":
     """Keep a query's statement (it has placeholders, not values) and drop anything else, and
     take any unsubscribe token out of the crumb's message and data."""
     if crumb.get("category") == "query" and isinstance(crumb.get("data"), dict):
@@ -237,40 +260,33 @@ def private_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any] | None) -> di
     return crumb
 
 
-def private_event(event: "Event", hint: dict[str, Any] | None) -> "Event":
+def private_event(event: "Event", hint: "Hint | None") -> "Event":
     """Take any unsubscribe token out of the event before it's sent: the request's URL, the
     transaction name, the message and the breadcrumbs (which `private_breadcrumb` already
     cleaned when they were recorded, checked again here in case one came another way)."""
-    _scrub_event(cast(dict[str, Any], event))
-    return event
-
-
-def _scrub_event(event: dict[str, Any]) -> None:
     request = event.get("request")
-    if isinstance(request, dict):
+    if request is not None:
         for key in ("url", "query_string"):
             if key in request:
                 request[key] = _scrub(request[key])
     if "transaction" in event:
-        event["transaction"] = _scrub(event["transaction"])
-    logentry = event.get("logentry")
-    if isinstance(logentry, dict):
-        for key in ("message", "formatted"):
-            if key in logentry:
-                logentry[key] = _scrub(logentry[key])
-        if isinstance(logentry.get("params"), list):
-            logentry["params"] = [_scrub(p) for p in logentry["params"]]
+        event["transaction"] = _scrub_text(event["transaction"])
     if "message" in event:
-        event["message"] = _scrub(event["message"])
+        event["message"] = _scrub_text(event["message"])
+    logentry = event.get("logentry")
+    if logentry is not None:
+        event["logentry"] = {
+            key: [_scrub(p) for p in value] if isinstance(value, list) else _scrub(value)
+            for key, value in logentry.items()
+        }
     crumbs = event.get("breadcrumbs")
-    values = crumbs.get("values") if isinstance(crumbs, dict) else crumbs
-    if isinstance(values, list):
-        for crumb in values:
-            if isinstance(crumb, dict):
-                private_breadcrumb(crumb, None)
+    if isinstance(crumbs, dict):
+        for crumb in crumbs.get("values", []):
+            private_breadcrumb(crumb, None)
     extra = event.get("extra")
-    if isinstance(extra, dict):
+    if extra is not None:
         event["extra"] = {k: _scrub(v) for k, v in extra.items()}
+    return event
 
 
 def configure_errors(process: str, settings: Settings | None = None) -> bool:
@@ -278,9 +294,6 @@ def configure_errors(process: str, settings: Settings | None = None) -> bool:
     settings = settings or get_settings()
     if not settings.sentry_dsn:
         return False
-    import sentry_sdk
-    from sentry_sdk.integrations.logging import LoggingIntegration
-
     sentry_sdk.init(
         dsn=settings.sentry_dsn,
         environment=settings.environment,

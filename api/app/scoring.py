@@ -1,4 +1,5 @@
-"""Fit, proposed and the one-line reason (plan section 4.3). Derived, never stored.
+"""Fit, proposed and the one-line reason. Derived from the verdicts;
+`candidate.fit` keeps a copy, written whenever they're scored or rescored.
 
 A candidate's `verdicts` say, for each rubric line, whether the profile `met` it, met it in part
 (`partial`) or `missed` it, with the evidence. The fit score weighs them by the brief's rubric:
@@ -14,26 +15,15 @@ met counts 1, partial 0.5 and missed 0, so the score runs from 0 to 100.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 
-from app.shapes import Brief, RubricLine, Verdict
+from app.shapes import Brief, RubricLine, Verdict, VerdictResult
+from app.tables import Stage
 
-POINTS = {"met": 1.0, "partial": 0.5, "missed": 0.0}
+POINTS: dict[VerdictResult, float] = {"met": 1.0, "partial": 0.5, "missed": 0.0}
 
 
 def _norm(line: str) -> str:
     return " ".join(line.lower().split())
-
-
-def verdicts_of(raw: Sequence[Any]) -> list[Verdict]:
-    """Read a `candidate.verdicts` column, skipping anything that isn't a verdict."""
-    out: list[Verdict] = []
-    for item in raw:
-        try:
-            out.append(Verdict.model_validate(item))
-        except ValueError:
-            continue
-    return out
 
 
 def fit(verdicts: Sequence[Verdict], rubric: Sequence[RubricLine]) -> int | None:
@@ -54,7 +44,7 @@ def fit(verdicts: Sequence[Verdict], rubric: Sequence[RubricLine]) -> int | None
     return int(earned * 100 / total + 0.5)
 
 
-def proposed(stage: str, score: int | None, line: int) -> bool:
+def proposed(stage: Stage, score: int | None, line: int) -> bool:
     return stage == "new" and score is not None and score >= line
 
 
@@ -64,7 +54,7 @@ class Line:
 
     line: str
     weight: int
-    result: str | None
+    result: VerdictResult | None
     evidence: str
 
 
@@ -118,9 +108,8 @@ class Scored:
     reason: str
 
 
-def score(stage: str, raw_verdicts: Sequence[Any], brief: Brief) -> Scored:
+def score(stage: Stage, verdicts: Sequence[Verdict], brief: Brief) -> Scored:
     """Everything a card derives from one candidate and the search's brief."""
-    verdicts = verdicts_of(raw_verdicts)
     rubric = brief.rubric.value
     value = fit(verdicts, rubric)
     return Scored(

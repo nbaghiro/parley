@@ -1,4 +1,4 @@
-"""Who someone is: the conversation with Neon Auth, held by the API (`.docs/neon-auth-plan.md`).
+"""Who someone is: the conversation with Neon Auth, held by the API (`.docs/auth.md`).
 
 Neon Auth (Better Auth, run by Neon) keeps every account: addresses, passwords, codes, Google
 links and sessions. Parley never stores a password. The browser talks only to the API's own
@@ -33,7 +33,9 @@ verified and keep the stranger's password, which would then sign in. So the firs
 account is proven that way and Parley has no `user` row for it yet (the row is made at the
 first verified sign-in, `app.routes.auth`), `drop_unproven_password` removes the password, ends
 every other session and resets the name. On Neon that's SQL on its `neon_auth` tables, through
-`NEON_AUTH_DATABASE_URL` (or `DATABASE_URL`, when that's the branch Neon Auth runs on).
+`NEON_AUTH_DATABASE_URL` (or `DATABASE_URL`, when that's the branch Neon Auth runs on). An
+owner who proves the address with a reset instead keeps the new password, and `rename` (Better
+Auth's `update-user`) replaces the name sign-up chose.
 """
 
 import asyncio
@@ -46,7 +48,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 from urllib.parse import unquote, urlencode, urlsplit
 
 import httpx
@@ -54,10 +56,10 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.db import get_engine
-from app.settings import get_settings
+from app.settings import engine_options, get_settings
 
 log = logging.getLogger("parley.identity")
 
@@ -77,9 +79,6 @@ STAND_IN_CODE = "000000"
 CODE_TRIES = 3  # wrong codes allowed; the next one spends the code, as on Neon
 CODE_TTL = 300
 JWT_TTL = 15 * 60
-
-
-# --- what the providers raise ----------------------------------------------------------------
 
 
 class IdentityError(Exception):
@@ -170,6 +169,10 @@ class Identity(Protocol):
         `name`. True when there was a password to remove."""
         ...
 
+    async def rename(self, token: str, name: str) -> None:
+        """Set the name of the account `token`'s session belongs to."""
+        ...
+
 
 def normalize_email(value: str) -> str:
     return value.strip().lower()
@@ -177,9 +180,6 @@ def normalize_email(value: str) -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-# --- Neon's own tables -----------------------------------------------------------------------
 
 
 _engines: dict[str, AsyncEngine] = {}
@@ -192,7 +192,9 @@ def neon_auth_engine() -> AsyncEngine:
     if not url:
         return get_engine()
     if url not in _engines:
-        _engines[url] = create_async_engine(url, pool_pre_ping=True, pool_size=2, max_overflow=2)
+        _engines[url] = create_async_engine(
+            **engine_options(url), pool_pre_ping=True, pool_size=2, max_overflow=2
+        )
     return _engines[url]
 
 
@@ -214,7 +216,69 @@ async def delete_neon_auth_user(auth_id: str) -> None:
         raise Unavailable(f"neon_auth couldn't be reached ({type(e).__name__})") from None
 
 
-# --- Neon --------------------------------------------------------------------------------------
+# What `delete_neon_auth_user` and `Neon.drop_unproven_password` do to Neon's tables, by table
+# name in the `neon_auth` schema. A DELETE or UPDATE with a WHERE clause needs SELECT as well.
+NEON_AUTH_GRANTS = {
+    "account": ("SELECT", "DELETE"),
+    "session": ("SELECT", "DELETE"),
+    "user": ("SELECT", "UPDATE", "DELETE"),
+}
+
+
+async def neon_auth_problems(conn: AsyncConnection) -> list[str]:
+    """What this connection's role can't do to the `neon_auth` tables the API edits, one line
+    per table; empty when it can do all of it. Looked up in the catalog, so a missing schema or
+    table, or a schema the role can't use, is reported rather than raised."""
+    pairs = [(table, p) for table, privileges in NEON_AUTH_GRANTS.items() for p in privileges]
+    rows = await conn.execute(
+        text(
+            "select t.name, t.privilege, c.oid is not null, c.oid is not null "
+            "and has_schema_privilege(n.oid, 'USAGE') "
+            "and has_table_privilege(c.oid, t.privilege) "
+            "from unnest(cast(:names as text[]), cast(:privileges as text[])) "
+            "as t(name, privilege) "
+            "left join pg_namespace n on n.nspname = 'neon_auth' "
+            "left join pg_class c on c.relnamespace = n.oid and c.relname = t.name"
+        ),
+        {"names": [t for t, _ in pairs], "privileges": [p for _, p in pairs]},
+    )
+    absent: set[str] = set()
+    missing: set[tuple[str, str]] = set()
+    for name, privilege, exists, granted in rows.all():
+        if not exists:
+            absent.add(name)
+        elif not granted:
+            missing.add((name, privilege))
+    problems: list[str] = []
+    for name, privileges in NEON_AUTH_GRANTS.items():
+        lacking = [p for p in privileges if (name, p) in missing]
+        if name in absent:
+            problems.append(
+                f"neon_auth.\"{name}\" doesn't exist in this database, so it isn't the one "
+                "Neon Auth uses"
+            )
+        elif lacking:
+            problems.append(f'the database role lacks {", ".join(lacking)} on neon_auth."{name}"')
+    return problems
+
+
+async def refuse_without_neon_auth() -> None:
+    """Production startup: raise when the `neon_auth` tables are missing or the role can't
+    change them, since every new account's first sign-in would then answer 503. A database
+    that can't be reached at all is only logged, so a blip doesn't stop the API starting;
+    /api/health reports it."""
+    try:
+        async with neon_auth_engine().connect() as conn:
+            problems = await neon_auth_problems(conn)
+    except (SQLAlchemyError, OSError) as e:
+        log.error("couldn't check the neon_auth tables at startup (%s)", type(e).__name__)
+        return
+    if problems:
+        listed = "\n  - ".join(problems)
+        raise RuntimeError(
+            "Parley's API can't start in production: first sign-ins would fail because of the "
+            f"neon_auth tables in DATABASE_URL (or NEON_AUTH_DATABASE_URL):\n  - {listed}"
+        )
 
 
 @dataclass(frozen=True)
@@ -269,7 +333,7 @@ class Neon:
         method: str,
         path: str,
         *,
-        body: dict[str, Any] | None = None,
+        body: dict[str, str] | None = None,
         params: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> httpx.Response:
@@ -337,7 +401,7 @@ class Neon:
                 expires = _parse_time(data["session"].get("expiresAt"))
         return NewSession(token=cookie.value, expires_at=expires or _now() + timedelta(days=7))
 
-    async def _post(self, path: str, body: dict[str, Any]) -> httpx.Response:
+    async def _post(self, path: str, body: dict[str, str]) -> httpx.Response:
         resp = await self._call("POST", path, body=body)
         if resp.status_code != 200:
             raise self._refuse(resp, path)
@@ -450,8 +514,17 @@ class Neon:
         if token is None:
             return False
         resp = await self._call("POST", "delete-user", body={}, cookies={NEON_SESSION: token})
-        # Neon answers 404: the endpoint isn't enabled (plan section 9).
+        # Neon answers 404: the endpoint isn't enabled (`.docs/auth.md` section 9).
         return resp.status_code == 200
+
+    async def rename(self, token: str, name: str) -> None:
+        # Better Auth's `update-user` answers `{"status": true}` and sets the session cookie
+        # again with the same token, which the caller already holds.
+        resp = await self._call(
+            "POST", "update-user", body={"name": name}, cookies={NEON_SESSION: token}
+        )
+        if resp.status_code != 200:
+            raise self._refuse(resp, "update-user")
 
     async def drop_unproven_password(self, auth_id: str, keep: str, name: str) -> bool:
         # Better Auth keeps the password on the `credential` row of `neon_auth.account`, and
@@ -483,9 +556,6 @@ class Neon:
         except SQLAlchemyError as e:
             raise Unavailable(f"neon_auth couldn't be reached ({type(e).__name__})") from None
         return True
-
-
-# --- the stand-in ------------------------------------------------------------------------------
 
 
 def stand_in_private_key() -> Ed25519PrivateKey:
@@ -751,6 +821,13 @@ class StandIn:
                 del self.sessions[t]
         return True
 
+    async def rename(self, token: str, name: str) -> None:
+        found = self.sessions.get(token)
+        account = self._account_by_id(found.account_id) if found else None
+        if account is None:
+            raise Unavailable("update-user needs a live session")
+        account.name = name
+
     async def delete_user(self, token: str | None, auth_id: str) -> bool:
         account = self._account_by_id(auth_id.removeprefix(STAND_IN_PREFIX))
         if account is None:
@@ -760,9 +837,6 @@ class StandIn:
             if s.account_id == account.id:
                 del self.sessions[t]
         return True
-
-
-# --- which one ---------------------------------------------------------------------------------
 
 
 def app_origin() -> str:

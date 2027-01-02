@@ -39,31 +39,39 @@ doesn't write another.
 
 Rows are created at their stage directly rather than walked through the workflows: this is seed
 data describing a history. What Needs you shows comes from the open decisions seeded with it.
+An account seeded with an open search is marked (`app.reconcile.SEEDED`), so the worker's
+reconcile doesn't start workflows for that history.
 """
 
 import asyncio
+import sys
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import product
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import outreach, scoring, signals
+from app import addresses, morning, outreach, reconcile, scoring, signals
 from app.auth import dev_sub
+from app.cards import needs as needs_card
+from app.cards import stats as stats_card
 from app.db import dispose_engine, get_sessionmaker
 from app.providers import fake_people, gmail, storage
 from app.settings import get_settings
 from app.shapes import (
     Brief,
     By,
+    CardRef,
     CareerItem,
+    Channel,
     Criteria,
     DecisionKind,
     Exclude,
     Footer,
+    Intent,
     NextStep,
     Origin,
     OriginKind,
@@ -72,22 +80,33 @@ from app.shapes import (
     Role,
     RubricLine,
     Rules,
+    SearchRules,
     Section,
     Source,
+    Step,
     Verdict,
-    dump,
 )
+from app.status import first_name
 from app.tables import (
     Activity,
+    Actor,
     Candidate,
+    ClosedReason,
     Connection,
     Decision,
+    Direction,
+    DoNotContact,
+    EmailStatus,
+    Json,
     Message,
+    MessageStatus,
     Person,
     Search,
+    SearchStatus,
     Turn,
     User,
 )
+from app.tables import Stage as CandidateStage
 
 DOMAIN = "example.com"
 
@@ -167,8 +186,8 @@ def _gmail(user: User, address: str) -> Connection:
     )
 
 
-def _origin(kind: OriginKind, days_ago: float) -> Any:
-    return dump(Origin(kind=kind, fetched_at=_now() - timedelta(days=days_ago)))
+def _origin(kind: OriginKind, days_ago: float) -> Origin:
+    return Origin(kind=kind, fetched_at=_now() - timedelta(days=days_ago))
 
 
 PAYMENTS_JD = (
@@ -178,61 +197,62 @@ PAYMENTS_JD = (
 )
 
 
-def _payments_brief(by: By = "parley") -> Any:
+def payments_brief(by: By = "parley") -> Brief:
     at = _now() - timedelta(days=20)
-    return dump(
-        Brief(
-            role=Section[Role](
-                value=Role(
-                    title="Senior Backend Engineer, Payments",
-                    company="Northwind",
-                    location="Toronto or remote in Canada",
-                    level="Senior",
-                    salary="$170k to $195k CAD",
-                ),
-                by=by,
-                at=at,
+    return Brief(
+        role=Section[Role](
+            value=Role(
+                title="Senior Backend Engineer, Payments",
+                company="Northwind",
+                location="Toronto or remote in Canada",
+                level="Senior",
+                salary="$170k to $195k CAD",
             ),
-            objective=Section[str](
-                value="Hire one engineer to own the ledger and payouts services this quarter.",
-                by="parley",
-                at=at,
-            ),
-            criteria=Section[Criteria](
-                value=Criteria(
-                    must=["Payments or ledger systems", "Go or Java", "6+ years backend"],
-                    nice=["Postgres at scale", "Mentoring"],
-                    titles=["Senior Backend Engineer", "Staff Engineer", "Backend Lead"],
-                    locations=["Toronto", "Remote, Canada"],
-                ),
-                by="parley",
-                at=at,
-            ),
-            rubric=Section[list[RubricLine]](
-                value=[
-                    RubricLine(line="Payments or ledger experience", weight=35),
-                    RubricLine(line="Go or Java in production", weight=25),
-                    RubricLine(line="Seniority and scope", weight=25),
-                    RubricLine(line="Location fit", weight=15),
+            by=by,
+            at=at,
+        ),
+        objective=Section[str](
+            value="Hire one engineer to own the ledger and payouts services this quarter.",
+            by="parley",
+            at=at,
+        ),
+        criteria=Section[Criteria](
+            value=Criteria(
+                must=["Payments or ledger systems", "Go or Java", "6+ years backend"],
+                nice=["Postgres at scale", "Mentoring"],
+                titles=[
+                    "Senior Backend Engineer",
+                    "Senior Software Engineer",
+                    "Staff Engineer",
+                    "Backend Lead",
                 ],
-                by="parley",
-                at=at,
+                locations=["Toronto", "Remote, Canada"],
             ),
-            line=Section[int](value=80, by="you", at=at),
-            source=Section[Source](value=Source(kind="paste", text=PAYMENTS_JD)),
-        )
+            by="parley",
+            at=at,
+        ),
+        rubric=Section[list[RubricLine]](
+            value=[
+                RubricLine(line="Payments or ledger experience", weight=35),
+                RubricLine(line="Go or Java in production", weight=25),
+                RubricLine(line="Seniority and scope", weight=25),
+                RubricLine(line="Location fit", weight=15),
+            ],
+            by="parley",
+            at=at,
+        ),
+        line=Section[int](value=80, by="you", at=at),
+        source=Section[Source](value=Source(kind="paste", text=PAYMENTS_JD)),
     )
 
 
-def _brief(title: str, company: str, location: str, must: list[str]) -> Any:
-    return dump(
-        Brief(
-            role=Section[Role](value=Role(title=title, company=company, location=location)),
-            criteria=Section[Criteria](value=Criteria(must=must, titles=[title])),
-            rubric=Section[list[RubricLine]](
-                value=[RubricLine(line=m, weight=100 // len(must)) for m in must]
-            ),
-        )
+def _brief(title: str, company: str, location: str, must: list[str]) -> Brief:
+    return Brief(
+        role=Section[Role](value=Role(title=title, company=company, location=location)),
+        criteria=Section[Criteria](value=Criteria(must=must, titles=[title])),
+        rubric=Section[list[RubricLine]](
+            value=[RubricLine(line=m, weight=100 // len(must)) for m in must]
+        ),
     )
 
 
@@ -245,7 +265,7 @@ class Sketch:
     company: str
     location: str
     years: float
-    stage: str
+    stage: CandidateStage
     score: int
     email: str | None = None
     # Seeded people have a LinkedIn profile unless this says otherwise.
@@ -320,21 +340,24 @@ PAYMENTS_PEOPLE = [
 ]
 
 
-def _profile(p: Sketch) -> Any:
-    return dump(
-        Profile(
-            title=p.title,
-            company=p.company,
-            location=p.location,
-            years=p.years,
-            summary=f"{p.title} at {p.company}, {int(p.years)} years building backend systems.",
-            skills=["Go", "Postgres", "Kafka"] if p.score >= 80 else ["Python", "Django"],
-            career=[
-                CareerItem(**{"from": "2021", "to": None, "title": p.title, "company": p.company}),
-            ],
-        )
+def _profile(p: Sketch) -> Profile:
+    return Profile(
+        title=p.title,
+        company=p.company,
+        location=p.location,
+        years=p.years,
+        summary=f"{p.title} at {p.company}, {int(p.years)} years building backend systems.",
+        skills=["Go", "Postgres", "Kafka"] if p.score >= 80 else ["Python", "Django"],
+        career=[
+            CareerItem(**{"from": "2021", "to": None, "title": p.title, "company": p.company}),
+        ],
     )
 
+
+INTRO_AND_FOLLOW_UP = [
+    Step(day=0, channel="email", label="Intro"),
+    Step(day=4, channel="email", label="Follow-up"),
+]
 
 PAYMENTS_RUBRIC = [
     ("Payments or ledger experience", 35),
@@ -358,7 +381,7 @@ def _results_for(score: int) -> tuple[str, ...]:
     return best
 
 
-def _verdicts(p: Sketch) -> Any:
+def _verdicts(p: Sketch) -> list[Verdict]:
     results = _results_for(p.score)
     evidence = {
         "Payments or ledger experience": {
@@ -382,12 +405,10 @@ def _verdicts(p: Sketch) -> Any:
             "missed": f"Based in {p.location}.",
         },
     }
-    return dump(
-        [
-            Verdict(line=line, result=result, evidence=evidence[line][result])
-            for (line, _), result in zip(PAYMENTS_RUBRIC, results, strict=True)
-        ]
-    )
+    return [
+        Verdict(line=line, result=result, evidence=evidence[line][result])
+        for (line, _), result in zip(PAYMENTS_RUBRIC, results, strict=True)
+    ]
 
 
 def _linkedin(name: str) -> str:
@@ -458,8 +479,8 @@ OUTREACH_PEOPLE = [
         83,
         "elena.petrova@catchall.tallypay.example",
     ),
-    # Approved with an intro waiting, but written to from another search last month, so it
-    # can't be sent from this one.
+    # Approved with an intro waiting, and written to from an earlier search four months ago, past
+    # the 90 days before another search may write to her. Her sheet shows both searches.
     Sketch(
         "Ines Moreau",
         "Senior Backend Engineer",
@@ -557,7 +578,7 @@ async def _user(session: AsyncSession, account: Account, *, rules: Rules) -> Use
         email=account.email,
         name=account.name,
         image=account.image,
-        rules=dump(rules),
+        rules=rules,
         created_at=_now() - timedelta(days=30),
     )
     session.add(user)
@@ -566,8 +587,6 @@ async def _user(session: AsyncSession, account: Account, *, rules: Rules) -> Use
 
 
 class Seed:
-    """Writes one account's rows."""
-
     def __init__(self, session: AsyncSession, user: User) -> None:
         self.session = session
         self.user = user
@@ -575,12 +594,12 @@ class Seed:
     async def search(
         self,
         title: str,
-        brief: Any,
-        status: str,
+        brief: Brief,
+        status: SearchStatus,
         *,
         days_ago: float,
-        rules: dict[str, Any] | None = None,
-        closed_reason: str | None = None,
+        rules: SearchRules | None = None,
+        closed_reason: ClosedReason | None = None,
     ) -> Search:
         at = _now() - timedelta(days=days_ago)
         search = Search(
@@ -588,7 +607,7 @@ class Seed:
             title=title,
             brief=brief,
             status=status,
-            rules=rules or {},
+            rules=rules or SearchRules(),
             closed_reason=closed_reason if status == "closed" else None,
             started_at=at if status != "draft" else None,
             closed_at=_now() - timedelta(days=4) if status == "closed" else None,
@@ -604,9 +623,9 @@ class Seed:
         *,
         email: str | None = None,
         linkedin: str | None = None,
-        profile: Any = None,
-        origin: Any = None,
-        email_status: str = "unknown",
+        profile: Profile | None = None,
+        origin: Origin | None = None,
+        email_status: EmailStatus = "unknown",
     ) -> Person:
         found = None
         if linkedin:
@@ -618,36 +637,38 @@ class Seed:
         person = Person(
             user_id=self.user.id,
             name=name,
-            email=email,
             linkedin=linkedin,
-            profile=profile if profile is not None else {},
-            origin=origin if origin is not None else _origin("paste", 1),
-            email_status=email_status if email else "unknown",
-            email_checked_at=_now() - timedelta(days=1)
-            if email and email_status != "unknown"
-            else None,
+            profile=profile or Profile(),
+            origin=origin or _origin("paste", 1),
         )
         self.session.add(person)
         await self.session.flush()
+        if email:
+            await self.add_email(person, email, email_status)
         return person
+
+    async def add_email(self, person: Person, email: str, status: EmailStatus = "unknown") -> None:
+        row = await addresses.add(self.session, person, email, source=person.origin.kind)
+        assert row is not None
+        row.status = status
+        row.checked_at = _now() - timedelta(days=1) if status != "unknown" else None
 
     async def candidate(
         self,
         search: Search,
         person: Person,
         *,
-        stage: str,
-        verdicts: Any = None,
+        stage: CandidateStage,
+        verdicts: list[Verdict] | None = None,
         days_ago: float = 1,
     ) -> Candidate:
-        brief = Brief.model_validate(search.brief)
-        found = scoring.verdicts_of(verdicts or [])
+        found = verdicts or []
         c = Candidate(
             user_id=self.user.id,
             search_id=search.id,
             person_id=person.id,
-            verdicts=verdicts or [],
-            fit=scoring.fit(found, brief.rubric.value),
+            verdicts=found,
+            fit=scoring.fit(found, search.brief.rubric.value),
             stage=stage,
             created_at=_now() - timedelta(days=days_ago),
         )
@@ -664,8 +685,8 @@ class Seed:
         *,
         kind: OriginKind,
         days_ago: float,
-        stage: str | None = None,
-        email_status: str = "verified",
+        stage: CandidateStage | None = None,
+        email_status: EmailStatus = "verified",
     ) -> tuple[Candidate, Person]:
         person = await self.person(
             p.name,
@@ -683,11 +704,11 @@ class Seed:
     def turn(
         self,
         search: Search | None,
-        speaker: str,
+        speaker: By,
         body: str,
         *,
         ago: timedelta,
-        cards: list[dict[str, str]] | None = None,
+        cards: list[CardRef] | None = None,
     ) -> Turn:
         row = Turn(
             user_id=self.user.id,
@@ -706,12 +727,12 @@ class Seed:
         body: str,
         *,
         days_ago: float,
-        direction: str = "out",
-        status: str = "sent",
+        direction: Direction = "out",
+        status: MessageStatus = "sent",
         key: str | None = None,
-        channel: str = "email",
+        channel: Channel = "email",
         subject_line: str | None = None,
-        intent: str | None = None,
+        intent: Intent | None = None,
         due_at: datetime | None = None,
     ) -> Message:
         at = _now() - timedelta(days=days_ago)
@@ -737,8 +758,12 @@ class Seed:
         self.session.add(row)
         await self.session.flush()
         if sent and not inbound:
-            # As sending does: the person's last contact is the newest thing sent to them.
+            # As sending does: the address it went to, and the person's last contact is the
+            # newest thing sent to them.
             person = await self.session.get(Person, c.person_id)
+            if person is not None and channel == "email":
+                first = addresses.first_choice(person.emails, _now())
+                row.address = first.email if first else None
             if person is not None and (
                 person.last_contacted_at is None or person.last_contacted_at < at
             ):
@@ -752,7 +777,7 @@ class Seed:
         search: Search,
         candidate: Candidate,
         message: Message | None = None,
-        payload: dict[str, Any] | None = None,
+        payload: Json | None = None,
         key: str | None = None,
         ago: timedelta = timedelta(hours=1),
     ) -> Decision:
@@ -775,19 +800,17 @@ class Seed:
         self.session.add(row)
         await self.session.flush()
         if kind != "person":
-            candidate.next_step = dump(
-                NextStep(
-                    kind="wait_you",
-                    label="Waiting for you",
-                    decision_id=str(row.id),
-                    message_id=str(message.id) if message else None,
-                )
+            candidate.next_step = NextStep(
+                kind="wait_you",
+                label="Waiting for you",
+                decision_id=str(row.id),
+                message_id=str(message.id) if message else None,
             )
         return row
 
     async def propose_all(self, search: Search, people: list[Candidate]) -> int:
         """A person decision for every new candidate at or above the line."""
-        line = Brief.model_validate(search.brief).line.value
+        line = search.brief.line.value
         asked = 0
         for c in people:
             if scoring.proposed(c.stage, c.fit, line):
@@ -799,10 +822,10 @@ class Seed:
         self,
         verb: str,
         *,
-        actor: str = "you",
+        actor: Actor = "you",
         search: Search | None = None,
         candidate: Candidate | None = None,
-        data: dict[str, Any] | None = None,
+        data: Json | None = None,
         ago: timedelta = timedelta(),
     ) -> None:
         self.session.add(
@@ -817,7 +840,7 @@ class Seed:
             )
         )
 
-    def do_not_contact(self, person: Person, reason: str, *, days_ago: float = 2) -> None:
+    def do_not_contact(self, person: Person, reason: DoNotContact, *, days_ago: float = 2) -> None:
         person.do_not_contact = reason
         person.do_not_contact_at = _now() - timedelta(days=days_ago)
         person.delete_after = None
@@ -829,7 +852,7 @@ class Seed:
             "parley",
             "Here's the plan. Change anything before I start.",
             ago=ago - timedelta(minutes=1),
-            cards=[{"type": "plan", "ref": f"search:{search.id}"}],
+            cards=[CardRef(type="plan", ref=f"search:{search.id}")],
         )
 
 
@@ -849,7 +872,7 @@ async def _seed_drafting(session: AsyncSession, account: Account) -> None:
     user = await _user(session, account, rules=rules)
     seed = Seed(session, user)
     search = await seed.search(
-        "Senior Backend Engineer, Payments", _payments_brief(), "draft", days_ago=0.01
+        "Senior Backend Engineer, Payments", payments_brief(), "draft", days_ago=0.01
     )
     seed.plan_turns(search, ago=timedelta(minutes=12))
     seed.activity("search.created", search=search, ago=timedelta(minutes=12))
@@ -862,7 +885,7 @@ async def _seed_started(session: AsyncSession, account: Account) -> None:
     user = await _user(session, account, rules=rules)
     seed = Seed(session, user)
     search = await seed.search(
-        "Senior Backend Engineer, Payments", _payments_brief(), "running", days_ago=0.03
+        "Senior Backend Engineer, Payments", payments_brief(), "running", days_ago=0.03
     )
     seed.plan_turns(search, ago=timedelta(minutes=40))
     seed.turn(search, "you", "Looks good, start it.", ago=timedelta(minutes=30))
@@ -895,15 +918,10 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
     fake_people.set_mode(user.id, "on")
     payments = await seed.search(
         "Senior Backend Engineer, Payments",
-        _payments_brief(),
+        payments_brief(),
         "running",
         days_ago=21,
-        rules={
-            "sequence": [
-                {"day": 0, "channel": "email", "label": "Intro"},
-                {"day": 4, "channel": "email", "label": "Follow-up"},
-            ]
-        },
+        rules=SearchRules(sequence=INTRO_AND_FOLLOW_UP),
     )
     designer = await seed.search(
         "Staff Product Designer",
@@ -921,7 +939,7 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
     people: dict[str, Candidate] = {}
     for i, p in enumerate(PAYMENTS_PEOPLE):
         # Sofia's hand-off waits on Sam, so she's still `replied` until he marks it handled.
-        stage = "replied" if p.name == "Sofia Rossi" else None
+        stage: CandidateStage | None = "replied" if p.name == "Sofia Rossi" else None
         c, _ = await seed.sketch(
             payments, p, kind="pdl" if i % 3 else "export", days_ago=20 - i, stage=stage
         )
@@ -930,7 +948,7 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
     victor = await seed.person(
         "Victor Lim",
         linkedin=_linkedin("Victor Lim"),
-        profile=dump(Profile(title="Senior Backend Engineer", company="Quill")),
+        profile=Profile(title="Senior Backend Engineer", company="Quill"),
         origin=_origin("paste", 0.05),
     )
     await seed.candidate(payments, victor, stage="new", days_ago=0.04)
@@ -941,7 +959,7 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
         found = await seed.person(
             name,
             linkedin=_linkedin(name),
-            profile=dump(Profile(title=title, location="Toronto")),
+            profile=Profile(title=title, location="Toronto"),
             origin=_origin("paste", 12),
         )
         await seed.candidate(designer, found, stage="new", days_ago=12)
@@ -994,9 +1012,10 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
         key="step:1",
         subject_line=f"Re: {INTRO}",
     )
-    tomas.next_step = dump(
-        NextStep(kind="wait_reply", label="Waiting for a reply", at=_now() + timedelta(days=5))
+    tomas.next_step = NextStep(
+        kind="wait_reply", label="Waiting for a reply", at=_now() + timedelta(days=5)
     )
+
     # Hannah asked about pay, which Sam answers himself: an answer drafted for him to send.
     await seed.message(
         hannah,
@@ -1105,21 +1124,21 @@ async def _seed_active(session: AsyncSession, account: Account) -> None:
         "parley",
         "I scored 38 people overnight. These two clear your fit line.",
         ago=timedelta(hours=3),
-        cards=[{"type": "people", "ref": f"search:{payments.id}:proposed"}],
+        cards=[CardRef(type="people", ref=f"search:{payments.id}:proposed")],
     )
     seed.turn(
         payments,
         "parley",
         "Hannah asked about the salary range. Here's an answer to check before it goes.",
         ago=timedelta(days=0.05),
-        cards=[{"type": "reply", "ref": f"message:{hannah_reply.id}"}],
+        cards=[CardRef(type="reply", ref=f"message:{hannah_reply.id}")],
     )
 
     ethan = await session.scalar(
         select(Person).where(Person.user_id == user.id, Person.name == "Ethan Brooks")
     )
     assert ethan is not None
-    ethan.email = "ethan.brooks@example.com"
+    await seed.add_email(ethan, "ethan.brooks@example.com")
     seed.do_not_contact(ethan, "opted_out")
     bounced = await seed.person(
         "Bounced Address", email="bounced.address@example.com", origin=_origin("paste", 9)
@@ -1161,19 +1180,14 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
     session.add(_gmail(user, account.email))
     search = await seed.search(
         "Senior Backend Engineer, Payments",
-        _payments_brief(),
+        payments_brief(),
         "running",
         days_ago=5,
-        rules={
-            "sequence": [
-                {"day": 0, "channel": "email", "label": "Intro"},
-                {"day": 4, "channel": "email", "label": "Follow-up"},
-            ]
-        },
+        rules=SearchRules(sequence=INTRO_AND_FOLLOW_UP),
     )
     people: dict[str, Candidate] = {}
     for i, p in enumerate(OUTREACH_PEOPLE):
-        verified = (
+        verified: EmailStatus = (
             "verified" if p.name in ("Daniel Reyes", "Tomás Alvarez", "Ines Moreau") else "unknown"
         )
         c, _ = await seed.sketch(
@@ -1185,26 +1199,31 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
     ines = people["Ines Moreau"]
     intro = "Senior Backend Engineer, Payments at Northwind"
 
-    # An earlier search, closed, in which Ines was written to three weeks ago.
+    # An earlier search, closed, in which Ines was written to four months ago.
     earlier = await seed.search(
         "Backend Engineer, Ledger",
         _brief("Backend Engineer", "Northwind", "Toronto", ["Ledger systems", "Python"]),
         "closed",
-        days_ago=40,
+        days_ago=150,
         closed_reason="cancelled",
+    )
+    seed.plan_turns(
+        earlier,
+        ago=timedelta(days=150),
+        jd="Backend Engineer at Northwind in Toronto. Ledger systems and Python.",
     )
     ines_person = await session.get(Person, ines.person_id)
     assert ines_person is not None
-    ines_before = await seed.candidate(earlier, ines_person, stage="contacted", days_ago=35)
+    ines_before = await seed.candidate(earlier, ines_person, stage="contacted", days_ago=140)
     await seed.message(
         ines_before,
         "Hi Ines,\n\nI'm hiring a backend engineer for Northwind's ledger team. Would you be "
         "open to a short call?\n\nCasey",
-        days_ago=21,
+        days_ago=120,
         key="step:0",
         subject_line="Backend Engineer, Ledger at Northwind",
     )
-    ines_person.last_contacted_at = _now() - timedelta(days=21)
+    ines_person.last_contacted_at = _now() - timedelta(days=120)
 
     daniel_intro = await seed.message(
         daniel,
@@ -1243,14 +1262,13 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
         subject_line=f"Re: {intro}",
         due_at=_now() + timedelta(days=2),
     )
-    tomas.next_step = dump(
-        NextStep(
-            kind="send",
-            label="Follow-up to Tomás",
-            at=_now() + timedelta(days=2),
-            message_id=str(tomas_follow_up.id),
-        )
+    tomas.next_step = NextStep(
+        kind="send",
+        label="Follow-up to Tomás",
+        at=_now() + timedelta(days=2),
+        message_id=str(tomas_follow_up.id),
     )
+
     ines_intro = await seed.message(
         ines,
         "Hi Ines,\n\nI'm hiring a senior backend engineer for Northwind's payments team. Your "
@@ -1270,7 +1288,7 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
         "parley",
         "I scored 9 people. These five clear your fit line.",
         ago=timedelta(days=4),
-        cards=[{"type": "people", "ref": f"search:{search.id}:proposed"}],
+        cards=[CardRef(type="people", ref=f"search:{search.id}:proposed")],
     )
     for body, message, ago in (
         (
@@ -1279,17 +1297,17 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
             timedelta(hours=2),
         ),
         (
-            "Here's an intro for Daniel. Daniel's work email is verified.",
+            "Here's an intro for Daniel. Daniel's email address is verified.",
             daniel_intro,
             timedelta(hours=1),
         ),
         (
-            "I couldn't find a work email for Leah, so I wrote a LinkedIn note instead.",
+            "I couldn't find an email address for Leah, so I wrote a LinkedIn note instead.",
             leah_note,
             timedelta(minutes=50),
         ),
         (
-            "Here's an intro for Ines. You wrote to her from your ledger search last month.",
+            "Here's an intro for Ines. You wrote to her from your ledger search four months ago.",
             ines_intro,
             timedelta(minutes=40),
         ),
@@ -1299,7 +1317,7 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
             "parley",
             body,
             ago=ago,
-            cards=[{"type": "draft", "ref": f"message:{message.id}"}],
+            cards=[CardRef(type="draft", ref=f"message:{message.id}")],
         )
     seed.activity("search.created", search=search, ago=timedelta(days=5))
     seed.activity("search.started", search=search, ago=timedelta(days=5))
@@ -1325,33 +1343,27 @@ async def _seed_replies(session: AsyncSession, account: Account) -> None:
     session.add(_gmail(user, account.email))
     search = await seed.search(
         "Senior Backend Engineer, Payments",
-        _payments_brief(),
+        payments_brief(),
         "running",
         days_ago=8,
-        rules={
-            "sequence": [
-                {"day": 0, "channel": "email", "label": "Intro"},
-                {"day": 4, "channel": "email", "label": "Follow-up"},
-            ],
-            "handoff": ["asks about pay"],
-        },
+        rules=SearchRules(sequence=INTRO_AND_FOLLOW_UP, handoff=["asks about pay"]),
     )
     people: dict[str, Candidate] = {}
     persons: dict[str, Person] = {}
     for i, p in enumerate(REPLY_PEOPLE):
         # Maya's hand-off waits on Morgan, so she's still `replied` until it's marked handled.
-        stage = "replied" if p.name == "Maya Okafor" else None
+        stage: CandidateStage | None = "replied" if p.name == "Maya Okafor" else None
         c, person = await seed.sketch(search, p, kind="pdl", days_ago=7 - i * 0.01, stage=stage)
         people[p.name] = c
         persons[p.name] = person
-    first = account.name.split()[0]
+    first = first_name(account.name)
     intro = "Senior Backend Engineer, Payments at Northwind"
     daniel, maya, elena = people["Daniel Reyes"], people["Maya Okafor"], people["Elena Petrova"]
     owen, tomas, leah = people["Owen Grant"], people["Tomás Alvarez"], people["Leah Park"]
 
     def hello(name: str) -> str:
         return (
-            f"Hi {name.split()[0]},\n\nI'm hiring a senior backend engineer for Northwind's "
+            f"Hi {first_name(name)},\n\nI'm hiring a senior backend engineer for Northwind's "
             f"payments team. Would you be open to a short call next week?\n\n{first}"
         )
 
@@ -1391,14 +1403,13 @@ async def _seed_replies(session: AsyncSession, account: Account) -> None:
         subject_line=f"Re: {intro}",
         due_at=_now() + timedelta(days=2),
     )
-    tomas.next_step = dump(
-        NextStep(
-            kind="send",
-            label="Follow-up to Tomás",
-            at=_now() + timedelta(days=2),
-            message_id=str(tomas_follow_up.id),
-        )
+    tomas.next_step = NextStep(
+        kind="send",
+        label="Follow-up to Tomás",
+        at=_now() + timedelta(days=2),
+        message_id=str(tomas_follow_up.id),
     )
+
     daniel_reply = await seed.message(
         daniel,
         "Thanks for reaching out. This sounds interesting. Is the team fully remote, or is there "
@@ -1470,8 +1481,8 @@ async def _seed_replies(session: AsyncSession, account: Account) -> None:
     )
     seed.do_not_contact(persons["Owen Grant"], "opted_out")
 
-    def card(reply: Message) -> list[dict[str, str]]:
-        return [{"type": "reply", "ref": f"message:{reply.id}"}]
+    def card(reply: Message) -> list[CardRef]:
+        return [CardRef(type="reply", ref=f"message:{reply.id}")]
 
     seed.plan_turns(search, ago=timedelta(days=8))
     seed.turn(
@@ -1536,27 +1547,26 @@ async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
     )
     # Found on LinkedIn with no address, so each was written to there. Ines said yes and is
     # the hire in progress, Marcus said no, and Yuki never answered before the search closed.
-    replies: dict[str, tuple[str, str]] = {
+    replies: dict[str, tuple[Intent, str]] = {
         "Ines Duarte": ("interested", "Thanks Noor, yes, I'd like to hear more. Free Thursday?"),
         "Marcus Webb": ("decline", "Appreciate it, but I'm happy where I am for now."),
     }
-    for i, (name, title, stage) in enumerate(
-        [
-            ("Ines Duarte", "Senior Data Engineer", "interested"),
-            ("Marcus Webb", "Data Engineer", "declined"),
-            ("Yuki Tanaka", "Analytics Engineer", "contacted"),
-        ]
-    ):
+    hires: list[tuple[str, str, CandidateStage]] = [
+        ("Ines Duarte", "Senior Data Engineer", "interested"),
+        ("Marcus Webb", "Data Engineer", "declined"),
+        ("Yuki Tanaka", "Analytics Engineer", "contacted"),
+    ]
+    for i, (name, title, stage) in enumerate(hires):
         person = await seed.person(
             name,
             linkedin=_linkedin(name),
-            profile=dump(Profile(title=title, location="Remote, Canada")),
+            profile=Profile(title=title, location="Remote, Canada"),
             origin=_origin("export", 40 - i),
         )
         c = await seed.candidate(data, person, stage=stage, days_ago=40 - i)
         await seed.message(
             c,
-            f"Hi {name.split()[0]}, I'm hiring a data engineer at Coastline, remote in Canada, "
+            f"Hi {first_name(name)}, I'm hiring a data engineer at Coastline, remote in Canada, "
             "on dbt, Airflow and Snowflake. Open to a short call?",
             days_ago=38 - i,
             key="step:0",
@@ -1567,6 +1577,16 @@ async def _seed_wrapped(session: AsyncSession, account: Account) -> None:
             await seed.message(
                 c, body, days_ago=36 - i, direction="in", channel="linkedin", intent=intent
             )
+    seed.plan_turns(
+        data,
+        ago=timedelta(days=45),
+        jd="Data Engineer at Coastline, remote in Canada. Needs dbt, Airflow and Snowflake.",
+    )
+    seed.plan_turns(
+        designer,
+        ago=timedelta(days=20),
+        jd="Staff Product Designer at Northwind in Toronto. Design systems and B2B SaaS.",
+    )
     seed.activity("search.created", search=data, ago=timedelta(days=45))
     seed.activity("search.closed", search=data, data={"reason": "filled"}, ago=timedelta(days=4))
     seed.activity("search.paused", search=designer, ago=timedelta(days=6))
@@ -1604,6 +1624,17 @@ async def _seed_one(session: AsyncSession, account: Account, *, brief: bool = Tr
     await session.flush()
     user = await session.scalar(select(User).where(User.auth_id == dev_sub(account.email)))
     assert user is not None
+    open_search = await session.scalar(
+        select(Search.id)
+        .where(Search.user_id == user.id, Search.status.in_(reconcile.OPEN))
+        .limit(1)
+    )
+    if open_search is not None:
+        session.add(
+            Activity(
+                user_id=user.id, actor="system", verb=reconcile.SEEDED, created_at=user.created_at
+            )
+        )
     if brief:
         await _brief_today(session, user)
     return user
@@ -1611,10 +1642,6 @@ async def _seed_one(session: AsyncSession, account: Account, *, brief: bool = Tr
 
 async def _brief_today(session: AsyncSession, user: User) -> None:
     """This morning's brief, when the account has a search still open."""
-    from app import morning
-    from app.cards import needs as needs_card
-    from app.cards import stats as stats_card
-
     has_open = await session.scalar(
         select(Search.id).where(Search.user_id == user.id, Search.status != "closed").limit(1)
     )
@@ -1627,8 +1654,8 @@ async def _brief_today(session: AsyncSession, user: User) -> None:
         speaker="parley",
         body=morning.plain_summary(facts),
         cards=[
-            {"type": needs_card.TYPE, "ref": needs_card.ref_of(user)},
-            {"type": stats_card.TYPE, "ref": stats_card.ref_of_user(user)},
+            CardRef(type=needs_card.TYPE, ref=needs_card.ref_of(user)),
+            CardRef(type=stats_card.TYPE, ref=stats_card.ref_of_user(user)),
         ],
     )
     session.add(turn)
@@ -1675,10 +1702,13 @@ async def _main() -> None:
         accounts = await seed()
     finally:
         await dispose_engine()
-    print("Demo accounts (sign in as them with AUTH_DEV_ISSUER=true and VITE_AUTH_PROVIDER=dev)\n")
     width = max(len(a.email) for a in accounts)
-    for a in accounts:
-        print(f"  {a.email.ljust(width)}  {a.stage}")
+    lines = [f"  {a.email.ljust(width)}  {a.stage}" for a in accounts]
+    sys.stdout.write(
+        "Demo accounts (sign in as them with AUTH_DEV_ISSUER=true and VITE_AUTH_PROVIDER=dev)\n\n"
+        + "\n".join(lines)
+        + "\n"
+    )
 
 
 if __name__ == "__main__":

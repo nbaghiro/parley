@@ -25,4 +25,9 @@ USER parley
 # Render sets PORT for the web service; the worker ignores it. No --forwarded-allow-ips='*':
 # with it uvicorn would take the left end of X-Forwarded-For as the client, which the caller
 # writes, and the sign-in limits would key on it. They read CLIENT_IP_HEADER (app/limits.py).
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --no-proxy-headers"]
+# One process, no --workers: each workflow's signals stay in order only within one process
+# (app.temporal.Bounded). --timeout-graceful-shutdown 15 stops waiting for open requests, such
+# as a chat reply still streaming, 15 s after SIGTERM, so the 10 s drain of background signals
+# (SHUTDOWN_DRAIN) still runs before Render's SIGKILL at 30 s (maxShutdownDelaySeconds), with
+# 5 s left to close the database pools.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --no-proxy-headers --timeout-graceful-shutdown 15"]

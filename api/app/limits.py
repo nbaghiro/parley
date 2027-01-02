@@ -1,4 +1,4 @@
-"""Rate limits on the sign-in routes (`.docs/neon-auth-plan.md`, section 4, "Limits").
+"""Rate limits on the sign-in routes (`.docs/auth.md`, section 4, "Limits").
 
 Sign-up, verify, sign-in, both code routes, reset and starting Google each count one attempt
 against the caller's IP (300 per 15 minutes) and, where there is one, against the address

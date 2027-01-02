@@ -1,26 +1,47 @@
 """The `proposal` card: a change Parley suggests, such as a rubric change or a closing note.
 
-Ref: `decision:<id>`, a `proposal` decision. Data: the search, what would change, why, and the
-decision's status. Actions: `accept` (the change is applied to the search and the decision
-resolved; accepting the closing note writes it to everyone still in conversation and sends it)
-and `dismiss`.
+Ref: `decision:<id>`, a `proposal` decision. Data: the search, what would change, why, the
+decision's status and, for the closing note, each person it goes to with the note itself.
+Actions: `accept` (the change is applied to the search and the decision resolved; accepting the
+closing note writes it to those people and sends it at once) and `dismiss`. A suggestion about a
+section or rule that changes before it's answered is withdrawn (`searches.withdraw_overtaken`), so
+accepting it can't undo the newer value.
 """
 
-import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Literal
 
+from pydantic import BaseModel, JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, outreach, searches, signals
 from app.activity import record
-from app.cards.base import ActionRefused, Args, BadArgs, CardData, CardNotFound, Ref, key_of
+from app.cards.base import Args, CardData, Ref, key_of, owned_decision
+from app.people import excluded
+from app.refusals import ActionRefused, BadArgs
 from app.replies import default_subject
-from app.shapes import ProposalPayload
-from app.tables import Candidate, Decision, Message, Person, Search, User
+from app.shapes import EDITABLE, ProposalPayload, effective_rules
+from app.stage import IN_CONVERSATION
+from app.status import first_name
+from app.tables import (
+    Candidate,
+    Decision,
+    DecisionStatus,
+    Message,
+    Person,
+    PersonEmail,
+    Search,
+    User,
+)
 
 TYPE = "proposal"
+
+
+class ClosingNote(BaseModel):
+    name: str
+    body: str
 
 
 class ProposalCard(CardData):
@@ -28,13 +49,15 @@ class ProposalCard(CardData):
     decision_id: str
     search_id: str | None
     search_title: str | None
-    change: dict[str, Any]
+    change: dict[str, JsonValue]
     why: str
-    status: Literal["open", "resolved", "withdrawn"]
+    status: DecisionStatus
     accepted: bool | None
     created_at: datetime
     can_accept: bool
     can_dismiss: bool
+    # The closing note's suggestion, while open: each person it would go to and the note.
+    notes: list[ClosingNote]
 
 
 def ref_of(decision: Decision) -> str:
@@ -42,24 +65,14 @@ def ref_of(decision: Decision) -> str:
 
 
 async def _owned(session: AsyncSession, user: User, ref: Ref) -> tuple[Decision, Search | None]:
-    if ref.kind != "decision":
-        raise CardNotFound
-    try:
-        decision_id = uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
-    d = await session.scalar(
-        select(Decision).where(
-            Decision.id == decision_id, Decision.user_id == user.id, Decision.kind == "proposal"
-        )
-    )
-    if d is None:
-        raise CardNotFound
+    d = await owned_decision(session, user, ref, "proposal")
     search = await session.get(Search, d.search_id) if d.search_id else None
     return d, search
 
 
-def card(d: Decision, search: Search | None) -> ProposalCard:
+async def card(
+    session: AsyncSession, user: User, d: Decision, search: Search | None
+) -> ProposalCard:
     payload = ProposalPayload.model_validate(d.payload)
     # A closed search's plan can't change, but a proposal that changes nothing (the closing
     # note) can still be answered.
@@ -76,22 +89,28 @@ def card(d: Decision, search: Search | None) -> ProposalCard:
         change=payload.change,
         why=payload.why,
         status=d.status,
-        accepted=bool((d.answer or {}).get("accept")) if d.answer is not None else None,
+        accepted=bool(d.answer.get("accept")) if d.answer is not None else None,
         created_at=d.created_at,
         can_accept=open_,
         can_dismiss=open_,
+        notes=[
+            ClosingNote(name=p.name, body=closing_note(user, search, p))
+            for _, p in await closing_recipients(session, user, search)
+        ]
+        if open_ and d.key == CLOSING_NOTE and search is not None
+        else [],
     )
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> ProposalCard:
-    return card(*await _owned(session, user, ref))
+    return await card(session, user, *await _owned(session, user, ref))
 
 
-async def apply_change(session: AsyncSession, search: Search, change: dict[str, Any]) -> None:
+async def apply_change(session: AsyncSession, search: Search, change: Mapping[str, object]) -> None:
     """Apply a proposal's change: brief sections by name, anything else as search rules."""
-    rules: dict[str, Any] = {}
+    rules: dict[str, object] = {}
     for key, value in change.items():
-        if key in searches.EDITABLE:
+        if key in EDITABLE:
             await searches.edit_section(session, search, key, value, by="you")
         else:
             rules[key] = value
@@ -99,14 +118,12 @@ async def apply_change(session: AsyncSession, search: Search, change: dict[str, 
         await searches.set_rules(session, search, rules, actor="you")
 
 
-# The suggestion a closed search makes when people are still in conversation.
+# The suggestion a closed search makes when people who replied are still in conversation.
 CLOSING_NOTE = "closing_note"
-IN_CONVERSATION = ("contacted", "replied", "interested")
 
 
 def closing_note(user: User, search: Search, person: Person) -> str:
-    me = user.name.split()[0] if user.name.split() else user.name
-    first = person.name.split()[0] if person.name.split() else person.name
+    me, first = first_name(user.name), first_name(person.name)
     state = "has been filled" if search.closed_reason == "filled" else "is no longer open"
     return (
         f"Hi {first}, a quick note to let you know the {search.title} role {state}, so I won't "
@@ -114,9 +131,16 @@ def closing_note(user: User, search: Search, person: Person) -> str:
     )
 
 
-async def send_closing_notes(session: AsyncSession, user: User, search: Search) -> int:
-    """Write the closing note to everyone still in conversation by email, approved (accepting
-    the suggestion is the approval), and wake their workflows to send it. Returns how many."""
+async def closing_recipients(
+    session: AsyncSession, user: User, search: Search
+) -> list[tuple[Candidate, Person]]:
+    """Everyone who replied and is still in conversation by email, whom the exclusions don't
+    rule out and who has no closing note yet. Someone who never wrote back gets none: the
+    sequence stopping is all they need. A person the recruiter paused gets none either: pause
+    means nothing goes, and a closed search can't be resumed."""
+    replied = select(Message.id).where(
+        Message.candidate_id == Candidate.id, Message.direction == "in"
+    )
     rows = (
         await session.execute(
             select(Candidate, Person)
@@ -124,20 +148,33 @@ async def send_closing_notes(session: AsyncSession, user: User, search: Search) 
             .where(
                 Candidate.search_id == search.id,
                 Candidate.stage.in_(IN_CONVERSATION),
+                replied.exists(),
+                Candidate.paused_at.is_(None),
                 Person.do_not_contact.is_(None),
-                Person.email.is_not(None),
+                select(PersonEmail.id).where(PersonEmail.person_id == Person.id).exists(),
             )
         )
     ).all()
-    n = 0
+    account = effective_rules(user.rules, search.rules)
+    out: list[tuple[Candidate, Person]] = []
     for c, p in rows:
+        if excluded(account, p) is not None:
+            continue
         written = await session.scalar(
             select(Message.id).where(
                 Message.candidate_id == c.id, Message.key == outreach.CLOSING_KEY
             )
         )
-        if written is not None:
-            continue
+        if written is None:
+            out.append((c, p))
+    return out
+
+
+async def send_closing_notes(session: AsyncSession, user: User, search: Search) -> int:
+    """Write the closing note to each of `closing_recipients`, approved (accepting the
+    suggestion is the approval), and wake their workflows to send it. Returns how many."""
+    n = 0
+    for c, p in await closing_recipients(session, user, search):
         first = await session.scalar(
             select(Message.subject)
             .where(
@@ -163,29 +200,36 @@ async def send_closing_notes(session: AsyncSession, user: User, search: Search) 
                 due_at=datetime.now(UTC),
             )
         )
-        signals.start(
-            session,
-            "CandidateWorkflow",
-            signals.candidate_workflow(c.id),
-            {"candidate_id": str(c.id)},
-        )
+        signals.start_candidate(session, c.id)
         n += 1
     await session.flush()
     return n
 
 
-async def accept(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
+async def _locked(session: AsyncSession, user: User, ref: Ref) -> tuple[Decision, Search | None]:
+    """The suggestion and its search, both held: the search first, in the order a plan change
+    takes its locks (its activity row needs the search too), then the decision."""
     d, search = await _owned(session, user, ref)
+    if search is not None:
+        await searches.lock(session, search)
+    await session.refresh(d, with_for_update=True)
     if d.status != "open":
         raise ActionRefused("This suggestion has already been answered.")
+    return d, search
+
+
+async def accept(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
+    d, search = await _locked(session, user, ref)
     change = ProposalPayload.model_validate(d.payload).change
-    if change:
-        if search is None:
-            raise BadArgs("This suggestion isn't about a search, so there's nothing to change.")
+    if change and search is None:
+        raise BadArgs("This suggestion isn't about a search, so there's nothing to change.")
+    # Resolved before the change applies, so the change withdraws only the other suggestions
+    # it overtakes.
+    await decisions.resolve(session, d, {"accept": True})
+    if change and search is not None:
         await apply_change(session, search, change)
     if d.key == CLOSING_NOTE and search is not None:
         await send_closing_notes(session, user, search)
-    await decisions.resolve(session, d, {"accept": True})
     await record(
         session,
         user_id=user.id,
@@ -197,9 +241,7 @@ async def accept(session: AsyncSession, user: User, ref: Ref, args: Args) -> Non
 
 
 async def dismiss(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    d, _ = await _owned(session, user, ref)
-    if d.status != "open":
-        return
+    d, _ = await _locked(session, user, ref)
     await decisions.resolve(session, d, {"accept": False})
     await record(
         session,

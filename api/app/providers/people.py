@@ -1,4 +1,4 @@
-"""People search on Parley's own People Data Labs key (`.docs/connections.md` section 3).
+"""People search on Parley's own People Data Labs key (`.docs/integrations.md` section 3).
 
 The adapter (`app.providers.pdl`, ported from Sourcewell's `ext/pdl.py`) speaks a small
 contract:
@@ -23,7 +23,7 @@ from typing import Literal, Protocol
 
 from app.settings import get_settings
 from app.shapes import Brief, CareerItem
-from app.tables import User
+from app.tables import EmailKind, User
 
 SearchProvider = Literal["pdl"]
 NAMES: dict[str, str] = {
@@ -33,7 +33,7 @@ NAMES: dict[str, str] = {
     "gmail": "Gmail",
 }
 
-# Parley works in Canada and the United States (plan section 1).
+# Parley works in Canada and the United States (`.docs/product.md`, Decisions).
 COUNTRIES = ("canada", "united states")
 
 
@@ -46,6 +46,11 @@ class Query:
     keywords: list[str] = field(default_factory=list)
     companies: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
+    # The role takes people working remotely, so `locations` rank people rather than limit them.
+    remote: bool = False
+    # The provider ids of people the search already has, oldest first, so a later round doesn't
+    # pay for them again (`app.providers.pdl.skipped_ids` keeps the newest the provider takes).
+    skip_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -56,7 +61,9 @@ class PersonHit:
     title: str = ""
     company: str = ""
     location: str = ""
-    email: str | None = None
+    # Every address the provider gave, personal and work, and the kind it gives each.
+    emails: list[str] = field(default_factory=list)
+    kinds: dict[str, EmailKind] = field(default_factory=dict)
     linkedin: str | None = None
     skills: list[str] = field(default_factory=list)
     years: float | None = None
@@ -73,16 +80,34 @@ class SearchPage:
 
 
 class ProviderError(Exception):
-    def __init__(self, provider: str, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        provider: str,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.provider = provider
         self.message = message
         self.status = status
+        self.retry_after = retry_after
 
     @property
     def rejected(self) -> bool:
         """The provider refused the key itself, not just this request."""
         return self.status in (401, 403)
+
+    @property
+    def out_of_credits(self) -> bool:
+        """The key has used its credits for the month (PDL's 402)."""
+        return self.status == 402
+
+    @property
+    def rate_limited(self) -> bool:
+        """Too many requests for now (429): the same request works once `retry_after` passes."""
+        return self.status == 429
 
     def __str__(self) -> str:
         return f"{NAMES.get(self.provider, self.provider)}: {self.message}"
@@ -94,6 +119,10 @@ class PeopleProvider(Protocol):
 
     @property
     def name(self) -> str: ...
+
+    # The seconds a rate limit lasts when the provider doesn't say (PDL's is a minute).
+    @property
+    def rate_window(self) -> float: ...
 
     async def search(
         self, query: Query, *, limit: int, cursor: str | None = None
@@ -118,23 +147,26 @@ def excluded(hit: PersonHit, exclude: list[str]) -> bool:
 
 
 def excluded_domain(hit: PersonHit, domains: list[str]) -> bool:
-    """Whether the hit's address is on one of the account's excluded email domains, or a
-    subdomain of one, the same comparison `app.people.excluded` makes before a send."""
-    if not hit.email or "@" not in hit.email:
-        return False
-    domain = hit.email.rsplit("@", 1)[1].lower()
+    """Whether any of the hit's addresses is on one of the account's excluded email domains, or
+    a subdomain of one, the same comparison `app.people.excluded` makes before a send."""
+    return any(domain_excluded(e, domains) for e in hit.emails)
+
+
+def domain_excluded(email: str, domains: list[str]) -> str | None:
+    """The address's domain when it's one of `domains` or a subdomain of one, else None."""
+    if "@" not in email:
+        return None
+    domain = email.rsplit("@", 1)[1].lower()
     for d in domains:
         wanted = d.lower().lstrip("@").strip()
         if wanted and (domain == wanted or domain.endswith("." + wanted)):
-            return True
-    return False
+            return domain
+    return None
 
 
 def _company_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
-
-# --- the query -------------------------------------------------------------------------------
 
 _SHORT = 40
 
@@ -142,7 +174,8 @@ _SHORT = 40
 def _keyword(must: str) -> str | None:
     """A must-have as a search keyword: short phrases only, minus the years requirement."""
     text = re.sub(r"\b\d+\+?\s*years?\b.*", "", must, flags=re.I).strip(" ,.-")
-    text = re.sub(r"\b(experience|in production|background)\b", "", text, flags=re.I).strip(" ,.-")
+    text = re.sub(r"\b(experience|in production|at scale|background)\b", "", text, flags=re.I)
+    text = text.strip(" ,.-")
     if not text or len(text) > _SHORT:
         return None
     return text
@@ -152,13 +185,11 @@ def query_from_brief(brief: Brief) -> Query:
     criteria = brief.criteria.value
     role = brief.role.value
     titles = [t for t in criteria.titles if t.strip()] or ([role.title] if role.title else [])
-    locations = [loc for loc in criteria.locations if loc.strip()]
-    if not locations and role.location:
-        locations = [
-            part.strip()
-            for part in re.split(r"\bor\b|/|;", role.location)
-            if part.strip() and "remote" not in part.lower()
-        ]
+    places = [loc.strip() for loc in criteria.locations if loc.strip()]
+    if not places and role.location:
+        places = [p.strip() for p in re.split(r"\bor\b|/|;", role.location) if p.strip()]
+    remote = [p for p in [*places, role.location] if re.search(r"\bremote\b", p, re.I)]
+    locations = [p for p in places if p not in remote]
     keywords = [k for m in criteria.must if (k := _keyword(m))][:4]
     return Query(
         titles=titles[:6],
@@ -166,10 +197,8 @@ def query_from_brief(brief: Brief) -> Query:
         keywords=keywords,
         companies=[c for c in criteria.companies if c.strip()][:10],
         exclude=[e for e in criteria.exclude if e.strip()][:10],
+        remote=bool(remote),
     )
-
-
-# --- the provider -------------------------------------------------------------------------
 
 
 def people_search(user: User) -> PeopleProvider | None:
@@ -180,7 +209,7 @@ def people_search(user: User) -> PeopleProvider | None:
         from app.providers.fake_people import FakePeople, mode_for
 
         mode = mode_for(user.id)
-        return None if mode == "off" else FakePeople(mode)
+        return None if mode == "off" else FakePeople(mode, user.id)
     if not settings.pdl_api_key:
         return None
     from app.providers.pdl import PDLProvider

@@ -1,4 +1,4 @@
-"""Signing in, and the signed-in recruiter (`.docs/neon-auth-plan.md`, section 4).
+"""Signing in, and the signed-in recruiter (`.docs/auth.md`, section 4).
 
 The browser calls these routes on its own origin, and the API talks to Neon Auth
 (`app.identity`). A session that opens is kept in the `parley_session` cookie
@@ -22,8 +22,8 @@ The browser calls these routes on its own origin, and the API talks to Neon Auth
   password and signs in. Every other session of the account ends.
 - `GET /api/auth/session` answers `{user, expired}` and clears a cookie whose session ended.
 - `POST /api/auth/sign-out` ends the session and clears the cookie.
-- `GET /api/auth/google?return=` starts Google; `GET /api/auth/google/callback` finishes it and
-  goes to the return path, or to `/signin?error=...`.
+- `GET /api/auth/google?return=&origin=` starts Google; `GET /api/auth/google/callback`
+  finishes it and goes to the return path, or to `/signin?error=...`.
 - `GET /api/me`, and `DELETE /api/me` to delete the account, the Neon account included.
 
 The code and reset routes answer 202 whatever the address, so no route says who has signed up
@@ -31,11 +31,12 @@ beyond what sign-up itself has to. Every sign-in route counts against the per-IP
 per-address limits (`app.limits`).
 """
 
+import asyncio
 import html
 import logging
 import secrets
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -44,16 +45,25 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app import auth, crypto, identity, limits, signals
 from app.db import Session
-from app.errors import UNAUTHENTICATED, errors, not_found, problem
+from app.errors import UNAUTHENTICATED, collided, errors, not_found, problem
 from app.identity import IdentityError, NewSession
 from app.providers import gmail, storage
-from app.providers.gmail import GmailError
 from app.settings import get_settings
 from app.shapes import Rules
-from app.tables import Candidate, Connection, Search, User
+from app.tables import (
+    Candidate,
+    Connection,
+    ConnectionStatus,
+    Person,
+    Plan,
+    Provider,
+    Search,
+    User,
+)
 
 log = logging.getLogger("parley.account")
 
@@ -61,19 +71,22 @@ router = APIRouter(prefix="/api", tags=["auth"])
 
 GOOGLE_STATE = "parley_google_state"
 GOOGLE_CHALLENGE = "parley_google_challenge"
+GOOGLE_ZONE = "parley_google_zone"
 GOOGLE_RETURN = "parley_google_return"
 GOOGLE_COOKIE_PATH = "/api/auth/google"
 GOOGLE_COOKIE_AGE = 600  # Neon's challenge lasts ten minutes
 SIGN_IN_PAGE = "/signin"
+# Left by a reset that answers `verify`: the address was proven by the reset's code, so the code
+# that confirms it doesn't keep the name a sign-up chose, which may have been a stranger's.
+RESET_PROOF = "parley_reset_proof"
+RESET_PROOF_PATH = "/api/auth/verify"
+RESET_PROOF_AGE = 900
 
 WRONG_PASSWORD = "That email and password don't match."
 
 
-# --- what comes in -----------------------------------------------------------------------------
-
-
 def _email(value: str) -> str:
-    value = auth.normalize_email(value)
+    value = identity.normalize_email(value)
     local, at, domain = value.partition("@")
     if not (local and at and "." in domain) or len(value) > 320 or " " in value:
         raise ValueError("Enter a valid email address")
@@ -120,9 +133,6 @@ class ResetIn(BaseModel):
         return self
 
 
-# --- what goes out -----------------------------------------------------------------------------
-
-
 class SessionUser(BaseModel):
     """Who the session speaks for, from Neon Auth's token."""
 
@@ -159,9 +169,6 @@ class SessionOut(BaseModel):
     user: SessionUser | None
     # A cookie came in but its session had ended; the cookie has been cleared.
     expired: bool
-
-
-# --- the answers ---------------------------------------------------------------------------------
 
 
 def _refused(e: IdentityError | identity.Unavailable) -> HTTPException:
@@ -215,8 +222,20 @@ async def _signed_in(request: Request, session: Session, new: NewSession) -> Ses
     """Set the cookie, and make the recruiter's row now rather than on their first request:
     the row is how `_proven` knows an account has been signed in to with a proven address."""
     claims = await _open(request, new)
-    await auth.provision(session, claims)
+    await _provision(request, session, claims)
     return SessionUser(email=claims.email, name=claims.name)
+
+
+async def _provision(request: Request, session: AsyncSession, claims: auth.Claims) -> None:
+    """`auth.provision` for a session that just opened. An account deleted in the last hour
+    (`auth.SessionCache.retire_sub`) isn't made again; the sign-in answers as if Neon were
+    unavailable, and works again once the hour is up."""
+    zone = request.headers.get(auth.ZONE_HEADER) or request.cookies.get(GOOGLE_ZONE)
+    try:
+        await auth.provision(session, claims, zone)
+    except auth.InvalidToken:
+        auth.slot_of(request).clear()
+        raise problem(503, "auth_unavailable", auth.AUTH_UNAVAILABLE) from None
 
 
 async def _proven(request: Request, session: Session, new: NewSession) -> SessionUser:
@@ -259,7 +278,7 @@ async def _proven(request: Request, session: Session, new: NewSession) -> Sessio
             log.info("removed a password set before its address was proven")
             auth.sessions.forget(new.token)
             claims = auth.Claims(sub=claims.sub, email=claims.email, name=name)
-    await auth.provision(session, claims)
+    await _provision(request, session, claims)
     return SessionUser(email=claims.email, name=claims.name)
 
 
@@ -268,9 +287,6 @@ async def _close_quietly(token: str) -> None:
         await identity.get_identity().sign_out(token)
     except (IdentityError, identity.Unavailable) as e:
         log.warning("closing a session failed: %s", type(e).__name__)
-
-
-# --- signing up and in -------------------------------------------------------------------------
 
 
 @router.post("/auth/sign-up", response_model=SignUpOut, responses=AUTH_ERRORS)
@@ -300,13 +316,61 @@ async def sign_up(body: SignUpIn, request: Request) -> SignUpOut:
         raise _refused(e) from None
 
 
+def _reset_proof(response: Response, email: str | None) -> None:
+    secure = get_settings().cookie_secure
+    if email is None:
+        response.delete_cookie(
+            RESET_PROOF, path=RESET_PROOF_PATH, secure=secure, httponly=True, samesite="lax"
+        )
+        return
+    until = int(datetime.now(UTC).timestamp()) + RESET_PROOF_AGE
+    response.set_cookie(
+        RESET_PROOF,
+        crypto.sign(f"{until}|{email}"),
+        max_age=RESET_PROOF_AGE,
+        path=RESET_PROOF_PATH,
+        secure=secure,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _proven_by_reset(request: Request, email: str) -> bool:
+    payload = crypto.verify(request.cookies.get(RESET_PROOF) or "")
+    until, _, proven = (payload or "").partition("|")
+    return proven == email and until.isdigit() and int(until) > datetime.now(UTC).timestamp()
+
+
+async def _reset_then_confirmed(request: Request, session: Session, new: NewSession) -> SessionUser:
+    """As `_signed_in`, for an address the recruiter proved with a reset and then confirmed. An
+    account with no Parley row yet is named from its address, as `_proven` does, rather than by
+    whoever signed up with it, in Neon Auth as well so the name doesn't come back with the next
+    session's token."""
+    claims = await _open(request, new)
+    known = await session.scalar(select(User.id).where(User.auth_id == claims.sub))
+    if known is None:
+        name = claims.email.split("@")[0]
+        try:
+            await identity.get_identity().rename(new.token, name)
+            auth.sessions.forget(new.token)
+        except (IdentityError, identity.Unavailable) as e:
+            # Parley's row still takes the address's name; only Neon's copy stays behind.
+            log.warning("couldn't rename an account after its reset: %s", type(e).__name__)
+        claims = auth.Claims(sub=claims.sub, email=claims.email, name=name)
+    await _provision(request, session, claims)
+    return SessionUser(email=claims.email, name=claims.name)
+
+
 @router.post("/auth/verify", response_model=SignedIn, responses=AUTH_ERRORS)
-async def verify(body: CodeIn, request: Request, session: Session) -> SignedIn:
+async def verify(body: CodeIn, request: Request, response: Response, session: Session) -> SignedIn:
     limits.check(request, body.email)
     try:
         new = await identity.get_identity().verify_email(body.email, body.code)
     except (IdentityError, identity.Unavailable) as e:
         raise _refused(e) from None
+    if _proven_by_reset(request, body.email):
+        _reset_proof(response, None)
+        return SignedIn(next="signed-in", user=await _reset_then_confirmed(request, session, new))
     return SignedIn(next="signed-in", user=await _signed_in(request, session, new))
 
 
@@ -373,10 +437,9 @@ async def reset(body: ResetIn, request: Request, response: Response, session: Se
     # Sessions Neon revokes on reset may still be cached here; drop them so they're asked again.
     auth.sessions.forget_email(body.email)
     signed = await _sign_in(request, session, body.email, body.password)
+    if signed.next == "verify":
+        _reset_proof(response, body.email)
     return ResetOut(next=signed.next, user=signed.user)
-
-
-# --- the session -------------------------------------------------------------------------------
 
 
 @router.get("/auth/session", response_model=SessionOut, responses=errors(503))
@@ -409,9 +472,6 @@ async def sign_out(request: Request) -> Response:
         await _close_quietly(token)
         auth.slot_of(request).clear()
     return Response(status_code=204)
-
-
-# --- Google ------------------------------------------------------------------------------------
 
 
 def safe_return(value: str | None) -> str | None:
@@ -452,17 +512,25 @@ def _google_cookie(response: Response, name: str, value: str | None) -> None:
         )
 
 
-def _callback_origin(request: Request) -> str:
+def callback_origin(request: Request, claimed: str | None = None) -> str:
     """Where Google comes back to: the origin the browser started on when it's APP_URL's or
-    one of TRUSTED_ORIGINS, so the state and challenge cookies set here are there to read (the
-    web app on http://parley.localhost while APP_URL names localhost:8030). Anything else
-    gets APP_URL's origin."""
-    host = request.headers.get("host")
+    one of TRUSTED_ORIGINS, so the cookies set on it are there to read on the way back (the
+    onrender.com web address beside parleyhq.ai, or http://parley.localhost while APP_URL names
+    localhost:8030). The web app names its origin in `claimed`; failing that, the Host and
+    Render's X-Forwarded-Proto say it (uvicorn runs without proxy headers, since the client's
+    address must come from CLIENT_IP_HEADER, so the scheme behind Render's TLS reads http).
+    Only an allowed origin is ever chosen, so none of these can send Google anywhere else;
+    anything else gets APP_URL's origin."""
+    allowed = auth.allowed_origins()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    proto = request.headers.get("x-forwarded-proto")
+    candidates = [claimed.rstrip("/") if claimed else None]
     if host:
-        here = f"{request.url.scheme}://{host}"
-        if here in auth.allowed_origins():
-            return here
-    return identity.app_origin()
+        host = host.split(",")[0].strip()
+        if proto:
+            candidates.append(f"{proto.split(',')[0].strip()}://{host}")
+        candidates.append(f"{request.url.scheme}://{host}")
+    return next((c for c in candidates if c in allowed), identity.app_origin())
 
 
 @router.get(
@@ -472,10 +540,14 @@ def _callback_origin(request: Request) -> str:
     responses=errors(400),
 )
 async def google_start(
-    request: Request, return_to: Annotated[str | None, Query(alias="return")] = None
+    request: Request,
+    return_to: Annotated[str | None, Query(alias="return")] = None,
+    origin: Annotated[str | None, Query(max_length=200)] = None,
+    zone: Annotated[str | None, Query(max_length=64)] = None,
 ) -> RedirectResponse:
-    """Sends the browser to Google by way of Neon, keeping Neon's challenge, a CSRF state and
-    the return path in short-lived cookies for the callback."""
+    """Sends the browser to Google by way of Neon, keeping Neon's challenge, a CSRF state, the
+    return path and the browser's time zone (for a new account) in short-lived cookies for the
+    callback."""
     path = safe_return(return_to)
     if path is None:
         raise problem(400, "bad_return", "That return address isn't on this site.")
@@ -484,7 +556,7 @@ async def google_start(
     except HTTPException:
         return _sign_in_page("rate_limited")
     state = secrets.token_urlsafe(24)
-    callback = f"{_callback_origin(request)}/api/auth/google/callback?state={state}"
+    callback = f"{callback_origin(request, origin)}/api/auth/google/callback?state={state}"
     try:
         started = await identity.get_identity().google_start(callback)
     except (IdentityError, identity.Unavailable) as e:
@@ -494,6 +566,8 @@ async def google_start(
     _google_cookie(response, GOOGLE_STATE, state)
     _google_cookie(response, GOOGLE_CHALLENGE, started.challenge)
     _google_cookie(response, GOOGLE_RETURN, path)
+    if zone:
+        _google_cookie(response, GOOGLE_ZONE, zone)
     return response
 
 
@@ -513,7 +587,7 @@ async def google_callback(
     path = safe_return(request.cookies.get(GOOGLE_RETURN)) or "/"
 
     def finish(response: RedirectResponse) -> RedirectResponse:
-        for name in (GOOGLE_STATE, GOOGLE_CHALLENGE, GOOGLE_RETURN):
+        for name in (GOOGLE_STATE, GOOGLE_CHALLENGE, GOOGLE_RETURN, GOOGLE_ZONE):
             _google_cookie(response, name, None)
         return response
 
@@ -600,9 +674,6 @@ async def stand_in_google_answer(
     return RedirectResponse(target, status_code=303)
 
 
-# --- the signed-in recruiter -------------------------------------------------------------------
-
-
 class UserOut(BaseModel):
     id: str
     # From Neon Auth's token; it changes there, not in Parley.
@@ -612,16 +683,16 @@ class UserOut(BaseModel):
     image: str | None
     # "Pause everything" is on.
     paused_at: datetime | None
-    plan: Literal["trial", "monthly", "annual", "ended"]
+    plan: Plan
     trial_ends_at: datetime
     created_at: datetime
 
 
 class ConnectionSummary(BaseModel):
-    """Only the provider and status are ever returned (plan section 10)."""
+    """Only the provider and status are ever returned (product.md, Privacy and compliance)."""
 
-    provider: Literal["gmail", "linkedin", "calendar", "findymail", "millionverifier"]
-    status: Literal["ok", "failed"]
+    provider: Provider
+    status: ConnectionStatus
 
 
 class Me(BaseModel):
@@ -630,7 +701,7 @@ class Me(BaseModel):
     connections: list[ConnectionSummary]
 
 
-async def build_me(session: Session, user: User) -> Me:
+async def build_me(session: AsyncSession, user: User) -> Me:
     rows = await session.scalars(
         select(Connection).where(Connection.user_id == user.id).order_by(Connection.provider)
     )
@@ -645,7 +716,7 @@ async def build_me(session: Session, user: User) -> Me:
             trial_ends_at=user.trial_ends_at,
             created_at=user.created_at,
         ),
-        rules=Rules.model_validate(user.rules),
+        rules=user.rules,
         connections=[ConnectionSummary.model_validate(c, from_attributes=True) for c in rows.all()],
     )
 
@@ -656,7 +727,7 @@ async def me(user: auth.CurrentUser, session: Session) -> Me:
 
 
 async def delete_identity(request: Request, auth_id: str) -> None:
-    """Delete the account at Neon Auth too. Neon's `delete-user` isn't enabled (plan section 9),
+    """Delete the account at Neon Auth too. Neon's `delete-user` isn't enabled (auth.md section 9),
     so when it refuses, the row in `neon_auth."user"` goes instead, which takes its sessions and
     linked accounts with it. That row is in NEON_AUTH_DATABASE_URL's database, or DATABASE_URL's
     when that's the branch Neon Auth runs on; the role needs DELETE on it. A development account
@@ -678,28 +749,50 @@ async def delete_identity(request: Request, auth_id: str) -> None:
         log.error("the Neon Auth account of a deleted recruiter is still there: %s", e)
 
 
-# Postgres' code for a transaction it rolled back to break a deadlock.
-DEADLOCK = "40P01"
-DELETE_ATTEMPTS = 3
+DELETE_ATTEMPTS = 5
 
 
 async def _delete_user(session: AsyncSession, user_id: uuid.UUID) -> None:
-    """Delete the user row, which cascades to everything they own. An activity still running
-    for them (a Writer run, a send) can hold a lock on one of their candidates or people and
-    then need one on the user row, while the cascade holds the user row and waits for it.
-    Postgres breaks the deadlock by rolling one side back; when that's this delete, it runs
-    again, by when the activity has committed. Nothing else is written before it in this
-    transaction, so the rollback loses nothing; the signals it queued are kept on the session
-    and still go after the commit."""
+    """Delete the user row, which cascades to everything they own, taking the locks in the
+    order the account's own work takes them. A Writer step holds its search (`FOR NO KEY
+    UPDATE`), then its candidate, then inserts rows that need the user row; a cascade that
+    took the user row first would wait on that search while the step waits on the user row.
+    So the searches are held first (which waits for any step under way, and keeps new ones
+    out), then the candidates and their people (a step holds a candidate before their person), then
+    the user row goes.
+
+    A send holds the user row before its candidate, so it can still collide with this. Postgres
+    then rolls one side back; when that's this delete, it waits a moment and runs again.
+    Nothing else is written before it in this transaction, so the rollback loses nothing; the
+    signals it queued are kept on the session and still go after the commit."""
     for attempt in range(DELETE_ATTEMPTS):
         try:
+            await session.execute(
+                select(Search.id)
+                .where(Search.user_id == user_id)
+                .order_by(Search.id)
+                .with_for_update(key_share=True)
+            )
+            await session.execute(
+                select(Candidate.id)
+                .where(Candidate.user_id == user_id)
+                .order_by(Candidate.id)
+                .with_for_update()
+            )
+            await session.execute(
+                select(Person.id)
+                .where(Person.user_id == user_id)
+                .order_by(Person.id)
+                .with_for_update()
+            )
             await session.execute(delete(User).where(User.id == user_id))
             return
         except DBAPIError as e:
-            if getattr(e.orig, "sqlstate", None) != DEADLOCK or attempt == DELETE_ATTEMPTS - 1:
+            if not collided(e) or attempt == DELETE_ATTEMPTS - 1:
                 raise
-            log.warning("deleting an account hit a deadlock, trying again")
+            log.warning("deleting an account collided with a running step, trying again")
             await session.rollback()
+            await asyncio.sleep(0.1 * (attempt + 1))
 
 
 @router.delete("/me", status_code=204, responses=UNAUTHENTICATED)
@@ -718,26 +811,43 @@ async def delete_account(user: auth.CurrentUser, session: Session, request: Requ
     connections = (
         await session.scalars(select(Connection).where(Connection.user_id == user.id))
     ).all()
-    client = gmail.gmail_client()
+    tokens: list[str] = []
     for c in connections:
         if c.provider != "gmail":
             continue
         signals.terminate(session, signals.mailbox_workflow(c.id), why)
         try:
-            token = gmail.refresh_token_of(c.secret)
+            tokens.append(gmail.refresh_token_of(c.secret))
         except crypto.Unsealable:
             continue
-        if client is not None:
-            try:
-                await client.revoke(token)
-            except GmailError as e:
-                log.warning("revoking Gmail for a deleted account failed: %s", e.message)
     user_id, auth_id = user.id, user.auth_id
     signals.unschedule_day(session, user_id)
-    await _delete_user(session, user_id)
-    await delete_identity(request, auth_id)
-    storage.delete_user(user_id)
-    auth.sessions.forget_sub(auth_id)
+    # From here a request on any of the account's sessions is signed out, so none can write
+    # files or make the row again while it goes. The files go first: if that fails, nothing
+    # else has, and deleting again finishes it. Google's grant and the Neon account go only
+    # once the deletion has committed.
+    auth.sessions.retire_sub(auth_id)
+    try:
+        await run_in_threadpool(storage.delete_user, user_id)
+        await _delete_user(session, user_id)
+        await session.commit()
+    except BaseException:
+        auth.sessions.restore_sub(auth_id)
+        raise
+    # Sent now, so a failure below can't drop them: the request session discards what's queued
+    # when the route raises, and the account is already gone.
+    await signals.deliver(session)
+    client = gmail.gmail_client()
+    try:
+        if client is not None:
+            for token in tokens:
+                await client.revoke(token)
+    except Exception:
+        log.exception("revoking a deleted account's Google grant failed")
+    try:
+        await delete_identity(request, auth_id)
+    except Exception:
+        log.exception("deleting a deleted account's Neon Auth identity failed")
     if request.cookies.get(auth.SESSION_COOKIE):
         auth.slot_of(request).clear()
     return Response(status_code=204)

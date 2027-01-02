@@ -1,0 +1,16 @@
+{
+    "extends": "./tsconfig.json",
+    "compilerOptions": {
+        "types": ["vite/client", "node"],
+        "tsBuildInfoFile": "./tsconfig.node.tsbuildinfo"
+    },
+    "include": [
+        "src/**/*.d.ts",
+        "src/**/*.test.ts",
+        "src/**/*.test.tsx",
+        "src/test",
+        "e2e",
+        "vite.config.ts",
+        "playwright.config.ts"
+    ]
+}

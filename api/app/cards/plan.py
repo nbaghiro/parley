@@ -6,32 +6,34 @@ before Start works, and the status.
 
 Actions:
 
-- `edit_section {section, value}` replaces one brief section's value, stamped `by: "you"`, so
-  the Planner leaves it alone unless asked.
-- `set_rules {autonomy?, target?, sequence?, answers?, handoff?}` changes the search's rules; a
-  key set to null goes back to the recruiter's default.
+- `edit_section {section, value, at?}` replaces one brief section's value, stamped `by: "you"`,
+  so the Planner leaves it alone unless asked. `at` is the section's stamp the editor opened
+  with; when the section has been set since, the edit answers 409 `changed`.
+- `set_rules {autonomy?, target?, sequence?, answers?, handoff?, credits?, was?}` changes the
+  search's rules; a key set to null goes back to the recruiter's default. `was` holds each
+  rule as the editor showed it, and a rule that has moved since answers 409 `changed`.
 - `start` takes a draft search to running (or resumes a paused one) once the brief has what
   sourcing needs.
 
 The Planner's tools call the same functions (`app.searches`).
 """
 
-import uuid
+from datetime import datetime
 from typing import Literal
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import searches
-from app.cards.base import Args, BadArgs, CardData, CardNotFound, Ref, key_of
-from app.searches import Editable, missing
+from app.cards.base import Args, CardData, Ref, card_search, key_of, ref_uuid
+from app.refusals import BadArgs
+from app.searches import missing
 from app.shapes import Brief, Rules, SearchRules, effective_rules
-from app.tables import Search, User
+from app.tables import Search, SearchStatus, User
 
 TYPE = "plan"
-EDITABLE = searches.EDITABLE
-SearchStatus = Literal["draft", "running", "paused", "closed"]
 
-__all__ = ["EDITABLE", "Editable", "PlanCard", "missing"]
+_STAMP = TypeAdapter(datetime | None)
 
 
 class PlanCard(CardData):
@@ -54,20 +56,11 @@ def ref_of(search: Search) -> str:
 
 
 async def owned(session: AsyncSession, user: User, ref: Ref) -> Search:
-    if ref.kind != "search":
-        raise CardNotFound
-    try:
-        search_id = uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
-    search = await searches.owned(session, user, search_id)
-    if search is None:
-        raise CardNotFound
-    return search
+    return await card_search(session, user, ref_uuid(ref, "search"))
 
 
 def card(search: Search, user: User) -> PlanCard:
-    brief = Brief.model_validate(search.brief)
+    brief = search.brief
     gaps = missing(brief)
     ref = ref_of(search)
     return PlanCard(
@@ -77,7 +70,7 @@ def card(search: Search, user: User) -> PlanCard:
         title=search.title,
         status=search.status,
         brief=brief,
-        rules=SearchRules.model_validate(search.rules),
+        rules=search.rules,
         effective=effective_rules(user.rules, search.rules),
         missing=gaps,
         can_start=not gaps and search.status in ("draft", "paused"),
@@ -92,14 +85,27 @@ async def _edit_section(session: AsyncSession, user: User, ref: Ref, args: Args)
     if "section" not in args or "value" not in args:
         raise BadArgs("Send the section to change and its new value.")
     search = await owned(session, user, ref)
-    await searches.edit_section(session, search, str(args["section"]), args["value"], by="you")
+    section = str(args["section"])
+    if "at" in args:
+        try:
+            at = _STAMP.validate_python(args["at"])
+        except ValidationError:
+            raise BadArgs("at: Send the section's time as the card showed it.") from None
+        await searches.unchanged_section(session, search, section, at)
+    await searches.edit_section(session, search, section, args["value"], by="you")
 
 
 async def _set_rules(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    if not args:
+    changes = {k: v for k, v in args.items() if k != "was"}
+    if not changes:
         raise BadArgs("Send the rules to change.")
     search = await owned(session, user, ref)
-    await searches.set_rules(session, search, dict(args), actor="you")
+    was = args.get("was")
+    if was is not None:
+        if not isinstance(was, dict):
+            raise BadArgs("was: Send each rule as the card showed it.")
+        await searches.unchanged_rules(session, search, user, was)
+    await searches.set_rules(session, search, changes, actor="you")
 
 
 async def _start(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:

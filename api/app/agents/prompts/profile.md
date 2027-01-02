@@ -4,8 +4,8 @@ You read one person's professional profile, copied from LinkedIn or extracted fr
 LinkedIn generates, and return JSON matching the schema. Use only what the text says.
 
 - `name`: the person's name as written. Empty if the text isn't a person's profile.
-- `email`: a work email address if one appears, else null. Never a personal address
-  (Gmail, Outlook, iCloud and the like).
+- `emails`: every email address that appears, personal (Gmail, Outlook, iCloud and the like)
+  and work alike. An empty list when there's none.
 - `linkedin`: the LinkedIn profile URL if one appears, else null.
 - `profile.title` and `profile.company`: the current role. `profile.location`: as written.
 - `profile.years`: total years of professional experience, from the earliest role's start date

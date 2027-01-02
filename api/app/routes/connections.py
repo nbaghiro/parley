@@ -2,16 +2,20 @@
 Parley's own keys, so they're never connected here.
 
 - `GET /api/connections` lists what's connected: the provider, its status, a label (the Gmail
-  address) and when it was connected.
+  address) and when it was connected. For Gmail, `other_mailboxes` names any other address
+  Parley sent from in the last 90 days: after reconnecting as someone else, replies to those
+  emails arrive in the old mailbox, which Parley can't read, and Settings says so.
 - `DELETE /api/connections/{provider}` removes the connection and its sealed secret. For Gmail
   it also asks Google to revoke the grant (best effort).
 
 Gmail connects through Google's consent screen (M4):
 
-- `GET /api/connections/gmail/start?return_to=/settings` (bearer) answers `{url}`, the consent
-  screen. The web app sends the browser there. `state` is signed and carries the recruiter, the
-  path to come back to, an expiry ten minutes out and a random nonce.
-- Google sends the browser back to the web app (`{APP_URL}/connect/gmail`, the registered
+- `GET /api/connections/gmail/start?return_to=/settings&origin=` (bearer) answers `{url}`, the
+  consent screen. The web app sends the browser there. `state` is signed and carries the
+  recruiter, the path to come back to, the web origin to come back to (the one the web app
+  names when it's allowed, as for Google sign-in, else APP_URL's), an expiry ten minutes out
+  and a random nonce.
+- Google sends the browser back to the web app (`{origin}/connect/gmail`, a registered
   redirect URI), which posts what Google sent to `POST /api/connections/gmail/callback
   {state, code, error}` with the recruiter's bearer token. The route checks the state, requires
   the signed-in recruiter to be the one who started the flow, and refuses a state that was
@@ -22,7 +26,8 @@ Gmail connects through Google's consent screen (M4):
   unticked, `reason=scope`) or `failed` (`reason=expired` for a stale link, `state` for a forged
   one, `account` when the flow was started from another Parley account, `used` for a replay).
   `location` is the path to go to, with `?gmail=` and `reason=` added. Reconnecting a failed
-  connection takes it out of Needs you.
+  connection takes it out of Needs you, and approved emails held while Gmail was missing or
+  failing are tried again at once.
 
 Why the callback isn't a public API route: a signed state names the Parley account that started
 the flow but not the browser that comes back. If Google redirected to the API and the API
@@ -40,49 +45,39 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto, signals
+from app import crypto, mail, signals
 from app.activity import record
-from app.auth import CurrentUser
+from app.auth import CurrentUser, allowed_origins
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.providers import gmail
-from app.tables import Activity, Connection, User
+from app.routes.auth import callback_origin, safe_return
+from app.tables import Activity, Connection, ConnectionStatus, Message, Provider, User
 
 log = logging.getLogger("parley.connections")
 
 router = APIRouter(prefix="/api", tags=["connections"], responses=UNAUTHENTICATED)
 
-Provider = Literal["gmail", "linkedin", "calendar", "findymail", "millionverifier"]
-
 
 class ConnectionOut(BaseModel):
     provider: Provider
-    status: Literal["ok", "failed"]
-    # A label for Settings: the Gmail address.
+    status: ConnectionStatus
     handle: str
-    # Why it stopped working, in words for the recruiter; null while it works.
     failure: str | None
     checked_at: datetime | None
     created_at: datetime
-
-
-def _out(c: Connection) -> ConnectionOut:
-    return ConnectionOut(
-        provider=c.provider,
-        status=c.status,
-        handle=c.handle,
-        failure=c.failure,
-        checked_at=c.checked_at,
-        created_at=c.created_at,
-    )
+    # Other Gmail addresses Parley sent from recently. Replies to those emails arrive in that
+    # mailbox, so they aren't read while this one is connected (`app.mail.other_mailboxes`).
+    other_mailboxes: list[str]
 
 
 @router.get("/connections", response_model=list[ConnectionOut])
@@ -90,7 +85,20 @@ async def list_connections(user: CurrentUser, session: Session) -> list[Connecti
     rows = await session.scalars(
         select(Connection).where(Connection.user_id == user.id).order_by(Connection.provider)
     )
-    return [_out(c) for c in rows.all()]
+    return [
+        ConnectionOut(
+            provider=c.provider,
+            status=c.status,
+            handle=c.handle,
+            failure=c.failure,
+            checked_at=c.checked_at,
+            created_at=c.created_at,
+            other_mailboxes=await mail.other_mailboxes(session, user.id, c.handle)
+            if c.provider == "gmail"
+            else [],
+        )
+        for c in rows.all()
+    ]
 
 
 @router.delete("/connections/{provider}", status_code=204, responses=errors(404))
@@ -121,32 +129,25 @@ async def remove_connection(provider: Provider, user: CurrentUser, session: Sess
     return Response(status_code=204)
 
 
-# --- Gmail -----------------------------------------------------------------------------------
-
 STATE_TTL = 10 * 60
 DEFAULT_RETURN = "/settings"
 
 
 class GmailStart(BaseModel):
-    # Google's consent screen. Send the browser here.
     url: str
 
 
 def _safe_path(value: str | None) -> str:
     """A same-site path to come back to; anything else is Settings."""
-    if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
-        return DEFAULT_RETURN
-    parts = urlsplit(value)
-    if parts.scheme or parts.netloc:
-        return DEFAULT_RETURN
-    return value
+    return (value and safe_return(value)) or DEFAULT_RETURN
 
 
-def gmail_state(user: User, return_to: str, *, ttl: int = STATE_TTL) -> str:
+def gmail_state(user: User, return_to: str, origin: str = "", *, ttl: int = STATE_TTL) -> str:
     payload = {
         "k": "gmail",
         "u": str(user.id),
         "r": return_to,
+        "o": origin,
         "e": int(time.time()) + ttl,
         "n": secrets.token_urlsafe(16),
     }
@@ -157,6 +158,7 @@ def gmail_state(user: User, return_to: str, *, ttl: int = STATE_TTL) -> str:
 class _State:
     user_id: uuid.UUID
     return_to: str
+    redirect: str
     nonce: str
 
 
@@ -171,13 +173,15 @@ def _read_state(state: str) -> _State | str:
         expires = int(data["e"])
         nonce = str(data["n"])
         return_to = _safe_path(str(data.get("r", DEFAULT_RETURN)))
+        origin = str(data.get("o", ""))
     except (ValueError, KeyError, TypeError):
         return "state"
     if data.get("k") != "gmail" or not nonce:
         return "state"
     if expires < time.time():
         return "expired"
-    return _State(user_id=user_id, return_to=return_to, nonce=nonce)
+    redirect = gmail.redirect_uri(origin if origin in allowed_origins() else None)
+    return _State(user_id=user_id, return_to=return_to, redirect=redirect, nonce=nonce)
 
 
 Outcome = Literal["connected", "denied", "failed"]
@@ -213,7 +217,7 @@ def _back(return_to: str, outcome: Outcome, reason: str | None = None) -> GmailO
 CONSENT_USED = "gmail.consent_returned"
 
 
-async def _used(session: Session, user_id: uuid.UUID, nonce: str) -> bool:
+async def _used(session: AsyncSession, user_id: uuid.UUID, nonce: str) -> bool:
     found = await session.scalar(
         select(Activity.id)
         .where(
@@ -228,8 +232,10 @@ async def _used(session: Session, user_id: uuid.UUID, nonce: str) -> bool:
 
 @router.get("/connections/gmail/start", response_model=GmailStart, responses=errors(503))
 async def gmail_start(
+    request: Request,
     user: CurrentUser,
     return_to: Annotated[str | None, Query(max_length=500)] = None,
+    origin: Annotated[str | None, Query(max_length=200)] = None,
 ) -> GmailStart:
     client = gmail.gmail_client()
     if client is None:
@@ -238,14 +244,14 @@ async def gmail_start(
             "gmail_unavailable",
             "Gmail can't be connected on this server yet. Ask whoever runs Parley to set it up.",
         )
-    return GmailStart(
-        url=client.authorize_url(gmail_state(user, _safe_path(return_to)), user.email)
-    )
+    here = callback_origin(request, origin)
+    state = gmail_state(user, _safe_path(return_to), here)
+    return GmailStart(url=client.authorize_url(state, user.email, gmail.redirect_uri(here)))
 
 
-async def connect_gmail(session: Session, user: User, grant: gmail.Grant) -> Connection:
-    """Save the grant as the recruiter's Gmail connection and start (or wake) its mailbox
-    workflow."""
+async def connect_gmail(session: AsyncSession, user: User, grant: gmail.Grant) -> Connection:
+    """Save the grant as the recruiter's Gmail connection, start (or wake) its mailbox
+    workflow, and wake the sequences whose approved emails wait for Gmail."""
     row = await session.scalar(
         select(Connection).where(Connection.user_id == user.id, Connection.provider == "gmail")
     )
@@ -265,11 +271,25 @@ async def connect_gmail(session: Session, user: User, grant: gmail.Grant) -> Con
         verb="connection.connected",
         data={"provider": "gmail", "replaced": replaced},
     )
-    workflow = signals.mailbox_workflow(row.id)
     if replaced:
-        signals.queue(session, workflow, "reconnected")
+        signals.queue(session, signals.mailbox_workflow(row.id), "reconnected")
     else:
-        signals.start(session, "MailboxWorkflow", workflow, {"connection_id": str(row.id)})
+        signals.start_mailbox(session, row.id)
+    # Approved emails held while Gmail was missing or failing are tried again now, not when
+    # their hold runs out.
+    held = await session.scalars(
+        select(Message.candidate_id)
+        .where(
+            Message.user_id == user.id,
+            Message.channel == "email",
+            Message.direction == "out",
+            Message.status == "approved",
+            Message.due_at > datetime.now(UTC),
+        )
+        .distinct()
+    )
+    for candidate_id in held.all():
+        signals.queue(session, signals.candidate_workflow(candidate_id), "rules_changed")
     return row
 
 
@@ -302,7 +322,7 @@ async def gmail_callback(
     if client is None or not body.code:
         return _back(read.return_to, "failed")
     try:
-        grant = await client.exchange(body.code, hint=user.email)
+        grant = await client.exchange(body.code, hint=user.email, redirect=read.redirect)
     except gmail.GmailError as e:
         log.warning("gmail connect failed for a recruiter: %s", e.message)
         return _back(read.return_to, "failed")

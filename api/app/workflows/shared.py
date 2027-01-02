@@ -1,4 +1,4 @@
-"""What the workflows and their activities pass each other (`.docs/agent-runtime.md` section 2).
+"""What the workflows and their activities pass each other (`.docs/agents.md` section 2).
 
 Plain Pydantic models, so the workflow sandbox can import them and Temporal's Pydantic data
 converter can carry them. Nothing here touches the database.
@@ -10,9 +10,13 @@ period, a mailbox poll, the gap between sourcing rounds) are scaled by `Timing.s
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from app.checks import CheckName
+from app.shapes import Channel, DecisionKind, NextStep
+from app.tables import SearchStatus, Stage
 
 # How long a workflow waiting on the recruiter goes before it looks at Postgres again, in case a
 # signal was lost. Nothing acts on this timeout: the workflow only re-reads.
@@ -55,9 +59,6 @@ class Timing(BaseModel):
         return self.of(timedelta(hours=self.source_every_hours))
 
 
-# --- inputs ----------------------------------------------------------------------------------
-
-
 class CandidateInput(BaseModel):
     candidate_id: str
     timing: Timing = Field(default_factory=Timing)
@@ -70,6 +71,10 @@ class CandidateInput(BaseModel):
     send_now: bool = False
     retry_send: bool = False
     held_id: str | None = None
+    # The approved email the workflow is sending (`approved_id`) and when it first saw it
+    # approved: its grace period runs from then, so one held for a later time goes at that time.
+    approved_id: str | None = None
+    approved_seen: datetime | None = None
 
 
 class SearchInput(BaseModel):
@@ -80,12 +85,16 @@ class SearchInput(BaseModel):
     # Signals that arrived and haven't been acted on yet.
     rescore: bool = False
     find_more: bool = False
+    # The stored Find more (`SearchView.more_asked`) the workflow last acted on.
+    more_seen: str | None = None
 
 
 class MailboxInput(BaseModel):
     connection_id: str
     timing: Timing = Field(default_factory=Timing)
     history_id: str | None = None
+    # The address `history_id` belongs to; None until a sync has said.
+    mailbox: str | None = None
     set_aside: list[str] = Field(default_factory=list)
 
 
@@ -94,16 +103,13 @@ class DayInput(BaseModel):
     timing: Timing = Field(default_factory=Timing)
 
 
-# --- the candidate workflow's view of Postgres -----------------------------------------------
-
-
 class Pending(BaseModel):
     """An outbound message that hasn't gone: a sequence step or an answer."""
 
     id: str
     key: str
     status: Literal["draft", "approved", "sending", "failed"]
-    channel: Literal["email", "linkedin"]
+    channel: Channel
     label: str
     due_at: datetime | None = None
     # Approved without the recruiter approving it (the autonomy gate, or an answer sent alone)
@@ -117,8 +123,8 @@ class Pending(BaseModel):
 class CandidateView(BaseModel):
     exists: bool = True
     name: str = ""
-    stage: str = "new"
-    search_status: str = "running"
+    stage: Stage = "new"
+    search_status: SearchStatus = "running"
     paused: bool = False
     do_not_contact: bool = False
     taken_over: bool = False
@@ -134,19 +140,23 @@ class CandidateView(BaseModel):
     pending: Pending | None = None
     # An open message, reply or hand-off decision on this candidate.
     decision_id: str | None = None
-    decision_kind: str | None = None
+    decision_kind: DecisionKind | None = None
     decision_message_id: str | None = None
     # A reply nobody has read yet.
     unread_reply_id: str | None = None
-    # A "not now" reply whose check-in hasn't happened, and when it arrived.
+    # A "not now" reply whose check-in hasn't happened, when it arrived, and when the check-in
+    # is due: `CHECK_IN_AFTER` later at the same wall-clock time in the recruiter's zone.
     not_now_reply_id: str | None = None
     not_now_at: datetime | None = None
+    check_in_at: datetime | None = None
 
 
 class SendResult(BaseModel):
     outcome: Literal["sent", "held", "cancelled", "failed", "gone"]
     retry_at: datetime | None = None
     reason: str = ""
+    # The send check that held or stopped it, if one did.
+    check: CheckName | Literal[""] = ""
 
 
 class LookIn(BaseModel):
@@ -169,8 +179,7 @@ class AskIn(BaseModel):
 
 class NextStepIn(BaseModel):
     candidate_id: str
-    # `candidate.next_step` as stored (`app.shapes.NextStep`), or None.
-    next_step: dict[str, Any] | None
+    next_step: NextStep | None
 
 
 class ReplyIn(BaseModel):
@@ -180,19 +189,19 @@ class ReplyIn(BaseModel):
     quiet: bool = False
 
 
-# --- the search workflow ---------------------------------------------------------------------
-
-
 class SearchView(BaseModel):
     exists: bool = True
-    status: str = "running"
+    status: SearchStatus = "running"
     # The recruiter paused everything.
     paused: bool = False
     # People in outreach or awaiting approval, against the target.
     active: int = 0
     target: int = 20
-    # On Autopilot: people at the line kept back because the pipeline was at its target.
+    # People at the line not yet proposed: kept back at the target, or left after a lost rescore.
     waiting: int = 0
+    # When the recruiter asked for more people, while that ask is still to be answered
+    # (`app.agents.work.pending_more`), so a Find more whose signal was lost still runs.
+    more_asked: str | None = None
 
 
 class SourceIn(BaseModel):
@@ -200,18 +209,17 @@ class SourceIn(BaseModel):
     round: int
 
 
-# --- the mailbox and day workflows -----------------------------------------------------------
-
-
 class SyncIn(BaseModel):
     connection_id: str
     since: str | None = None
+    mailbox: str | None = None
     skip: list[str] = Field(default_factory=list)
 
 
 class SyncOut(BaseModel):
     state: Literal["ok", "failed", "gone"]
     history_id: str | None = None
+    mailbox: str | None = None
     set_aside: list[str] = Field(default_factory=list)
 
 

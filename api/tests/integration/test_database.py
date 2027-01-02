@@ -1,4 +1,4 @@
-"""The schema in plan section 4.1 relies on Postgres 18 (`uuidv7()`) and `citext`."""
+"""The schema relies on Postgres 18 (`uuidv7()`) and `citext`."""
 
 import asyncio
 import uuid
@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import text
+from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+
+from app.e2e import ensure_database
 
 API_DIR = Path(__file__).resolve().parents[2]
 
@@ -45,6 +47,7 @@ TABLES = {
     "connection",
     "search",
     "person",
+    "person_email",
     "candidate",
     "message",
     "turn",
@@ -68,10 +71,6 @@ async def public_tables(url: str) -> set[str]:
 @pytest.fixture
 async def scratch_database(database: str) -> AsyncIterator[str]:
     """A fresh, empty database next to parley_test, dropped afterwards."""
-    from sqlalchemy import make_url
-
-    from app.e2e import ensure_database
-
     url = make_url(database).set(database=f"parley_migrations_{uuid.uuid4().hex[:8]}_test")
     rendered = url.render_as_string(hide_password=False)
     await ensure_database(rendered)

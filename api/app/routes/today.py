@@ -26,7 +26,8 @@ from app.cards import stats as stats_card
 from app.cards.base import key_of
 from app.db import Session
 from app.errors import UNAUTHENTICATED
-from app.shapes import CardRef, Rules
+from app.shapes import CardRef
+from app.status import first_name
 
 router = APIRouter(prefix="/api", tags=["today"], responses=UNAUTHENTICATED)
 
@@ -53,7 +54,6 @@ class Today(BaseModel):
     stats_key: str
     # The recruiter has open searches (draft, live or paused).
     has_searches: bool
-    # The recruiter has written in the Today conversation today.
     started: bool
     # When the morning summary is written, on the recruiter's clock (`rules.brief_at`).
     brief_at: str
@@ -67,19 +67,18 @@ class Today(BaseModel):
 
 @router.get("/today", response_model=Today)
 async def today(user: CurrentUser, session: Session) -> Today:
-    rules = Rules.model_validate(user.rules)
+    rules = user.rules
     summary = await morning.todays_brief(session, user)
     found = await decisions.needs(session, user.id)
     searches = await stats.open_searches(session, user.id)
-    first = user.name.split()[0] if user.name.split() else user.name
     return Today(
         name=user.name,
-        first_name=first,
+        first_name=first_name(user.name),
         date=morning.local_date(rules.quiet_hours.tz),
         summary=TodaySummary(
             turn_id=str(summary.id),
             body=summary.body,
-            cards=[CardRef.model_validate(c) for c in summary.cards],
+            cards=summary.cards,
             created_at=summary.created_at,
         )
         if summary is not None

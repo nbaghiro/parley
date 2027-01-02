@@ -7,20 +7,20 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
-import app.tables  # noqa: F401  (registers the models on Base.metadata)
-from app.db import Base
-from app.settings import get_settings
+from app.settings import asyncpg_url, engine_options, get_settings
+from app.tables import User
 
 config = context.config
 if config.config_file_name is not None:
     # Keep the app's loggers working when migrations run inside another process (the tests).
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-target_metadata = Base.metadata
+# Every model in `app.tables` shares this metadata, so importing one registers them all.
+target_metadata = User.metadata
 
 
 def url() -> str:
-    return config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    return asyncpg_url(config.get_main_option("sqlalchemy.url") or get_settings().database_url)
 
 
 def run_offline() -> None:
@@ -36,7 +36,7 @@ def _run(connection: Connection) -> None:
 
 
 async def run_online() -> None:
-    engine = create_async_engine(url())
+    engine = create_async_engine(**engine_options(url()))
     async with engine.connect() as connection:
         await connection.run_sync(_run)
     await engine.dispose()

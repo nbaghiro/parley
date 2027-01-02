@@ -1,11 +1,16 @@
 """The demo accounts (`make seed`) land in the stages they claim, and seeding twice is safe."""
 
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
+
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import auth, demo
+from app.activities import day
 from app.tables import Candidate, Connection, Decision, Message, Person, Search, User
+from app.workflows.shared import DayIn
 
 
 def as_account(client: AsyncClient, key: demo.Stage) -> None:
@@ -90,7 +95,9 @@ async def test_seeding_again_replaces_the_accounts(
         for table in (User, Search, Person, Candidate, Connection, Decision)
     }
     assert again == counts
-    assert counts["user"] == 7 and counts["search"] == 10 and counts["connection"] == 4
+    assert counts["user"] == 7
+    assert counts["search"] == 10
+    assert counts["connection"] == 4
     # Ines is one person in two of the outreach account's searches.
     people, in_searches = counts["person"] or 0, counts["candidate"] or 0
     assert in_searches > people - 2
@@ -130,11 +137,14 @@ async def test_the_outreach_account_has_drafts_to_approve(client: AsyncClient) -
         ("email", "draft", "Intro"),
     ]
     assert all(c["problem"] == "" for c in cards)
-    assert cards[1]["from"] == "demo.outreach@example.com" and cards[1]["can_approve"]
-    assert cards[2]["can_copy_open"] and cards[2]["can_mark_sent"]
+    assert cards[1]["from"] == "demo.outreach@example.com"
+    assert cards[1]["can_approve"]
+    assert cards[2]["can_copy_open"]
+    assert cards[2]["can_mark_sent"]
     assert cards[1]["candidate"]["email_status"] == "verified"
     one = (await client.get(f"/api/searches/{search['id']}")).json()
-    assert one["next_step"]["kind"] == "send" and one["next_step"]["label"] == "Follow-up to Tomás"
+    assert one["next_step"]["kind"] == "send"
+    assert one["next_step"]["label"] == "Follow-up to Tomás"
 
 
 async def test_the_replies_account_has_replies_in_every_state(
@@ -151,7 +161,8 @@ async def test_the_replies_account_has_replies_in_every_state(
     data = reply["data"]
     assert data["candidate"]["name"] == "Daniel Reyes"
     assert (data["state"], data["intent"]) == ("open", "question")
-    assert data["answer"]["status"] == "draft" and data["can_send_answer"] is True
+    assert data["answer"]["status"] == "draft"
+    assert data["can_send_answer"] is True
     [handed] = groups["handoffs"]["items"]
     assert handed["data"]["name"] == "Maya Okafor"
 
@@ -178,17 +189,13 @@ async def test_the_replies_account_has_replies_in_every_state(
 async def test_accounts_with_an_open_search_have_this_mornings_brief(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    from datetime import UTC, datetime, time
-    from zoneinfo import ZoneInfo
-
-    from app import morning
-
     await demo.seed()
     for account in demo.ACCOUNTS:
         as_account(client, account.key)
         today = (await client.get("/api/today")).json()
         if account.key == "new":
-            assert today["summary"] is None and today["has_searches"] is False
+            assert today["summary"] is None
+            assert today["has_searches"] is False
             continue
         summary = today["summary"]
         assert summary is not None, account.key
@@ -198,4 +205,5 @@ async def test_accounts_with_an_open_search_have_this_mornings_brief(
     # Marked as written today, so the day's run leaves them until tomorrow, even late tonight.
     zone = ZoneInfo("America/Toronto")
     tonight = datetime.combine(datetime.now(zone).date(), time(23, 58), tzinfo=zone)
-    assert (await session.scalars(morning.due_query(tonight.astimezone(UTC)))).all() == []
+    for user in (await session.scalars(select(User))).all():
+        assert await day.brief(DayIn(user_id=str(user.id), at=tonight)) is None, user.email

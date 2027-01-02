@@ -1,6 +1,6 @@
 name: flake
 
-# The nightly flake hunt (.docs/testing-plan.md section 3.1): the e2e suite three times over with
+# The nightly flake hunt (.docs/testing.md, Flakiness): the e2e suite three times over with
 # no retries, and the workflow tests three times, on the same fakes as ci.yml. A test that
 # failed in one run and passed in another is flaky; scripts/flake_report.py lists those (and any
 # test that failed every time) in the job summary and turns the job red. It costs nothing but
@@ -49,6 +49,7 @@ jobs:
             ${{ runner.temp }}/e2e.json
             web/test-results
             .e2e/*.log
+          include-hidden-files: true
           retention-days: 7
 
   workflows:
@@ -60,6 +61,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           api: "true"
+          temporal-test-server: "true"
       - working-directory: api
         run: |
           for run in 1 2 3; do

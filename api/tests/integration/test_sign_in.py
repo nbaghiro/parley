@@ -5,10 +5,12 @@ The ones about Neon itself (down, refusing to delete a user) run the real provid
 faked Neon server in `tests/neon.py`.
 """
 
+import json
 import logging
+import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 import respx
@@ -74,9 +76,6 @@ async def signed_up(web: AsyncClient, email: str = "riley@example.com") -> Respo
     return r
 
 
-# --- signing up --------------------------------------------------------------------------------
-
-
 async def test_sign_up_verify_and_use_the_session(
     web: AsyncClient, stand_in: StandIn, session: AsyncSession
 ) -> None:
@@ -91,7 +90,8 @@ async def test_sign_up_verify_and_use_the_session(
     assert me.status_code == 200, me.text
     assert me.json()["user"]["email"] == "riley@example.com"
     user = await session.scalar(select(User))
-    assert user is not None and user.auth_id.startswith(identity.STAND_IN_PREFIX)
+    assert user is not None
+    assert user.auth_id.startswith(identity.STAND_IN_PREFIX)
 
 
 async def test_sign_up_again_on_an_unverified_address_sends_a_fresh_code(
@@ -120,9 +120,6 @@ async def test_sign_up_on_a_verified_address_answers_sign_in(
     assert set_cookie(r) is None
     # The session opened to tell the cases apart was closed again.
     assert len(stand_in.sessions) == sessions
-
-
-# --- signing in --------------------------------------------------------------------------------
 
 
 async def test_sign_in_with_a_password(web: AsyncClient, stand_in: StandIn) -> None:
@@ -174,9 +171,6 @@ async def test_a_short_password_is_refused_at_sign_up(web: AsyncClient, stand_in
     assert stand_in.accounts == {}
 
 
-# --- codes and resets -----------------------------------------------------------------------------
-
-
 async def test_the_code_routes_answer_the_same_for_any_address(
     web: AsyncClient, stand_in: StandIn
 ) -> None:
@@ -195,7 +189,8 @@ async def test_sign_in_with_a_code(web: AsyncClient, stand_in: StandIn) -> None:
     wrong = await web.post(
         "/api/auth/code/sign-in", json={"email": "sam@example.com", "code": "123456"}
     )
-    assert wrong.status_code == 400 and wrong.json()["detail"]["code"] == "wrong_code"
+    assert wrong.status_code == 400
+    assert wrong.json()["detail"]["code"] == "wrong_code"
     r = await web.post("/api/auth/code/sign-in", json={"email": "sam@example.com", "code": CODE})
     assert r.json()["next"] == "signed-in"
     assert (await web.get("/api/me")).json()["user"]["email"] == "sam@example.com"
@@ -276,15 +271,14 @@ async def test_no_password_reaches_a_log_line(
         assert not any(secret in line for line in lines), secret
 
 
-# --- the cookie ----------------------------------------------------------------------------------
-
-
 async def test_the_cookie_flags(web: AsyncClient, stand_in: StandIn) -> None:
     r = await signed_up(web)
     header = set_cookie(r)
     assert header is not None
     parts = [p.strip() for p in header.split(";")]
-    assert "HttpOnly" in parts and "SameSite=Lax" in parts and "Path=/" in parts
+    assert "HttpOnly" in parts
+    assert "SameSite=Lax" in parts
+    assert "Path=/" in parts
     assert "Secure" not in parts  # APP_URL is http://localhost in tests
     max_age = int(next(p for p in parts if p.startswith("Max-Age=")).split("=")[1])
     assert 7 * 24 * 3600 - 60 < max_age <= 7 * 24 * 3600
@@ -295,7 +289,8 @@ async def test_the_cookie_is_secure_on_https(
 ) -> None:
     monkeypatch.setattr(get_settings(), "session_cookie_secure", True)
     header = set_cookie(await signed_up(web))
-    assert header is not None and "; Secure" in header
+    assert header is not None
+    assert "; Secure" in header
 
 
 async def test_a_dead_cookie_is_cleared(web: AsyncClient, stand_in: StandIn) -> None:
@@ -305,7 +300,8 @@ async def test_a_dead_cookie_is_cleared(web: AsyncClient, stand_in: StandIn) -> 
     assert r.json() == {"user": None, "expired": True}
     assert r.headers["cache-control"] == "no-store"
     header = set_cookie(r)
-    assert header is not None and "Max-Age=0" in header
+    assert header is not None
+    assert "Max-Age=0" in header
 
     web.cookies.set(auth.SESSION_COOKIE, "no-such-session")
     r = await web.get("/api/me")
@@ -337,8 +333,6 @@ async def test_sign_out_ends_the_session(web: AsyncClient, stand_in: StandIn) ->
 async def test_a_renewed_session_carries_the_new_expiry(
     web: AsyncClient, stand_in: StandIn
 ) -> None:
-    from datetime import timedelta
-
     await signed_up(web)
     token = web.cookies[auth.SESSION_COOKIE]
     stand_in.sessions[token].expires_at -= timedelta(days=2)
@@ -346,7 +340,8 @@ async def test_a_renewed_session_carries_the_new_expiry(
     r = await web.get("/api/me")
     assert r.status_code == 200
     header = set_cookie(r)
-    assert header is not None and "Max-Age=604" in header
+    assert header is not None
+    assert "Max-Age=604" in header
 
 
 async def test_the_jwt_is_cached_between_requests(
@@ -356,7 +351,7 @@ async def test_the_jwt_is_cached_between_requests(
     asked: list[str] = []
     original = stand_in.session
 
-    async def counting(token: str) -> Any:
+    async def counting(token: str) -> identity.SessionState | None:
         asked.append(token)
         return await original(token)
 
@@ -373,9 +368,6 @@ async def test_a_bearer_still_works_and_wins(
     sign_in(client, user)
     client.cookies.set(auth.SESSION_COOKIE, "whatever")
     assert (await client.get("/api/me")).json()["user"]["id"] == str(user.id)
-
-
-# --- Neon down --------------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -401,7 +393,8 @@ async def test_neon_down_answers_503_not_a_sign_out(web: AsyncClient, neon: Fake
     assert set_cookie(r) is None  # the cookie stays
 
     r = await web.get("/api/auth/session")
-    assert r.status_code == 503 and set_cookie(r) is None
+    assert r.status_code == 503
+    assert set_cookie(r) is None
 
     r = await web.post(
         "/api/auth/sign-in", json={"email": "avery@example.com", "password": "correct horse"}
@@ -410,6 +403,23 @@ async def test_neon_down_answers_503_not_a_sign_out(web: AsyncClient, neon: Fake
 
     neon.down = False
     assert (await web.get("/api/me")).status_code == 200
+
+
+async def test_a_session_whose_jwt_isnt_one_reads_as_signed_out(
+    web: AsyncClient, neon: FakeNeon
+) -> None:
+    neon.add("avery@example.com")
+    r = await web.post(
+        "/api/auth/sign-in", json={"email": "avery@example.com", "password": "correct horse"}
+    )
+    assert r.status_code == 200, r.text
+    auth.reset_sessions()
+    neon.bad_jwt = True
+
+    r = await web.get("/api/me")
+
+    assert r.status_code == 401
+    assert r.json()["detail"]["code"] == "unauthenticated"
 
 
 async def test_signing_in_through_neon(
@@ -423,10 +433,8 @@ async def test_signing_in_through_neon(
     assert web.cookies[auth.SESSION_COOKIE] in neon.sessions
     assert (await web.get("/api/me")).status_code == 200
     user = await session.scalar(select(User))
-    assert user is not None and user.auth_id == account.id
-
-
-# --- the Origin check --------------------------------------------------------------------------
+    assert user is not None
+    assert user.auth_id == account.id
 
 
 async def test_the_origin_check(web: AsyncClient, stand_in: StandIn) -> None:
@@ -479,9 +487,6 @@ async def test_trusted_origins_are_accepted(
     assert r.status_code == 200
 
 
-# --- the limits ---------------------------------------------------------------------------------
-
-
 async def test_the_per_address_limit(web: AsyncClient, stand_in: StandIn) -> None:
     for _ in range(limits.PER_ADDRESS):
         r = await web.post("/api/auth/code", json={"email": "sam@example.com"})
@@ -498,7 +503,7 @@ async def test_the_per_ip_limit_covers_every_sign_in_route(
     web: AsyncClient, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(limits, "by_ip", limits.Window(6))
-    calls: list[tuple[str, dict[str, Any]]] = [
+    calls: list[tuple[str, dict[str, str]]] = [
         ("/api/auth/sign-up", {"name": "A", "email": "a@example.com", "password": PASSWORD}),
         ("/api/auth/verify", {"email": "b@example.com", "code": CODE}),
         ("/api/auth/sign-in", {"email": "c@example.com", "password": PASSWORD}),
@@ -556,9 +561,6 @@ def test_uvicorn_doesnt_trust_every_forwarder() -> None:
     assert "--no-proxy-headers" in dockerfile
 
 
-# --- Google ---------------------------------------------------------------------------------------
-
-
 def test_return_paths_stay_on_this_site() -> None:
     assert safe_return(None) == "/"
     assert safe_return("/searches/1?tab=people") == "/searches/1?tab=people"
@@ -579,7 +581,9 @@ async def google_page(web: AsyncClient, return_to: str = "/today") -> str:
     assert r.status_code == 303
     for name in ("parley_google_state", "parley_google_challenge", "parley_google_return"):
         header = set_cookie(r, name)
-        assert header is not None and "HttpOnly" in header and "Path=/api/auth/google" in header
+        assert header is not None
+        assert "HttpOnly" in header
+        assert "Path=/api/auth/google" in header
     page = r.headers["location"]
     assert page.startswith("/api/auth/stand-in/google?token=")
     assert (await web.get(page)).status_code == 200
@@ -596,7 +600,8 @@ async def test_google_signs_in_and_returns(web: AsyncClient, stand_in: StandIn) 
     # Back to the callback on whichever origin served the page, not necessarily APP_URL's.
     assert r.headers["location"].startswith("/api/auth/google/callback?state=")
     r = await web.get(on_site(r.headers["location"]))
-    assert r.status_code == 303 and r.headers["location"] == "/today"
+    assert r.status_code == 303
+    assert r.headers["location"] == "/today"
     assert set_cookie(r) is not None
     assert (await web.get("/api/me")).json()["user"]["email"] == "jo@example.com"
 
@@ -617,6 +622,35 @@ async def test_google_comes_back_to_a_trusted_origin_it_started_on(
         [leg] = stand_in.google.values()
         stand_in.google.clear()
         assert leg.callback_url.startswith(f"{expected}/api/auth/google/callback?state="), r
+
+
+async def test_google_comes_back_to_the_https_web_origin_behind_renders_proxy(
+    app: FastAPI, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Render uvicorn sees http and, through the web origin's /api rewrite, possibly the API's
+    own host. The forwarded https headers, or the origin the web app names, pick the web
+    origin from TRUSTED_ORIGINS; an origin off the list is ignored."""
+    web_origin = "https://parley-web-x.onrender.com"
+    monkeypatch.setattr(get_settings(), "trusted_origins", (web_origin,))
+    app_origin = auth.origin(get_settings().app_url)
+    for headers, params, expected in (
+        ({"host": "parley-web-x.onrender.com", "x-forwarded-proto": "https"}, {}, web_origin),
+        (
+            {"host": "parley-api-x.onrender.com", "x-forwarded-proto": "https"},
+            {"origin": web_origin},
+            web_origin,
+        ),
+        (
+            {"host": "parley-api-x.onrender.com", "x-forwarded-proto": "https"},
+            {"origin": "https://evil.example"},
+            app_origin,
+        ),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://api") as c:
+            await c.get("/api/auth/google", params={"return": "/today", **params}, headers=headers)
+        [leg] = stand_in.google.values()
+        stand_in.google.clear()
+        assert leg.callback_url.startswith(f"{expected}/api/auth/google/callback?state=")
 
 
 async def test_google_cancelled(web: AsyncClient, stand_in: StandIn) -> None:
@@ -640,9 +674,6 @@ async def test_google_state_mismatch(web: AsyncClient, stand_in: StandIn) -> Non
     r = await web.get(on_site(r.headers["location"]))
     assert r.headers["location"] == "/signin?error=google_failed"
     assert set_cookie(r) is None
-
-
-# --- a password set before the address was proven ----------------------------------------------
 
 
 async def test_a_code_sign_in_removes_a_strangers_unproven_password(
@@ -679,6 +710,45 @@ async def test_a_code_sign_in_removes_a_strangers_unproven_password(
     assert (await web.get("/api/me")).status_code == 200
 
 
+async def test_a_new_account_takes_the_browsers_time_zone_and_keeps_it(
+    web: AsyncClient, stand_in: StandIn
+) -> None:
+    """The zone the browser names at its first sign-in starts the account's quiet hours and
+    summary time. Later sign-ins from elsewhere leave it alone, and a name Python doesn't know
+    falls back to the default."""
+    web.headers["X-Time-Zone"] = "America/Vancouver"
+    await signed_up(web)
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Vancouver"
+
+    web.cookies.clear()
+    web.headers["X-Time-Zone"] = "America/Halifax"
+    r = await web.post(
+        "/api/auth/sign-in", json={"email": "riley@example.com", "password": PASSWORD}
+    )
+    assert r.json()["next"] == "signed-in"
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Vancouver"
+
+    web.cookies.clear()
+    web.headers["X-Time-Zone"] = "Mars/Olympus_Mons"
+    await signed_up(web, "sam@example.com")
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Toronto"
+
+
+async def test_google_brings_the_browsers_time_zone_through_the_redirects(
+    web: AsyncClient, stand_in: StandIn
+) -> None:
+    r = await web.get("/api/auth/google", params={"return": "/today", "zone": "America/Denver"})
+    token = r.headers["location"].split("token=", 1)[1]
+    r = await web.get(
+        "/api/auth/stand-in/google/answer",
+        params={"token": token, "answer": "approve", "email": "jo@example.com", "name": "Jo"},
+    )
+    r = await web.get(on_site(r.headers["location"]))
+    assert r.headers["location"] == "/today"
+    assert "Max-Age=0" in (set_cookie(r, "parley_google_zone") or "")
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Denver"
+
+
 async def test_google_removes_a_strangers_unproven_password(
     web: AsyncClient, stand_in: StandIn
 ) -> None:
@@ -697,6 +767,75 @@ async def test_google_removes_a_strangers_unproven_password(
         "/api/auth/sign-in", json={"email": "jo@example.com", "password": "stranger pw 1"}
     )
     assert r.status_code == 401
+
+
+async def test_a_strangers_sign_up_name_doesnt_survive_the_owners_password_reset(
+    web: AsyncClient, app: FastAPI, stand_in: StandIn
+) -> None:
+    """Someone signs up with another person's address and a name of their choosing, and never
+    enters the code. The owner is told the address has an account, resets the password and
+    confirms the address: the account and its email footer carry the owner's address, not the
+    stranger's name."""
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Origin": auth.origin(get_settings().app_url)},
+    ) as stranger:
+        body = {"name": "Not Vic", "email": "vic@example.com", "password": "stranger pw 1"}
+        assert (await stranger.post("/api/auth/sign-up", json=body)).json() == {"next": "code"}
+
+    owner = {"name": "Vic Owner", "email": "vic@example.com", "password": "owner pw 12"}
+    assert (await web.post("/api/auth/sign-up", json=owner)).json() == {"next": "sign-in"}
+    await web.post("/api/auth/reset", json={"email": "vic@example.com"})
+    r = await web.post(
+        "/api/auth/reset",
+        json={"email": "vic@example.com", "code": CODE, "password": "owner pw 12"},
+    )
+    assert r.json() == {"next": "verify", "user": None}
+    r = await web.post("/api/auth/verify", json={"email": "vic@example.com", "code": CODE})
+    assert r.json() == {"next": "signed-in", "user": {"email": "vic@example.com", "name": "vic"}}
+    me = (await web.get("/api/me")).json()
+    assert me["user"]["name"] == "vic"
+    assert me["rules"]["footer"]["name"] == "vic"
+    # The password the owner chose still signs in, and Neon Auth no longer holds the
+    # stranger's name either, so it doesn't come back on the next sign-in.
+    web.cookies.clear()
+    r = await web.post(
+        "/api/auth/sign-in", json={"email": "vic@example.com", "password": "owner pw 12"}
+    )
+    assert r.json() == {"next": "signed-in", "user": {"email": "vic@example.com", "name": "vic"}}
+    assert stand_in.accounts["vic@example.com"].name == "vic"
+
+
+async def test_neon_renames_a_strangers_sign_up_after_the_owners_reset(
+    web: AsyncClient, neon: FakeNeon
+) -> None:
+    """On Neon the rename is Better Auth's `update-user`, sent with the session that the
+    owner's confirmation opened."""
+    stranger = {"name": "Not Vic", "email": "vic@example.com", "password": "stranger pw 1"}
+    assert (await web.post("/api/auth/sign-up", json=stranger)).json() == {"next": "code"}
+    await web.post("/api/auth/reset", json={"email": "vic@example.com"})
+    r = await web.post(
+        "/api/auth/reset",
+        json={"email": "vic@example.com", "code": NEON_CODE, "password": "owner pw 12"},
+    )
+    assert r.json() == {"next": "verify", "user": None}
+    r = await web.post("/api/auth/verify", json={"email": "vic@example.com", "code": NEON_CODE})
+    assert r.json() == {"next": "signed-in", "user": {"email": "vic@example.com", "name": "vic"}}
+    assert neon.accounts["vic@example.com"].name == "vic"
+    renamed = [q for q in neon.requests if q.url.path.endswith("/update-user")]
+    assert len(renamed) == 1
+    assert json.loads(renamed[0].content) == {"name": "vic"}
+    assert identity.NEON_SESSION in str(renamed[0].headers["cookie"])
+
+
+async def test_a_sign_up_keeps_its_name_when_its_code_is_entered(
+    web: AsyncClient, stand_in: StandIn
+) -> None:
+    """Without a reset in between, the name chosen at sign-up is the one the code confirms."""
+    r = await signed_up(web)
+    assert r.json()["user"] == {"email": "riley@example.com", "name": "Riley Morgan"}
+    assert (await web.get("/api/me")).json()["rules"]["footer"]["name"] == "Riley Morgan"
 
 
 async def test_a_code_sign_in_keeps_a_proven_password(web: AsyncClient, stand_in: StandIn) -> None:
@@ -812,12 +951,40 @@ async def test_neon_code_sign_in_without_neon_auth_warns_outside_production(
     assert any("NEON_AUTH_DATABASE_URL" in rec.getMessage() for rec in caplog.records)
 
 
+async def test_the_neon_auth_check_names_each_grant_the_role_lacks(
+    session: AsyncSession, neon_auth_table: None
+) -> None:
+    role = f"parley_no_grants_{uuid.uuid4().hex[:8]}"
+    conn = await session.connection()
+    await conn.execute(text(f"create role {role}"))
+    await conn.execute(text(f"grant usage on schema neon_auth to {role}"))
+    await conn.execute(text(f"grant select, delete on neon_auth.account to {role}"))
+    await conn.execute(text(f'grant select, update on neon_auth."user" to {role}'))
+    try:
+        assert await identity.neon_auth_problems(conn) == []
+        await conn.execute(text(f"set role {role}"))
+        problems = await identity.neon_auth_problems(conn)
+        await conn.execute(text("reset role"))
+    finally:
+        await session.rollback()
+    assert problems == [
+        'the database role lacks SELECT, DELETE on neon_auth."session"',
+        'the database role lacks DELETE on neon_auth."user"',
+    ]
+
+
+async def test_production_refuses_to_start_without_the_neon_auth_tables(db: str) -> None:
+    with pytest.raises(RuntimeError, match=r'neon_auth."account" doesn\'t exist'):
+        await identity.refuse_without_neon_auth()
+
+
+async def test_production_starts_when_the_role_can_change_neon_auth(neon_auth_table: None) -> None:
+    await identity.refuse_without_neon_auth()
+
+
 async def test_the_stand_in_google_page_is_gone_without_the_stand_in(web: AsyncClient) -> None:
     r = await web.get("/api/auth/stand-in/google", params={"token": "x"})
     assert r.status_code == 404
-
-
-# --- deleting the account ----------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -857,7 +1024,8 @@ async def test_deleting_a_stand_in_account(
     r = await web.delete("/api/me")
     assert r.status_code == 204, r.text
     assert "Max-Age=0" in (set_cookie(r) or "")
-    assert stand_in.accounts == {} and stand_in.sessions == {}
+    assert stand_in.accounts == {}
+    assert stand_in.sessions == {}
     assert await session.scalar(select(func.count()).select_from(User)) == 0
 
 

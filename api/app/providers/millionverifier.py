@@ -1,5 +1,5 @@
-"""MillionVerifier: check a work address before anything is sent to it (plan sections 9 and 14).
-A platform key, `MILLIONVERIFIER_API_KEY`.
+"""MillionVerifier: check an address before anything is sent to it (`.docs/integrations.md` section
+3). A platform key, `MILLIONVERIFIER_API_KEY`.
 
 `GET /api/v3/?api=<key>&email=<address>&timeout=10` answers `{"result": ..., "error": ""}`.
 Parley reads the result as one of three statuses:
@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 from app.providers.people import ProviderError
 from app.settings import get_settings
@@ -45,6 +46,11 @@ class Verification:
     # The provider's own word for it (`ok`, `catch_all`, ...), kept in the log.
     detail: str
     provider: str
+
+
+class _Answer(BaseModel):
+    result: str | None = None
+    error: str | None = None
 
 
 class EmailVerifier(Protocol):
@@ -75,16 +81,14 @@ class MillionVerifierProvider:
                 "millionverifier", f"answered {resp.status_code}", status=resp.status_code
             )
         try:
-            data = resp.json()
-        except ValueError:
-            raise ProviderError("millionverifier", "sent an answer that isn't JSON") from None
-        if not isinstance(data, dict):
-            raise ProviderError("millionverifier", "sent an answer Parley can't read")
-        error = data.get("error")
-        if isinstance(error, str) and error.strip():
+            answer = _Answer.model_validate_json(resp.content)
+        except ValidationError as e:
+            raise ProviderError("millionverifier", "sent an answer Parley can't read") from e
+        error = (answer.error or "").strip()
+        if error:
             status = 401 if "key" in error.lower() else None
-            raise ProviderError("millionverifier", error.strip(), status=status)
-        detail = str(data.get("result", "")).lower()
+            raise ProviderError("millionverifier", error, status=status)
+        detail = (answer.result or "").lower()
         result = RESULTS.get(detail)
         if result is None:
             raise ProviderError("millionverifier", f"couldn't check the address ({detail or '?'})")

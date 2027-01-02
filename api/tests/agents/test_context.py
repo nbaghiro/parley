@@ -1,4 +1,4 @@
-"""The context Parley sees in a chat turn (`.docs/agent-runtime.md` section 3.2): its fixed
+"""The context Parley sees in a chat turn (`.docs/agents.md` section 3.2): its fixed
 order, what the subject holds, how the conversation is rendered, and the summary fold."""
 
 from datetime import UTC, datetime, timedelta
@@ -11,14 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import candidates, turns
 from app.activity import record
 from app.agents import context
-from app.agents.fake import FakeLLM
+from app.agents.engine import AssistantTurn, UserText
+from app.agents.fake import FakeLLM, text_turn
 from app.agents.roles import PLANNER
-from app.agents.runtime import AssistantTurn, UserText
 from app.settings import get_settings
+from app.shapes import Attachment, CardRef, NextStep
 from app.tables import Activity, Search, Turn
 from tests import outreach
-from tests.conftest import MakeUser
-from tests.helpers import send, sign_in
+from tests.conftest import MakeUser, UseLLM
+from tests.helpers import count_of, send, sign_in
 
 
 def turn(setup: outreach.Setup, at: datetime, speaker: str, body: str, **extra: object) -> Turn:
@@ -60,11 +61,13 @@ async def test_a_search_thread_is_built_in_order(
     built = await context.build(session, setup.user, setup.search, FakeLLM())
     roles, recruiter, subject = built.system
     # 1 and 2: the role prompt, after the tools, with a breakpoint.
-    assert roles.text == PLANNER.system and roles.cache
+    assert roles.text == PLANNER.system
+    assert roles.cache
     # 3: the recruiter, between the two breakpoints.
     assert not recruiter.cache
     assert recruiter.text.startswith("# The recruiter\nName: Avery Chen")
-    assert '"provider": "gmail"' in recruiter.text and '"status": "ok"' in recruiter.text
+    assert '"provider": "gmail"' in recruiter.text
+    assert '"status": "ok"' in recruiter.text
     # 4: the subject, with its breakpoint.
     assert subject.cache
     lines = subject.text.splitlines()
@@ -80,6 +83,19 @@ async def test_a_search_thread_is_built_in_order(
     assert "Started" not in since
     # 5: the conversation.
     assert [type(m).__name__ for m in built.history] == ["UserText", "AssistantTurn"]
+
+
+async def test_next_steps_read_soonest_first_then_undated_by_name(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    soon = datetime.now(UTC) + timedelta(days=1)
+    for name, at in [("Zoe Park", None), ("Maya Okafor", soon), ("Ada Lin", None)]:
+        c = await outreach.candidate(session, setup, name=name, stage="contacted")
+        c.next_step = NextStep(kind="wait_reply", label="Waiting for a reply", at=at)
+    await session.commit()
+    steps = await candidates.next_steps(session, setup.search)
+    assert [s["name"] for s in steps] == ["Maya Okafor", "Ada Lin", "Zoe Park"]
 
 
 async def test_today_lists_every_open_search(session: AsyncSession, make_user: MakeUser) -> None:
@@ -117,7 +133,7 @@ async def test_the_conversation_marks_updates_and_cards(
                 base + timedelta(minutes=2),
                 "parley",
                 "Here it is.",
-                cards=[{"type": "plan", "ref": f"search:{search_id}"}],
+                cards=[CardRef(type="plan", ref=f"search:{search_id}")],
             ),
             turn(
                 setup,
@@ -125,7 +141,7 @@ async def test_the_conversation_marks_updates_and_cards(
                 "parley",
                 "Found 3 people overnight.",
                 kind="update",
-                cards=[{"type": "people", "ref": f"search:{search_id}:proposed"}],
+                cards=[CardRef(type="people", ref=f"search:{search_id}:proposed")],
             ),
             turn(setup, base + timedelta(minutes=4), "you", "Thanks"),
         ]
@@ -180,13 +196,15 @@ async def test_a_long_thread_folds_into_a_summary(
     built = await context.build(session, setup.user, setup.search, llm)
     await session.commit()
     assert llm.structured_calls == [("summarise", "low")]
-    assert built.usage and built.usage[0].total > 0
+    assert built.usage
+    assert built.usage[0].total > 0
     [summary] = (await session.scalars(select(Turn).where(Turn.kind == "summary"))).all()
     # Dated at the last turn it folds, so the turns after it still follow it.
     assert summary.created_at == rows[7].created_at
     assert summary.body.startswith("8 earlier turns folded.")
     first = built.history[0]
-    assert isinstance(first, UserText) and first.text.startswith(context.SUMMARY_LEAD)
+    assert isinstance(first, UserText)
+    assert first.text.startswith(context.SUMMARY_LEAD)
     assert [getattr(m, "text", "")[:7] for m in built.history[1:]] == ["Turn 8:", "Turn 9:"]
 
     # The next turn sends the summary and what followed it, and folds nothing more.
@@ -215,6 +233,49 @@ async def test_many_short_turns_fold_instead_of_dropping_out(
     assert len(built.history) == 1 + 4
 
 
+async def test_the_summary_counts_toward_a_reply_that_runs_no_tools(
+    client: AsyncClient,
+    session: AsyncSession,
+    make_user: MakeUser,
+    use_llm: UseLLM,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "fold_tokens", 200)
+    monkeypatch.setattr(get_settings(), "fold_keep", 2)
+    fake = use_llm(FakeLLM([text_turn("Noted.")]))
+    setup = await outreach.ready(session, make_user)
+    await many_turns(setup, session, 10)
+    sign_in(client, setup.user)
+    await send(client, "Thanks", search_id=str(setup.search.id))
+    assert fake.structured_calls == [("summarise", "low")]
+    finished = await session.scalar(select(Activity).where(Activity.verb == "run.finished"))
+    assert finished is not None
+    # The scripted answer costs 30 tokens; the summary the thread was folded into counts too.
+    tokens = finished.data["tokens"]
+    assert isinstance(tokens, int)
+    assert tokens > 30
+
+
+async def test_earlier_files_are_named_from_the_turn_without_reading_storage(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    base = datetime.now(UTC) - timedelta(minutes=10)
+    # The file was never stored (or has since been deleted): the turn still names it.
+    attached = Attachment(key=f"u/{setup.user.id}/t/{'0' * 32}-jd.pdf", name="jd.pdf")
+    session.add_all(
+        [
+            turn(setup, base, "you", "Here's the role", attachments=[attached]),
+            turn(setup, base + timedelta(minutes=1), "parley", "Thanks, I've read it."),
+        ]
+    )
+    await session.commit()
+    built = await context.build(session, setup.user, setup.search, FakeLLM())
+    first = built.history[0]
+    assert isinstance(first, UserText)
+    assert first.text == 'Here\'s the role\n\n[Attached file "jd.pdf"]'
+
+
 async def test_a_chat_turn_folds_and_counts_the_summary(
     client: AsyncClient,
     session: AsyncSession,
@@ -231,8 +292,10 @@ async def test_a_chat_turn_folds_and_counts_the_summary(
     assert events[-1].event == "done"
     assert ("summarise", "low") in llm.structured_calls
     seen = llm.seen_history[0]
-    assert isinstance(seen[0], UserText) and seen[0].text.startswith(context.SUMMARY_LEAD)
+    assert isinstance(seen[0], UserText)
+    assert seen[0].text.startswith(context.SUMMARY_LEAD)
     finished = await session.scalar(select(Activity).where(Activity.verb == "run.finished"))
-    assert finished is not None and finished.data["tokens"] > 0
+    assert finished is not None
+    assert count_of(finished.data, "tokens") > 0
     page = (await client.get("/api/turns", params={"search": str(setup.search.id)})).json()
     assert len(page["turns"]) == 12

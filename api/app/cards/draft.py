@@ -12,10 +12,15 @@ Actions:
   check that doesn't depend on the time would fail. A failed message can be approved again.
 - `edit {subject?, body?}`: replace the text of a message that hasn't gone. Edits are saved on
   the message itself, and the workflow re-reads it.
-- `discard`: the message is cancelled and its decision resolved without approval.
+- `discard`: the message is cancelled and its decision, if any, resolved without approval; the
+  candidate's workflow is told either way, so an approved message waiting to go stops.
+  Discarding the intro also skips the person (`candidates.decide`), so their place in the
+  pipeline is free for someone else; Undo on the person brings them back. Discarding a later
+  step or an answer leaves the person where they are, and their sequence stops there.
 - `cancel`: an approved email waiting to send (its time, or the grace period) goes back to a
   draft, with a `message` decision, so nothing goes until it's approved again.
-- `copy_open` (LinkedIn): checks the note can go; the web app copies it and opens the profile.
+- `copy_open` (LinkedIn): checks the note or InMail can go; the web app copies it and opens the
+  profile. An InMail's subject and message are copied one at a time.
 - `mark_sent` (LinkedIn): the recruiter sent it themselves. It becomes `sent` and the candidate
   moves to `contacted`.
 """
@@ -28,18 +33,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import checks, decisions, outreach, signals
+from app import candidates, checks, decisions, drafts, outreach, sending, signals
 from app.activity import record
-from app.cards.base import ActionRefused, Args, BadArgs, CardData, CardNotFound, Ref, key_of
+from app.cards.base import Args, CardData, Ref, key_of, ref_uuid, text_arg
 from app.checks import Context
-from app.outreach import EmailStatus
+from app.outreach import AddressState
+from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.replies import check_text
 from app.sending import context, mark_sent
+from app.shapes import By, Channel, NextStep
 from app.tables import Activity, Message, User
 
 TYPE = "draft"
 
-Channel = Literal["email", "linkedin"]
 DraftStatus = Literal["draft", "approved", "sending", "sent", "failed", "cancelled"]
 
 
@@ -48,7 +54,7 @@ class DraftCandidate(BaseModel):
     name: str
     fit: int | None
     linkedin: str | None
-    email_status: EmailStatus
+    email_status: AddressState
 
 
 class DraftCard(CardData):
@@ -61,6 +67,8 @@ class DraftCard(CardData):
     search_id: str
     candidate: DraftCandidate
     channel: Channel
+    # A LinkedIn InMail, with a subject, rather than a connection note.
+    inmail: bool
     # The step's label ("Intro", "Follow-up", "Answer") and its place (0 is the intro).
     step: str
     step_number: int
@@ -71,14 +79,15 @@ class DraftCard(CardData):
     subject: str
     body: str
     status: DraftStatus
-    author: Literal["you", "parley"] | None
+    author: By | None
     due_at: datetime | None
     sent_at: datetime | None
     # Why it can't go as things stand, or why it didn't send; empty when nothing's wrong.
     problem: str
     # What an approved email is waiting on: `quiet_hours`, `daily_limit`, `gmail`, `schedule`,
-    # `paused`. Null when it isn't held.
-    held: str | None
+    # `paused`, and the send check's reason, worded for the recruiter. Null when it isn't held.
+    held: checks.CheckName | None
+    held_reason: str | None
     decision_id: str | None
     # Why the Guard held this message back for the recruiter; null when it didn't.
     guard: str | None
@@ -86,6 +95,8 @@ class DraftCard(CardData):
     can_approve: bool
     can_edit: bool
     can_discard: bool
+    # Discarding this message also skips the person: it's the intro to someone approved.
+    discard_skips: bool
     can_copy_open: bool
     can_mark_sent: bool
     # Approved and not gone yet (its day, or the grace period): `cancel` stops it.
@@ -94,15 +105,6 @@ class DraftCard(CardData):
 
 def ref_of(message: Message | uuid.UUID) -> str:
     return f"message:{message.id if isinstance(message, Message) else message}"
-
-
-def _message_id(ref: Ref) -> uuid.UUID:
-    if ref.kind != "message":
-        raise CardNotFound
-    try:
-        return uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
 
 
 async def owned(session: AsyncSession, user: User, message_id: uuid.UUID) -> Context:
@@ -132,11 +134,11 @@ async def failure_reason(session: AsyncSession, m: Message) -> str:
     return str(row.data.get("reason") or "") if row else ""
 
 
-async def held_by(session: AsyncSession, ctx: Context) -> str | None:
+async def held_by(session: AsyncSession, ctx: Context) -> checks.Check | None:
     if ctx.message.status != "approved" or ctx.message.channel != "email":
         return None
     check, _ = await checks.send_checks(session, ctx, datetime.now(UTC))
-    return check.name if check is not None and check.defers else None
+    return check if check is not None and check.defers else None
 
 
 async def card(session: AsyncSession, ctx: Context) -> DraftCard:
@@ -150,6 +152,7 @@ async def card(session: AsyncSession, ctx: Context) -> DraftCard:
     if m.status in ("draft", "approved", "failed"):
         standing = await checks.problem(session, ctx)
     problem = standing
+    held = await held_by(session, ctx)
     if m.status in ("failed", "cancelled"):
         reason = await failure_reason(session, m)
         problem = reason or standing
@@ -170,13 +173,14 @@ async def card(session: AsyncSession, ctx: Context) -> DraftCard:
             name=p.name,
             fit=c.fit,
             linkedin=p.linkedin,
-            email_status=outreach.email_status(p),
+            email_status=outreach.email_status(ctx.address),
         ),
         channel=m.channel,
+        inmail=outreach.is_inmail(m),
         step=label,
         step_number=number if number is not None else 0,
         from_=connection.handle if connection else None,
-        to=p.email if email else p.linkedin,
+        to=(ctx.address.email if ctx.address else None) if email else p.linkedin,
         subject=m.subject or "",
         body=m.body,
         status=m.status,
@@ -184,13 +188,15 @@ async def card(session: AsyncSession, ctx: Context) -> DraftCard:
         due_at=m.due_at,
         sent_at=m.sent_at,
         problem=problem,
-        held=await held_by(session, ctx),
+        held=held.name if held else None,
+        held_reason=held.reason if held else None,
         decision_id=str(decision.id) if decision else None,
-        guard=str((decision.payload or {}).get("guard") or "") or None if decision else None,
+        guard=str(decision.payload.get("guard") or "") or None if decision else None,
         created_at=m.created_at,
         can_approve=email and open_ and not standing,
         can_edit=pending if email else open_,
         can_discard=pending if email else open_,
+        discard_skips=number == 0 and c.stage == "approved",
         can_copy_open=(not email) and open_ and bool(p.linkedin) and not standing,
         can_mark_sent=(not email) and open_,
         can_cancel=email and m.status == "approved" and not closed,
@@ -198,11 +204,11 @@ async def card(session: AsyncSession, ctx: Context) -> DraftCard:
 
 
 async def load(session: AsyncSession, user: User, ref: Ref) -> DraftCard:
-    return await card(session, await owned(session, user, _message_id(ref)))
+    return await card(session, await owned(session, user, ref_uuid(ref, "message")))
 
 
 async def _get(session: AsyncSession, user: User, ref: Ref) -> Context:
-    ctx = await owned(session, user, _message_id(ref))
+    ctx = await owned(session, user, ref_uuid(ref, "message"))
     # Hold the row, so it can't be sent while it's being changed.
     await session.refresh(ctx.message, with_for_update=True)
     return ctx
@@ -223,15 +229,16 @@ async def approve(session: AsyncSession, user: User, ref: Ref, args: Args) -> No
         )
     if m.status == "approved":
         return
+    if m.status == "cancelled":
+        raise ActionRefused("This message was discarded, so it can't be approved.")
     if m.status not in ("draft", "failed"):
         raise ActionRefused("This message has already gone.")
     reason = await checks.problem(session, ctx)
     if reason:
         raise ActionRefused(reason)
     m.status = "approved"
-    number = outreach.step_number(m.key)
-    info = outreach.step_info(ctx.rules.sequence, number) if number is not None else None
-    m.due_at = await outreach.due_for(session, m.candidate_id, info) if info else datetime.now(UTC)
+    m.due_at = await sending.due(session, ctx, datetime.now(UTC))
+    drafts.show_send(ctx.candidate, ctx.person, m, outreach.label_of(m, ctx.rules.sequence))
     await record(
         session,
         user_id=user.id,
@@ -250,7 +257,9 @@ async def approve(session: AsyncSession, user: User, ref: Ref, args: Args) -> No
 async def edit(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
     ctx = await _get(session, user, ref)
     m = ctx.message
-    if "body" not in args and "subject" not in args:
+    subject_line = text_arg(args, "subject", "The subject")
+    body = text_arg(args, "body", "The message")
+    if subject_line is None and body is None:
         raise BadArgs("Send the new body, the new subject, or both.")
     allowed = ("draft", "approved", "failed") if m.channel == "email" else ("draft", "failed")
     if ctx.search.status == "closed":
@@ -259,9 +268,15 @@ async def edit(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
         raise ActionRefused(
             "This message has already gone." if m.status == "sent" else "This can't be edited."
         )
-    new_subject = str(args.get("subject", m.subject or ""))
-    new_body = str(args.get("body", m.body))
-    m.subject, m.body = check_text(m.channel, new_subject, new_body, note=not outreach.is_answer(m))
+    new_subject = (m.subject or "") if subject_line is None else subject_line
+    new_body = m.body if body is None else body
+    m.subject, m.body = check_text(
+        m.channel,
+        new_subject,
+        new_body,
+        note=not outreach.is_answer(m),
+        inmail=outreach.is_inmail(m),
+    )
     m.author = "you"
     if m.status == "failed":
         m.status = "draft"
@@ -280,7 +295,13 @@ async def edit(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
 
 
 async def discard(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
-    ctx = await _get(session, user, ref)
+    ctx = await owned(session, user, ref_uuid(ref, "message"))
+    intro = outreach.step_number(ctx.message.key) == 0
+    if intro:
+        # Discarding the intro skips the person: their row is held before the message's, the
+        # order every action on a person takes.
+        await candidates.lock(session, [ctx.candidate.id])
+    await session.refresh(ctx.message, with_for_update=True)
     m = ctx.message
     if m.status in ("sent", "sending"):
         raise ActionRefused("This message has already gone, so it can't be discarded.")
@@ -299,6 +320,22 @@ async def discard(session: AsyncSession, user: User, ref: Ref, args: Args) -> No
         data={"message_id": str(m.id), "label": outreach.label_of(m, ctx.rules.sequence)},
     )
     await _resolve(session, user, m, False)
+    step = ctx.candidate.next_step
+    if step is not None and step.message_id == str(m.id):
+        ctx.candidate.next_step = NextStep(kind="none")
+    # An approved message has no decision to resolve, so its workflow is woken here.
+    signals.queue(
+        session, signals.candidate_workflow(ctx.candidate.id), "cancel", {"message_id": str(m.id)}
+    )
+    if intro and ctx.candidate.stage == "approved":
+        await candidates.decide(
+            session,
+            ctx.search,
+            [(ctx.candidate, ctx.person)],
+            "skip",
+            actor="you",
+            why="Discarded the intro",
+        )
 
 
 async def copy_open(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
@@ -322,6 +359,8 @@ async def _mark_sent(session: AsyncSession, user: User, ref: Ref, args: Args) ->
         raise ActionRefused("Emails are sent by Parley once you approve them.")
     if m.status == "sent":
         return
+    if m.status == "cancelled":
+        raise ActionRefused("This note was discarded, so it can't be marked sent.")
     if m.status not in ("draft", "failed"):
         raise ActionRefused("This note can't be marked sent.")
     allowed = checks.ANSWERABLE_STAGES if outreach.is_answer(m) else checks.SENDABLE_STAGES

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `make image-check`: build the production image and boot it the way Render does, then build the
-# web app the way Render does and check the bundle (.docs/testing-plan.md, tier 5, section 3.6).
+# web app the way Render does and check the bundle (.docs/testing.md, "The production image").
 #
 #   1. Build api/Dockerfile.
 #   2. Start the API and the worker with ENVIRONMENT=production and nothing else: both must exit
@@ -15,7 +15,8 @@
 #      `e2e` namespace, and check it starts, then stops cleanly on SIGTERM as Render stops it.
 #   5. Build web/ with Render's environment from an empty env folder (not the repository's .env)
 #      and check the bundle holds no dev issuer (the dev adapter, /api/dev routes, the demo
-#      accounts) and no localhost URL.
+#      accounts) and no localhost URL, and that render.yaml's Content-Security-Policy allows its
+#      inline scripts and fonts (scripts/csp_check.py).
 #
 # Every value here is a placeholder, so nothing reaches a real service: no keys are read from
 # .env. The containers join docker compose's network to reach Postgres and Temporal by name, so
@@ -54,21 +55,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- 0. the compose services ---------------------------------------------------------------
-
 postgres_id="$(docker compose ps -q postgres 2>/dev/null || true)"
 temporal_id="$(docker compose ps -q temporal 2>/dev/null || true)"
 [[ -n "$postgres_id" && -n "$temporal_id" ]] || die "Postgres and Temporal aren't running: make up"
 NETWORK="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$postgres_id" | awk '{print $1}')"
 [[ -n "$NETWORK" ]] || die "couldn't find docker compose's network"
 
-# --- 1. build ------------------------------------------------------------------------------
-
 say "Building api/Dockerfile as $IMAGE"
 docker build --quiet -t "$IMAGE" api >/dev/null
 pass "built"
-
-# --- 2. production refuses to start on the defaults ------------------------------------------
 
 say "ENVIRONMENT=production with no settings"
 for process in API worker; do
@@ -88,8 +83,6 @@ for process in API worker; do
   pass "the $process refuses to start and says why"
 done
 
-# --- 3. production-shaped settings ---------------------------------------------------------
-
 psql_admin -c "create database \"$DATABASE\"" >/dev/null
 SECRET="$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 64 || true)"
 ENV_FILE="$WORK/production.env"
@@ -99,7 +92,7 @@ SECRET_KEY=$SECRET
 APP_URL=https://parley.example
 API_URL=https://api.parley.example
 NEON_AUTH_URL=https://auth.parley.example/neondb/auth
-DATABASE_URL=postgresql+asyncpg://parley:parley@postgres:5432/$DATABASE
+DATABASE_URL=postgresql://parley:parley@postgres:5432/$DATABASE?sslmode=disable&channel_binding=disable
 TEMPORAL_ADDRESS=temporal:7233
 TEMPORAL_NAMESPACE=e2e
 TEMPORAL_API_KEY=placeholder-temporal-key
@@ -121,7 +114,19 @@ docker run --rm --network "$NETWORK" --env-file "$ENV_FILE" "$IMAGE" alembic upg
   >"$WORK/migrate.log" 2>&1 || die "alembic upgrade head failed: $(tail -5 "$WORK/migrate.log")"
 current="$(docker run --rm --network "$NETWORK" --env-file "$ENV_FILE" "$IMAGE" alembic current 2>/dev/null)"
 grep -q "(head)" <<<"$current" || die "the database isn't at head after the migration: $current"
-pass "alembic upgrade head (Render's pre-deploy command)"
+pass "alembic upgrade head (Render's pre-deploy command), from Neon's postgresql://...?sslmode= form"
+
+out="$(docker run --rm --network "$NETWORK" --env-file "$ENV_FILE" "$IMAGE" \
+  uvicorn app.main:app --port 8000 2>&1 || true)"
+grep -qF 'neon_auth."account" doesn'"'"'t exist' <<<"$out" ||
+  die "the API started without the neon_auth tables: $(tail -3 <<<"$out")"
+pass "the API refuses to start when DATABASE_URL has no neon_auth tables"
+# The part of Neon Auth's tables the API edits (as in tests/integration/test_sign_in.py).
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U parley -d "$DATABASE" -c '
+  create schema neon_auth;
+  create table neon_auth."user" (id uuid primary key, email text, name text);
+  create table neon_auth.account (id uuid primary key, "userId" uuid, "providerId" text);
+  create table neon_auth.session (id uuid primary key, "userId" uuid, token text);' >/dev/null
 
 api="$RUN-api"
 CONTAINERS+=("$api")
@@ -166,8 +171,6 @@ pass "the worker passes the production checks and gets as far as connecting to T
 uid="$(docker inspect -f '{{.Config.User}}' "$IMAGE")"
 [[ -n "$uid" && "$uid" != root && "$uid" != 0 ]] || die "the image's user is '$uid'"
 
-# --- 4. the worker against the local Temporal ----------------------------------------------
-
 say "The worker against the local Temporal dev server (queue $RUN)"
 worker="$RUN-worker"
 CONTAINERS+=("$worker")
@@ -193,15 +196,11 @@ docker logs "$worker" 2>&1 | grep -q "worker stopped" ||
   die "the worker didn't stop cleanly on SIGTERM (exit $code): $(docker logs "$worker" 2>&1 | tail -5)"
 pass "the worker stops cleanly on SIGTERM (exit $code)"
 
-# --- 5. the web bundle ---------------------------------------------------------------------
-
 say "Building web/ as Render does"
 mkdir -p "$WORK/env" "$WORK/dist"
 (
   cd web
-  PARLEY_ENV_DIR="$WORK/env" VITE_SUPPORT_EMAIL=support@galleo.app \
-    VITE_PRIVACY_EMAIL=privacy@galleo.app \
-    npx vite build --outDir "$WORK/dist" --emptyOutDir --logLevel error
+  PARLEY_ENV_DIR="$WORK/env" npx vite build --outDir "$WORK/dist" --emptyOutDir --logLevel error
 )
 pass "built"
 for marker in "/api/dev/" "parley.dev.session" "demo.new@example.com" "http://localhost" \
@@ -211,7 +210,8 @@ for marker in "/api/dev/" "parley.dev.session" "demo.new@example.com" "http://lo
   fi
 done
 pass "no dev issuer, demo accounts or localhost URL in the bundle"
-grep -rqF "support@galleo.app" "$WORK/dist" || die "the bundle is missing Render's VITE_SUPPORT_EMAIL"
-pass "Render's VITE_* settings are in the bundle"
+python3 scripts/csp_check.py "$WORK/dist" render.yaml ||
+  die "render.yaml's Content-Security-Policy would refuse part of the bundle (above)"
+pass "render.yaml's Content-Security-Policy allows the inline scripts and fonts"
 
 printf '\nimage-check passed\n'

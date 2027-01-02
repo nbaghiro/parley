@@ -1,4 +1,4 @@
-"""Summarising a conversation for the context fold (`.docs/agent-runtime.md` sections 3.2 and
+"""Summarising a conversation for the context fold (`.docs/agents.md` sections 3.2 and
 4.4): one structured call that turns the older turns of a thread, and the summary before them,
 into a few paragraphs. The caller saves it as a `summary` turn and counts its tokens."""
 
@@ -6,7 +6,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, Usage
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM
 
 PROMPT = (Path(__file__).parent / "prompts" / "summarise.md").read_text(encoding="utf-8")
 SUMMARY_MAX = 6_000

@@ -7,14 +7,17 @@
 - `POST /api/chat {search_id?, body, files?}` saves the recruiter's turn and answers with a
   `text/event-stream` of Parley's turn (events in `app.agents.reply`). Without `search_id` the
   turn goes to the Today conversation. One thread runs one turn at a time: a second message
-  waits for the turn before it to finish.
+  waits for the turn before it to finish. A file sent in a search's thread moves into the
+  search's folder first.
 """
 
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import replace
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
@@ -22,7 +25,7 @@ from pydantic import BaseModel, Field, RootModel
 from sqlalchemy import select, tuple_
 from starlette.concurrency import run_in_threadpool
 
-from app import turns
+from app import people, turns
 from app.agents.llm import get_llm
 from app.agents.reply import reply
 from app.agents.runtime import AgentLLM
@@ -32,7 +35,7 @@ from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.providers import storage
 from app.routes.searches import owned_search
-from app.shapes import Attachment, CardRef
+from app.shapes import Attachment, By, CardRef
 from app.tables import Turn
 
 router = APIRouter(prefix="/api", tags=["chat"], responses=UNAUTHENTICATED)
@@ -40,13 +43,11 @@ router = APIRouter(prefix="/api", tags=["chat"], responses=UNAUTHENTICATED)
 PAGE = 50
 MAX_FILES = 5
 
-Speaker = Literal["you", "parley"]
-
 
 class TurnOut(BaseModel):
     id: str
     search_id: str | None
-    speaker: Speaker
+    speaker: By
     # 'update' is something Parley posted on its own, outside a reply to the recruiter.
     kind: Literal["message", "update"]
     body: str
@@ -68,12 +69,9 @@ class NewTurn(BaseModel):
     files: list[str] = Field(default_factory=list, max_length=MAX_FILES)
 
 
-# --- stream events, documented for the web app's generated types ---------------------------
-
-
 class StreamMessageData(BaseModel):
     id: str
-    speaker: Speaker
+    speaker: By
 
 
 class StreamMessage(BaseModel):
@@ -150,8 +148,8 @@ def turn_out(t: Turn) -> TurnOut:
         speaker=t.speaker,
         kind="update" if t.kind == "update" else "message",
         body=t.body,
-        cards=[CardRef.model_validate(c) for c in t.cards],
-        attachments=[Attachment.model_validate(a) for a in t.attachments],
+        cards=t.cards,
+        attachments=t.attachments,
         created_at=t.created_at,
     )
 
@@ -188,10 +186,10 @@ async def list_turns(
 
 
 # Background replies, kept referenced until they finish (asyncio holds tasks weakly).
-_running: set[asyncio.Task[Any]] = set()
+_running: set[asyncio.Task[None]] = set()
 
 
-def _sse(event: str, data: dict[str, Any]) -> str:
+def _sse(event: str, data: Mapping[str, object]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
@@ -217,10 +215,17 @@ async def chat(
     search = await owned_search(session, user, body.search_id) if body.search_id else None
     keys = list(dict.fromkeys(body.files))
     attachments: list[Attachment] = []
-    for key in keys:
+    for i, key in enumerate(keys):
         stored = await run_in_threadpool(storage.get, user.id, key)
         if stored is None:
             raise not_found("That file")
+        if search is not None and storage.in_today(user.id, key):
+            # Uploaded to the Today folder: sent in a search's thread, it's the search's file
+            # and follows the search's retention (`.docs/data-model.md` section 5).
+            moved = await people.move_today_file(session, user.id, key, search.id)
+            if moved is not None:
+                keys[i] = moved
+                stored = replace(stored, key=moved)
         attachments.append(
             Attachment(
                 key=stored.key, name=stored.name, type=stored.content_type, pages=stored.pages
@@ -238,12 +243,13 @@ async def chat(
         cards=[CardRef(type=file_card.TYPE, ref=file_card.ref_of(k)) for k in keys],
         attachments=attachments,
     )
-    # The session commits when this function returns, before the stream starts, so the run's
-    # task (on its own session) sees the recruiter's turn.
+    # The reply runs on its own session and must see the recruiter's turn, and it starts now
+    # rather than when the client first reads, so a client gone before reading still gets one.
+    await session.commit()
 
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 
-    def emit(event: str, data: dict[str, Any]) -> None:
+    def emit(event: str, data: Mapping[str, object]) -> None:
         queue.put_nowait(_sse(event, data))
 
     async def run() -> None:
@@ -258,10 +264,11 @@ async def chat(
         finally:
             queue.put_nowait(None)
 
-    async def stream() -> Any:
-        task = asyncio.create_task(run())
-        _running.add(task)
-        task.add_done_callback(_running.discard)
+    task = asyncio.create_task(run())
+    _running.add(task)
+    task.add_done_callback(_running.discard)
+
+    async def stream() -> AsyncIterator[str]:
         while (chunk := await queue.get()) is not None:
             yield chunk
 

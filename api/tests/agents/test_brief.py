@@ -16,7 +16,11 @@ def test_the_fake_reads_a_description_by_pattern() -> None:
     assert draft.role.company == "Northwind"
     assert draft.role.level == "Senior"
     assert draft.role.location == "Toronto or remote in Canada"
-    assert "Go" in draft.criteria.must and "Java" in draft.criteria.must
+    # A role that takes remote people says so in its locations, so the search isn't held to
+    # Toronto.
+    assert draft.criteria.locations == ["Toronto", "Remote"]
+    assert "Go" in draft.criteria.must
+    assert "Java" in draft.criteria.must
     assert "6+ years of experience" in draft.criteria.must
     assert sum(r.weight for r in draft.rubric) == 100
     assert draft.line == 80
@@ -35,7 +39,10 @@ def test_apply_draft_keeps_what_the_recruiter_set() -> None:
     draft = BriefDraft.model_validate(fake_brief(PAYMENTS_JD))
     applied = apply_draft(current, draft, Source(kind="paste", text=PAYMENTS_JD))
     assert applied.kept == ["line"]
-    assert "role" in applied.written and "line" not in applied.written
-    assert applied.brief.line.value == 70 and applied.brief.line.by == "you"
-    assert applied.brief.role.by == "parley" and applied.brief.role.at is not None
+    assert "role" in applied.written
+    assert "line" not in applied.written
+    assert applied.brief.line.value == 70
+    assert applied.brief.line.by == "you"
+    assert applied.brief.role.by == "parley"
+    assert applied.brief.role.at is not None
     assert applied.brief.source.value.text == PAYMENTS_JD

@@ -6,7 +6,7 @@
 # Render doesn't sync it: a change here is applied with `render services update` too.
 # Render added the -ne1w and -enjx suffixes to the hostnames when the services were created.
 # Secrets marked sync: false are entered in the dashboard or by the CLI, never committed.
-# The steps are in .docs/deploy.md.
+# What each service runs and the checks around a deploy are in .docs/deploy.md.
 
 envVarGroups:
   - name: parley-backend
@@ -24,7 +24,8 @@ envVarGroups:
         value: https://parley-web-ne1w.onrender.com
       - key: API_URL
         value: https://parley-api-enjx.onrender.com
-      # Neon main: the direct connection string (the host without "-pooler"), sslmode=require.
+      # Neon main: the direct connection string (the host without "-pooler"), pasted as Neon
+      # gives it. Settings rewrites postgresql:// and sslmode for asyncpg (app.settings.asyncpg_url).
       # NEON_AUTH_DATABASE_URL is left unset, so account deletion and the unproven-password
       # cleanup go through this one; its role needs DELETE and UPDATE on the neon_auth tables.
       - key: DATABASE_URL
@@ -98,7 +99,8 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: python -m app.worker
-    # Lets a running activity finish before the old instance stops.
+    # No pre-deploy step: the worker waits for the API's migration before it polls. On SIGTERM
+    # it gives running activities 290 seconds (app/temporal.py SHUTDOWN_GRACE), inside this.
     maxShutdownDelaySeconds: 300
     envVars:
       - fromGroup: parley-backend
@@ -114,14 +116,16 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: VITE_SUPPORT_EMAIL
-        value: support@galleo.app
-      - key: VITE_PRIVACY_EMAIL
-        value: privacy@galleo.app
+    # Render applies these only to paths with no file behind them, in order. A missing
+    # /assets/* file (a chunk an older tab asks for after a deploy) goes to a path that doesn't
+    # exist, so it answers 404 rather than index.html, and the app reloads (vite:preloadError).
     routes:
       - type: rewrite
         source: /api/*
         destination: https://parley-api-enjx.onrender.com/api/*
+      - type: rewrite
+        source: /assets/*
+        destination: /missing-asset
       - type: rewrite
         source: /*
         destination: /index.html
@@ -135,6 +139,16 @@ services:
       - path: /*
         name: X-Content-Type-Options
         value: nosniff
+      - path: /*
+        name: Strict-Transport-Security
+        value: max-age=31536000
+      # The app loads only its own scripts, styles and self-hosted fonts and talks only to /api
+      # on this origin. The sha256 is index.html's inline theme script; scripts/csp_check.py
+      # (make image-check) fails when a built inline script or font isn't allowed here. Styles
+      # allow inline for the ones Radix adds; images allow https for Google profile pictures.
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'self'; script-src 'self' 'sha256-iqH/OQE0eP5sProw0TpKap308A3UA+5DqkkcZwSZqzM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
       - path: /assets/*
         name: Cache-Control
         value: public, max-age=31536000, immutable

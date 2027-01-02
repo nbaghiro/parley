@@ -22,8 +22,7 @@ calling the API.
 
 import json
 import uuid
-from collections.abc import AsyncIterator
-from typing import Any, cast
+from collections.abc import AsyncIterator, Sequence
 
 import httpx
 import httpx2
@@ -31,28 +30,31 @@ from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel
 
-from app.agents.runtime import (
-    AgentLLM,
+from app.agents.engine import (
     AssistantTurn,
-    Effort,
     JsonObject,
-    LLMError,
     LLMTurn,
     Msg,
+    StopReason,
+    ToolCall,
+    ToolResults,
+    Usage,
+    UserText,
+)
+from app.agents.runtime import (
+    AgentLLM,
+    AnyTool,
+    Effort,
+    LLMError,
     StreamItem,
     Structured,
     SystemBlock,
     TextDelta,
-    Tool,
-    ToolCall,
-    ToolResults,
     TurnDone,
-    Usage,
-    UserText,
+    retryable_status,
 )
+from app.settings import GEMINI_MODEL
 
-# The fastest Flash model that passed `make smoke-llm` (tool turn, scoring, classification).
-MODEL = "gemini-3.5-flash-lite"
 STREAM_MAX_TOKENS = 32_000
 STRUCTURED_MAX_TOKENS = 16_000
 # Few SDK retries with short waits: activities are retried by Temporal, and a chat turn has 90
@@ -100,7 +102,7 @@ def thinking_config(model: str, effort: Effort) -> types.ThinkingConfig:
     return types.ThinkingConfig(thinking_level=THINKING_LEVEL[effort])
 
 
-def function_declaration(tool: Tool) -> types.FunctionDeclaration:
+def function_declaration(tool: AnyTool) -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name=tool.name,
         description=tool.description,
@@ -124,7 +126,7 @@ def _call_names(history: list[Msg]) -> dict[str, str]:
 def _gemini_raw(raw: list[JsonObject] | None) -> list[JsonObject] | None:
     if not raw or not all(RAW_KEY in block for block in raw):
         return None
-    return [cast(JsonObject, block[RAW_KEY]) for block in raw]
+    return [block[RAW_KEY] for block in raw]
 
 
 def contents_param(history: list[Msg]) -> list[types.Content]:
@@ -149,17 +151,13 @@ def contents_param(history: list[Msg]) -> list[types.Content]:
             if raw is not None:
                 add("model", [types.Part.model_validate(block) for block in raw])
                 continue
-            parts: list[types.Part] = []
-            if m.text:
-                parts.append(types.Part(text=m.text))
-            for call in m.tool_calls:
-                parts.append(
-                    types.Part(
-                        function_call=types.FunctionCall(
-                            id=call.id, name=call.name, args=call.input
-                        )
-                    )
+            parts = [types.Part(text=m.text)] if m.text else []
+            parts.extend(
+                types.Part(
+                    function_call=types.FunctionCall(id=call.id, name=call.name, args=call.input)
                 )
+                for call in m.tool_calls
+            )
             add("model", parts)
         elif isinstance(m, ToolResults):
             add(
@@ -185,9 +183,9 @@ def contents_param(history: list[Msg]) -> list[types.Content]:
 def build_config(
     *,
     system: list[SystemBlock],
-    tools: list[Tool],
+    tools: Sequence[AnyTool],
     effort: Effort,
-    model: str = MODEL,
+    model: str = GEMINI_MODEL,
     max_tokens: int = STREAM_MAX_TOKENS,
 ) -> types.GenerateContentConfig:
     config = types.GenerateContentConfig(
@@ -207,7 +205,7 @@ def build_config(
 
 
 def build_structured_config(
-    *, system: str, schema: type[BaseModel], effort: Effort, model: str = MODEL
+    *, system: str, schema: type[BaseModel], effort: Effort, model: str = GEMINI_MODEL
 ) -> types.GenerateContentConfig:
     return types.GenerateContentConfig(
         system_instruction=system,
@@ -232,7 +230,7 @@ def usage_from(meta: types.GenerateContentResponseUsageMetadata | None) -> Usage
     )
 
 
-def stop_reason(finish: types.FinishReason | None, has_calls: bool) -> str:
+def stop_reason(finish: types.FinishReason | None, has_calls: bool) -> StopReason:
     if finish in REFUSALS:
         return "refusal"
     if finish == types.FinishReason.MAX_TOKENS:
@@ -297,7 +295,9 @@ def _error(e: Exception) -> LLMError:
     if isinstance(e, errors.APIError):
         if e.code == 429:
             return LLMError("The model is rate limited; try again shortly.")
-        return LLMError(f"The model answered with status {e.code}.")
+        return LLMError(
+            f"The model answered with status {e.code}.", retryable=retryable_status(e.code)
+        )
     return LLMError("Parley couldn't reach the model.")
 
 
@@ -312,8 +312,10 @@ REACH_ERRORS = (
 
 
 class GeminiLLM(AgentLLM):
-    def __init__(self, *, api_key: str, model: str = MODEL) -> None:
-        self._client = genai.Client(api_key=api_key or "unset", http_options=HTTP_OPTIONS)
+    def __init__(
+        self, *, api_key: str, model: str = GEMINI_MODEL, client: genai.Client | None = None
+    ) -> None:
+        self._client = client or genai.Client(api_key=api_key or "unset", http_options=HTTP_OPTIONS)
         self._model = model
 
     async def stream(
@@ -321,7 +323,7 @@ class GeminiLLM(AgentLLM):
         *,
         system: list[SystemBlock],
         history: list[Msg],
-        tools: list[Tool],
+        tools: Sequence[AnyTool],
         effort: Effort,
     ) -> AsyncIterator[StreamItem]:
         config = build_config(system=system, tools=tools, effort=effort, model=self._model)
@@ -332,7 +334,7 @@ class GeminiLLM(AgentLLM):
         blocked = False
         try:
             chunks = await self._client.aio.models.generate_content_stream(
-                model=self._model, contents=cast(Any, contents), config=config
+                model=self._model, contents=contents, config=config
             )
             async for chunk in chunks:
                 if chunk.usage_metadata is not None:
@@ -389,4 +391,4 @@ class GeminiLLM(AgentLLM):
             raise LLMError("The model's answer wasn't valid JSON.") from e
         if not isinstance(data, dict):
             raise LLMError("The model's answer wasn't a JSON object.")
-        return Structured(cast(JsonObject, data), usage_from(response.usage_metadata))
+        return Structured(data, usage_from(response.usage_metadata))

@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, ClassVar
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,12 +12,13 @@ from pydantic import BaseModel
 from pydantic.json_schema import models_json_schema
 
 from app import auth as auth_module
-from app import identity
+from app import identity, signals
 from app.db import dispose_engine
-from app.errors import DATABASE_DOWN, database_unavailable
+from app.decisions import DecisionRefused
+from app.errors import DATABASE_ERRORS, database_unavailable, refused
 from app.observability import RequestLog, configure_errors, configure_logging, internal_error
+from app.refusals import ActionRefused, BadArgs, CardNotFound, Changed
 from app.routes import (
-    act,
     activity,
     auth,
     cards,
@@ -37,6 +38,8 @@ from app.routes import (
 )
 from app.routes import settings as settings_routes
 from app.settings import get_settings
+from app.stage import StageError
+from app.temporal import SHUTDOWN_DRAIN, Bounded, TemporalClient
 
 
 def operation_id(route: APIRoute) -> str:
@@ -44,29 +47,30 @@ def operation_id(route: APIRoute) -> str:
     return route.name
 
 
-def with_schemas(app: FastAPI, models: list[type[BaseModel]]) -> None:
-    """Add models no route returns as JSON (the chat stream's events) to the OpenAPI
-    components, so the web app's generated types include them."""
+class Parley(FastAPI):
+    """The app, with models no route returns as JSON (the chat stream's events) added to the
+    OpenAPI components, so the web app's generated types include them."""
 
-    def openapi() -> dict[str, Any]:
-        if app.openapi_schema:
-            return app.openapi_schema
+    extra_schemas: ClassVar[list[type[BaseModel]]] = chat.STREAM_SCHEMAS
+
+    def openapi(self) -> dict[str, Any]:
+        if self.openapi_schema:
+            return self.openapi_schema
         schema = get_openapi(
-            title=app.title,
-            version=app.version,
-            routes=app.routes,
+            title=self.title,
+            version=self.version,
+            routes=self.routes,
             separate_input_output_schemas=True,
         )
         _, extra = models_json_schema(
-            [(m, "serialization") for m in models], ref_template="#/components/schemas/{model}"
+            [(m, "serialization") for m in self.extra_schemas],
+            ref_template="#/components/schemas/{model}",
         )
         components = schema.setdefault("components", {}).setdefault("schemas", {})
         for name, definition in extra.get("$defs", {}).items():
             components.setdefault(name, definition)
-        app.openapi_schema = schema
+        self.openapi_schema = schema
         return schema
-
-    app.openapi = openapi  # type: ignore[method-assign]
 
 
 def create_app() -> FastAPI:
@@ -81,21 +85,30 @@ def create_app() -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Signals to workflows go to Temporal; the client connects on first use, so the API
         # starts even while Temporal is down (signals are then logged and dropped, and the
-        # workflows' own re-reads of Postgres catch up).
+        # workflows' own re-reads of Postgres catch up). A request waits at most
+        # REQUEST_DEADLINE for its sends and the rest carry on in the background, so a slow
+        # Temporal doesn't hold the response. Stopping waits a little for those.
+        sender = Bounded(TemporalClient(settings=settings))
         if settings.environment != "test":
-            from app import signals
-            from app.temporal import TemporalClient
-
-            signals.use_client(TemporalClient(settings=settings))
+            signals.use_client(sender)
+        if settings.environment == "production":
+            await identity.refuse_without_neon_auth()
         yield
+        await sender.drain(SHUTDOWN_DRAIN)
         await dispose_engine()
         await identity.dispose_neon_auth_engine()
 
-    app = FastAPI(
+    # The schema and its pages list every route, so production serves neither. `make gen-api`
+    # calls `app.openapi()` directly (app.openapi_export), which doesn't need them.
+    public_docs = settings.environment != "production"
+    app = Parley(
         title="Parley",
         version="0.1.0",
         lifespan=lifespan,
         generate_unique_id_function=operation_id,
+        docs_url="/docs" if public_docs else None,
+        redoc_url="/redoc" if public_docs else None,
+        openapi_url="/openapi.json" if public_docs else None,
     )
 
     # The CSRF check for requests carrying the session cookie, and the cookie's Set-Cookie
@@ -110,15 +123,22 @@ def create_app() -> FastAPI:
         allow_origins=[settings.app_url],
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Time-Zone"],
     )
 
     # Outermost, so every request has its id before anything else runs, and the CORS headers
     # are added inside it.
     app.add_middleware(RequestLog)
 
-    for error in DATABASE_DOWN:
+    for error in DATABASE_ERRORS:
         app.add_exception_handler(error, database_unavailable)
+    app.add_exception_handler(
+        CardNotFound, refused(404, "not_found", "That card couldn't be found.")
+    )
+    app.add_exception_handler(BadArgs, refused(422, "bad_args"))
+    app.add_exception_handler(Changed, refused(409, "changed"))
+    for refusal in (ActionRefused, StageError, DecisionRefused):
+        app.add_exception_handler(refusal, refused(409, "action_refused"))
     app.add_exception_handler(Exception, internal_error)
 
     for router in (
@@ -130,7 +150,6 @@ def create_app() -> FastAPI:
         chat.router,
         messages.router,
         cards.router,
-        act.router,
         needs.router,
         decisions.router,
         people.router,
@@ -142,7 +161,6 @@ def create_app() -> FastAPI:
         unsubscribe.router,
     ):
         app.include_router(router)
-    with_schemas(app, chat.STREAM_SCHEMAS)
     return app
 
 

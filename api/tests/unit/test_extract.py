@@ -6,7 +6,8 @@ from tests.helpers import pdf_bytes
 
 def test_pdf_text_and_pages() -> None:
     found = extract("jd.pdf", pdf_bytes([["Line one", "Line (two)"], ["Page two"]]))
-    assert found.pages == 2 and found.content_type == "application/pdf"
+    assert found.pages == 2
+    assert found.content_type == "application/pdf"
     assert found.text == "Line one\nLine (two)\n\nPage two"
 
 
@@ -16,7 +17,8 @@ def test_a_pdf_is_known_by_its_bytes_whatever_its_name() -> None:
 
 def test_text_is_cleaned() -> None:
     found = extract("jd.txt", b"  \r\nTitle  \r\n\r\n\r\n\r\nBody\n\n")
-    assert found.text == "Title\n\nBody" and found.pages == 1
+    assert found.text == "Title\n\nBody"
+    assert found.pages == 1
 
 
 @pytest.mark.parametrize(

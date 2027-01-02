@@ -1,4 +1,4 @@
-"""One tool registry and the roles that draw from it (`.docs/agent-runtime.md` section 4).
+"""One tool registry and the roles that draw from it (`.docs/agents.md` section 4).
 
 Every tool is defined once, in `app.agents.tools.planner`, `.sourcer` or `.writer`, and lands in
 `REGISTRY` by name. A role is a prompt and an allow-list of tool names: the Planner (Parley in
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from app.agents.runtime import Effort, Tool
+from app.agents.runtime import AnyTool, Effort
 from app.agents.tools import planner, sourcer, writer
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -23,8 +23,8 @@ def prompt(name: str) -> str:
     return (PROMPTS / f"{name}.md").read_text(encoding="utf-8").strip()
 
 
-def _registry(*groups: list[Tool]) -> dict[str, Tool]:
-    out: dict[str, Tool] = {}
+def _registry(*groups: list[AnyTool]) -> dict[str, AnyTool]:
+    out: dict[str, AnyTool] = {}
     for group in groups:
         for tool in group:
             if tool.name in out and out[tool.name] is not tool:
@@ -33,7 +33,7 @@ def _registry(*groups: list[Tool]) -> dict[str, Tool]:
     return out
 
 
-REGISTRY: dict[str, Tool] = _registry(planner.TOOLS, sourcer.TOOLS, writer.TOOLS)
+REGISTRY: dict[str, AnyTool] = _registry(planner.TOOLS, sourcer.TOOLS, writer.TOOLS)
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,7 @@ class Role:
             raise ValueError(f"{self.name} allows tools that don't exist: {', '.join(missing)}")
 
     @property
-    def tools(self) -> tuple[Tool, ...]:
+    def tools(self) -> tuple[AnyTool, ...]:
         return tuple(REGISTRY[n] for n in sorted(self.allowed))
 
     @property
@@ -74,6 +74,7 @@ PLANNER = Role(
         "pause",
         "resume",
         "close_search",
+        "send_now",
         "decide",
         "find_more",
         "import_people",
@@ -120,4 +121,3 @@ REWRITE = Role(
     effort="medium",
     prompt_name="writer",
 )
-ROLES = (PLANNER, SOURCER, WRITER, REWRITE)

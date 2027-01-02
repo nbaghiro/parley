@@ -2,14 +2,14 @@
   "events": [
     {
       "eventId": "1",
-      "eventTime": "2026-12-08T01:02:33.555Z",
+      "eventTime": "2026-12-28T15:17:34.518Z",
       "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
       "workflowExecutionStartedEventAttributes": {
         "workflowType": {
           "name": "MailboxWorkflow"
         },
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf"
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8"
         },
         "input": {
           "payloads": [
@@ -17,16 +17,16 @@
               "metadata": {
                 "encoding": "anNvbi9wbGFpbg=="
               },
-              "data": "eyJjb25uZWN0aW9uX2lkIjoiMDFhMjUzMmMtN2E0ZS03MDdhLWE0MzItOWVjNzJmZDA0Y2RlIiwidGltaW5nIjp7InNjYWxlIjoxLjAsImdyYWNlX3NlY29uZHMiOjEyMC4wLCJtYWlsX3BvbGxfc2Vjb25kcyI6MTIwLjAsInNvdXJjZV9ldmVyeV9ob3VycyI6MjQuMH0sImhpc3RvcnlfaWQiOm51bGwsInNldF9hc2lkZSI6W119"
+              "data": "eyJjb25uZWN0aW9uX2lkIjoiMDFhMmJkM2EtNzRhNy03ZjljLWE0ODItM2I3MGRlMDJjYjA4IiwidGltaW5nIjp7InNjYWxlIjoxLjAsImdyYWNlX3NlY29uZHMiOjEyMC4wLCJtYWlsX3BvbGxfc2Vjb25kcyI6MTIwLjAsInNvdXJjZV9ldmVyeV9ob3VycyI6MjQuMH0sImhpc3RvcnlfaWQiOm51bGwsInNldF9hc2lkZSI6W119"
             }
           ]
         },
         "workflowExecutionTimeout": "315360000s",
         "workflowRunTimeout": "315360000s",
         "workflowTaskTimeout": "10s",
-        "originalExecutionRunId": "13b72990-e2ed-4807-a716-0b8037c28073",
+        "originalExecutionRunId": "0fe33bcb-d30b-4027-b060-7abec14583aa",
         "identity": "parley-tests",
-        "firstExecutionRunId": "13b72990-e2ed-4807-a716-0b8037c28073",
+        "firstExecutionRunId": "0fe33bcb-d30b-4027-b060-7abec14583aa",
         "attempt": 1,
         "firstWorkflowTaskBackoff": "0s",
         "priority": {}
@@ -34,11 +34,11 @@
     },
     {
       "eventId": "2",
-      "eventTime": "2026-12-08T01:02:33.555Z",
+      "eventTime": "2026-12-28T15:17:34.518Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf"
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8"
         },
         "startToCloseTimeout": "10s",
         "attempt": 1
@@ -46,7 +46,7 @@
     },
     {
       "eventId": "3",
-      "eventTime": "2026-12-08T01:02:33.555Z",
+      "eventTime": "2026-12-28T15:17:34.519Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "2",
@@ -56,18 +56,18 @@
     },
     {
       "eventId": "4",
-      "eventTime": "2026-12-08T01:02:33.560Z",
+      "eventTime": "2026-12-28T15:17:34.533Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "2",
         "identity": "parley-tests",
-        "binaryChecksum": "966f5eb717f0428f2e8a2aefa1d19cfa",
+        "binaryChecksum": "225b5317c6d7c9f21bdf7be0229aeec9",
         "sdkMetadata": {
           "coreUsedFlags": [
-            2,
-            4,
+            3,
             1,
-            3
+            2,
+            4
           ],
           "sdkName": "temporal-python",
           "sdkVersion": "1.37.0"
@@ -77,7 +77,7 @@
     },
     {
       "eventId": "5",
-      "eventTime": "2026-12-08T01:02:33.560Z",
+      "eventTime": "2026-12-28T15:17:34.533Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
       "activityTaskScheduledEventAttributes": {
         "activityId": "1",
@@ -85,7 +85,7 @@
           "name": "mailbox.sync"
         },
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf",
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8",
           "kind": "TASK_QUEUE_KIND_NORMAL"
         },
         "header": {},
@@ -95,7 +95,7 @@
               "metadata": {
                 "encoding": "anNvbi9wbGFpbg=="
               },
-              "data": "eyJjb25uZWN0aW9uX2lkIjoiMDFhMjUzMmMtN2E0ZS03MDdhLWE0MzItOWVjNzJmZDA0Y2RlIiwic2luY2UiOm51bGwsInNraXAiOltdfQ=="
+              "data": "eyJjb25uZWN0aW9uX2lkIjoiMDFhMmJkM2EtNzRhNy03ZjljLWE0ODItM2I3MGRlMDJjYjA4Iiwic2luY2UiOm51bGwsInNraXAiOltdfQ=="
             }
           ]
         },
@@ -115,7 +115,7 @@
     },
     {
       "eventId": "6",
-      "eventTime": "2026-12-08T01:02:33.560Z",
+      "eventTime": "2026-12-28T15:17:34.533Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "5",
@@ -125,7 +125,7 @@
     },
     {
       "eventId": "7",
-      "eventTime": "2026-12-08T01:02:33.565Z",
+      "eventTime": "2026-12-28T15:17:34.556Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
       "activityTaskCompletedEventAttributes": {
         "result": {
@@ -145,11 +145,11 @@
     },
     {
       "eventId": "8",
-      "eventTime": "2026-12-08T01:02:33.565Z",
+      "eventTime": "2026-12-28T15:17:34.556Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf"
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8"
         },
         "startToCloseTimeout": "10s",
         "attempt": 1
@@ -157,7 +157,7 @@
     },
     {
       "eventId": "9",
-      "eventTime": "2026-12-08T01:02:33.565Z",
+      "eventTime": "2026-12-28T15:17:34.556Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "8",
@@ -167,19 +167,19 @@
     },
     {
       "eventId": "10",
-      "eventTime": "2026-12-08T01:02:33.566Z",
+      "eventTime": "2026-12-28T15:17:34.559Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "8",
         "identity": "parley-tests",
-        "binaryChecksum": "966f5eb717f0428f2e8a2aefa1d19cfa",
+        "binaryChecksum": "225b5317c6d7c9f21bdf7be0229aeec9",
         "sdkMetadata": {},
         "meteringMetadata": {}
       }
     },
     {
       "eventId": "11",
-      "eventTime": "2026-12-08T01:02:33.566Z",
+      "eventTime": "2026-12-28T15:17:34.559Z",
       "eventType": "EVENT_TYPE_TIMER_STARTED",
       "timerStartedEventAttributes": {
         "timerId": "1",
@@ -189,7 +189,7 @@
     },
     {
       "eventId": "12",
-      "eventTime": "2026-12-08T01:02:33.618Z",
+      "eventTime": "2026-12-28T15:17:34.617Z",
       "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
       "workflowExecutionSignaledEventAttributes": {
         "signalName": "reconnected",
@@ -208,11 +208,11 @@
     },
     {
       "eventId": "13",
-      "eventTime": "2026-12-08T01:02:33.618Z",
+      "eventTime": "2026-12-28T15:17:34.617Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf"
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8"
         },
         "startToCloseTimeout": "10s",
         "attempt": 1
@@ -220,7 +220,7 @@
     },
     {
       "eventId": "14",
-      "eventTime": "2026-12-08T01:02:33.618Z",
+      "eventTime": "2026-12-28T15:17:34.617Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "13",
@@ -230,19 +230,19 @@
     },
     {
       "eventId": "15",
-      "eventTime": "2026-12-08T01:02:33.619Z",
+      "eventTime": "2026-12-28T15:17:34.643Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "13",
         "identity": "parley-tests",
-        "binaryChecksum": "966f5eb717f0428f2e8a2aefa1d19cfa",
+        "binaryChecksum": "225b5317c6d7c9f21bdf7be0229aeec9",
         "sdkMetadata": {},
         "meteringMetadata": {}
       }
     },
     {
       "eventId": "16",
-      "eventTime": "2026-12-08T01:02:33.619Z",
+      "eventTime": "2026-12-28T15:17:34.643Z",
       "eventType": "EVENT_TYPE_TIMER_CANCELED",
       "timerCanceledEventAttributes": {
         "timerId": "1",
@@ -252,7 +252,7 @@
     },
     {
       "eventId": "17",
-      "eventTime": "2026-12-08T01:02:33.619Z",
+      "eventTime": "2026-12-28T15:17:34.643Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
       "activityTaskScheduledEventAttributes": {
         "activityId": "2",
@@ -260,7 +260,7 @@
           "name": "mailbox.sync"
         },
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf",
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8",
           "kind": "TASK_QUEUE_KIND_NORMAL"
         },
         "header": {},
@@ -270,7 +270,7 @@
               "metadata": {
                 "encoding": "anNvbi9wbGFpbg=="
               },
-              "data": "eyJjb25uZWN0aW9uX2lkIjoiMDFhMjUzMmMtN2E0ZS03MDdhLWE0MzItOWVjNzJmZDA0Y2RlIiwic2luY2UiOm51bGwsInNraXAiOltdfQ=="
+              "data": "eyJjb25uZWN0aW9uX2lkIjoiMDFhMmJkM2EtNzRhNy03ZjljLWE0ODItM2I3MGRlMDJjYjA4Iiwic2luY2UiOm51bGwsInNraXAiOltdfQ=="
             }
           ]
         },
@@ -290,7 +290,7 @@
     },
     {
       "eventId": "18",
-      "eventTime": "2026-12-08T01:02:33.622Z",
+      "eventTime": "2026-12-28T15:17:34.654Z",
       "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
       "workflowExecutionSignaledEventAttributes": {
         "signalName": "stop",
@@ -309,11 +309,11 @@
     },
     {
       "eventId": "19",
-      "eventTime": "2026-12-08T01:02:33.622Z",
+      "eventTime": "2026-12-28T15:17:34.654Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf"
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8"
         },
         "startToCloseTimeout": "10s",
         "attempt": 1
@@ -321,7 +321,7 @@
     },
     {
       "eventId": "20",
-      "eventTime": "2026-12-08T01:02:33.622Z",
+      "eventTime": "2026-12-28T15:17:34.654Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "19",
@@ -331,19 +331,19 @@
     },
     {
       "eventId": "21",
-      "eventTime": "2026-12-08T01:02:33.623Z",
+      "eventTime": "2026-12-28T15:17:34.687Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "19",
         "identity": "parley-tests",
-        "binaryChecksum": "966f5eb717f0428f2e8a2aefa1d19cfa",
+        "binaryChecksum": "225b5317c6d7c9f21bdf7be0229aeec9",
         "sdkMetadata": {},
         "meteringMetadata": {}
       }
     },
     {
       "eventId": "22",
-      "eventTime": "2026-12-08T01:02:33.620Z",
+      "eventTime": "2026-12-28T15:17:34.643Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
       "activityTaskStartedEventAttributes": {
         "scheduledEventId": "17",
@@ -353,7 +353,7 @@
     },
     {
       "eventId": "23",
-      "eventTime": "2026-12-08T01:02:33.628Z",
+      "eventTime": "2026-12-28T15:17:34.702Z",
       "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
       "activityTaskCompletedEventAttributes": {
         "result": {
@@ -373,11 +373,11 @@
     },
     {
       "eventId": "24",
-      "eventTime": "2026-12-08T01:02:33.628Z",
+      "eventTime": "2026-12-28T15:17:34.702Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
       "workflowTaskScheduledEventAttributes": {
         "taskQueue": {
-          "name": "test-cf0f3efe-542c-449f-afb5-55a3ec38f0bf"
+          "name": "test-df99e115-5026-4822-a9b5-36cfae3f6df8"
         },
         "startToCloseTimeout": "10s",
         "attempt": 1
@@ -385,7 +385,7 @@
     },
     {
       "eventId": "25",
-      "eventTime": "2026-12-08T01:02:33.628Z",
+      "eventTime": "2026-12-28T15:17:34.703Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
       "workflowTaskStartedEventAttributes": {
         "scheduledEventId": "24",
@@ -395,19 +395,19 @@
     },
     {
       "eventId": "26",
-      "eventTime": "2026-12-08T01:02:33.628Z",
+      "eventTime": "2026-12-28T15:17:34.720Z",
       "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
       "workflowTaskCompletedEventAttributes": {
         "scheduledEventId": "24",
         "identity": "parley-tests",
-        "binaryChecksum": "966f5eb717f0428f2e8a2aefa1d19cfa",
+        "binaryChecksum": "225b5317c6d7c9f21bdf7be0229aeec9",
         "sdkMetadata": {},
         "meteringMetadata": {}
       }
     },
     {
       "eventId": "27",
-      "eventTime": "2026-12-08T01:02:33.628Z",
+      "eventTime": "2026-12-28T15:17:34.720Z",
       "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
       "workflowExecutionCompletedEventAttributes": {
         "result": {

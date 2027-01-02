@@ -1,5 +1,5 @@
-"""Reading mail for the mailbox sync (plan section 8, M5): replies, bounces and complaints, from
-sample messages shaped the way Gmail, Outlook and a feedback loop write them."""
+"""Reading mail for the mailbox sync (`.docs/agents.md` section 2.3): replies, bounces and
+complaints, from sample messages shaped the way Gmail, Outlook and a feedback loop write them."""
 
 import uuid
 from pathlib import Path
@@ -35,7 +35,8 @@ def test_a_gmail_reply_is_read_without_the_quoted_message() -> None:
     assert item.rfc_id == "<CAF3x9k2Lr8Q@mail.gmail.com>"
     assert item.refs == (parley(1),)
     assert item.thread_id == "thread-9"
-    assert item.received_at is not None and item.received_at.year == 2026
+    assert item.received_at is not None
+    assert item.received_at.year == 2026
     assert item.automatic is False
 
 
@@ -48,13 +49,15 @@ def test_an_outlook_reply_loses_its_signature_line_and_the_original() -> None:
 
 def test_an_out_of_office_answer_is_automatic() -> None:
     item = mail.read(fetched("out-of-office.eml"), MAILBOX)
-    assert isinstance(item, mail.Reply) and item.automatic
+    assert isinstance(item, mail.Reply)
+    assert item.automatic
 
 
 def test_gmails_bounce_names_the_address_and_the_message() -> None:
     item = mail.read(fetched("gmail-bounce.eml"), MAILBOX)
     assert isinstance(item, mail.Bounce)
-    assert item.kind == "bounce" and item.permanent
+    assert item.kind == "bounce"
+    assert item.permanent
     assert item.recipients == ("nobody@lumenpay.example",)
     assert item.status == "5.1.1"
     assert item.refs == (parley(3),)
@@ -63,14 +66,16 @@ def test_gmails_bounce_names_the_address_and_the_message() -> None:
 def test_a_delay_is_not_a_bounce() -> None:
     item = mail.read(fetched("delay.eml"), MAILBOX)
     assert isinstance(item, mail.Bounce)
-    assert item.permanent is False and item.status == "4.4.7"
+    assert item.permanent is False
+    assert item.status == "4.4.7"
     assert item.recipients == ("slow@lumenpay.example",)
 
 
 def test_a_feedback_loop_report_is_a_complaint() -> None:
     item = mail.read(fetched("complaint.eml"), MAILBOX)
     assert isinstance(item, mail.Bounce)
-    assert item.kind == "complaint" and item.permanent
+    assert item.kind == "complaint"
+    assert item.permanent
     assert item.recipients == ("maya@lumenpay.example",)
     assert item.refs == (parley(4),)
 
@@ -101,6 +106,10 @@ def test_an_html_only_reply_is_read_as_text() -> None:
     assert item.text == "Sounds good & I'm free Tuesday.\nMaya"
 
 
+# Gmail wraps its attribution line when it's long, after the name or inside the address.
+GMAIL_ON = "On Fri, Jan 1, 2027 at 9:14 AM Avery Cole"
+
+
 @pytest.mark.parametrize(
     ("text", "kept"),
     [
@@ -108,6 +117,18 @@ def test_an_html_only_reply_is_read_as_text() -> None:
         ("Sure.\n\n-----Original Message-----\nFrom: x", "Sure."),
         ("Le mardi, Avery a écrit :\n> salut", ""),
         ("One\n\n\n\nTwo", "One\n\nTwo"),
+        (
+            "Thursday works.\n\n" + GMAIL_ON + " <avery.cole@example.com>\nwrote:\n\n> Hi there,",
+            "Thursday works.",
+        ),
+        (
+            "Thursday works.\n\n" + GMAIL_ON + " <\navery.cole@example.com> wrote:\n\n> Hi there,",
+            "Thursday works.",
+        ),
+        (
+            "On Friday I start somewhere new.\nThanks anyway.",
+            "On Friday I start somewhere new.\nThanks anyway.",
+        ),
     ],
 )
 def test_clean_reply(text: str, kept: str) -> None:

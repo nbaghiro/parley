@@ -6,25 +6,26 @@ turns on its own when something is worth telling the recruiter ("Found 14 people
 with no turn from the recruiter before them. A `summary` turn folds the older turns of a long
 conversation for the model's context; the web app never shows it (`visible`).
 
-`write_turn(...)` is the one writer for Parley's own updates (`.docs/agent-runtime.md` section
+`write_turn(...)` is the one writer for Parley's own updates (`.docs/agents.md` section
 3.4): it takes the thread's advisory lock, the same lock a chat turn holds while it runs, so an
 update lands after the turn in progress, and an update with a `key` is written once whatever
 retries happen.
+
+`redact(...)` replaces a person's name, email addresses and LinkedIn URL with "someone" in the
+recruiter's stored turns, when the person is deleted or reduced (`app.people`), so neither the
+recruiter nor the model reads them again.
 """
 
+import re
 import uuid
 from datetime import datetime
-from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.shapes import Attachment, CardRef, dump
-from app.tables import Turn
-
-Speaker = Literal["you", "parley"]
-Kind = Literal["message", "update", "summary"]
+from app.shapes import Attachment, By, CardRef
+from app.tables import Turn, TurnKind
 
 
 def thread_key(user_id: uuid.UUID, search_id: uuid.UUID | None) -> str:
@@ -45,8 +46,8 @@ async def write_turn(
     *,
     user_id: uuid.UUID,
     search_id: uuid.UUID | None,
-    speaker: Speaker,
-    kind: Kind,
+    speaker: By,
+    kind: TurnKind,
     body: str,
     cards: list[CardRef] | None = None,
     key: str | None = None,
@@ -56,13 +57,13 @@ async def write_turn(
     """Write a turn under the thread's lock. With a `key`, a second write finds the first.
     `at` backdates it (a summary takes the time of the last turn it folds)."""
     await lock_thread(session, user_id, search_id)
-    values: dict[str, Any] = {
+    values: dict[str, object] = {
         "user_id": user_id,
         "search_id": search_id,
         "speaker": speaker,
         "kind": kind,
         "body": body,
-        "cards": dump(list(cards or [])),
+        "cards": list(cards or []),
         "key": key,
         "run_id": run_id,
     }
@@ -91,7 +92,7 @@ async def say(
     *,
     user_id: uuid.UUID,
     search_id: uuid.UUID | None,
-    speaker: Speaker,
+    speaker: By,
     body: str,
     cards: list[CardRef] | None = None,
     attachments: list[Attachment] | None = None,
@@ -102,8 +103,8 @@ async def say(
         search_id=search_id,
         speaker=speaker,
         body=body,
-        cards=dump(list(cards or [])),
-        attachments=dump(list(attachments or [])),
+        cards=list(cards or []),
+        attachments=list(attachments or []),
         run_id=run_id,
     )
     session.add(turn)
@@ -142,3 +143,92 @@ async def recent(
     rows = list((await session.scalars(query)).all())
     rows.reverse()
     return ([summary] if summary is not None else []) + rows
+
+
+REDACTED = "someone"
+
+
+def _patterns(name: str, emails: list[str], linkedin: str | None) -> list[re.Pattern[str]]:
+    """Emails and the LinkedIn URL first, so a name inside them doesn't split them."""
+    out = [
+        re.compile(rf"(?<![\w.+-]){re.escape(e)}(?![\w-]|\.[\w-])", re.IGNORECASE)
+        for e in emails
+        if e
+    ]
+    if linkedin and "/in/" in linkedin:
+        slug = linkedin.rstrip("/").rsplit("/in/", 1)[1]
+        out.append(
+            re.compile(
+                rf"(?:https?://)?(?:[a-z]{{2,3}}\.)?linkedin\.com/in/{re.escape(slug)}/?(?![\w-])",
+                re.IGNORECASE,
+            )
+        )
+    words = name.split()
+    if words and name.strip() != "Unnamed":
+        joined = r"\s+".join(re.escape(w) for w in words)
+        out.append(re.compile(rf"(?<!\w){joined}(?!\w)", re.IGNORECASE))
+    return out
+
+
+def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
+    for pattern in patterns:
+        text = pattern.sub(REDACTED, text)
+    return text
+
+
+async def redact(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    name: str,
+    emails: list[str],
+    linkedin: str | None,
+) -> int:
+    """Replace a person's whole name (any case), email addresses and LinkedIn URL with
+    "someone" in every turn of the recruiter's. Returns how many turns changed."""
+    patterns = _patterns(name, emails, linkedin)
+    if not patterns:
+        return 0
+    needles = [e for e in emails if e]
+    if linkedin and "/in/" in linkedin:
+        needles.append(linkedin.rstrip("/").rsplit("/in/", 1)[1])
+    if name.split():
+        needles.append(name.split()[0])
+    rows = (
+        await session.scalars(
+            select(Turn).where(
+                Turn.user_id == user_id,
+                or_(*(Turn.body.icontains(n, autoescape=True) for n in needles)),
+            )
+        )
+    ).all()
+    changed = 0
+    for turn in rows:
+        body = redact_text(turn.body, patterns)
+        if body != turn.body:
+            turn.body = body
+            changed += 1
+    return changed
+
+
+async def rekey_file(session: AsyncSession, user_id: uuid.UUID, old: str, new: str) -> None:
+    """A file moved: the recruiter's turns that attached it, or show its card, point at its new
+    key."""
+    attached = func.jsonb_build_array(func.jsonb_build_object("key", old))
+    carded = func.jsonb_build_array(func.jsonb_build_object("ref", f"file:{old}"))
+    rows = (
+        await session.scalars(
+            select(Turn).where(
+                Turn.user_id == user_id,
+                or_(Turn.attachments.op("@>")(attached), Turn.cards.op("@>")(carded)),
+            )
+        )
+    ).all()
+    for turn in rows:
+        turn.attachments = [
+            a.model_copy(update={"key": new}) if a.key == old else a for a in turn.attachments
+        ]
+        turn.cards = [
+            c.model_copy(update={"ref": f"file:{new}"}) if c.ref == f"file:{old}" else c
+            for c in turn.cards
+        ]

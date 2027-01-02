@@ -1,5 +1,5 @@
 """The migrations against the models and against real rows (`make test-migrations`, tier 4 of
-`.docs/testing-plan.md`, section 3.5).
+`.docs/testing.md`, Migrations).
 
 The rest of the suite only runs the migrations once, from an empty database to head, so three
 things could break unnoticed:
@@ -30,7 +30,6 @@ pyproject.toml), because each one builds and drops databases of its own.
 import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
 
 import pytest
 from alembic import command
@@ -43,7 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from app import demo
 from app.db import Base
 from app.e2e import API_DIR, ensure_database
-from tests.conftest import TEST_DATABASE_URL
+from tests import TEST_DATABASE_URL
 
 pytestmark = pytest.mark.migrations
 
@@ -66,7 +65,7 @@ HEAD = revisions()[-1]
 EARLIER = revisions()[:-1]
 
 
-async def alembic(url: str, action: str, *args: Any) -> None:
+async def alembic(url: str, action: str, *args: str) -> None:
     """Run an alembic command. env.py calls asyncio.run, so it runs outside this event loop."""
     await asyncio.to_thread(getattr(command, action), config(url), *args)
 
@@ -103,15 +102,16 @@ async def drop(url: str) -> None:
         await admin.dispose()
 
 
-def _describe(conn: Connection) -> dict[str, Any]:
+def _describe(conn: Connection) -> dict[str, dict[str, object]]:
     found = inspect(conn)
-    described: dict[str, Any] = {}
+    described: dict[str, dict[str, object]] = {}
     for table in sorted(found.get_table_names()):
         described[table] = {
-            "columns": [
+            # By name: a downgrade that adds a column back can't put it where it was.
+            "columns": sorted(
                 (c["name"], str(c["type"]), c["nullable"], str(c.get("default")))
                 for c in found.get_columns(table)
-            ],
+            ),
             "primary": found.get_pk_constraint(table)["constrained_columns"],
             "foreign": sorted(
                 (str(f["name"]), tuple(f["constrained_columns"]), f["referred_table"])
@@ -132,7 +132,7 @@ def _describe(conn: Connection) -> dict[str, Any]:
     return described
 
 
-async def describe(url: str) -> dict[str, Any]:
+async def describe(url: str) -> dict[str, dict[str, object]]:
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
@@ -142,18 +142,18 @@ async def describe(url: str) -> dict[str, Any]:
 
 
 async def counts(url: str) -> dict[str, int]:
+    """Rows in each of the models' tables that the database has."""
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
+            present = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
             return {
                 t.name: int(await conn.scalar(select(func.count()).select_from(t)) or 0)
                 for t in Base.metadata.sorted_tables
+                if t.name in present
             }
     finally:
         await engine.dispose()
-
-
-# --- the models and the migrations ----------------------------------------------------------
 
 
 async def test_the_models_match_the_migrations(fresh: Fresh) -> None:
@@ -182,9 +182,6 @@ async def test_every_migration_downgrades_and_upgrades_again(fresh: Fresh) -> No
     await alembic(url, "upgrade", "head")
     assert await describe(url) == at_head
     await alembic(url, "check")
-
-
-# --- upgrades over real rows ----------------------------------------------------------------
 
 
 async def _people_search_connections(conn: AsyncConnection) -> None:
@@ -223,6 +220,37 @@ AT_REVISION: dict[str, Callable[[AsyncConnection], Awaitable[None]]] = {
 }
 
 
+async def _single_addresses(source_url: str, target_url: str) -> None:
+    """Before 0006 a person held one address on the row itself (`person.email`, its status and
+    checked time), which 0006 moves to `person_email`. Each person gets their address back from
+    the seeded database. The demo seed gives nobody more than one."""
+    source = create_async_engine(source_url)
+    target = create_async_engine(target_url)
+    try:
+        async with source.connect() as src, target.begin() as dst:
+            rows = (
+                (
+                    await src.execute(
+                        text("select person_id, email, status, checked_at from person_email")
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            assert len({r["person_id"] for r in rows}) == len(rows)
+            for row in rows:
+                await dst.execute(
+                    text(
+                        "update person set email = :email, email_status = :status, "
+                        "email_checked_at = :checked_at where id = :person_id"
+                    ),
+                    dict(row),
+                )
+    finally:
+        await source.dispose()
+        await target.dispose()
+
+
 async def copy_rows(source_url: str, target_url: str) -> None:
     """Copy every row from `source_url` (at head) into `target_url` (at an earlier revision),
     each table taking the columns both schemas have."""
@@ -250,9 +278,9 @@ async def copy_rows(source_url: str, target_url: str) -> None:
                     f"{table.name}.{', '.join(missing)} must be filled at this revision: add the "
                     "rows to AT_REVISION in tests/migrations/test_migrations.py"
                 )
-                found = (
-                    await src.execute(select(*(head_table.c[name] for name in shared)))
-                ).mappings()
+                # Read through the reflected columns, so `jsonb` comes back as plain JSON rather
+                # than as the app's shapes, and goes into the older schema as it is.
+                found = (await src.execute(select(*(table.c[name] for name in shared)))).mappings()
                 batch = [dict(row) for row in found]
                 if batch:
                     await dst.execute(table.insert(), batch)
@@ -277,11 +305,14 @@ async def test_upgrading_a_database_with_data_from(revision: str, fresh: Fresh, 
     # `db` is this run's database, at head and empty; the demo accounts go there first.
     await demo.seed()
     seeded = await counts(db)
-    assert seeded["user"] == len(demo.ACCOUNTS) and seeded["message"] > 0
+    assert seeded["user"] == len(demo.ACCOUNTS)
+    assert seeded["message"] > 0
 
     url = await fresh(f"from{revision}")
     await alembic(url, "upgrade", revision)
     await copy_rows(db, url)
+    if revisions().index(revision) < revisions().index("0006"):
+        await _single_addresses(db, url)
     extra = AT_REVISION.get(revision)
     added = 0
     if extra is not None:
@@ -292,12 +323,37 @@ async def test_upgrading_a_database_with_data_from(revision: str, fresh: Fresh, 
         finally:
             await engine.dispose()
         added = await _count_people_search_connections(url)
-    assert await counts(url) == {
-        **seeded,
+    before = await counts(url)
+    assert before == {
+        **{t: n for t, n in seeded.items() if t in before},
         "connection": seeded["connection"] + added,
     }
 
     await alembic(url, "upgrade", "head")
     await alembic(url, "check")
     assert await counts(url) == seeded
+    # Each address came through with its kind and verification, and every email already sent
+    # knows where it went.
+    assert await _addresses(url) == await _addresses(db)
     await read_everything(url)
+
+
+ADDRESSES = text(
+    "select person_id, email, kind, status, checked_at from person_email order by person_id"
+)
+SENT_TO = text(
+    "select id, address from message where channel = 'email' and direction = 'out' "
+    "and status in ('sending', 'sent') order by id"
+)
+
+
+async def _addresses(url: str) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            held = [tuple(r) for r in (await conn.execute(ADDRESSES)).all()]
+            sent = [tuple(r) for r in (await conn.execute(SENT_TO)).all()]
+            assert all(address for _, address in sent)
+            return held, sent
+    finally:
+        await engine.dispose()

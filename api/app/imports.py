@@ -1,6 +1,7 @@
-"""Reading candidates from what a recruiter brings from LinkedIn (plan sections 2 and 13, M3).
+"""Reading candidates from what a recruiter brings from LinkedIn (`.docs/product.md`, A search over
+its life).
 
-Three sources, each turned into `Imported` people with a `Profile` (plan section 4.2):
+Three sources, each turned into `Imported` people with a `Profile`:
 
 - **Pasted profile text** (`parse_profile_text`): what LinkedIn's profile page gives when it's
   selected and copied. The name comes first, then the headline and location; each role in the
@@ -15,24 +16,27 @@ Three sources, each turned into `Imported` people with a `Profile` (plan section
   connections export (`parse_csv`). Columns are matched by name, so the order doesn't matter,
   and preamble lines above the header are skipped.
 
-Only work email addresses are kept (plan section 10): an address at a personal mail provider is
-dropped, and the count of dropped addresses is reported. LinkedIn URLs are normalised to
-`https://www.linkedin.com/in/<slug>`, which is what de-duplication within a search keys on.
+Every email address a source gives is kept, personal and work alike (`.docs/product.md`, Privacy and
+compliance); which one Parley writes to is decided when it sends (`app.addresses`). LinkedIn URLs
+are normalised to `https://www.linkedin.com/in/<slug>`, which is what de-duplication within a search
+keys on.
 
-These parsers are deterministic and are what the tests check. With the real model, pasted text
-and PDFs are read by a structured-output request instead (`app.agents.profiles`), and these
-parsers are its fallback.
+These parsers are deterministic and are what the tests check. Pasted text and PDFs go through
+them first; when the parse comes back thin, the model reads the text with a structured-output
+request (`app.agents.profiles`).
 """
 
 import csv
 import io
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from app.shapes import CareerItem, Profile
+from app.tables import EmailKind
 
 Kind = Literal["paste", "pdf", "export"]
 
@@ -81,21 +85,21 @@ FREE_MAIL = frozenset(
 @dataclass
 class Imported:
     name: str
-    email: str | None
+    emails: list[str]
     linkedin: str | None
     profile: Profile
     kind: Kind
+    # The kind of each address the source labels (a CSV's personal or work email column).
+    # Unlabelled ones are guessed from their domain when stored (`app.addresses.kind_of`).
+    kinds: dict[str, EmailKind] = field(default_factory=dict)
 
 
 @dataclass
 class Parsed:
     people: list[Imported] = field(default_factory=list)
-    # Written for the recruiter: rows that couldn't be read, addresses dropped, and so on.
+    # Written for the recruiter: rows that couldn't be read, repeats, and so on.
     problems: list[str] = field(default_factory=list)
-    dropped_emails: int = 0
 
-
-# --- shared pieces ---------------------------------------------------------------------------
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _LINKEDIN = re.compile(r"(?:https?://)?(?:[a-z]{2,3}\.)?linkedin\.com/in/[^\s)>\]\"',]+", re.I)
@@ -121,25 +125,29 @@ def normalize_linkedin(value: str | None) -> str | None:
     return f"https://www.linkedin.com/in/{slug}"
 
 
-def work_email(value: str | None) -> str | None:
-    """The address, lower-cased, when it looks like a work address; None otherwise."""
+def email_address(value: str | None) -> str | None:
+    """The first email address in the value, lower-cased; None when there isn't one."""
     if not value:
         return None
     match = _EMAIL.search(value.strip())
-    if not match:
-        return None
-    email = match.group(0).lower().strip(".")
-    domain = email.rsplit("@", 1)[1]
-    if domain in FREE_MAIL:
-        return None
-    return email
+    return match.group(0).lower().strip(".") if match else None
 
 
 def is_free_mail(value: str | None) -> bool:
-    if not value:
-        return False
-    match = _EMAIL.search(value)
-    return match is not None and match.group(0).lower().rsplit("@", 1)[1] in FREE_MAIL
+    email = email_address(value)
+    return email is not None and email.rsplit("@", 1)[1] in FREE_MAIL
+
+
+def emails_in(values: Iterable[str | None]) -> list[str]:
+    """Every address among the values, lower-cased, each once, in order."""
+    return list(dict.fromkeys(e for e in map(email_address, values) if e is not None))
+
+
+def labelled(*, work: Iterable[str | None], personal: Iterable[str | None]) -> dict[str, EmailKind]:
+    """The kind a source gives each address. One it lists as both is taken as personal."""
+    kinds: dict[str, EmailKind] = dict.fromkeys(emails_in(work), "work")
+    kinds.update(dict.fromkeys(emails_in(personal), "personal"))
+    return kinds
 
 
 def name_from_slug(url: str) -> str:
@@ -342,8 +350,6 @@ def _profile(
     )
 
 
-# --- the LinkedIn profile PDF ----------------------------------------------------------------
-
 SIDEBAR = (
     "contact",
     "top skills",
@@ -379,8 +385,7 @@ def parse_linkedin_pdf(text: str, *, now: datetime | None = None) -> Imported | 
         r"(linkedin\.com/in/[\w%-]+)\s*\n\s*([\w%-]+)\s*\n?\s*\(LinkedIn\)", r"\1\2", joined
     )
     linkedin = normalize_linkedin(unwrapped)
-    emails = _EMAIL.findall(joined)
-    email = next((e.lower() for e in emails if work_email(e)), None)
+    emails = emails_in(_EMAIL.findall(joined))
 
     skills = _section(lines, ("top skills",), (*SIDEBAR, *MAIN, name.lower()))
     summary = " ".join(_section(lines, ("summary",), MAIN))
@@ -388,7 +393,7 @@ def parse_linkedin_pdf(text: str, *, now: datetime | None = None) -> Imported | 
     career = _experience(experience, company_first=True)
     return Imported(
         name=name,
-        email=email,
+        emails=emails,
         linkedin=linkedin,
         profile=_profile(
             headline=headline,
@@ -504,8 +509,6 @@ def _is_name(line: str) -> bool:
     return all(w[0].isupper() or w.lower() in _PARTICLES for w in words if w[0].isalpha())
 
 
-# --- pasted profile text ---------------------------------------------------------------------
-
 _NOISE = re.compile(
     r"^(?:·\s*)?(?:1st|2nd|3rd\+?|3rd|He/Him|She/Her|They/Them|Contact info|Message|More|"
     r"Connect|Follow|Open to|\d+\+? connections|\d[\d,]* followers|Show all.*|"
@@ -526,10 +529,13 @@ def parse_profile_text(text: str, *, now: datetime | None = None) -> Parsed:
         return Parsed(
             people=[
                 Imported(
-                    name=name_from_slug(u), email=None, linkedin=u, profile=Profile(), kind="paste"
+                    name=name_from_slug(u), emails=[], linkedin=u, profile=Profile(), kind="paste"
                 )
                 for u in unique[:MAX_ROWS]
-            ]
+            ],
+            problems=[f"Only the first {MAX_ROWS} people were read."]
+            if len(unique) > MAX_ROWS
+            else [],
         )
 
     content = [ln for ln in lines if not _NOISE.match(ln)]
@@ -549,9 +555,7 @@ def parse_profile_text(text: str, *, now: datetime | None = None) -> Parsed:
 
     joined = "\n".join(lines)
     linkedin = normalize_linkedin(joined)
-    emails = _EMAIL.findall(joined)
-    email = next((e.lower() for e in emails if work_email(e)), None)
-    dropped = 1 if email is None and emails else 0
+    emails = emails_in(_EMAIL.findall(joined))
 
     about = " ".join(_section(content, ("about",), PASTE_MAIN))
     experience = _section(content, ("experience",), PASTE_MAIN)
@@ -563,7 +567,7 @@ def parse_profile_text(text: str, *, now: datetime | None = None) -> Parsed:
     ]
     person = Imported(
         name=name,
-        email=email,
+        emails=emails,
         linkedin=linkedin,
         profile=_profile(
             headline=headline,
@@ -575,13 +579,8 @@ def parse_profile_text(text: str, *, now: datetime | None = None) -> Parsed:
         ),
         kind="paste",
     )
-    problems = (
-        ["The address in that profile is a personal one, so Parley left it out."] if dropped else []
-    )
-    return Parsed(people=[person], problems=problems, dropped_emails=dropped)
+    return Parsed(people=[person])
 
-
-# --- CSV exports -----------------------------------------------------------------------------
 
 COLUMNS: dict[str, tuple[str, ...]] = {
     "first": ("firstname", "first", "givenname"),
@@ -609,7 +608,9 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "headline": ("headline",),
     "location": ("location", "geography", "currentlocation", "city", "region", "geo"),
-    "email": ("emailaddress", "email", "workemail", "businessemail", "workemailaddress"),
+    "email": ("emailaddress", "email"),
+    "work_email": ("workemail", "businessemail", "workemailaddress"),
+    "personal_email": ("personalemail", "personalemailaddress", "homeemail", "otheremail"),
     "linkedin": (
         "profileurl",
         "linkedinurl",
@@ -670,8 +671,10 @@ def parse_csv(text: str) -> Parsed:
     if header_at is None:
         return Parsed(
             problems=[
-                "Parley couldn't find the column headings in that CSV. It needs a name column "
-                "(or first and last name) and at least one of title, company or profile URL."
+                (
+                    "Parley couldn't find the column headings in that CSV. It needs a name column "
+                    "(or first and last name) and at least one of title, company or profile URL."
+                )
             ]
         )
     cols = _columns(rows[header_at])
@@ -694,10 +697,8 @@ def parse_csv(text: str) -> Parsed:
         if len(out.people) >= MAX_ROWS:
             out.problems.append(f"Only the first {MAX_ROWS} people were read.")
             break
-        raw_email = cell("email")
-        email = work_email(raw_email)
-        if raw_email and email is None and is_free_mail(raw_email):
-            out.dropped_emails += 1
+        emails = emails_in([cell("email"), cell("work_email"), cell("personal_email")])
+        kinds = labelled(work=[cell("work_email")], personal=[cell("personal_email")])
         linkedin = normalize_linkedin(cell("linkedin"))
         title, company = cell("title"), cell("company")
         headline = cell("headline")
@@ -707,7 +708,7 @@ def parse_csv(text: str) -> Parsed:
             company = company or head_company
         # The same person twice in one file is read once. Without a URL or email, that takes
         # the same name at the same company; a name alone is too common to go on.
-        dedupe = linkedin or email or person_key(name, company)
+        dedupe = linkedin or next(iter(emails), None) or person_key(name, company)
         if dedupe is not None:
             if dedupe in seen:
                 repeated += 1
@@ -721,7 +722,7 @@ def parse_csv(text: str) -> Parsed:
         out.people.append(
             Imported(
                 name=name[:200],
-                email=email,
+                emails=emails,
                 linkedin=linkedin,
                 profile=Profile(
                     title=title[:200],
@@ -732,6 +733,7 @@ def parse_csv(text: str) -> Parsed:
                     skills=skills[:30],
                 ),
                 kind="export",
+                kinds=kinds,
             )
         )
     if repeated:
@@ -739,12 +741,6 @@ def parse_csv(text: str) -> Parsed:
         out.problems.append(
             f"{repeated} {rows_were} someone listed earlier in the file, so each person was "
             "read once."
-        )
-    if out.dropped_emails:
-        were = "address was" if out.dropped_emails == 1 else "addresses were"
-        out.problems.append(
-            f"{out.dropped_emails} personal email {were} left out. Parley contacts people at "
-            "work addresses only."
         )
     if not out.people and not out.problems:
         out.problems.append("That CSV has no people in it.")

@@ -1,22 +1,31 @@
 """The JSON shapes from `.docs/data-model.md` section 3, validated on write.
 
-Each `jsonb` column has a model here. Write through `dump(...)` so what lands in the database
-has passed validation, and read through `Model.model_validate(row.column)`. Every field of a
-stored shape has a default, so a column still holding its `'{}'` default reads as a complete
-object. Unknown keys are refused.
+Each `jsonb` column has a model here, and `app.tables.Shaped` validates it on write and reads
+it back as the model. Every field of a stored shape has a default, so a column still holding its
+`'{}'` default reads as a complete object. Unknown keys are refused, and shapes are frozen: change
+one with `model_copy(update=...)` and assign it back, so the change is saved. `dump(...)` is the
+JSON form, for prompts and tool results.
 
 `effective_rules(user.rules, search.rules)` is the one place a search's rules are worked out:
 the recruiter's defaults with the search's overrides on top.
 """
 
 import re
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal, get_args, overload
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
-
-# --- shared pieces ---------------------------------------------------------------------------
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
@@ -38,6 +47,7 @@ def _zone(value: str) -> str:
 Clock = Annotated[str, AfterValidator(_clock)]
 TimeZone = Annotated[str, AfterValidator(_zone)]
 By = Literal["you", "parley"]
+Channel = Literal["email", "linkedin"]
 Autonomy = Literal["everything", "intros", "autopilot"]
 Intent = Literal["interested", "question", "not_now", "decline", "opt_out"]
 # The intents Parley may answer alone. Interest always becomes a hand-off.
@@ -53,24 +63,40 @@ class Shape(BaseModel):
     """
 
     model_config = ConfigDict(
-        extra="forbid", populate_by_name=True, json_schema_serialization_defaults_required=True
+        extra="forbid",
+        frozen=True,
+        populate_by_name=True,
+        json_schema_serialization_defaults_required=True,
     )
 
 
-def dump(shape: BaseModel | list[Any]) -> Any:
-    """The JSON-ready form of a shape (or a list of shapes), for writing to a `jsonb` column."""
-    if isinstance(shape, list):
-        return [item.model_dump(mode="json", by_alias=True) for item in shape]
-    return shape.model_dump(mode="json", by_alias=True)
-
-
-# --- user.rules and search.rules -------------------------------------------------------------
+@overload
+def dump(shape: BaseModel) -> dict[str, JsonValue]: ...
+@overload
+def dump(shape: Sequence[BaseModel]) -> list[JsonValue]: ...
+def dump(shape: BaseModel | Sequence[BaseModel]) -> dict[str, JsonValue] | list[JsonValue]:
+    """The JSON form of a shape (or a list of shapes), for prompts and tool results."""
+    if isinstance(shape, BaseModel):
+        out: dict[str, JsonValue] = shape.model_dump(mode="json", by_alias=True)
+        return out
+    return [item.model_dump(mode="json", by_alias=True) for item in shape]
 
 
 class Step(Shape):
     day: int = Field(ge=0, le=60)
-    channel: Literal["email", "linkedin"]
+    channel: Channel
     label: str = Field("", max_length=60)
+    inmail: bool = Field(
+        False,
+        description="A LinkedIn step only: true for an InMail (a subject and a longer message), "
+        "false for a connection note",
+    )
+
+    @model_validator(mode="after")
+    def _inmail_on_linkedin(self) -> "Step":
+        if self.inmail and self.channel != "linkedin":
+            raise ValueError("Only a LinkedIn step can be an InMail")
+        return self
 
 
 def default_sequence() -> list[Step]:
@@ -140,6 +166,29 @@ class Rules(Shape):
     credits: int = Field(500, ge=0, le=100_000)
 
 
+class RulesChange(Shape):
+    """`PUT /api/settings`: the fields of `user.rules` to replace. An absent key keeps what's
+    stored, so a screen (or an older tab) that sends only its own fields can't undo another's."""
+
+    autonomy: Autonomy | None = None
+    target: int | None = Field(None, ge=1, le=200)
+    sequence: Steps | None = None
+    answers: Answers | None = None
+    handoff: Handoff | None = None
+    daily_limit: int | None = Field(None, ge=1, le=200)
+    quiet_hours: QuietHours | None = None
+    exclude: Exclude | None = None
+    footer: Footer | None = None
+    brief_at: Clock | None = None
+    credits: int | None = Field(None, ge=0, le=100_000)
+
+    def applied_to(self, rules: Rules) -> Rules:
+        changes = {
+            k: getattr(self, k) for k in type(self).model_fields if getattr(self, k) is not None
+        }
+        return rules.model_copy(update=changes)
+
+
 class SearchRules(Shape):
     """`search.rules`: overrides of the recruiter's defaults. An absent key uses the default;
     the mailbox settings (daily limit, quiet hours) can't be raised per search."""
@@ -155,29 +204,22 @@ class SearchRules(Shape):
 SEARCH_RULE_KEYS = tuple(SearchRules.model_fields)
 
 
-def search_rules_dump(rules: SearchRules) -> dict[str, Any]:
-    """The stored form: only the keys the search overrides."""
-    out: dict[str, Any] = rules.model_dump(mode="json", by_alias=True, exclude_none=True)
+def search_rules_dump(rules: SearchRules) -> dict[str, JsonValue]:
+    """The JSON form of only the keys the search overrides, as `search.rules` stores them."""
+    out: dict[str, JsonValue] = rules.model_dump(mode="json", by_alias=True, exclude_none=True)
     return out
 
 
-def effective_rules(user_rules: dict[str, Any] | Rules, search_rules: Any = None) -> Rules:
+def effective_rules(user_rules: Rules, search_rules: SearchRules | None = None) -> Rules:
     """`user.rules` merged with `search.rules` (`.docs/data-model.md` section 3.2)."""
-    base = user_rules if isinstance(user_rules, Rules) else Rules.model_validate(user_rules)
     if search_rules is None:
-        return base
-    overrides = (
-        search_rules
-        if isinstance(search_rules, SearchRules)
-        else SearchRules.model_validate(search_rules)
-    )
+        return user_rules
     changes = {
-        k: getattr(overrides, k) for k in SEARCH_RULE_KEYS if getattr(overrides, k) is not None
+        k: getattr(search_rules, k)
+        for k in SEARCH_RULE_KEYS
+        if getattr(search_rules, k) is not None
     }
-    return base.model_copy(update=changes)
-
-
-# --- search.brief ----------------------------------------------------------------------------
+    return user_rules.model_copy(update=changes)
 
 
 class Section[T](Shape):
@@ -188,26 +230,31 @@ class Section[T](Shape):
     at: datetime | None = None
 
 
+# The brief goes into every model call for its search, so each part has a size limit.
+Short = Annotated[str, Field(max_length=200)]
+Items = Annotated[list[Short], Field(max_length=50)]
+
+
 class Role(Shape):
-    title: str = ""
-    company: str = ""
-    location: str = ""
-    level: str = ""
-    salary: str = ""
+    title: Short = ""
+    company: Short = ""
+    location: Short = ""
+    level: Short = ""
+    salary: Short = ""
 
 
 class Criteria(Shape):
-    must: list[str] = Field(default_factory=list)
-    nice: list[str] = Field(default_factory=list)
-    titles: list[str] = Field(default_factory=list)
-    companies: list[str] = Field(default_factory=list)
-    locations: list[str] = Field(default_factory=list)
-    exclude: list[str] = Field(default_factory=list)
+    must: Items = Field(default_factory=list)
+    nice: Items = Field(default_factory=list)
+    titles: Items = Field(default_factory=list)
+    companies: Items = Field(default_factory=list)
+    locations: Items = Field(default_factory=list)
+    exclude: Items = Field(default_factory=list)
 
 
 class RubricLine(Shape):
-    line: str = Field(min_length=1)
-    detail: str = ""
+    line: str = Field(min_length=1, max_length=200)
+    detail: str = Field("", max_length=1000)
     weight: int = Field(ge=0, le=100)
 
 
@@ -225,6 +272,8 @@ class Source(Shape):
 
 
 Guidance = Annotated[str, Field(min_length=1, max_length=500)]
+OBJECTIVE_MAX = 4000
+RUBRIC_MAX = 20
 
 
 class Brief(Shape):
@@ -244,11 +293,33 @@ class Brief(Shape):
     )
     source: Section[Source] = Field(default_factory=lambda: Section[Source](value=Source()))
 
+    @field_validator("objective")
+    @classmethod
+    def _objective_fits(cls, objective: Section[str]) -> Section[str]:
+        if len(objective.value) > OBJECTIVE_MAX:
+            raise PydanticCustomError(
+                "too_long", f"Keep it to {OBJECTIVE_MAX:,} characters or fewer."
+            )
+        return objective
 
-BRIEF_SECTIONS = tuple(Brief.model_fields)
+    @field_validator("rubric")
+    @classmethod
+    def _rubric_fits(cls, rubric: Section[list[RubricLine]]) -> Section[list[RubricLine]]:
+        if len(rubric.value) > RUBRIC_MAX:
+            raise PydanticCustomError("too_long", f"Keep it to {RUBRIC_MAX} lines or fewer.")
+        return rubric
 
 
-# --- person ----------------------------------------------------------------------------------
+def brief_view(brief: Brief) -> dict[str, JsonValue]:
+    """The brief as the model reads it: its source by kind only, without the text."""
+    view = dump(brief)
+    view["source"] = {"kind": brief.source.value.kind}
+    return view
+
+
+# Sections the recruiter and the Planner can edit. `source` is the description itself.
+Editable = Literal["role", "objective", "criteria", "rubric", "line", "guidance"]
+EDITABLE: tuple[Editable, ...] = get_args(Editable)
 
 
 class CareerItem(Shape):
@@ -285,12 +356,12 @@ class Origin(Shape):
     basis: Literal["legitimate_interest"] = "legitimate_interest"
 
 
-# --- candidate -------------------------------------------------------------------------------
+VerdictResult = Literal["met", "partial", "missed"]
 
 
 class Verdict(Shape):
     line: str
-    result: Literal["met", "partial", "missed"]
+    result: VerdictResult
     evidence: str = ""
 
 
@@ -305,9 +376,9 @@ class NextStep(Shape):
     at: datetime | None = None
     message_id: str | None = None
     decision_id: str | None = None
-
-
-# --- decision.payload and decision.answer ----------------------------------------------------
+    # A send a reply stops (a step in the sequence), as against an answer or a closing note.
+    # True by default so a step stored before this field reads as it did.
+    until_reply: bool = True
 
 
 class PersonPayload(Shape):
@@ -327,12 +398,19 @@ class ReplyPayload(Shape):
 
 class HandoffPayload(Shape):
     why: str = ""
+    # The hand-off rule the reply matched ("asks about pay"); empty when it was interest.
+    rule: str = ""
 
 
 class ProposalPayload(Shape):
     # The change, keyed like `search.brief` sections or `search.rules` keys.
-    change: dict[str, Any] = Field(default_factory=dict)
+    change: dict[str, JsonValue] = Field(default_factory=dict)
     why: str = ""
+
+
+class ResumePayload(Shape):
+    # The candidates a lifted exclusion had stopped, in the order they were found.
+    candidate_ids: list[str] = Field(default_factory=list)
 
 
 class PersonAnswer(Shape):
@@ -357,25 +435,29 @@ class ProposalAnswer(Shape):
     accept: bool
 
 
-DecisionKind = Literal["person", "message", "reply", "handoff", "proposal"]
+class ResumeAnswer(Shape):
+    resume: bool
 
-PAYLOADS: dict[str, type[Shape]] = {
+
+DecisionKind = Literal["person", "message", "reply", "handoff", "proposal", "resume"]
+
+PAYLOADS: dict[DecisionKind, type[Shape]] = {
     "person": PersonPayload,
     "message": MessagePayload,
     "reply": ReplyPayload,
     "handoff": HandoffPayload,
     "proposal": ProposalPayload,
+    "resume": ResumePayload,
 }
-ANSWERS: dict[str, type[Shape]] = {
+ANSWERS: dict[DecisionKind, type[Shape]] = {
     "person": PersonAnswer,
     "message": MessageAnswer,
     "reply": ReplyAnswer,
     "handoff": HandoffAnswer,
     "proposal": ProposalAnswer,
+    "resume": ResumeAnswer,
 }
 
-
-# --- turn ------------------------------------------------------------------------------------
 
 CardType = Literal[
     "plan",
@@ -388,6 +470,7 @@ CardType = Literal[
     "file",
     "proposal",
     "connection",
+    "resume",
 ]
 
 

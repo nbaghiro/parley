@@ -1,4 +1,4 @@
-"""Parley's turn in a chat (`.docs/agent-runtime.md` section 3.1).
+"""Parley's turn in a chat (`.docs/agents.md` section 3.1).
 
 `POST /api/chat` saves the recruiter's turn and starts `reply` as a background task that feeds a
 queue; the route streams the queue as server-sent events. The run lives in its own task, so a
@@ -31,35 +31,36 @@ import contextlib
 import logging
 import uuid
 from collections.abc import AsyncIterator, Callable
-from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import signals, turns
+from app.activity import tokens_today
 from app.agents import card_text, context
+from app.agents.engine import UserText
 from app.agents.roles import PLANNER, Role
 from app.agents.runtime import (
     AgentLLM,
     CardAdded,
     RunContext,
     RunFinished,
+    RunInputs,
     StatusLine,
     TextDelta,
-    UserText,
-    daily_tokens,
     run_agent,
 )
+from app.agents.tools.planner import holds_description
 from app.cards import plan as plan_card
 from app.cards.base import key_of
 from app.db import get_engine, get_sessionmaker
 from app.settings import get_settings
-from app.shapes import CardRef, Rules, dump
+from app.shapes import CardRef, FileRef
 from app.tables import Search, Turn, User
 
 log = logging.getLogger("parley.agents")
 
-Emit = Callable[[str, dict[str, Any]], None]
+Emit = Callable[[str, dict[str, str | None]], None]
 
 FAILURES: dict[str, str] = {
     "error": "Parley couldn't finish this reply. Your message is saved, so you can try again.",
@@ -175,8 +176,8 @@ async def _reply(
     emit("message", {"id": str(row.id), "speaker": "parley"})
 
     cap = get_settings().daily_tokens
-    tz = Rules.model_validate(user.rules).quiet_hours.tz
-    if await daily_tokens(session, user, tz) >= cap:
+    tz = user.rules.quiet_hours.tz
+    if await tokens_today(session, user.id, tz) >= cap:
         row.body = DAILY_LIMIT
         emit("error", {"text": row.body})
         await session.commit()
@@ -184,7 +185,10 @@ async def _reply(
 
     run_id = uuid.uuid4()
     row.run_id = run_id
-    files = context.attachments(user.id, recruiter)
+    files = await context.attachments(user.id, recruiter)
+    said = context.recruiter_text(recruiter, files)
+    # A people CSV sent with the job description is imported as people, never kept in the brief.
+    described = [f for f in files if holds_description(f)]
     ctx = RunContext(
         session=session,
         user=user,
@@ -193,22 +197,19 @@ async def _reply(
         role=role.name,
         llm=llm,
         commit_steps=True,
-        inputs={
-            "text": context.recruiter_text(user.id, recruiter, with_files=True),
-            "source_text": "\n\n".join(f.text for f in files) or recruiter.body,
-            "files": [{"key": f.key, "name": f.name} for f in files],
-            "body": recruiter.body,
-        },
+        inputs=RunInputs(
+            text=context.recruiter_text(recruiter, described),
+            source_text="\n\n".join(f.text for f in described) or recruiter.body,
+            files=[FileRef(key=f.key, name=f.name) for f in files],
+            body=recruiter.body,
+        ),
     )
     built = await context.build(
-        session, user, search, llm, exclude=(row.id, recruiter.id), role=role
+        session, user, search, llm, exclude=(row.id, recruiter.id), answering=recruiter, role=role
     )
     for usage in built.usage:
         await ctx.spend("summarise", usage)
-    history = [
-        *built.history,
-        UserText(context.recruiter_text(user.id, recruiter, with_files=True)),
-    ]
+    history = [*built.history, UserText(said)]
 
     body: list[str] = []
     finished: RunFinished | None = None
@@ -221,7 +222,7 @@ async def _reply(
             card = await card_text.resolve(session, user, ctx.search or search, card_type, label)
             if card is None:
                 continue
-            entry = {"type": card[0], "ref": card[1]}
+            entry = CardRef(type=card[0], ref=card[1])
             if entry not in ctx.cards:
                 ctx.cards.append(entry)
                 emit("card", {"type": card[0], "ref": card[1], "key": key_of(*card)})
@@ -254,13 +255,13 @@ async def _reply(
         body.append(rest)
         emit("text", {"delta": rest})
     text = card_text.tidy("".join(body))
-    row.cards = dump([CardRef.model_validate(c) for c in ctx.cards])
+    row.cards = list(ctx.cards)
     if search is None and ctx.search is not None:
         await _open_new_search(session, user, ctx.search)
     failure = None
     if finished is not None and finished.status != "done":
         failure = FAILURES[finished.status]
-    elif await daily_tokens(session, user, tz) >= cap:
+    elif await tokens_today(session, user.id, tz) >= cap:
         failure = DAILY_LIMIT
     if failure is not None:
         text = f"{text}\n\n{failure}".strip()

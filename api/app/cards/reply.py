@@ -2,9 +2,9 @@
 
 Ref: `message:<id>`, the inbound message. Data: the candidate, the channel, when it arrived, the
 subject and body, the intent and a one-line summary (from the `reply` decision, empty until
-Parley has read it), the answer (or null), the reply's state (`open`, `answered`, `taken_over`,
-`not_now`, `closed`; see `app.replies`), `problem` (why the answer can't go as things stand)
-and which actions are open now.
+Parley has read it), the answer (or null), the reply's state (`reading`, `open`, `answered`,
+`taken_over`, `not_now`, `closed`; see `app.replies`), `problem` (why the answer can't go as
+things stand) and which actions are open now. While Parley is reading the reply, none are.
 
 Actions:
 
@@ -25,17 +25,16 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import checks, decisions, replies
+from app import checks, decisions, drafts, replies, sending
 from app.activity import record
-from app.cards.base import ActionRefused, Args, BadArgs, CardData, CardNotFound, Ref, key_of
+from app.cards.base import Args, CardData, Ref, key_of, ref_uuid, text_arg
 from app.cards.draft import DraftStatus, held_by
-from app.cards.people import Stage
-from app.checks import Context
+from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.replies import Thread
 from app.sending import mark_sent
-from app.shapes import Intent, Profile
-from app.stage import MOVES, set_stage
-from app.tables import Message, User
+from app.shapes import Channel, Intent
+from app.stage import ENDED, ENDED_WORDS, MOVES, set_stage
+from app.tables import Json, Message, Stage, User
 
 TYPE = "reply"
 ReplyState = replies.ReplyState
@@ -58,7 +57,7 @@ class ReplyAnswer(BaseModel):
     )
 
     message_id: str
-    channel: Literal["email", "linkedin"]
+    channel: Channel
     subject: str
     body: str
     status: DraftStatus
@@ -66,7 +65,8 @@ class ReplyAnswer(BaseModel):
     sent_at: datetime | None
     # The Gmail address it goes from; null while Gmail isn't connected.
     from_: str | None = Field(alias="from")
-    held: str | None
+    held: checks.CheckName | None
+    held_reason: str | None
 
 
 class ReplyCard(CardData):
@@ -75,7 +75,7 @@ class ReplyCard(CardData):
     search_id: str
     search_title: str
     candidate: ReplyCandidate
-    channel: Literal["email", "linkedin"]
+    channel: Channel
     received_at: datetime | None
     subject: str
     body: str
@@ -97,13 +97,7 @@ def ref_of(message: Message | uuid.UUID) -> str:
 
 
 async def _owned(session: AsyncSession, user: User, ref: Ref) -> Thread:
-    if ref.kind != "message":
-        raise CardNotFound
-    try:
-        message_id = uuid.UUID(ref.id)
-    except ValueError:
-        raise CardNotFound from None
-    found = await replies.owned_reply(session, user, message_id)
+    found = await replies.owned_reply(session, user, ref_uuid(ref, "message"))
     if found is None:
         raise CardNotFound
     return found
@@ -111,17 +105,18 @@ async def _owned(session: AsyncSession, user: User, ref: Ref) -> Thread:
 
 async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
     reply, c, p, s = t.reply, t.candidate, t.person, t.search
-    profile = Profile.model_validate(p.profile)
+    profile = p.profile
     answer = await replies.answer_for(session, reply)
     state = await replies.state_of(session, reply, c, answer)
     decision = await replies.reply_decision(session, reply)
     problem = ""
     out_answer = None
     if answer is not None:
-        ctx = Context(answer, c, p, s, user)
+        ctx = await checks.context(session, answer, c, p, s, user)
         if answer.status in ("draft", "approved", "failed"):
             problem = await checks.problem(session, ctx)
         connection = await checks.gmail_connection(session, user.id)
+        held = await held_by(session, ctx)
         out_answer = ReplyAnswer(
             message_id=str(answer.id),
             channel=answer.channel,
@@ -131,13 +126,14 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
             due_at=answer.due_at,
             sent_at=answer.sent_at,
             from_=connection.handle if connection else None,
-            held=await held_by(session, ctx),
+            held=held.name if held else None,
+            held_reason=held.reason if held else None,
         )
     open_ = state == "open" and s.status != "closed"
     pending = answer is not None and answer.status in ("draft", "failed")
     answerable = c.stage in checks.ANSWERABLE_STAGES
     ref = ref_of(reply)
-    summary = str((decision.payload or {}).get("summary") or "") if decision else ""
+    summary = str(decision.payload.get("summary") or "") if decision else ""
     return ReplyCard(
         key=key_of(TYPE, ref),
         ref=ref,
@@ -151,7 +147,7 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
             title=profile.title,
             company=profile.company,
             stage=c.stage,
-            email=p.email,
+            email=t.address,
             linkedin=p.linkedin,
         ),
         channel="linkedin" if reply.channel == "linkedin" else "email",
@@ -167,7 +163,7 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
         created_at=reply.created_at,
         can_send_answer=open_ and pending and answerable and not problem,
         can_edit_answer=open_ and answerable and (answer is None or pending),
-        can_take_over=open_ and c.stage != "declined",
+        can_take_over=open_ and c.stage not in ENDED,
         can_not_now=open_,
     )
 
@@ -177,6 +173,7 @@ async def load(session: AsyncSession, user: User, ref: Ref) -> ReplyCard:
 
 
 STATE_WORDS = {
+    "reading": "Parley is still reading this reply. Try again in a moment.",
     "answered": "This reply has already been answered.",
     "taken_over": "You took this conversation over, so Parley won't answer it.",
     "not_now": "This reply was closed without an answer.",
@@ -198,13 +195,8 @@ async def _open(session: AsyncSession, user: User, ref: Ref) -> Thread:
 
 
 def _text_args(args: Args) -> tuple[str | None, str | None]:
-    subject_line = args.get("subject")
-    body = args.get("body")
-    if subject_line is not None and not isinstance(subject_line, str):
-        raise BadArgs("The subject must be text.")
-    if body is not None and not isinstance(body, str):
-        raise BadArgs("The answer must be text.")
-    return subject_line or None, body
+    subject_line = text_arg(args, "subject", "The subject")
+    return subject_line or None, text_arg(args, "body", "The answer")
 
 
 def _answerable(t: Thread) -> None:
@@ -213,16 +205,17 @@ def _answerable(t: Thread) -> None:
         raise ActionRefused(f"{t.person.name} is {words}, so Parley won't answer them.")
 
 
-async def _resolve(session: AsyncSession, t: Thread, answer: dict[str, bool]) -> None:
+async def _resolve(session: AsyncSession, t: Thread, answer: Json) -> None:
     d = await replies.reply_decision(session, t.reply)
     if d is not None and d.status == "open":
         await decisions.resolve(session, d, answer)
     elif d is None:
-        # Nobody asked yet (Parley hadn't read it): record the recruiter's call all the same.
+        # Parley read it without asking (it only noted it): record the recruiter's call all the
+        # same.
         made = await replies.ask_about_reply(
             session,
             t,
-            replies.Reading(intent=t.reply.intent or "question", summary="", handoff=None),  # type: ignore[arg-type]
+            replies.Reading(intent=t.reply.intent or "question", summary="", handoff=None),
             await replies.answer_for(session, t.reply),
         )
         await decisions.resolve(session, made, answer)
@@ -251,7 +244,7 @@ async def send_answer(session: AsyncSession, user: User, ref: Ref, args: Args) -
         return
     if answer.status not in ("draft", "failed"):
         raise ActionRefused("This answer has already gone.")
-    ctx = Context(answer, t.candidate, t.person, t.search, user)
+    ctx = await checks.context(session, answer, t.candidate, t.person, t.search, user)
     reason = await checks.problem(session, ctx)
     if reason:
         raise ActionRefused(reason)
@@ -259,7 +252,8 @@ async def send_answer(session: AsyncSession, user: User, ref: Ref, args: Args) -
         await mark_sent(session, ctx)
     else:
         answer.status = "approved"
-        answer.due_at = datetime.now(UTC)
+        answer.due_at = await sending.due(session, ctx, datetime.now(UTC))
+        drafts.show_send(t.candidate, t.person, answer, "Answer")
         await record(
             session,
             user_id=user.id,
@@ -275,11 +269,11 @@ async def send_answer(session: AsyncSession, user: User, ref: Ref, args: Args) -
 async def take_over(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
     t = await _open(session, user, ref)
     c, p = t.candidate, t.person
-    if c.stage == "declined":
-        raise ActionRefused(f"{p.name} is declined, so there's nothing to take over.")
+    if c.stage in ENDED:
+        raise ActionRefused(f"{p.name} is {ENDED_WORDS[c.stage]}, so there's nothing to take over.")
     answer = await replies.answer_for(session, t.reply)
-    if answer is not None and answer.status in ("draft", "failed", "approved"):
-        answer.status = "cancelled"
+    if answer is not None:
+        await replies.cancel_unsent(session, answer)
     await _resolve(session, t, {"take_over": True})
     if "handed_off" in MOVES[c.stage]:
         await set_stage(session, c, "handed_off", actor="you", why="You took over", name=p.name)
@@ -297,8 +291,8 @@ async def take_over(session: AsyncSession, user: User, ref: Ref, args: Args) -> 
 async def not_now(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
     t = await _open(session, user, ref)
     answer = await replies.answer_for(session, t.reply)
-    if answer is not None and answer.status in ("draft", "failed"):
-        answer.status = "cancelled"
+    if answer is not None:
+        await replies.cancel_unsent(session, answer, ("draft", "failed"))
     await _resolve(session, t, {"send": False})
 
 

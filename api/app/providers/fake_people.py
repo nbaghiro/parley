@@ -2,7 +2,10 @@
 
 Tests and `make e2e` use it in place of the real adapter; it never touches the network. It
 holds a fixed pool of invented people (every address is on an `.example` domain, so nothing can
-reach a real person) and answers searches from it, most relevant first, a page at a time.
+reach a real person) and answers searches from it, most relevant first, a page at a time. Most
+have a work address at their company's domain. Theo Novak has only a personal one, at
+`personal.example`, as when PDL has `personal_emails` and no `work_email`, and Lucas Bergeron has
+both.
 
 Parley's PDL key is one for everyone, so the fake is switched per account instead, with a mode
 kept in a file under the storage folder (`<STORAGE_URL>/fake-people/`), which the API and the
@@ -13,27 +16,52 @@ accounts that search. The modes steer it into the states that are otherwise hard
 - `on`: searches and lookups answer from the pool;
 - `refused`: every search and lookup is refused (401), as if PDL had revoked Parley's key;
 - `unreachable`: every search and lookup fails as if PDL were down;
+- `out-of-credits`: every search and lookup answers 402, as when Parley's PDL account has used
+  its credits for the month;
+- `rate-limited`: searches and lookups answer 429 with no `Retry-After`, as PDL's do, until
+  `RATE_WINDOW` seconds after the first one, and then the mode turns `on`: Parley has gone past
+  PDL's per-minute limit and the minute runs out. The fake's minute is `RATE_WINDOW` (a few
+  seconds, so a browser test can wait it out); it tells Parley so through its `rate_window`,
+  as `PDLProvider.rate_window` is PDL's 60 seconds;
 - `empty`: searches find nobody;
 - `slow`: every search and lookup answers after `SLOW_SECONDS`, so the status line Parley shows
   while it waits ("Searching People Data Labs", "Filling in <name>'s profile") stays up long
   enough for a browser test to read it.
 
-Like People Data Labs (`must_not`), a search leaves out people at the brief's excluded
-companies.
+A search matches like the real query (`app.providers.pdl.es_query`): every group the brief
+gives must match. A title matches when the person's title has each of its core words or a
+spelling of it (`title_patterns`, the same `wildcard`s PDL gets), a city is a whole locality
+(and region, in a metro), a company the whole name, and a keyword term one whole skill or every
+word of it in the summary. A remote role searches every city. When nobody matches, the answer
+is an empty page, as PDL's 404 is read. Like PDL, the last page of results still carries a
+scroll token, and asking with it gives that empty page. Like People Data Labs (`must_not`), it
+leaves out people at the brief's excluded companies and the people whose ids the query skips
+(`Query.skip_ids`, capped as PDL caps them).
 """
 
 import asyncio
 import re
+import time
 import uuid
 from dataclasses import replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final, Literal, get_args
 
 from app.providers import storage
+from app.providers.pdl import (
+    Place,
+    keyword_terms,
+    searched_places,
+    skipped_ids,
+    title_patterns,
+)
 from app.providers.people import PersonHit, ProviderError, Query, SearchPage, excluded
 from app.shapes import CareerItem
 
-Mode = Literal["off", "on", "refused", "unreachable", "empty", "slow"]
+Mode = Literal[
+    "off", "on", "refused", "unreachable", "out-of-credits", "rate-limited", "empty", "slow"
+]
 MODES: tuple[Mode, ...] = get_args(Mode)
 
 
@@ -53,6 +81,7 @@ def set_mode(user_id: uuid.UUID, mode: Mode) -> None:
     path = _mode_path(user_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(mode, encoding="utf-8")
+    _limited_since.pop(user_id, None)
 
 
 def _person(
@@ -65,7 +94,8 @@ def _person(
     skills: list[str],
     summary: str,
     *,
-    email: bool = True,
+    work: bool = True,
+    personal: bool = False,
     previous: tuple[str, str] | None = None,
 ) -> PersonHit:
     slug = name.lower().replace(" ", "-").replace("é", "e").replace("á", "a")
@@ -85,6 +115,8 @@ def _person(
                 }
             )
         )
+    work_email = f"{slug.split('-')[0]}@{domain}"
+    personal_email = f"{slug.replace('-', '.')}@personal.example"
     return PersonHit(
         provider="pdl",
         provider_id=f"fake-{n:02d}",
@@ -92,7 +124,11 @@ def _person(
         title=title,
         company=company,
         location=location,
-        email=f"{slug.split('-')[0]}@{domain}" if email else None,
+        emails=[*([work_email] if work else []), *([personal_email] if personal else [])],
+        kinds={
+            **({work_email: "work"} if work else {}),
+            **({personal_email: "personal"} if personal else {}),
+        },
         linkedin=f"https://www.linkedin.com/in/{slug}-fake",
         skills=skills,
         years=years,
@@ -122,6 +158,7 @@ POOL: list[PersonHit] = [
         8,
         ["Java", "Postgres", "payments", "Kubernetes"],
         "Java services for card settlement and reconciliation at scale.",
+        personal=True,
     ),
     _person(
         3,
@@ -153,12 +190,12 @@ POOL: list[PersonHit] = [
         6,
         ["Python", "Django", "Postgres"],
         "Backend work on a B2B analytics product.",
-        email=False,
+        work=False,
     ),
     _person(
         6,
         "Ravi Shankar",
-        "Software Engineer",
+        "Full-Stack Developer",
         "Pinecrest",
         "Calgary, Alberta, Canada",
         3,
@@ -189,13 +226,13 @@ POOL: list[PersonHit] = [
     _person(
         9,
         "Nadia Haddad",
-        "Engineering Manager, Payments",
+        "Engineering Lead, Payments",
         "Fernpay",
         "Remote, Canada",
         13,
         ["payments", "leadership"],
-        "Manages the payments platform group; hands-on less than before.",
-        email=False,
+        "Leads the payments platform group; hands-on less than before.",
+        work=False,
     ),
     _person(
         10,
@@ -206,6 +243,8 @@ POOL: list[PersonHit] = [
         4,
         ["Go", "AWS"],
         "Backend services for a lending product.",
+        work=False,
+        personal=True,
     ),
     _person(
         11,
@@ -267,7 +306,69 @@ POOL: list[PersonHit] = [
         ["TypeScript", "Go", "Postgres"],
         "Backend and API work on a reporting product.",
     ),
+    _person(
+        17,
+        "Grace Kim",
+        "Backend Developer",
+        "Lumen Pay",
+        "Toronto, Ontario, Canada",
+        5,
+        ["Go", "Postgres", "payments"],
+        "Payouts and refunds services in Go.",
+    ),
+    _person(
+        18,
+        "Tomás Silva",
+        "Senior Back-End Engineer",
+        "Harbour Bank",
+        "Mississauga, Ontario, Canada",
+        8,
+        ["Java", "Kafka", "payments"],
+        "Card authorisation services in Java.",
+    ),
+    _person(
+        19,
+        "Aisha Karim",
+        "Software Engineer, Payments Platform",
+        "Brightledger",
+        "Kitchener, Ontario, Canada",
+        4,
+        ["Go", "payments", "SQL"],
+        "Payment routing and retries for merchant payouts.",
+    ),
 ]
+
+
+def _titled(person: PersonHit, titles: list[list[list[str]]]) -> bool:
+    """Whether the person's title matches one of the titles' patterns as PDL's `wildcard`s do
+    (`app.providers.pdl.title_patterns`)."""
+    title = person.title.lower()
+    return any(all(any(fnmatchcase(title, p) for p in group) for group in t) for t in titles)
+
+
+def _skilled(person: PersonHit, terms: list[str]) -> bool:
+    """Whether a keyword term matches as PDL's query does (`keyword_terms`): one whole skill, or
+    every word of it in the summary."""
+    skills = {s.lower() for s in person.skills}
+    summary = set(re.findall(r"[a-z0-9]+", person.summary.lower()))
+    return any(t in skills or all(w in summary for w in re.findall(r"[a-z0-9]+", t)) for t in terms)
+
+
+def _matches(person: PersonHit, query: Query) -> bool:
+    """Whether the person meets every `must` group of PDL's query (`es_query`)."""
+    if person.provider_id in skipped_ids(query):
+        return False
+    titles = [g for t in query.titles if (g := title_patterns(t))]
+    places = searched_places(query)
+    city, region = [*(p.strip().lower() for p in person.location.split(",")), ""][:2]
+    companies = {c.lower() for c in query.companies}
+    terms = [t for k in query.keywords for t in keyword_terms(k)]
+    return (
+        (not titles or _titled(person, titles))
+        and (not places or Place(city) in places or Place(city, region) in places)
+        and (not companies or person.company.lower() in companies)
+        and (not terms or _skilled(person, terms))
+    )
 
 
 def _relevance(person: PersonHit, query: Query) -> int:
@@ -286,16 +387,24 @@ def _relevance(person: PersonHit, query: Query) -> int:
     return score
 
 
-# How long a `slow` search takes to answer.
+# How long a `slow` search takes to answer, and the fake's stand-in for PDL's rate-limit minute.
 SLOW_SECONDS = 2.0
+RATE_WINDOW = 3.0
+# When each `rate-limited` account's current window opened (time.monotonic()), in this process.
+_limited_since: dict[uuid.UUID | None, float] = {}
 
 
 class FakePeople:
     key: Final = "pdl"
     name: Final = "People Data Labs"
 
-    def __init__(self, mode: Mode = "on") -> None:
+    def __init__(self, mode: Mode = "on", user_id: uuid.UUID | None = None) -> None:
         self.mode = mode
+        self.user_id = user_id
+
+    @property
+    def rate_window(self) -> float:
+        return RATE_WINDOW
 
     async def _check(self) -> None:
         if self.mode == "slow":
@@ -304,22 +413,32 @@ class FakePeople:
             raise ProviderError(self.key, "answered 401", status=401)
         if self.mode == "unreachable":
             raise ProviderError(self.key, "couldn't be reached (ConnectError)")
+        if self.mode == "out-of-credits":
+            raise ProviderError(self.key, "answered 402", status=402)
+        if self.mode == "rate-limited":
+            now = time.monotonic()
+            since = _limited_since.setdefault(self.user_id, now)
+            if now - since < RATE_WINDOW:
+                # PDL's 429 carries no wait (https://docs.peopledatalabs.com/docs/errors).
+                raise ProviderError(self.key, "answered 429", status=429)
+            del _limited_since[self.user_id]
+            self.mode = "on"
+            if self.user_id is not None:
+                set_mode(self.user_id, "on")
 
     async def search(self, query: Query, *, limit: int, cursor: str | None = None) -> SearchPage:
         await self._check()
         if self.mode == "empty":
             return SearchPage(hits=[], total=0)
-        pool = [p for p in POOL if not excluded(p, query.exclude)]
-        ranked = sorted(pool, key=lambda p: (-_relevance(p, query), p.provider_id or ""))
-        relevant = [p for p in ranked if _relevance(p, query) > 0] or ranked
+        pool = [p for p in POOL if not excluded(p, query.exclude) and _matches(p, query)]
+        relevant = sorted(pool, key=lambda p: (-_relevance(p, query), p.provider_id or ""))
         start = int(cursor) if cursor and cursor.isdigit() else 0
         page = [replace(p, provider=self.key) for p in relevant[start : start + limit]]
-        end = start + len(page)
-        return SearchPage(
-            hits=page,
-            total=len(relevant),
-            cursor=str(end) if end < len(relevant) else None,
-        )
+        if not page:
+            # PDL's 404 once the records run out, read as an empty page with no cursor.
+            return SearchPage(hits=[], total=0)
+        # Like PDL, the last page still has a scroll token.
+        return SearchPage(hits=page, total=len(relevant), cursor=str(start + len(page)))
 
     async def enrich(
         self,
@@ -335,7 +454,7 @@ class FakePeople:
             if (
                 (provider_id and p.provider_id == provider_id)
                 or (linkedin and p.linkedin == linkedin)
-                or (email and p.email == email)
+                or (email and email.lower() in p.emails)
                 or (name and p.name.lower() == name.lower())
             ):
                 return replace(p, provider=self.key)

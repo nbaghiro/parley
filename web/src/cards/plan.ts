@@ -1,246 +1,281 @@
-/* The plan card's logic: reading the card's data, who last set each part, and the checks each
-   editor runs before the change goes to the API (which validates the same shapes again in
-   api/app/shapes.py). The plan has two halves: the brief, what the role is (`edit_section`), and
-   the search's rules, how Parley runs it (`set_rules`). A rule the search doesn't set uses the
-   recruiter's default from Ground rules. */
+/* The plan card's logic: who last set each part, and the checks each editor runs before the
+   change goes to the API (which validates the same shapes again in api/app/shapes.py). The plan
+   has two halves: the brief, what the role is (`edit_section`), and the search's rules, how
+   Parley runs it (`set_rules`). A rule the search doesn't set uses the recruiter's default from
+   Ground rules. */
 
-import type { Author, Brief, BriefSectionKey, SearchRules, SearchStatus } from "@/lib/api/conversation";
-import { defaultRules, sequenceProblem, type Rules, type Step } from "@/lib/rules";
+import type { Author, Brief, BriefSectionKey, CardOf } from "@/lib/api/conversation";
+import type { SearchStatus } from "@/lib/api/endpoints";
+import { sequenceProblem, type AnswerIntent, type Autonomy, type Step } from "@/lib/rules";
 
+type Plan = CardOf<"plan">;
 export type Role = Brief["role"]["value"];
 export type Criteria = Brief["criteria"]["value"];
-export type RubricLine = Brief["rubric"]["value"][number];
-export type { Step };
+type RubricLine = Brief["rubric"]["value"][number];
 
+/** What each part of the plan holds while it's edited. */
+interface PartValues {
+    role: Role;
+    objective: string;
+    criteria: Criteria;
+    rubric: RubricLine[];
+    line: number;
+    guidance: string[];
+    autonomy: Autonomy;
+    target: number;
+    sequence: Step[];
+    answers: AnswerIntent[];
+    handoff: string[];
+    credits: number;
+}
+
+export type PlanPart = keyof PartValues;
 /** The rules a search can set for itself. */
-export type RuleKey = "autonomy" | "target" | "sequence" | "answers" | "handoff";
-export type PlanPart = BriefSectionKey | RuleKey;
+type RuleKey = Exclude<PlanPart, BriefSectionKey>;
+/** One part with its value, as an editor holds it. */
+export type PartDraft = { [K in PlanPart]: { key: K; value: PartValues[K] } }[PlanPart];
 
-export type PlanData = {
-  id: string;
-  title: string;
-  status: SearchStatus;
-  brief: Brief;
-  /** The search's own overrides; null means the recruiter's default. */
-  rules: Partial<Record<RuleKey, unknown>>;
-  /** The rules Parley works with: the defaults with this search's overrides on top. */
-  effective: Rules;
-  /** What has to be filled in before Start works, written for the recruiter (the API's check). */
-  missing: string[];
-  canStart: boolean;
-};
+export const SECTIONS: readonly BriefSectionKey[] = [
+    "role",
+    "objective",
+    "criteria",
+    "rubric",
+    "line",
+    "guidance",
+];
+export const RULE_KEYS: readonly RuleKey[] = [
+    "autonomy",
+    "target",
+    "sequence",
+    "answers",
+    "handoff",
+    "credits",
+];
 
-export const SECTIONS: readonly BriefSectionKey[] = ["role", "objective", "criteria", "rubric", "line", "guidance"];
-export const RULE_KEYS: readonly RuleKey[] = ["autonomy", "target", "sequence", "answers", "handoff"];
-
-export function isRuleKey(part: PlanPart): part is RuleKey {
-  return (RULE_KEYS as readonly string[]).includes(part);
+function isRuleKey(part: PlanPart): part is RuleKey {
+    return RULE_KEYS.some((key) => key === part);
 }
 
 export const SECTION_TITLES: Record<PlanPart, string> = {
-  role: "Role",
-  objective: "Objective",
-  criteria: "Who to look for",
-  rubric: "How I'll score",
-  line: "Fit line",
-  guidance: "Guidance",
-  autonomy: "Autonomy",
-  target: "In outreach",
-  sequence: "Sequence",
-  answers: "Answers alone",
-  handoff: "Hand off when",
+    role: "Role",
+    objective: "Objective",
+    criteria: "Who to look for",
+    rubric: "How I'll score",
+    line: "Fit line",
+    guidance: "Guidance",
+    autonomy: "Autonomy",
+    target: "In outreach",
+    sequence: "Sequence",
+    answers: "Answers alone",
+    handoff: "Hand off when",
+    credits: "Credits",
 };
 
 export const STATUS_LABELS: Record<SearchStatus, string> = {
-  draft: "Draft",
-  running: "Running",
-  paused: "Paused",
-  closed: "Closed",
+    draft: "Draft",
+    running: "Running",
+    paused: "Paused",
+    closed: "Closed",
 };
 
-const EMPTY_ROLE: Role = { title: "", company: "", location: "", level: "", salary: "" };
-const EMPTY_CRITERIA: Criteria = { must: [], nice: [], titles: [], companies: [], locations: [], exclude: [] };
-
-function obj(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+/** A part's current value, copied so an editor can change it freely. */
+export function draftOf(key: PlanPart, plan: Pick<Plan, "brief" | "effective">): PartDraft {
+    const { brief, effective } = plan;
+    switch (key) {
+        case "role":
+            return { key, value: structuredClone(brief.role.value) };
+        case "objective":
+            return { key, value: brief.objective.value };
+        case "criteria":
+            return { key, value: structuredClone(brief.criteria.value) };
+        case "rubric":
+            return { key, value: structuredClone(brief.rubric.value) };
+        case "line":
+            return { key, value: brief.line.value };
+        case "guidance":
+            return { key, value: [...brief.guidance.value] };
+        case "autonomy":
+            return { key, value: effective.autonomy };
+        case "target":
+            return { key, value: effective.target };
+        case "sequence":
+            return { key, value: structuredClone(effective.sequence) };
+        case "answers":
+            return { key, value: [...effective.answers] };
+        case "handoff":
+            return { key, value: [...effective.handoff] };
+        case "credits":
+            return { key, value: effective.credits };
+    }
 }
 
-function section<T>(raw: unknown, fallback: T): { value: T; by: Author | null; at: string | null } {
-  const s = obj(raw);
-  const by = s.by === "you" || s.by === "parley" ? s.by : null;
-  return { value: (s.value ?? fallback) as T, by, at: typeof s.at === "string" ? s.at : null };
-}
-
-/** The brief with every section present, so the card never reads a missing one. */
-export function toBrief(raw: unknown): Brief {
-  const b = obj(raw);
-  const role = section<Role>(b.role, EMPTY_ROLE);
-  const criteria = section<Criteria>(b.criteria, EMPTY_CRITERIA);
-  return {
-    role: { ...role, value: { ...EMPTY_ROLE, ...obj(role.value) } as Role },
-    objective: section<string>(b.objective, ""),
-    criteria: { ...criteria, value: { ...EMPTY_CRITERIA, ...obj(criteria.value) } as Criteria },
-    rubric: section<RubricLine[]>(b.rubric, []),
-    line: section<number>(b.line, 80),
-    guidance: section<string[]>(b.guidance, []),
-    source: section(b.source, { kind: "paste", text: "", file: null }) as Brief["source"],
-  };
-}
-
-/** The plan card's data, whether the brief sits under `brief` or its sections beside the title. */
-export function toPlanData(data: unknown, ref: string): PlanData {
-  const d = obj(data);
-  const status = d.status === "running" || d.status === "paused" || d.status === "closed" ? d.status : "draft";
-  const id = typeof d.id === "string" ? d.id : typeof d.search_id === "string" ? d.search_id : ref.split(":")[1] ?? "";
-  const missing = Array.isArray(d.missing) ? d.missing.filter((m): m is string => typeof m === "string") : [];
-  const canStart = typeof d.can_start === "boolean" ? d.can_start : missing.length === 0 && (status === "draft" || status === "paused");
-  return {
-    id,
-    title: typeof d.title === "string" && d.title ? d.title : "New search",
-    status,
-    brief: toBrief(d.brief ?? d.sections ?? d),
-    rules: obj(d.rules),
-    effective: { ...defaultRules(), ...obj(d.effective) } as Rules,
-    missing,
-    canStart,
-  };
+/** What an editor opened from, sent with its save so the API refuses it (409 `changed`) when
+    another tab has changed the part since: a brief section's stamp, or the rule as shown. */
+export function seenArgs(
+    key: PlanPart,
+    plan: Pick<Plan, "brief" | "effective">,
+): Record<string, unknown> {
+    if (isRuleKey(key)) return { was: { [key]: plan.effective[key] } };
+    return { at: plan.brief[key].at };
 }
 
 /** Whether the search sets this rule itself, rather than using the recruiter's default. */
-export function overrides(plan: PlanData, key: RuleKey): boolean {
-  const value = plan.rules[key];
-  return value !== null && value !== undefined;
+export function overrides(plan: Pick<Plan, "rules">, key: RuleKey): boolean {
+    return plan.rules[key] !== null;
 }
 
 /** Who set a part last, for the label under its title. */
-export function partOwner(plan: PlanData, part: PlanPart): { label: string; mine: boolean } {
-  if (isRuleKey(part)) return overrides(plan, part) ? { label: "This search", mine: true } : { label: "Your default", mine: true };
-  const s = plan.brief[part];
-  return { label: ownerLabel(s.by ?? null, s.at ?? null), mine: s.by === "you" };
+export function partOwner(
+    plan: Pick<Plan, "brief" | "rules">,
+    part: PlanPart,
+): { label: string; mine: boolean } {
+    if (isRuleKey(part))
+        return { label: overrides(plan, part) ? "This search" : "Your default", mine: true };
+    const s = plan.brief[part];
+    return { label: ownerLabel(s.by, s.at), mine: s.by === "you" };
 }
 
-export type { SearchRules };
-
 /** "Northwind · Toronto or remote in Canada · Draft", under the plan's title. */
-export function planSubtitle(plan: PlanData): string {
-  const { company, location } = plan.brief.role.value;
-  return [company, location, STATUS_LABELS[plan.status]].filter(Boolean).join(" · ");
+export function planSubtitle(plan: Pick<Plan, "brief" | "status">): string {
+    const { company, location } = plan.brief.role.value;
+    return [company, location, STATUS_LABELS[plan.status]].filter(Boolean).join(" · ");
 }
 
 /** Who set a section last: "You" or "Parley", with the date when known. */
 export function ownerLabel(by: Author | null, at: string | null, now: Date = new Date()): string {
-  if (!by) return "";
-  const who = by === "you" ? "You" : "Parley";
-  if (!at) return who;
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return who;
-  const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
-  if (date.getFullYear() !== now.getFullYear()) opts.year = "numeric";
-  return `${who}, ${date.toLocaleDateString("en-US", opts)}`;
+    if (!by) return "";
+    const who = by === "you" ? "You" : "Parley";
+    if (!at) return who;
+    const date = new Date(at);
+    if (Number.isNaN(date.getTime())) return who;
+    const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+    if (date.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+    return `${who}, ${date.toLocaleDateString("en-US", opts)}`;
 }
 
 /** Lines typed one per line into a list editor: trimmed, blanks dropped, repeats removed. */
 export function linesToList(text: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of text.split("\n")) {
-    const item = raw.trim().replace(/^[-*•]\s*/, "");
-    const key = item.toLowerCase();
-    if (!item || seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-  }
-  return out;
-}
-
-export function listToLines(list: readonly string[]): string {
-  return list.join("\n");
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of text.split("\n")) {
+        const item = raw.trim().replace(/^[-*•]\s*/, "");
+        const key = item.toLowerCase();
+        if (!item || seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+    }
+    return out;
 }
 
 export function rubricTotal(lines: readonly { weight: number }[]): number {
-  return lines.reduce((sum, l) => sum + (Number.isFinite(l.weight) ? l.weight : 0), 0);
+    return lines.reduce((sum, l) => sum + (Number.isFinite(l.weight) ? l.weight : 0), 0);
+}
+
+/** Each line's share of the total weight, in whole percent that add up to 100 (largest
+    remainder), since scoring divides by the total: 40 among four 20s counts for a third. */
+export function rubricShares(lines: readonly { weight: number }[]): number[] {
+    const weights = lines.map((l) => (Number.isFinite(l.weight) ? Math.max(0, l.weight) : 0));
+    const total = weights.reduce((sum, w) => sum + w, 0);
+    if (total === 0) return weights.map(() => 0);
+    const exact = weights.map((w) => (w / total) * 100);
+    const shares = exact.map(Math.floor);
+    let left = 100 - shares.reduce((sum, s) => sum + s, 0);
+    const order = exact
+        .map((e, i) => ({ i, rest: e - Math.floor(e) }))
+        .sort((a, b) => b.rest - a.rest);
+    for (const { i } of order) {
+        if (left <= 0) break;
+        shares[i] = (shares[i] ?? 0) + 1;
+        left--;
+    }
+    return shares;
 }
 
 /** Bar widths for the rubric, relative to the heaviest line so the shape reads at a glance. */
 export function weightWidth(weight: number, lines: readonly { weight: number }[]): number {
-  const max = Math.max(0, ...lines.map((l) => l.weight));
-  return max > 0 ? Math.round((Math.max(0, weight) / max) * 100) : 0;
+    const max = Math.max(0, ...lines.map((l) => l.weight));
+    return max > 0 ? Math.round((Math.max(0, weight) / max) * 100) : 0;
 }
 
+/** The API refuses more (`SearchRules.credits` in api/app/shapes.py). */
+export const CREDITS_MAX = 100_000;
+
 function isWhole(n: number, min: number, max: number): boolean {
-  return Number.isInteger(n) && n >= min && n <= max;
+    return Number.isInteger(n) && n >= min && n <= max;
 }
 
 /** What's wrong with an edited part, or null when it can be saved. */
-export function sectionProblem(key: PlanPart, value: unknown): string | null {
-  switch (key) {
-    case "role": {
-      const role = value as Role;
-      if (!role.title.trim()) return "Give the role a title.";
-      return null;
+export function sectionProblem(part: PartDraft): string | null {
+    switch (part.key) {
+        case "role":
+            return part.value.title.trim() ? null : "Give the role a title.";
+        case "objective": {
+            const text = part.value;
+            if (!text.trim()) return "Write the objective in a sentence or two.";
+            if (text.length > 2000) return "Keep the objective under 2,000 characters.";
+            return null;
+        }
+        case "criteria": {
+            const c = part.value;
+            if (c.must.length === 0 && c.nice.length === 0 && c.titles.length === 0) {
+                return "Add at least one must-have, nice-to-have or title.";
+            }
+            return null;
+        }
+        case "rubric": {
+            const lines = part.value;
+            if (lines.length === 0) return "Add at least one line to score against.";
+            if (lines.some((l) => !l.line.trim())) return "Every rubric line needs a name.";
+            if (lines.some((l) => !isWhole(l.weight, 0, 100)))
+                return "Weights are whole numbers from 0 to 100.";
+            if (rubricTotal(lines) === 0) return "At least one line needs a weight above 0.";
+            return null;
+        }
+        case "line":
+            return isWhole(part.value, 0, 100)
+                ? null
+                : "The fit line is a whole number from 0 to 100.";
+        case "guidance":
+            return part.value.some((g) => g.length > 500)
+                ? "Keep each instruction under 500 characters."
+                : null;
+        case "sequence":
+            return sequenceProblem(part.value);
+        case "target":
+            return isWhole(part.value, 1, 200) ? null : "Use a whole number from 1 to 200.";
+        case "credits":
+            return isWhole(part.value, 0, CREDITS_MAX)
+                ? null
+                : "Use a whole number from 0 to 100,000.";
+        case "autonomy":
+        case "answers":
+        case "handoff":
+            return null;
     }
-    case "objective": {
-      const text = String(value ?? "");
-      if (!text.trim()) return "Write the objective in a sentence or two.";
-      if (text.length > 2000) return "Keep the objective under 2,000 characters.";
-      return null;
-    }
-    case "criteria": {
-      const c = value as Criteria;
-      if (c.must.length === 0 && c.nice.length === 0 && c.titles.length === 0) {
-        return "Add at least one must-have, nice-to-have or title.";
-      }
-      return null;
-    }
-    case "rubric": {
-      const lines = value as RubricLine[];
-      if (lines.length === 0) return "Add at least one line to score against.";
-      if (lines.some((l) => !l.line.trim())) return "Every rubric line needs a name.";
-      if (lines.some((l) => !isWhole(l.weight, 0, 100))) return "Weights are whole numbers from 0 to 100.";
-      if (rubricTotal(lines) === 0) return "At least one line needs a weight above 0.";
-      return null;
-    }
-    case "line": {
-      const n = Number(value);
-      if (!isWhole(n, 0, 100)) return "The fit line is a whole number from 0 to 100.";
-      return null;
-    }
-    case "guidance": {
-      const items = value as string[];
-      if (items.some((g) => g.length > 500)) return "Keep each instruction under 500 characters.";
-      return null;
-    }
-    case "sequence":
-      return sequenceProblem(value as Step[]);
-    case "target": {
-      const n = Number(value);
-      if (!isWhole(n, 1, 200)) return "Use a whole number from 1 to 200.";
-      return null;
-    }
-    case "autonomy":
-    case "answers":
-    case "handoff":
-      return null;
-  }
 }
 
 /** The value sent to the API: trimmed, steps in day order. */
-export function cleanSection(key: PlanPart, value: unknown): unknown {
-  switch (key) {
-    case "role": {
-      const role = value as Role;
-      return Object.fromEntries(Object.entries(role).map(([k, v]) => [k, typeof v === "string" ? v.trim() : v]));
+export function cleanSection(part: PartDraft): PartValues[PlanPart] {
+    switch (part.key) {
+        case "role": {
+            const r = part.value;
+            return {
+                title: r.title.trim(),
+                company: r.company.trim(),
+                location: r.location.trim(),
+                level: r.level.trim(),
+                salary: r.salary.trim(),
+            };
+        }
+        case "objective":
+            return part.value.trim();
+        case "rubric":
+            return part.value.map((l) => ({ ...l, line: l.line.trim(), detail: l.detail.trim() }));
+        case "sequence":
+            return part.value
+                .map((s) => ({ ...s, label: s.label.trim() }))
+                .sort((a, b) => a.day - b.day);
+        default:
+            return part.value;
     }
-    case "objective":
-      return String(value ?? "").trim();
-    case "rubric":
-      return (value as RubricLine[]).map((l) => ({ ...l, line: l.line.trim(), detail: (l.detail ?? "").trim() }));
-    case "line":
-    case "target":
-      return Number(value);
-    case "sequence":
-      return [...(value as Step[])].map((s) => ({ ...s, label: (s.label ?? "").trim() })).sort((a, b) => a.day - b.day);
-    default:
-      return value;
-  }
 }

@@ -18,7 +18,8 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 
-from app.settings import get_settings
+from app import signals
+from app.settings import engine_options, get_settings
 
 # Stable constraint names, so Alembic autogenerate produces predictable migrations.
 NAMING_CONVENTION = {
@@ -36,7 +37,7 @@ class Base(DeclarativeBase):
 
 @lru_cache
 def get_engine() -> AsyncEngine:
-    return create_async_engine(get_settings().database_url, pool_pre_ping=True)
+    return create_async_engine(**engine_options(get_settings().database_url), pool_pre_ping=True)
 
 
 @lru_cache
@@ -53,8 +54,6 @@ async def get_session() -> AsyncIterator[AsyncSession]:
     client could act on a 200 before the write was visible, and a commit that failed would be
     reported as a success. A failed commit now surfaces as a 500 instead.
     """
-    from app import signals
-
     async with get_sessionmaker()() as session:
         try:
             yield session

@@ -14,8 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.activity import PROVIDERS
-from app.cards.base import Args, CardData, CardNotFound, Ref, key_of
-from app.tables import Connection, User
+from app.cards.base import Args, CardData, Ref, key_of
+from app.refusals import CardNotFound
+from app.tables import Connection, ConnectionStatus, User
 
 TYPE = "connection"
 
@@ -26,7 +27,7 @@ class ConnectionCard(CardData):
     # The provider's name, for the recruiter.
     name: str
     handle: str
-    status: Literal["ok", "failed"]
+    status: ConnectionStatus
     failure: str | None
     checked_at: datetime | None
 

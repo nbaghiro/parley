@@ -11,20 +11,20 @@ import { navigate, useLocation } from "@/lib/router";
 import { Splash } from "@/ui/Splash";
 
 export function GmailCallback() {
-  const { search } = useLocation();
-  const query = search.toString();
+    const { search } = useLocation();
+    const query = search.toString();
 
-  useEffect(() => {
-    let live = true;
-    finishGmail(new URLSearchParams(query))
-      .then((to) => {
-        if (live) navigate(to, { replace: true });
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [query]);
+    useEffect(() => {
+        let live = true;
+        finishGmail(new URLSearchParams(query))
+            .then((to) => {
+                if (live) navigate(to, { replace: true });
+            })
+            .catch(() => undefined);
+        return () => {
+            live = false;
+        };
+    }, [query]);
 
-  return <Splash label="Connecting Gmail" caption="Connecting Gmail" />;
+    return <Splash label="Connecting Gmail" caption="Connecting Gmail" />;
 }

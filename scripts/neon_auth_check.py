@@ -1,7 +1,7 @@
 """Check that the API's Neon Auth provider still works against the `dev` branch.
 
 The API talks to Neon Auth (Better Auth, run by Neon) itself, through `app.identity.Neon`
-(`.docs/neon-auth-plan.md`). Better Auth's endpoints aren't a published contract, so this script
+(`.docs/auth.md`). Better Auth's endpoints aren't a published contract, so this script
 drives that provider through everything the routes ask of it, on a throwaway address: sign-up,
 the unverified and wrong-password answers the sign-up route tells apart, verifying by code,
 password and code sign-in, a password reset, reading and renewing a session, the JWT checked with
@@ -27,7 +27,7 @@ that the script deletes at the end. Session tokens, JWTs, passwords and the conn
 never printed.
 
 Neon calls need network access, so run it outside any sandbox. The exit status is 1 when any
-check fails. Whether a reset ends older sessions depends on a Neon Auth setting (plan section 5),
+check fails. Whether a reset ends older sessions depends on a Neon Auth setting (auth.md section 5),
 so it's reported as a note rather than a check.
 """
 
@@ -60,9 +60,6 @@ ORIGIN = "http://parley.localhost"
 CALLBACK = f"{ORIGIN}/api/auth/google/callback?state=neon-check"
 TIMEOUT = 20.0
 API_DIR = Path(__file__).resolve().parents[1] / "api"
-
-
-# --- setup ------------------------------------------------------------------------------------
 
 
 def neon_cli() -> str:
@@ -118,9 +115,6 @@ def session_row_token(cookie_value: str) -> str:
     return unquote(cookie_value).split(".")[0]
 
 
-# --- the report ---------------------------------------------------------------------------------
-
-
 @dataclass
 class Report:
     base_url: str
@@ -130,11 +124,12 @@ class Report:
 
     def note(self, text: str) -> None:
         self.notes.append(text)
-        print(f"  note: {text}")
+        sys.stdout.write(f"  note: {text}\n")
 
     def check(self, name: str, ok: bool, detail: str = "") -> bool:
         self.checks.append((name, ok, detail))
-        print(f"  {'PASS' if ok else 'FAIL'} {name}" + (f": {detail}" if detail else ""))
+        verdict = "PASS" if ok else "FAIL"
+        sys.stdout.write(f"  {verdict} {name}: {detail}\n" if detail else f"  {verdict} {name}\n")
         return ok
 
 
@@ -158,18 +153,15 @@ async def outcome[**P, T](
         except Throttled as e:
             if attempt == THROTTLE_TRIES - 1:
                 return None, e
-            print(f"  (Neon throttled {getattr(call, '__name__', 'a call')}; waiting)")
+            sys.stdout.write(f"  (Neon throttled {getattr(call, '__name__', 'a call')}; waiting)\n")
             await asyncio.sleep(THROTTLE_WAIT)
-        except Exception as e:  # reported as a failed check
+        except Exception as e:
             return None, e
     raise AssertionError("unreachable")
 
 
 def named(error: Exception | None) -> str:
     return "no error" if error is None else type(error).__name__
-
-
-# --- the codes ----------------------------------------------------------------------------------
 
 
 class Codes:
@@ -215,9 +207,6 @@ async def db_now(conn: asyncpg.Connection) -> datetime:
     return value - timedelta(seconds=1)
 
 
-# --- the walk -----------------------------------------------------------------------------------
-
-
 async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
     from app import auth
     from app.identity import (
@@ -260,7 +249,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
 
     try:
         # 1. Sign up, and what the sign-up route asks before and after.
-        print("\n== sign up ==")
+        sys.stdout.write("\n== sign up ==\n")
         _, err = await outcome(neon_.sign_in, email, pw1)
         report.check(
             "sign_in on an unknown address raises WrongPassword",
@@ -297,7 +286,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
         )
 
         # 2. Verify by code: a wrong one, then the right one.
-        print("\n== verify ==")
+        sys.stdout.write("\n== verify ==\n")
         since = await db_now(conn)
         _, err = await outcome(neon_.send_code, email, "email-verification")
         report.check("send_code email-verification succeeds", err is None, named(err))
@@ -312,7 +301,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
         report.check("verify_email opens a session", opened(verified), named(err))
 
         # 3. The session and its JWT, checked the way every request is.
-        print("\n== session ==")
+        sys.stdout.write("\n== session ==\n")
         user_id: str | None = await conn.fetchval(
             'select id::text from neon_auth."user" where email = $1', email
         )
@@ -334,7 +323,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
             )
 
         # 4. Password sign-in, and what's refused.
-        print("\n== password sign-in ==")
+        sys.stdout.write("\n== password sign-in ==\n")
         kept, err = await outcome(neon_.sign_in, email, pw1)
         report.check("sign_in with the password opens a session", opened(kept), named(err))
         _, wrong = await outcome(neon_.sign_in, email, pw2)
@@ -359,7 +348,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
         )
 
         # 5. Sign in by code, and the codes for an address with no account.
-        print("\n== code sign-in ==")
+        sys.stdout.write("\n== code sign-in ==\n")
         since = await db_now(conn)
         _, err = await outcome(neon_.send_code, email, "sign-in")
         report.check("send_code sign-in succeeds", err is None, named(err))
@@ -406,7 +395,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
                 report.note(f"code sign-in on an address with no account raises {named(err)}")
 
         # 6. Password reset.
-        print("\n== password reset ==")
+        sys.stdout.write("\n== password reset ==\n")
         since = await db_now(conn)
         _, err = await outcome(neon_.send_code, email, "forget-password")
         report.check("send_code forget-password succeeds", err is None, named(err))
@@ -434,7 +423,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
         report.check("the new password opens a session", opened(latest), named(err))
 
         # 7. Renewal: Neon moves the expiry once more than a day of the seven has gone.
-        print("\n== renewal ==")
+        sys.stdout.write("\n== renewal ==\n")
         if latest is not None:
             row = session_row_token(latest.token)
             for used, renews in (("23 hours", False), ("25 hours", True)):
@@ -459,7 +448,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
                 )
 
         # 8. Google: the provider's start, then the browser's leg to Google.
-        print("\n== google ==")
+        sys.stdout.write("\n== google ==\n")
         started, err = await outcome(neon_.google_start, CALLBACK)
         report.check(
             "google_start answers an https URL and a challenge", started is not None, named(err)
@@ -487,7 +476,7 @@ async def walk(base: str, conn: asyncpg.Connection, report: Report) -> None:
             )
 
         # 9. Delete the account the way `DELETE /api/me` does.
-        print("\n== delete ==")
+        sys.stdout.write("\n== delete ==\n")
         if latest is not None and user_id is not None:
             deleted, err = await outcome(neon_.delete_user, latest.token, user_id)
             report.note(
@@ -529,7 +518,7 @@ async def main() -> int:
     load_api(base)
     email = f"parley-check-{int(time.time())}-{uuid.uuid4().hex[:6]}@example.com"
     report = Report(base_url=base, email=email)
-    print(f"Neon Auth on `{BRANCH}`: {base}\naddress: {email}")
+    sys.stdout.write(f"Neon Auth on `{BRANCH}`: {base}\naddress: {email}\n")
     conn = await asyncpg.connect(dsn())
     try:
         await walk(base, conn, report)
@@ -537,7 +526,9 @@ async def main() -> int:
         await conn.close()
 
     failed = [c for c in report.checks if not c[1]]
-    print(f"\n{len(report.checks) - len(failed)} of {len(report.checks)} checks passed")
+    sys.stdout.write(
+        f"\n{len(report.checks) - len(failed)} of {len(report.checks)} checks passed\n"
+    )
     if args.json:
         args.json.write_text(
             json.dumps(

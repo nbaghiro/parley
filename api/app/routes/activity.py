@@ -13,7 +13,7 @@ wording are left out.
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -24,7 +24,8 @@ from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.routes.searches import owned_search
-from app.tables import Activity, Candidate
+from app.status import CLOSED_WHY
+from app.tables import Activity, Candidate, Json
 
 router = APIRouter(prefix="/api", tags=["activity"], responses=UNAUTHENTICATED)
 
@@ -38,13 +39,11 @@ class ActivityEntry(BaseModel):
     verb: str
     search_id: str | None
     candidate_id: str | None
-    data: dict[str, Any]
+    data: Json
     created_at: datetime
     # Who did it, for the recruiter: "You" or "Parley".
     who: str
-    # What happened in plain words.
     text: str
-    # The reason recorded with it, when there is one.
     why: str | None
 
 
@@ -53,8 +52,12 @@ class ActivityPage(BaseModel):
     before: str | None
 
 
-def _why(data: dict[str, Any]) -> str | None:
-    for key in ("why", "reason"):
+def _why(verb: str, data: Json) -> str | None:
+    if verb == "search.closed":
+        reason = data.get("reason")
+        return next((why for code, why in CLOSED_WHY.items() if code == reason), None)
+    # A never-contact row's reason is a code (`opted_out`), and its text already words it.
+    for key in ("why",) if verb == "person.do_not_contact" else ("why", "reason"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
             return value
@@ -92,12 +95,11 @@ async def read_activity(
             raise problem(422, "bad_cursor", "That page of the activity couldn't be found.")
         query = query.where(tuple_(Activity.created_at, Activity.id) < tuple_(cursor, before))
     entries: list[ActivityEntry] = []
-    last: Activity | None = None
-    more = False
-    # Rows with no wording are skipped, so read a little past the page to fill it.
+    # Rows with no wording are skipped, so read a little past the page to fill it, and on to
+    # one more worded row: only that one says there's an older page worth offering.
     batch = query.order_by(Activity.created_at.desc(), Activity.id.desc())
     offset = 0
-    while len(entries) < limit:
+    while len(entries) <= limit:
         rows = list((await session.scalars(batch.offset(offset).limit(limit * 2))).all())
         if not rows:
             break
@@ -107,9 +109,6 @@ async def read_activity(
             text = words[r.id]
             if text is None:
                 continue
-            if len(entries) == limit:
-                more = True
-                break
             entries.append(
                 ActivityEntry(
                     id=str(r.id),
@@ -122,10 +121,12 @@ async def read_activity(
                     created_at=r.created_at,
                     who=WHO.get(r.actor, "Parley"),
                     text=text,
-                    why=_why(r.data),
+                    why=_why(r.verb, r.data),
                 )
             )
-            last = r
-        if more or len(rows) < limit * 2:
+            if len(entries) > limit:
+                break
+        if len(rows) < limit * 2:
             break
-    return ActivityPage(entries=entries, before=str(last.id) if more and last else None)
+    before_next = entries[limit - 1].id if len(entries) > limit else None
+    return ActivityPage(entries=entries[:limit], before=before_next)

@@ -17,111 +17,111 @@
 
 /* Map the tokens into Tailwind: bg-card, text-mute, border-line, font-prose, and so on. */
 @theme inline {
-  --color-bg: var(--bg);
-  --color-side: var(--side);
-  --color-card: var(--card);
-  --color-soft: var(--soft);
-  --color-soft2: var(--soft2);
-  --color-ink: var(--ink);
-  --color-mute: var(--mute);
-  --color-faint: var(--faint);
-  --color-line: var(--line);
-  --color-line2: var(--line2);
-  --color-pri: var(--pri);
-  --color-pri-ink: var(--pri-ink);
-  --color-acc: var(--acc);
-  --color-acc-soft: var(--acc-soft);
-  --color-hl: var(--hl);
-  --color-hl-line: var(--hl-line);
-  --color-hl-ink: var(--hl-ink);
-  --color-good: var(--good);
-  --color-warn: var(--warn);
-  --color-bad: var(--bad);
+    --color-bg: var(--bg);
+    --color-side: var(--side);
+    --color-card: var(--card);
+    --color-soft: var(--soft);
+    --color-soft2: var(--soft2);
+    --color-ink: var(--ink);
+    --color-mute: var(--mute);
+    --color-faint: var(--faint);
+    --color-line: var(--line);
+    --color-line2: var(--line2);
+    --color-pri: var(--pri);
+    --color-pri-ink: var(--pri-ink);
+    --color-acc: var(--acc);
+    --color-acc-soft: var(--acc-soft);
+    --color-hl: var(--hl);
+    --color-hl-line: var(--hl-line);
+    --color-hl-ink: var(--hl-ink);
+    --color-good: var(--good);
+    --color-warn: var(--warn);
+    --color-bad: var(--bad);
 
-  --font-prose: "Newsreader", Georgia, serif;
-  --font-ui: "Geist", system-ui, sans-serif;
-  --font-sans: "Geist", system-ui, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, monospace;
+    --font-prose: "Newsreader", Georgia, serif;
+    --font-ui: "Geist", system-ui, sans-serif;
+    --font-sans: "Geist", system-ui, sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, monospace;
 
-  --shadow-pop: var(--pop);
-  --shadow-comp: var(--comp);
+    --shadow-pop: var(--pop);
+    --shadow-comp: var(--comp);
 
-  /* Layout sizes from plan section 3.2. */
-  --spacing-sidebar: 232px;
-  --spacing-sidebar-collapsed: 60px;
-  --spacing-column: 720px;
-  --spacing-panel: 384px;
-  --spacing-sheet: 560px;
+    /* Layout sizes from product.md, Design system. */
+    --spacing-sidebar: 232px;
+    --spacing-sidebar-collapsed: 60px;
+    --spacing-column: 720px;
+    --spacing-panel: 384px;
+    --spacing-sheet: 560px;
 
-  --animate-rise: rise 200ms ease-out both;
+    --animate-rise: rise 200ms ease-out both;
 }
 
 @keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
 }
 
 @layer base {
-  html,
-  body,
-  #root {
-    height: 100%;
-  }
+    html,
+    body,
+    #root {
+        height: 100%;
+    }
 
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font: 14px/1.5 var(--font-ui);
-    -webkit-font-smoothing: antialiased;
-  }
+    body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 14px/1.5 var(--font-ui);
+        -webkit-font-smoothing: antialiased;
+    }
 
-  button {
-    font: inherit;
-    color: inherit;
-  }
+    button {
+        font: inherit;
+        color: inherit;
+    }
 
-  kbd {
-    font: 500 11px var(--font-mono);
-  }
+    kbd {
+        font: 500 11px var(--font-mono);
+    }
 
-  ::selection {
-    background: var(--acc-soft);
-  }
+    ::selection {
+        background: var(--acc-soft);
+    }
 }
 
 @layer components {
-  /* Parley's prose: 17px Newsreader at 1.6. */
-  .prose-parley {
-    font: 400 17px/1.6 var(--font-prose);
-    color: var(--ink);
-  }
+    /* Parley's prose: 17px Newsreader at 1.6. */
+    .prose-parley {
+        font: 400 17px/1.6 var(--font-prose);
+        color: var(--ink);
+    }
 }
 
-/* New messages fade up over 200ms; nothing else animates (plan 3.2). */
+/* New messages fade up over 200ms; nothing else animates (product.md, Design system). */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-  }
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
+    }
 }
 
-/* The composer moving between New search and a search's thread (lib/transition.ts). */
+/* The composer moving between New search and a search's thread (lib/pending.ts). */
 ::view-transition-group(composer) {
-  animation-duration: 0.45s;
-  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+    animation-duration: 0.45s;
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 0.2s;
+    animation-duration: 0.2s;
 }
 
 /* Keep inputs as designed when the browser or a password manager fills them: no tinted fill,
@@ -132,7 +132,9 @@ input:-webkit-autofill:hover,
 input:-webkit-autofill:focus,
 textarea:-webkit-autofill,
 select:-webkit-autofill {
-  -webkit-text-fill-color: var(--ink);
-  caret-color: var(--ink);
-  transition: background-color 600000s 0s, color 600000s 0s;
+    -webkit-text-fill-color: var(--ink);
+    caret-color: var(--ink);
+    transition:
+        background-color 600000s 0s,
+        color 600000s 0s;
 }

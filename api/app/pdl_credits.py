@@ -20,6 +20,7 @@ import sys
 
 from app.providers.pdl import POOLS, PDLProvider
 from app.providers.people import ProviderError
+from app.settings import get_settings
 
 # Twice what one live journey can spend, so a run never starts on the last of the month.
 FLOOR = 20
@@ -52,8 +53,6 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="pdl_credits", description=__doc__.splitlines()[0])
     parser.add_argument("--at-least", type=int, default=FLOOR, dest="floor")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-
-    from app.settings import get_settings
 
     ok, line = asyncio.run(check(get_settings().pdl_api_key, args.floor))
     print(line, file=sys.stdout if ok else sys.stderr)

@@ -7,25 +7,17 @@ reporter and pytest's --junitxml write.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
-from types import ModuleType
 
 import pytest
+
+from tests.helpers import load_script
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "flake_report.py"
 
 
-def load() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("flake_report", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-flake_report = load()
+flake_report = load_script(SCRIPT)
 
 
 def playwright_report(results: dict[str, list[str]]) -> dict[str, object]:

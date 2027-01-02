@@ -1,17 +1,19 @@
-"""Reading a profile the parsers in `app.imports` couldn't (plan section 13, M3).
+"""Reading a profile the parsers in `app.imports` couldn't (`.docs/agents.md` section 4.1).
 
 LinkedIn's pages and PDFs change, and a recruiter may paste a profile from somewhere else. When
 the deterministic parser finds no name, or a name but no title and no career, the import asks
 the model once, with structured output (effort `low`), and validates what comes back the same
-way: work email only, a normalised LinkedIn URL, and a `Profile` that fits the shape.
+way: every email address it gives (work and personal), a normalised LinkedIn URL, and a
+`Profile` that fits the shape.
 """
 
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.agents.runtime import AgentLLM, LLMError, Usage
-from app.imports import Imported, Kind, normalize_linkedin, work_email
+from app.agents.engine import Usage
+from app.agents.runtime import AgentLLM, LLMError
+from app.imports import Imported, Kind, emails_in, normalize_linkedin
 from app.shapes import Profile
 
 PROMPT = (Path(__file__).parent / "prompts" / "profile.md").read_text(encoding="utf-8")
@@ -20,7 +22,7 @@ MAX_TEXT = 30_000
 
 class ProfileDraft(BaseModel):
     name: str = Field(description="The person's name, or empty if this isn't a profile")
-    email: str | None
+    emails: list[str] = Field(description="Every email address in the text")
     linkedin: str | None
     profile: Profile
 
@@ -48,7 +50,7 @@ async def read_profile(llm: AgentLLM, text: str, kind: Kind) -> tuple[Imported |
     return (
         Imported(
             name=name[:200],
-            email=work_email(draft.email),
+            emails=emails_in(draft.emails),
             linkedin=normalize_linkedin(draft.linkedin),
             profile=draft.profile,
             kind=kind,

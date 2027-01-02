@@ -10,8 +10,9 @@ from typing import Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.cards.base import Args, CardData, CardNotFound, Ref, key_of
+from app.cards.base import Args, CardData, Ref, key_of
 from app.providers import storage
+from app.refusals import CardNotFound
 from app.tables import User
 
 TYPE = "file"

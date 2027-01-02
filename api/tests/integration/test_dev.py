@@ -1,5 +1,7 @@
 """The development issuer's routes (`/api/dev/*`): on in tests, 404 when switched off."""
 
+from datetime import UTC, datetime
+
 import jwt
 import pytest
 from fastapi import FastAPI
@@ -7,10 +9,14 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import auth, demo
-from app.routes import dev
-from app.settings import Settings
+from app import auth, demo, sending
+from app.activities import day
+from app.activities.common import email_recruiter
+from app.providers import fake_people
+from app.settings import get_settings
 from app.tables import Search, User
+from app.workflows.shared import DayIn
+from tests import outreach
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
 
@@ -95,10 +101,6 @@ async def test_two_fresh_accounts_never_share_rows(
 async def test_a_fresh_account_without_a_seeded_summary_is_left_to_the_brief_job(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    from datetime import UTC, datetime
-
-    from app import morning
-
     seeded = (await client.post("/api/dev/accounts", json={"stage": "active"})).json()
     bare = (await client.post("/api/dev/accounts", json={"stage": "active", "brief": False})).json()
     for account, has_summary in ((seeded, True), (bare, False)):
@@ -106,17 +108,12 @@ async def test_a_fresh_account_without_a_seeded_summary_is_left_to_the_brief_job
         today = (await client.get("/api/today", headers=headers)).json()
         assert (today["summary"] is not None) is has_summary, account["email"]
 
-    # Only the bare account is due, once its brief_at has passed (it's 07:00 by default, so
-    # move it to midnight to make it due now, whatever the time of day).
-    user = await session.scalar(select(User).where(User.email == bare["email"]))
-    assert user is not None
-    user.rules = {**user.rules, "brief_at": "00:00"}
-    other = await session.scalar(select(User).where(User.email == seeded["email"]))
-    assert other is not None
-    other.rules = {**other.rules, "brief_at": "00:00"}
-    await session.commit()
-    due = (await session.scalars(morning.due_query(datetime.now(UTC)))).all()
-    assert [u.email for u in due] == [bare["email"]]
+    # The day's run leaves the seeded account's brief alone and writes the bare one's.
+    for account, writes in ((seeded, False), (bare, True)):
+        user = await session.scalar(select(User).where(User.email == account["email"]))
+        assert user is not None
+        turn_id = await day.brief(DayIn(user_id=str(user.id), at=datetime.now(UTC)))
+        assert (turn_id is not None) is writes, account["email"]
 
 
 async def test_an_unknown_stage_is_refused(client: AsyncClient) -> None:
@@ -127,20 +124,19 @@ async def test_an_unknown_stage_is_refused(client: AsyncClient) -> None:
 async def test_every_dev_route_is_404_when_the_issuer_is_off(
     client: AsyncClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch, session: AsyncSession
 ) -> None:
-    off = Settings(auth_dev_issuer=False)
-    monkeypatch.setattr(dev, "get_settings", lambda: off)
-    monkeypatch.setattr(auth, "get_settings", lambda: off)
+    monkeypatch.setattr(get_settings(), "auth_dev_issuer", False)
     calls = [
         ("GET", "/api/dev/jwks.json", None),
         ("POST", "/api/dev/token", {"email": "sam@example.com"}),
         ("GET", "/api/dev/accounts", None),
         ("POST", "/api/dev/accounts", {"stage": "active"}),
-        ("GET", "/api/dev/outbox", None),
+        ("GET", "/api/dev/gmail/sent", None),
         ("GET", "/api/dev/gmail/expired-state", None),
         ("POST", "/api/dev/gmail/inbox", {"kind": "reply"}),
         ("POST", "/api/dev/brief", None),
         ("POST", "/api/dev/day", None),
         ("PUT", "/api/dev/people-search", {"mode": "on"}),
+        ("PUT", "/api/dev/temporal", {"reachable": False}),
     ]
     paths = {p for p in app.openapi()["paths"] if p.startswith("/api/dev/")}
     assert paths == {path for _, path, _ in calls}
@@ -170,13 +166,43 @@ def test_the_demo_stages_and_the_route_agree() -> None:
 async def test_people_search_is_switched_per_account(
     client: AsyncClient, make_user: MakeUser
 ) -> None:
-    from app.providers import fake_people
-
     user = await make_user()
     sign_in(client, user)
     assert fake_people.mode_for(user.id) == "off"
     r = await client.put("/api/dev/people-search", json={"mode": "slow"})
-    assert r.status_code == 200 and r.json() == {"mode": "slow"}
+    assert r.status_code == 200
+    assert r.json() == {"mode": "slow"}
     assert fake_people.mode_for(user.id) == "slow"
     r = await client.put("/api/dev/people-search", json={"mode": "loud"})
     assert r.status_code == 422
+
+
+async def test_gmail_sent_lists_what_the_fake_gmail_took_from_the_recruiter(
+    client: AsyncClient, session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    m = await outreach.message(session, setup, c, status="approved")
+    assert (await sending.send_now(session, m.id)).outcome == "ready"
+    assert await email_recruiter(session, setup.user, key="k", subject="News", body="A note.")
+    sign_in(client, setup.user)
+
+    r = await client.get("/api/dev/gmail/sent")
+    assert r.status_code == 200
+    note, intro = r.json()
+    assert intro["to"] == "maya@lumenpay.example"
+    assert intro["sender"] == "avery@example.com"
+    assert intro["subject"] == "Senior Backend Engineer at Northwind"
+    assert intro["text"].startswith("Hi Maya,")
+    assert "100 King St W, Toronto ON" in intro["text"]
+    assert intro["unsubscribe_url"] in intro["text"]
+    assert intro["one_click"]
+    assert intro["in_reply_to"] is None
+    assert (intro["message_id"], intro["candidate_id"]) == (str(m.id), str(c.id))
+    assert (note["to"], note["subject"]) == ("avery@example.com", "News")
+    assert note["candidate_id"] is None
+
+    other = await make_user(email="sam@example.com")
+    sign_in(client, other)
+    r = await client.get("/api/dev/gmail/sent")
+    assert r.json() == []

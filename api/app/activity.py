@@ -19,19 +19,21 @@ recent decisions.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from datetime import time as clock
-from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from pydantic import JsonValue
 from sqlalchemy import Integer, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.tables import Activity, Candidate, Person, Search
+from app.status import join_words
+from app.tables import Activity, Actor, Candidate, Json, Person, Search
 
-Actor = Literal["you", "parley", "system"]
 RUN_FINISHED = "run.finished"
+# The Guard's check of a message, which spends tokens outside any agent run.
+GUARDED = "message.guarded"
 
 # What Ground rules lists under "Recent decisions": what the recruiter or Parley decided.
 DECISION_VERBS = (
@@ -39,7 +41,9 @@ DECISION_VERBS = (
     "candidate.skipped",
     "candidate.new",
     "candidate.declined",
+    "candidate.bounced",
     "candidate.handed_off",
+    "candidate.restarted",
     "message.approved",
     "message.discarded",
     "message.sent",
@@ -108,7 +112,7 @@ async def record(
     verb: str,
     search_id: uuid.UUID | None = None,
     candidate_id: uuid.UUID | None = None,
-    data: dict[str, Any] | None = None,
+    data: Mapping[str, JsonValue] | None = None,
     run_id: uuid.UUID | None = None,
 ) -> Activity:
     row = Activity(
@@ -117,15 +121,12 @@ async def record(
         verb=verb,
         search_id=search_id,
         candidate_id=candidate_id,
-        data=data or {},
+        data=dict(data or {}),
         run_id=run_id,
     )
     session.add(row)
     await session.flush()
     return row
-
-
-# --- spend -----------------------------------------------------------------------------------
 
 
 def day_start(tz: str, now: datetime | None = None) -> datetime:
@@ -144,11 +145,12 @@ async def tokens_today(
     today_thread: bool = False,
     now: datetime | None = None,
 ) -> int:
-    """Tokens spent today (recruiter's time zone), summed from `run.finished` rows: on one
-    search, on the Today conversation, or across the account."""
+    """Tokens spent today (recruiter's time zone), summed from `run.finished` rows and the
+    Guard's `message.guarded` rows: on one search, on the Today conversation, or across the
+    account."""
     query = select(func.coalesce(func.sum(Activity.data["tokens"].astext.cast(Integer)), 0)).where(
         Activity.user_id == user_id,
-        Activity.verb == RUN_FINISHED,
+        Activity.verb.in_((RUN_FINISHED, GUARDED)),
         Activity.created_at >= day_start(tz, now),
     )
     if search_id is not None:
@@ -158,15 +160,7 @@ async def tokens_today(
     return int(await session.scalar(query) or 0)
 
 
-# --- in words --------------------------------------------------------------------------------
-
 WHO = {"you": "You", "parley": "Parley", "system": "Parley"}
-
-
-def _join(parts: list[str]) -> str:
-    if not parts:
-        return ""
-    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
 def _people(n: int) -> str:
@@ -174,50 +168,69 @@ def _people(n: int) -> str:
 
 
 async def describe(session: AsyncSession, rows: Sequence[Activity]) -> dict[uuid.UUID, str | None]:
-    """The recruiter's words for each row, by row id; None for a row with no wording. Names
-    and titles are looked up once per page."""
+    """The recruiter's words for each row, by row id; None for a row with no wording, or one
+    whose news another row on the page already carries. Names and titles are looked up once per
+    page."""
     c_ids = {r.candidate_id for r in rows if r.candidate_id}
     s_ids = {r.search_id for r in rows if r.search_id}
     names: dict[uuid.UUID, str] = {}
+    person_of: dict[uuid.UUID, uuid.UUID] = {}
     if c_ids:
-        found = await session.execute(
-            select(Candidate.id, Person.name)
+        people = await session.execute(
+            select(Candidate.id, Person.name, Person.id)
             .join(Person, Person.id == Candidate.person_id)
             .where(Candidate.id.in_(c_ids))
         )
-        names = {c_id: name for c_id, name in found.all()}
+        for cid, name, pid in people.all():
+            names[cid] = name
+            person_of[cid] = pid
+    # A never-contact entry that declined someone in the same change: the decline line says
+    # why, so the entry's own line would repeat it.
+    declined = {
+        (str(person_of[r.candidate_id]), r.created_at)
+        for r in rows
+        if r.verb in ("candidate.declined", "candidate.bounced") and r.candidate_id in person_of
+    }
     titles: dict[uuid.UUID, str] = {}
     if s_ids:
         found = await session.execute(select(Search.id, Search.title).where(Search.id.in_(s_ids)))
-        titles = {s_id: title for s_id, title in found.all()}
+        titles = dict(found.all())
     out: dict[uuid.UUID, str | None] = {}
     for row in rows:
         name = str(row.data.get("name") or "") or (
             names.get(row.candidate_id, "") if row.candidate_id else ""
         )
         title = titles.get(row.search_id, "") if row.search_id else ""
+        if (
+            row.verb == "person.do_not_contact"
+            and (str(row.data.get("person_id")), row.created_at) in declined
+        ):
+            out[row.id] = None
+            continue
         out[row.id] = text_for(row, name or "a candidate", title or "a search")
     return out
 
 
 def _stage_text(row: Activity, name: str, to: str) -> str | None:
+    """None for contacted and replied, and for handed off by you: the send, the reply, Take
+    over and Mark handled each have their own line."""
     you = row.actor == "you"
     words = {
         "approved": f"Approved {name}",
         "paused": f"Paused {name}",
         "resumed": f"Resumed {name}",
+        "restarted": f"Picked up {name} again after an exclusion was lifted",
         "skipped": f"Skipped {name}",
-        "new": f"Moved {name} back to review",
-        "contacted": f"{name} was contacted",
-        "replied": f"{name} replied",
+        "new": f"Moved {name} back to waiting",
         "interested": f"{name} is interested",
-        "handed_off": f"Took over the conversation with {name}" if you else f"Handed {name} to you",
+        "handed_off": None if you else f"Handed {name} to you",
         "declined": f"Declined {name}" if you else f"{name} declined",
+        "bounced": f"Couldn't reach {name}: every address bounced",
     }
     return words.get(to)
 
 
-def _message_label(data: dict[str, Any]) -> str:
+def _message_label(data: Json) -> str:
     label = str(data.get("label") or "").strip().lower()
     return label or "message"
 
@@ -229,8 +242,9 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
         return _stage_text(row, name, done)
     label = _message_label(data)
     provider = PROVIDERS.get(str(data.get("provider")), "a service")
+    count = data.get("count")
     texts: dict[str, str | None] = {
-        "people.added": f"Added {_people(int(data.get('count') or 0))} to {title}",
+        "people.added": f"Added {_people(count if isinstance(count, int) else 0)} to {title}",
         "candidate.matched": f"Found {name} again and filled in what was missing",
         "message.drafted": f"Drafted the {label} to {name}",
         "message.approved": f"Approved the {label} to {name}",
@@ -245,7 +259,8 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
         ),
         "message.failed": f"Held back the {label} to {name}",
         "message.received": f"{name} replied",
-        "reply.read": f"Read {name}'s reply",
+        # The reply has its own line ("Maya replied"), and what Parley did about it has one.
+        "reply.read": None,
         "reply.taken_over": f"Took over the conversation with {name}",
         "handoff.handled": f"Marked the hand-off of {name} handled",
         "search.created": f"Created {title}",
@@ -263,6 +278,9 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
             f"{name} {DNC_WORDS.get(str(data.get('reason')), 'is on the never-contact list')}"
         ),
         "person.contactable": f"Removed {name} from never contact",
+        "person.address_bounced": (
+            f"An email to {name} bounced, so Parley will write to their next address"
+        ),
         "connection.connected": f"Connected {provider}",
         "connection.removed": f"Disconnected {provider}",
         "connection.failed": (
@@ -276,7 +294,7 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
         "brief.sent": "Wrote the morning brief",
         "search.find_more": f"Asked for more people for {title}",
         "proposal.made": f"Suggested a change to {title}" if row.search_id else "Made a suggestion",
-        "message.guarded": (
+        GUARDED: (
             f"Checked the {label} to {name} before sending it"
             if data.get("passed")
             else f"Held the {label} to {name} for you: {data.get('reason')}"
@@ -291,7 +309,8 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
     return texts.get(verb)
 
 
-def _rules_text(data: dict[str, Any], title: str | None) -> str:
-    fields = [RULE_FIELDS.get(str(f), str(f)) for f in data.get("fields") or []]
-    what = f"the {_join(fields)}" if fields else "the ground rules"
+def _rules_text(data: Json, title: str | None) -> str:
+    listed = data.get("fields")
+    fields = [RULE_FIELDS.get(str(f), str(f)) for f in listed] if isinstance(listed, list) else []
+    what = f"the {join_words(fields)}" if fields else "the ground rules"
     return f"Changed {what} on {title}" if title else f"Changed {what}"

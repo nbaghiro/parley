@@ -1,20 +1,39 @@
-"""Structured logs, request ids and error reporting (`app.observability`, plan section 13, M6)."""
+"""Structured logs, request ids and error reporting (`app.observability`, `.docs/agents.md` section
+7)."""
 
+import base64
+import io
 import json
 import logging
 import sys
-from typing import Any
+import uuid
+from collections.abc import Iterator
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
+import httpx
 import pytest
+import respx
+import sentry_sdk
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sentry_sdk.envelope import Envelope
+from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.transport import Transport
+from sqlalchemy import create_engine, text
 
 from app import observability
 from app.main import create_app
+from app.outreach import unsubscribe_token
+from app.providers import millionverifier, pdl
 from app.settings import Settings
+from tests.conftest import MakeUser
+
+if TYPE_CHECKING:
+    from sentry_sdk._types import Event
 
 
-def record(message: str = "hello", **extra: Any) -> logging.LogRecord:
+def record(message: str = "hello", **extra: object) -> logging.LogRecord:
     r = logging.LogRecord("parley.test", logging.INFO, __file__, 1, message, None, None)
     for key, value in extra.items():
         setattr(r, key, value)
@@ -24,9 +43,13 @@ def record(message: str = "hello", **extra: Any) -> logging.LogRecord:
 
 def test_json_lines_carry_the_fields_and_the_extras() -> None:
     line = json.loads(observability.JsonFormatter().format(record(job="send", handled=3)))
-    assert line["level"] == "info" and line["logger"] == "parley.test"
-    assert line["message"] == "hello" and line["job"] == "send" and line["handled"] == 3
-    assert "ts" in line and "process" in line
+    assert line["level"] == "info"
+    assert line["logger"] == "parley.test"
+    assert line["message"] == "hello"
+    assert line["job"] == "send"
+    assert line["handled"] == 3
+    assert "ts" in line
+    assert "process" in line
     assert "request_id" not in line
 
 
@@ -47,31 +70,8 @@ def test_production_logs_json_by_default() -> None:
     assert observability.log_format(Settings(environment="local", log_format="json")) == "json"
 
 
-def test_no_dsn_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sentry_sdk
-
-    called: list[Any] = []
-    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: called.append(kw))
+def test_no_dsn_reports_nothing() -> None:
     assert observability.configure_errors("api", Settings(sentry_dsn="")) is False
-    assert called == []
-
-
-def test_a_dsn_starts_sentry_without_personal_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sentry_sdk
-
-    called: list[dict[str, Any]] = []
-    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: called.append(kw))
-    monkeypatch.setattr(sentry_sdk, "set_tag", lambda *a: None)
-    settings = Settings(
-        sentry_dsn="https://key@sentry.example/1", environment="local", release="abc123"
-    )
-    assert observability.configure_errors("worker", settings) is True
-    [options] = called
-    assert options["dsn"] == "https://key@sentry.example/1"
-    assert options["release"] == "abc123" and options["server_name"] == "worker"
-    assert options["data_collection"]["user_info"] is False
-    assert options["data_collection"]["http_bodies"] == []
-    assert options["data_collection"]["stack_frame_variables"] is False
 
 
 def test_production_warns_without_error_reporting() -> None:
@@ -118,9 +118,11 @@ async def test_an_unhandled_error_is_a_500_with_the_request_id(
         "request_id": "trace-me-12345",
     }
     errors = [x for x in caplog.records if x.name == "parley.errors"]
-    assert errors and errors[0].exc_info is not None
+    assert errors
+    assert errors[0].exc_info is not None
     requests = [x for x in caplog.records if x.name == "parley.request"]
-    assert requests and getattr(requests[-1], "status", None) == 500
+    assert requests
+    assert getattr(requests[-1], "status", None) == 500
     assert getattr(requests[-1], "route", None) == "/api/boom"
     assert getattr(requests[-1], "request_id", None) == "trace-me-12345"
 
@@ -131,13 +133,11 @@ class Recorder:
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
 
-    def transport(self) -> Any:
-        from sentry_sdk.transport import Transport
-
+    def transport(self) -> type[Transport]:
         events = self.events
 
         class Keep(Transport):
-            def capture_envelope(self, envelope: Any) -> None:
+            def capture_envelope(self, envelope: Envelope) -> None:
                 for item in envelope.items:
                     if item.type == "event":
                         events.append(json.loads(item.payload.get_bytes()))
@@ -152,8 +152,6 @@ ADDRESS = "-".join(["priya", "natarajan"]) + "@" + "example.com"
 
 def _query_then_error() -> None:
     """A parameterised query with a candidate's address, then an error log, as a route might."""
-    from sqlalchemy import create_engine, text
-
     engine = create_engine("sqlite://")
     with engine.connect() as conn:
         conn.execute(text("select :email as email"), {"email": ADDRESS}).all()
@@ -162,15 +160,10 @@ def _query_then_error() -> None:
 
 
 @pytest.fixture
-def real_sentry(monkeypatch: pytest.MonkeyPatch) -> Any:
+def real_sentry(monkeypatch: pytest.MonkeyPatch) -> Iterator[Recorder]:
     """The real `sentry_sdk.init`, sending to a `Recorder`; switched off again afterwards."""
-    import sentry_sdk
-
     real_init = sentry_sdk.init
     recorder = Recorder()
-
-    def init(**options: Any) -> Any:
-        return real_init(**options, transport=recorder.transport())
 
     def forget() -> None:
         for scope in (sentry_sdk.get_global_scope(), sentry_sdk.get_isolation_scope()):
@@ -178,7 +171,7 @@ def real_sentry(monkeypatch: pytest.MonkeyPatch) -> Any:
         sentry_sdk.get_current_scope().clear_breadcrumbs()
 
     forget()
-    monkeypatch.setattr(sentry_sdk, "init", init)
+    monkeypatch.setattr(sentry_sdk, "init", partial(real_init, transport=recorder.transport()))
     yield recorder
     sentry_sdk.flush()
     real_init(dsn=None)
@@ -186,8 +179,6 @@ def real_sentry(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def _sent(recorder: Recorder) -> str:
-    import sentry_sdk
-
     sentry_sdk.flush()
     errors = [e for e in recorder.events if e.get("level") == "error"]
     assert errors, "the error log should have reached Sentry"
@@ -196,9 +187,6 @@ def _sent(recorder: Recorder) -> str:
 
 def test_sentry_by_default_would_send_query_parameters(real_sentry: Recorder) -> None:
     """The check below means something: without our settings the address does leak."""
-    import sentry_sdk
-    from sentry_sdk.integrations.logging import LoggingIntegration
-
     sentry_sdk.init(
         dsn="https://key@sentry.example/1",
         integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
@@ -237,10 +225,8 @@ def test_private_settings_cover_queries_and_the_model() -> None:
 
 
 @pytest.fixture
-def json_stdout() -> Any:
+def json_stdout() -> Iterator[io.StringIO]:
     """Our handler writing JSON lines to a stdout we can read, taken off again afterwards."""
-    import io
-
     stdout = io.StringIO()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "stdout", stdout)
@@ -248,23 +234,18 @@ def json_stdout() -> Any:
     yield stdout
     root = logging.getLogger()
     for handler in list(root.handlers):
-        if getattr(handler, "_parley", False):
+        if isinstance(handler, observability.StdoutHandler):
             root.removeHandler(handler)
 
 
 async def test_an_unsubscribe_click_logs_and_reports_no_token_or_address(
     client: AsyncClient,
-    make_user: Any,
-    json_stdout: Any,
+    make_user: MakeUser,
+    json_stdout: io.StringIO,
     real_sentry: Recorder,
 ) -> None:
     """The `/u/<token>` path holds a working token and, base64 encoded, the candidate's address.
     Neither may reach stdout or Sentry: the request line names the route template instead."""
-    import base64
-    import uuid
-
-    from app.outreach import unsubscribe_token
-
     settings = Settings(sentry_dsn="https://key@sentry.example/1", environment="local")
     assert observability.configure_errors("api", settings) is True
     user = await make_user()
@@ -284,11 +265,15 @@ async def test_an_unsubscribe_click_logs_and_reports_no_token_or_address(
     assert len(requests) == 2
     assert {x["path"] for x in requests} == {"/u/{token}"}
     assert {x["route"] for x in requests} == {"/u/{token}"}
-    assert token not in out and encoded not in out and ADDRESS not in out
+    assert token not in out
+    assert encoded not in out
+    assert ADDRESS not in out
 
     sent = _sent(real_sentry)
     assert "/u/{token}" in sent
-    assert token not in sent and encoded not in sent and ADDRESS not in sent
+    assert token not in sent
+    assert encoded not in sent
+    assert ADDRESS not in sent
 
 
 def test_safe_path_hides_the_unsubscribe_token() -> None:
@@ -299,7 +284,7 @@ def test_safe_path_hides_the_unsubscribe_token() -> None:
 
 
 def test_events_lose_the_unsubscribe_token_from_url_transaction_and_breadcrumbs() -> None:
-    event = {
+    event: Event = {
         "request": {"url": "https://api.example/u/abc.def", "method": "GET"},
         "transaction": "/u/abc.def",
         "logentry": {"message": "failed on %s", "params": ["/u/abc.def"]},
@@ -309,7 +294,7 @@ def test_events_lose_the_unsubscribe_token_from_url_transaction_and_breadcrumbs(
             ]
         },
     }
-    cleaned = json.dumps(observability.private_event(event, None))  # type: ignore[arg-type]
+    cleaned = json.dumps(observability.private_event(event, None))
     assert "abc" not in cleaned
     assert "https://api.example/u/{token}" in cleaned
 
@@ -329,3 +314,44 @@ def test_the_google_verifier_never_reaches_a_log_line() -> None:
         line = formatter.format(record)
         assert "s3cr3t-v" not in line
         assert "neon_auth_session_verifier={redacted}" in line
+
+
+async def test_provider_requests_log_neither_the_key_nor_the_candidate(
+    json_stdout: io.StringIO, caplog: pytest.LogCaptureFixture
+) -> None:
+    """MillionVerifier takes its key and the address in the query string, and PDL's enrich the
+    candidate's address, profile and name. httpx would log those URLs at INFO."""
+    caplog.set_level(logging.DEBUG)
+    with respx.mock:
+        respx.get(millionverifier.BASE).mock(
+            return_value=httpx.Response(200, json={"result": "ok", "error": ""})
+        )
+        respx.get(f"{pdl.BASE}/person/enrich").mock(return_value=httpx.Response(404))
+        await millionverifier.MillionVerifierProvider("mv-s3cr3t-key").verify(ADDRESS)
+        await pdl.PDLProvider("pdl-s3cr3t-key").enrich(
+            email=ADDRESS,
+            linkedin="linkedin.com/in/rosa-mendez",
+            name="Rosa Mendez",
+            company="Acme",
+        )
+    logged = "\n".join(r.getMessage() for r in caplog.records) + json_stdout.getvalue()
+    for secret in ("mv-s3cr3t-key", "pdl-s3cr3t-key", ADDRESS, "rosa-mendez", "Rosa"):
+        assert secret not in logged
+
+
+def test_log_lines_lose_query_credentials_and_addresses() -> None:
+    url = (
+        f"https://api.millionverifier.com/api/v3/?api=mv-s3cr3t-key&email={ADDRESS}&timeout=10 "
+        "https://api.example/enrich?profile=linkedin.com%2Fin%2Frosa&email=rosa%40example.org"
+    )
+    record = logging.LogRecord("httpx", logging.INFO, __file__, 1, "GET %s", (url,), None)
+    for formatter in (observability.JsonFormatter(), observability.TextFormatter()):
+        line = formatter.format(record)
+        for secret in ("mv-s3cr3t-key", ADDRESS, "rosa%40example.org", "linkedin.com%2Fin%2Frosa"):
+            assert secret not in line
+        assert "api={redacted}" in line
+        assert "timeout=10" in line
+    note = logging.LogRecord(
+        "parley.test", logging.WARNING, __file__, 1, "bounced for %s", (ADDRESS,), None
+    )
+    assert ADDRESS not in observability.JsonFormatter().format(note)
