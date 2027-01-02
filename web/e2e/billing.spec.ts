@@ -128,3 +128,33 @@ test("a trial that ended pauses the searches and says so, and choosing a plan li
     await expect(page.getByTestId("billing-note")).toHaveCount(0);
     await expect(searchLink).toContainText("Running");
 });
+
+test("a refund shows in Settings, and a dispute lost ends the plan without a word about it", async ({
+    page,
+    request,
+}) => {
+    const account = await signedInAt(page, request, "new");
+    const tz = await timeZone(request, account);
+    await moveTrial(request, account, 2);
+    await page.goto("/settings");
+    await payMonthly(page);
+    const renews = `Monthly, renews ${shortDate(monthFromNow(), tz)}`;
+    await expect(billing(page).getByTestId("billing-state")).toHaveText(renews);
+    await expect(billing(page).getByTestId("billing-refund")).toHaveCount(0);
+
+    await billing(page).getByRole("button", { name: "Manage billing" }).click();
+    await page.getByRole("button", { name: "Refund the last payment" }).click();
+    await page.getByRole("link", { name: "Return to Parley" }).click();
+    await expect(billing(page).getByTestId("billing-refund")).toHaveText(
+        `Refunded $99 on ${shortDate(new Date().toISOString(), tz)}.`,
+    );
+    await expect(billing(page).getByTestId("billing-state")).toHaveText(renews);
+
+    await billing(page).getByRole("button", { name: "Manage billing" }).click();
+    await page.getByRole("button", { name: "Open a dispute" }).click();
+    await page.getByRole("button", { name: "Dispute lost" }).click();
+    await expect(page.getByRole("heading", { name: "No current plan" })).toBeVisible();
+    await page.getByRole("link", { name: "Return to Parley" }).click();
+    await expect(billing(page).getByTestId("billing-state")).toHaveText("Your plan has ended");
+    await expect(billing(page)).not.toContainText(/dispute/i);
+});

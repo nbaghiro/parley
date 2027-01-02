@@ -205,8 +205,8 @@ the repository, so nothing here can check it.
 10. **People Data Labs, MillionVerifier, Findymail, Anthropic.** Each key is a live key with
     credit and a spend limit. **Stripe** is set up as `billing.md` describes (a sandbox while
     testing): the two prices, a restricted key, the webhook endpoint at
-    `https://parley-api-enjx.onrender.com/api/stripe/webhook` with its six events, and the
-    Customer Portal.
+    `https://parley-api-enjx.onrender.com/api/stripe/webhook` with its ten events
+    (`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` and `radar.early_fraud_warning.created`), the Customer Portal, and the Dashboard's branding.
 11. **After the deploy.** The API's pre-deploy log shows `alembic upgrade head` reaching the
     head revision (0010 today), and the worker logs "worker started on parley". `curl https://parleyhq.ai/api/health`
     answers 200 with `"database":"ok"`, and `curl -sI https://parleyhq.ai/` shows the

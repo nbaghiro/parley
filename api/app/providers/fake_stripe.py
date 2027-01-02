@@ -10,7 +10,12 @@ API reference gives for the SDK's pinned version (`stripe.api_version`):
 - `POST /v1/checkout/sessions` in `subscription` mode, with one line item of a known price, and
   `subscription_data.trial_end` at least 48 hours ahead when given;
 - `POST /v1/billing_portal/sessions`;
-- `GET /v1/subscriptions/{id}` and `DELETE /v1/subscriptions/{id}` (cancel now).
+- `GET /v1/subscriptions/{id}` and `DELETE /v1/subscriptions/{id}` (cancel now);
+- `GET /v1/charges/{id}`, `GET /v1/invoices/{id}`, and `GET /v1/invoice_payments` by
+  PaymentIntent, which lead from a charge to its subscription.
+
+Each paid invoice with an amount has a PaymentIntent, its charge and an InvoicePayment behind
+it, as on API versions from 2025-03-31.basil.
 
 A request without a key or on another API version is refused with Stripe's error shape, and so
 is a parameter billing doesn't send (Stripe takes many more). Everything is kept in memory in
@@ -26,7 +31,11 @@ the success URL. The portal page cancels at the period's end, undoes that, and s
 monthly and annual, each sending `customer.subscription.updated`. Under "Test helpers", which
 stand in for time passing in a Stripe test clock, a renewal can fail (`invoice.payment_failed`
 and `past_due`), succeed (`invoice.paid`), or the period can end
-(`customer.subscription.deleted`).
+(`customer.subscription.deleted`); the last payment can be refunded (`charge.refunded`),
+disputed (`charge.dispute.created`), the dispute won or lost (`charge.dispute.closed`), or an
+early fraud warning raised (`radar.early_fraud_warning.created`). Stripe doesn't cancel a
+subscription when a dispute is lost, and nor does the fake. Both pages are drawn with the
+session's `branding_settings`, and otherwise the Dashboard branding `.docs/billing.md` sets.
 """
 
 import asyncio
@@ -51,6 +60,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import JsonValue
 
+from app.billing import BRANDING, ICON_PATH
 from app.errors import not_found
 from app.providers.stripe import PaidPlan, price_for
 from app.settings import get_settings
@@ -74,6 +84,9 @@ class Store:
     portals: dict[str, Obj] = field(default_factory=dict)
     subscriptions: dict[str, Obj] = field(default_factory=dict)
     invoices: dict[str, Obj] = field(default_factory=dict)
+    invoice_payments: dict[str, Obj] = field(default_factory=dict)
+    charges: dict[str, Obj] = field(default_factory=dict)
+    disputes: dict[str, Obj] = field(default_factory=dict)
     idempotent: dict[str, Obj] = field(default_factory=dict)
 
 
@@ -258,7 +271,57 @@ def _invoice(sub: Obj, *, paid: bool, reason: str, amount: int) -> Obj:
     }
     store.invoices[str(invoice["id"])] = invoice
     sub["latest_invoice"] = invoice["id"]
+    if paid and amount:
+        _charge(invoice, amount, now)
     return invoice
+
+
+def _charge(invoice: Obj, amount: int, now: int) -> None:
+    """The PaymentIntent's successful charge behind a paid invoice, and the InvoicePayment that
+    links the two, as Stripe records them on API versions from 2025-03-31.basil."""
+    intent = _id("pi")
+    charge: Obj = {
+        "id": _id("ch"),
+        "object": "charge",
+        "amount": amount,
+        "amount_captured": amount,
+        "amount_refunded": 0,
+        "balance_transaction": _id("txn"),
+        "billing_details": {"address": None, "email": None, "name": None, "phone": None},
+        "captured": True,
+        "created": now,
+        "currency": "usd",
+        "customer": invoice["customer"],
+        "description": "Subscription creation",
+        "disputed": False,
+        "failure_code": None,
+        "failure_message": None,
+        "livemode": False,
+        "metadata": {},
+        "outcome": {"network_status": "approved_by_network", "type": "authorized"},
+        "paid": True,
+        "payment_intent": intent,
+        "payment_method": _id("pm"),
+        "receipt_url": None,
+        "refunded": False,
+        "status": "succeeded",
+    }
+    store.charges[str(charge["id"])] = charge
+    payment: Obj = {
+        "id": _id("inpay"),
+        "object": "invoice_payment",
+        "amount_paid": amount,
+        "amount_requested": amount,
+        "created": now,
+        "currency": "usd",
+        "invoice": invoice["id"],
+        "is_default": True,
+        "livemode": False,
+        "payment": {"type": "payment_intent", "payment_intent": intent},
+        "status": "paid",
+        "status_transitions": {"canceled_at": None, "paid_at": now},
+    }
+    store.invoice_payments[str(payment["id"])] = payment
 
 
 def event(kind: str, obj: Obj, previous: Obj | None = None) -> Obj:
@@ -325,6 +388,7 @@ def _checkout_session(form: Form) -> Obj:
             "cancel_url",
             "integration_identifier",
             "subscription_data",
+            "branding_settings",
         },
     )
     if form.get("mode") != "subscription":
@@ -348,6 +412,7 @@ def _checkout_session(form: Form) -> Obj:
                 "The `trial_end` date has to be at least 2 days in the future.",
                 "subscription_data[trial_end]",
             )
+    branding = _branding(form.get("branding_settings"))
     session_id = _id("cs_test")
     now = int(time.time())
     session: Obj = {
@@ -372,9 +437,47 @@ def _checkout_session(form: Form) -> Obj:
         "url": f"{_pages_url()}/checkout/{session_id}",
         "_price": price,
         "_trial_end": trial_end,
+        "_branding": branding,
     }
     store.sessions[session_id] = session
     return session
+
+
+BORDERS = {"rounded": "8px", "rectangular": "0", "pill": "999px"}
+FONTS = {"default": "system-ui", "inter": "Inter"}
+BRANDING_KEYS = {
+    "display_name",
+    "background_color",
+    "button_color",
+    "border_style",
+    "font_family",
+    "icon",
+    "logo",
+}
+
+
+def _branding(value: JsonValue) -> Obj:
+    """`branding_settings` as Stripe checks it: hex colours, a known border style and font, and
+    an icon or logo given by URL."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise Refused(400, "Invalid branding_settings.", "branding_settings")
+    for key, given in value.items():
+        param = f"branding_settings[{key}]"
+        if key not in BRANDING_KEYS:
+            raise Refused(400, f"Received unknown parameter: {param}", param)
+        if key.endswith("_color") and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(given)):
+            raise Refused(400, f"Invalid hex color: {given}", param)
+        if key == "border_style" and given not in BORDERS:
+            raise Refused(400, f"Invalid border_style: {given}", param)
+        if key == "font_family" and given not in FONTS:
+            raise Refused(400, f"This fake doesn't draw the font {given}.", param)
+        if key in ("icon", "logo") and not (
+            isinstance(given, dict) and given.get("type") == "url" and given.get("url")
+        ):
+            raise Refused(400, f"Give {key} as a URL.", param)
+    return dict(value)
 
 
 def _portal_session(form: Form) -> Obj:
@@ -425,6 +528,12 @@ def answer(method: str, path: str, form: Form, headers: Mapping[str, str]) -> tu
             found = _subscription(sub_id)
         case "DELETE", ["v1", "subscriptions", sub_id]:
             found = cancel_now(_subscription(sub_id))
+        case "GET", ["v1", "invoices", invoice_id]:
+            found = _find(store.invoices, invoice_id, "invoice")
+        case "GET", ["v1", "charges", charge_id]:
+            found = _find(store.charges, charge_id, "charge")
+        case "GET", ["v1", "invoice_payments"]:
+            found = _invoice_payments(form)
         case _:
             raise Refused(404, f"Unrecognized request URL ({method}: {path}).")
     if method == "POST" and key:
@@ -433,10 +542,32 @@ def answer(method: str, path: str, form: Form, headers: Mapping[str, str]) -> tu
 
 
 def _subscription(sub_id: str) -> Obj:
-    sub = store.subscriptions.get(sub_id)
-    if sub is None:
-        raise Refused(404, f"No such subscription: '{sub_id}'", "id")
-    return sub
+    return _find(store.subscriptions, sub_id, "subscription")
+
+
+def _find(kept: dict[str, Obj], found_id: str, kind: str) -> Obj:
+    found = kept.get(found_id)
+    if found is None:
+        raise Refused(404, f"No such {kind}: '{found_id}'", "id")
+    return found
+
+
+def _invoice_payments(form: Form) -> Obj:
+    """`GET /v1/invoice_payments` filtered by PaymentIntent and status, as billing asks it."""
+    _only(form, {"payment", "status"})
+    payment = form.get("payment")
+    if not isinstance(payment, dict) or payment.get("type") != "payment_intent":
+        raise Refused(400, "This fake lists invoice payments by PaymentIntent.", "payment[type]")
+    intent = payment.get("payment_intent")
+    status = form.get("status")
+    data: list[JsonValue] = [
+        p
+        for p in store.invoice_payments.values()
+        if isinstance(p["payment"], dict)
+        and p["payment"].get("payment_intent") == intent
+        and (status is None or p["status"] == status)
+    ]
+    return {"object": "list", "data": data, "has_more": False, "url": "/v1/invoice_payments"}
 
 
 class FakeStripeHTTP(stripe.HTTPClient):
@@ -527,7 +658,19 @@ def pay(session_id: str) -> list[Obj]:
     ]
 
 
-Action = Literal["cancel", "renew", "switch", "fail", "recover", "end"]
+Action = Literal[
+    "cancel",
+    "renew",
+    "switch",
+    "fail",
+    "recover",
+    "end",
+    "refund",
+    "dispute",
+    "won",
+    "lost",
+    "warn",
+]
 
 
 def cancel_now(sub: Obj) -> Obj:
@@ -581,7 +724,96 @@ def portal_action(portal_id: str, action: Action) -> list[Obj]:
             ]
         case "end":
             return [event("customer.subscription.deleted", cancel_now(sub))]
+        case "refund":
+            return [refund(_latest_charge(sub))]
+        case "dispute":
+            return [open_dispute(_latest_charge(sub))]
+        case "won" | "lost":
+            return [close_dispute(_latest_charge(sub), action)]
+        case "warn":
+            return [fraud_warning(_latest_charge(sub))]
     return [event("customer.subscription.updated", sub, before)]
+
+
+def _latest_charge(sub: Obj) -> Obj:
+    mine = [c for c in store.charges.values() if c["customer"] == sub["customer"]]
+    if not mine:
+        raise Refused(404, "There's no payment yet.")
+    return mine[-1]
+
+
+def refund(charge: Obj) -> Obj:
+    """Refund the whole charge, as the Dashboard's Refund button does, and answer the
+    `charge.refunded` event."""
+    before: Obj = {"amount_refunded": charge["amount_refunded"], "refunded": charge["refunded"]}
+    charge.update(amount_refunded=charge["amount"], refunded=True)
+    return event("charge.refunded", charge, before)
+
+
+def open_dispute(charge: Obj) -> Obj:
+    """The card's bank disputes the charge as fraudulent: `charge.dispute.created`."""
+    now = int(time.time())
+    dispute: Obj = {
+        "id": _id("dp"),
+        "object": "dispute",
+        "amount": charge["amount"],
+        "balance_transactions": [],
+        "charge": charge["id"],
+        "created": now,
+        "currency": "usd",
+        "enhanced_eligibility_types": [],
+        "evidence": {"customer_email_address": None, "product_description": None},
+        "evidence_details": {
+            "due_by": now + 7 * 24 * 3600,
+            "enhanced_eligibility": {},
+            "has_evidence": False,
+            "past_due": False,
+            "submission_count": 0,
+        },
+        "is_charge_refundable": False,
+        "livemode": False,
+        "metadata": {},
+        "network_reason_code": "10.4",
+        "payment_intent": charge["payment_intent"],
+        "payment_method_details": {
+            "type": "card",
+            "card": {"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"},
+        },
+        "reason": "fraudulent",
+        "status": "needs_response",
+    }
+    store.disputes[str(dispute["id"])] = dispute
+    charge["disputed"] = True
+    return event("charge.dispute.created", dispute)
+
+
+def close_dispute(charge: Obj, outcome: Literal["won", "lost"]) -> Obj:
+    """The bank decides the charge's open dispute: `charge.dispute.closed`."""
+    open_ = [
+        d
+        for d in store.disputes.values()
+        if d["charge"] == charge["id"] and d["status"] == "needs_response"
+    ]
+    if not open_:
+        raise Refused(404, "There's no open dispute.")
+    dispute = open_[-1]
+    dispute.update(status=outcome)
+    return event("charge.dispute.closed", dispute, {"status": "needs_response"})
+
+
+def fraud_warning(charge: Obj) -> Obj:
+    """The card's issuer flags the charge as likely fraud: `radar.early_fraud_warning.created`."""
+    warning: Obj = {
+        "id": _id("issfr"),
+        "object": "radar.early_fraud_warning",
+        "actionable": True,
+        "charge": charge["id"],
+        "created": int(time.time()),
+        "fraud_type": "unauthorized_use_of_card",
+        "livemode": False,
+        "payment_intent": charge["payment_intent"],
+    }
+    return event("radar.early_fraud_warning.created", warning)
 
 
 def _live_subscription(portal: Obj | None) -> Obj | None:
@@ -627,27 +859,73 @@ router = APIRouter(
     prefix="/api/dev/stripe", include_in_schema=False, dependencies=[Depends(_faking)]
 )
 
+# Stripe's hosted pages draw every part in the one font chosen, with the border style on the
+# buttons and fields. The text and line colours are Parley's (`web/src/ui/tokens.css`).
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{title}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{favicon}
 <style>
-body {{ font: 15px/1.5 system-ui, sans-serif; background: #f6f8fa; color: #1a1f36; margin: 0; }}
-main {{ max-width: 440px; margin: 48px auto; background: #fff; border-radius: 12px;
-  padding: 28px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }}
-h1 {{ font-size: 20px; margin: 0 0 4px; }} h2 {{ font-size: 14px; margin: 24px 0 8px; }}
-p {{ margin: 8px 0; color: #4f566b; }} form {{ display: inline; }}
-button {{ font: inherit; padding: 10px 16px; border-radius: 8px; border: 1px solid #c8ccd6;
-  background: #fff; cursor: pointer; margin: 4px 6px 4px 0; }}
-button.pay {{ background: #635bff; color: #fff; border-color: #635bff; width: 100%; }}
-.note {{ font-size: 12.5px; color: #8792a2; }} a {{ color: #635bff; }}
-</style></head><body><main>
+body {{ font: 14px/1.5 "{font}", system-ui, sans-serif; background: {background};
+  color: #1b1b1a; margin: 0; -webkit-font-smoothing: antialiased; }}
+header {{ max-width: 440px; margin: 40px auto 0; display: flex; align-items: center; gap: 10px;
+  font-size: 15px; font-weight: 600; }}
+header img {{ width: 28px; height: 28px; border-radius: 8px; }}
+main {{ max-width: 440px; margin: 16px auto 48px; background: #ffffff; border: 1px solid #e9e9e6;
+  border-radius: 12px; padding: 24px 28px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 20px rgba(0,0,0,.06); }}
+h1 {{ font-size: 20px; font-weight: 600; margin: 0 0 4px; }}
+h2 {{ font-size: 13px; font-weight: 600; margin: 24px 0 6px; color: #6b6b68; }}
+p {{ margin: 8px 0; color: #6b6b68; }} form {{ display: inline; }}
+button {{ font: inherit; font-size: 13.5px; padding: 7px 12px; border-radius: {radius};
+  border: 1px solid #dededa; background: #ffffff; color: #1b1b1a; cursor: pointer;
+  margin: 4px 6px 4px 0; }}
+button:hover {{ background: #f5f5f4; }}
+button.pay {{ background: {button}; color: #ffffff; border-color: {button}; width: 100%;
+  padding: 11px 18px; font-size: 15px; font-weight: 500; }}
+.note {{ font-size: 12.5px; color: #9a9a96; }} a {{ color: #4a5d78; }}
+</style></head><body>
+<header>{icon}<span>{name}</span></header>
+<main>
 <p class="note">Stripe test mode, faked by Parley for development. Nothing is charged.</p>
 {body}
 </main></body></html>"""
 
 
-def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
-    return HTMLResponse(PAGE.format(title=html.escape(title), body=body), status_code=status)
+def _account_branding() -> Obj:
+    """What the account's Dashboard branding would be, set as `.docs/billing.md` says: the same
+    values billing sends with each Checkout Session, and the icon uploaded there."""
+    found: Obj = json.loads(json.dumps(BRANDING))
+    found["icon"] = {"type": "url", "url": f"{get_settings().app_url}{ICON_PATH}"}
+    return found
+
+
+def _look(branding: Obj, key: str) -> str:
+    value = branding.get(key)
+    if isinstance(value, dict):
+        url = value.get("url")
+        return str(url) if url else ""
+    return str(value) if value else ""
+
+
+def _page(title: str, body: str, status: int = 200, branding: Obj | None = None) -> HTMLResponse:
+    """A hosted page drawn with the session's branding, and the account's for anything the
+    session leaves out, as Stripe does."""
+    look = {**_account_branding(), **(branding or {})}
+    icon = html.escape(_look(look, "logo") or _look(look, "icon"))
+    favicon = html.escape(_look(look, "icon"))
+    filled = PAGE.format(
+        title=html.escape(title),
+        favicon=f'<link rel="icon" href="{favicon}">' if favicon else "",
+        font=FONTS.get(_look(look, "font_family"), "system-ui"),
+        background=html.escape(_look(look, "background_color") or "#ffffff"),
+        button=html.escape(_look(look, "button_color") or "#1b1b1a"),
+        radius=BORDERS.get(_look(look, "border_style"), "8px"),
+        icon=f'<img src="{icon}" alt="">' if icon else "",
+        name=html.escape(_look(look, "display_name") or "Parley"),
+        body=body,
+    )
+    return HTMLResponse(filled, status_code=status)
 
 
 def _money(cents: int) -> str:
@@ -678,7 +956,8 @@ async def checkout_page(session_id: str) -> HTMLResponse:
         '<button class="pay" type="submit">Pay with test card</button></form>'
         f'<p><a href="{cancel}">Back to Parley</a></p>'
     )
-    return _page("Checkout", body)
+    branding = session["_branding"]
+    return _page("Checkout", body, branding=branding if isinstance(branding, dict) else None)
 
 
 @router.post("/checkout/{session_id}/pay", response_model=None)
@@ -724,6 +1003,11 @@ async def portal_page(portal_id: str) -> HTMLResponse:
         f"{_button(portal_id, 'fail', 'Renewal payment fails')}"
         f"{_button(portal_id, 'recover', 'Renewal payment succeeds')}"
         f"{_button(portal_id, 'end', 'End the period now')}"
+        f"{_button(portal_id, 'refund', 'Refund the last payment')}"
+        f"{_button(portal_id, 'dispute', 'Open a dispute')}"
+        f"{_button(portal_id, 'won', 'Dispute won')}"
+        f"{_button(portal_id, 'lost', 'Dispute lost')}"
+        f"{_button(portal_id, 'warn', 'Early fraud warning')}"
         f'<p><a href="{back}">Return to Parley</a></p>'
     )
     return _page("Billing", body)

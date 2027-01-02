@@ -361,3 +361,150 @@ async def test_the_portal_needs_a_plan_and_billing_needs_stripe(
     assert r.json()["detail"]["code"] == "billing_unavailable"
     hosted = await client.get("/api/dev/stripe/checkout/cs_test_x")
     assert hosted.status_code == 404
+
+
+async def _pay_now(client: AsyncClient, session: AsyncSession, user: User) -> None:
+    """Choose monthly with a day of the trial left, so the first payment is taken now."""
+    fresh = await _fresh(session, user)
+    fresh.trial_ends_at = datetime.now(UTC) + timedelta(days=1)
+    await session.commit()
+    await _pay(client, await _checkout(client))
+
+
+def _sent(kind: str) -> fake_stripe.Obj:
+    """The object of the fake's last event of `kind`, rebuilt as an event to post again."""
+    if kind == "charge.refunded":
+        [charge] = fake_stripe.store.charges.values()
+        return fake_stripe.event(kind, charge)
+    [dispute] = fake_stripe.store.disputes.values()
+    return fake_stripe.event(kind, dispute)
+
+
+async def _count(session: AsyncSession, verb: str) -> int | None:
+    return await session.scalar(
+        select(func.count()).select_from(Activity).where(Activity.verb == verb)
+    )
+
+
+async def test_checkout_sessions_carry_parleys_branding(
+    client: AsyncClient, make_user: MakeUser
+) -> None:
+    sign_in(client, await make_user())
+    page = await client.get(_path(await _checkout(client)))
+    [sent] = fake_stripe.store.sessions.values()
+    assert sent["_branding"] == {
+        "display_name": "Parley",
+        "background_color": "#f8f8f7",
+        "button_color": "#1b1b1a",
+        "border_style": "rounded",
+        "font_family": "inter",
+    }
+    assert "background: #f8f8f7" in page.text
+    assert "Inter" in page.text
+    public = billing.branding("https://parleyhq.ai")
+    assert public.get("icon") == {"type": "url", "url": "https://parleyhq.ai/parley-icon.png"}
+
+
+async def test_a_refund_shows_in_settings_and_keeps_the_plan(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    await _pay_now(client, session, user)
+    assert (await _billing(client))["last_refund"] is None
+
+    await _portal(client, "refund")
+    found = await _billing(client)
+    assert found["plan"] == "monthly"
+    refund = found["last_refund"]
+    assert isinstance(refund, dict)
+    assert refund["amount"] == 9900
+    at = datetime.fromisoformat(str(refund["at"]))
+    assert abs(at - datetime.now(UTC)) < timedelta(minutes=1)
+    assert await _count(session, "plan.refunded") == 1
+
+    again = _sent("charge.refunded")
+    for _ in range(2):
+        assert (await _post_event(client, again)).status_code == 200
+    assert await _count(session, "plan.refunded") == 2
+    seen = await session.scalar(
+        select(func.count()).select_from(StripeEvent).where(StripeEvent.id == again["id"])
+    )
+    assert seen == 1
+    fresh = await _fresh(session, user)
+    assert (fresh.plan, fresh.paused_at) == ("monthly", None)
+
+
+async def test_an_open_dispute_keeps_the_plan_and_warns_the_owner_and_a_lost_one_ends_it(
+    client: AsyncClient,
+    make_user: MakeUser,
+    session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    await _pay_now(client, session, user)
+
+    with caplog.at_level("WARNING", logger="parley.billing"):
+        await _portal(client, "dispute")
+    [dispute] = fake_stripe.store.disputes.values()
+    [opened] = [r for r in caplog.records if "dispute opened" in r.getMessage()]
+    assert opened.levelname == "WARNING"
+    assert str(dispute["id"]) in opened.getMessage()
+    assert str(user.id) in opened.getMessage()
+    assert (await _billing(client))["plan"] == "monthly"
+
+    await _portal(client, "lost")
+    found = await _billing(client)
+    assert found["plan"] == "ended"
+    assert _subscription()["status"] == "canceled"
+    fresh = await _fresh(session, user)
+    assert (fresh.subscription_status, fresh.paused_by) == ("canceled", "billing")
+    assert await _count(session, "plan.ended") == 1
+
+    closed = _sent("charge.dispute.closed")
+    for _ in range(2):
+        assert (await _post_event(client, closed)).status_code == 200
+    assert await _count(session, "plan.ended") == 1
+
+
+async def test_a_won_dispute_changes_nothing(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    await _pay_now(client, session, user)
+    await _portal(client, "dispute")
+    await _portal(client, "won")
+    found = await _billing(client)
+    assert found["plan"] == "monthly"
+    assert found["last_refund"] is None
+    assert _subscription()["status"] == "active"
+
+
+async def test_an_early_fraud_warning_warns_the_owner_and_changes_nothing(
+    client: AsyncClient,
+    make_user: MakeUser,
+    session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    user = await make_user()
+    sign_in(client, user)
+    await _pay_now(client, session, user)
+    [charge] = fake_stripe.store.charges.values()
+    warning = fake_stripe.fraud_warning(charge)
+    data = warning["data"]
+    assert isinstance(data, dict)
+    obj = data["object"]
+    assert isinstance(obj, dict)
+    # Stripe may leave the PaymentIntent out; billing then reads it from the charge.
+    obj["payment_intent"] = None
+
+    with caplog.at_level("WARNING", logger="parley.billing"):
+        assert (await _post_event(client, warning)).status_code == 200
+    [warned] = [r for r in caplog.records if "early fraud warning" in r.getMessage()]
+    assert str(obj["id"]) in warned.getMessage()
+    assert str(user.id) in warned.getMessage()
+    fresh = await _fresh(session, user)
+    assert (fresh.plan, fresh.subscription_status, fresh.refunded_at) == ("monthly", "active", None)
+    assert charge["refunded"] is False

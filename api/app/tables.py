@@ -21,6 +21,7 @@ from sqlalchemy import (
     Dialect,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     SmallInteger,
     Text,
@@ -170,6 +171,10 @@ class User(Base):
     subscription_status: Mapped[str | None] = mapped_column(Text)
     # When a cancelled plan stops: the end of the period already paid for.
     cancels_at: Mapped[datetime | None] = _at()
+    # The most recent refund of a payment for the plan, and all refunded of that payment, in
+    # cents.
+    refunded_at: Mapped[datetime | None] = _at()
+    refunded_amount: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = _created_at()
 
     def plan_ended(self, now: datetime) -> bool:

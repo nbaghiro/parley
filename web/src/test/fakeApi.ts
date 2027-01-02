@@ -162,6 +162,7 @@ export const AVERY: Me = {
             cancels_at: null,
             payment_failed: false,
             first_payment_due: false,
+            last_refund: null,
         },
     },
     rules: fixtureRules(),

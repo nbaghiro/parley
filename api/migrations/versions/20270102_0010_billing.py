@@ -1,7 +1,7 @@
 """Billing with Stripe (`.docs/billing.md`): the subscription a plan comes from, its Stripe
-status and when a cancelled plan stops, who turned on "Pause everything" (billing pauses an
-account whose trial or plan ended and lifts only its own pause), and the Stripe events already
-handled. Every account still on a trial gets a fresh 14 days from this deploy, so no one is
+status, when a cancelled plan stops, the last refund, who turned on "Pause everything" (billing
+pauses an account whose trial or plan ended and lifts only its own pause), and the Stripe events
+already handled. Every account still on a trial gets a fresh 14 days from this deploy, so no one is
 cut off by a trial clock they never saw.
 
 Revision ID: 0010
@@ -25,6 +25,8 @@ def upgrade() -> None:
     op.add_column("user", sa.Column("stripe_subscription_id", sa.Text(), nullable=True))
     op.add_column("user", sa.Column("subscription_status", sa.Text(), nullable=True))
     op.add_column("user", sa.Column("cancels_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("user", sa.Column("refunded_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("user", sa.Column("refunded_amount", sa.Integer(), nullable=True))
     op.create_check_constraint(op.f("ck_user_paused_by"), "user", "paused_by in ('you', 'billing')")
     op.create_unique_constraint(
         op.f("uq_user_stripe_subscription_id"), "user", ["stripe_subscription_id"]
@@ -51,6 +53,8 @@ def downgrade() -> None:
     op.drop_table("stripe_event")
     op.drop_constraint(op.f("uq_user_stripe_subscription_id"), "user", type_="unique")
     op.drop_constraint(op.f("ck_user_paused_by"), "user", type_="check")
+    op.drop_column("user", "refunded_amount")
+    op.drop_column("user", "refunded_at")
     op.drop_column("user", "cancels_at")
     op.drop_column("user", "subscription_status")
     op.drop_column("user", "stripe_subscription_id")

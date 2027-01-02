@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { billingLine, billingNote, billingReturn, trialDaysLeft, type Billing } from "./billing";
+import {
+    billingLine,
+    billingNote,
+    billingReturn,
+    refundLine,
+    trialDaysLeft,
+    type Billing,
+} from "./billing";
 
 const NOW = new Date("2027-01-24T15:00:00Z");
 const TZ = "America/Toronto";
@@ -13,6 +20,7 @@ function billing(change: Partial<Billing> = {}): Billing {
         cancels_at: null,
         payment_failed: false,
         first_payment_due: false,
+        last_refund: null,
         ...change,
     };
 }
@@ -85,5 +93,18 @@ describe("trialDaysLeft and billingReturn", () => {
         expect(trialDaysLeft(billing({ trial_ends_at: "2027-01-24T16:00:00Z" }), NOW)).toBe(1);
         expect(billingReturn(new URLSearchParams("billing=done"))).toBe("done");
         expect(billingReturn(new URLSearchParams("billing=other"))).toBeNull();
+    });
+});
+
+describe("refundLine", () => {
+    it("shows the last refund in dollars, with cents only when there are some", () => {
+        expect(refundLine(billing(), TZ, NOW)).toBeNull();
+        const at = "2027-01-20T15:00:00Z";
+        expect(refundLine(billing({ last_refund: { amount: 9900, at } }), TZ, NOW)).toBe(
+            "Refunded $99 on Jan 20.",
+        );
+        expect(refundLine(billing({ last_refund: { amount: 4950, at } }), TZ, NOW)).toBe(
+            "Refunded $49.50 on Jan 20.",
+        );
     });
 });

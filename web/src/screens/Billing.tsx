@@ -10,6 +10,7 @@ import {
     billingReturn,
     choosePlan,
     manageBilling,
+    refundLine,
     BILLING_PARAM,
     type PaidPlan,
 } from "@/lib/api/billing";
@@ -75,6 +76,7 @@ export function Billing() {
     }, [back, refresh]);
 
     const line = billingLine(me.user.billing, me.rules.quiet_hours.tz);
+    const refund = refundLine(me.user.billing, me.rules.quiet_hours.tz);
 
     async function run(what: PaidPlan | "manage") {
         setBusy(what);
@@ -104,6 +106,11 @@ export function Billing() {
                         ? "Stripe is telling Parley about your plan. This takes a few seconds."
                         : line.detail}
                 </p>
+                {refund && !waiting ? (
+                    <p className="m-0 text-[12.5px] text-faint" data-testid="billing-refund">
+                        {refund}
+                    </p>
+                ) : null}
                 {back === "cancelled" && line.canChoose ? (
                     <p className="m-0 text-[12.5px] text-faint" role="status">
                         Nothing was charged.

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 import stripe
 
+from app import billing
 from app.providers import fake_stripe
 
 
@@ -34,6 +35,7 @@ async def _paid(client: stripe.StripeClient) -> tuple[str, list[fake_stripe.Obj]
             "success_url": "https://parley.example/settings?billing=done",
             "cancel_url": "https://parley.example/settings?billing=cancelled",
             "integration_identifier": "parley_test_abcdefgh",
+            "branding_settings": billing.branding("https://parley.example"),
         }
     )
     assert isinstance(session, stripe.checkout.Session)
@@ -50,7 +52,20 @@ async def test_every_event_through_a_plan_s_life_parses_with_the_sdk() -> None:
         {"customer": customer, "return_url": "https://parley.example/settings"}
     )
     assert isinstance(portal, stripe.billing_portal.Session)
-    for action in ("cancel", "renew", "switch", "fail", "recover", "end"):
+    for action in (
+        "cancel",
+        "renew",
+        "switch",
+        "fail",
+        "recover",
+        "refund",
+        "dispute",
+        "won",
+        "dispute",
+        "lost",
+        "warn",
+        "end",
+    ):
         events += fake_stripe.portal_action(_last(portal.url), action)
 
     kinds: set[str] = set()
@@ -65,6 +80,16 @@ async def test_every_event_through_a_plan_s_life_parses_with_the_sdk() -> None:
             assert isinstance(item, stripe.SubscriptionItem)
             assert item.current_period_end > item.current_period_start
             assert item.price.recurring is not None
+        elif event.type == "charge.refunded":
+            assert isinstance(obj, stripe.Charge)
+            assert obj.refunded
+            assert obj.amount_refunded == obj.amount
+        elif event.type.startswith("charge.dispute."):
+            assert isinstance(obj, stripe.Dispute)
+            assert isinstance(obj.payment_intent, str)
+        elif event.type.startswith("radar."):
+            assert isinstance(obj, stripe.radar.EarlyFraudWarning)
+            assert obj.actionable
         elif event.type.startswith("invoice."):
             assert isinstance(obj, stripe.Invoice)
             assert obj.parent is not None
@@ -83,7 +108,36 @@ async def test_every_event_through_a_plan_s_life_parses_with_the_sdk() -> None:
         "customer.subscription.deleted",
         "invoice.paid",
         "invoice.payment_failed",
+        "charge.refunded",
+        "charge.dispute.created",
+        "charge.dispute.closed",
+        "radar.early_fraud_warning.created",
     }
+
+
+async def test_a_charge_leads_to_its_subscription_as_billing_looks_it_up() -> None:
+    fake_stripe.reset()
+    client = fake_stripe.fake_client()
+    await _paid(client)
+    [charge] = fake_stripe.store.charges.values()
+    found = await client.v1.charges.retrieve_async(str(charge["id"]))
+    assert isinstance(found, stripe.Charge)
+    assert isinstance(found.payment_intent, str)
+    payments = await client.v1.invoice_payments.list_async(
+        {
+            "payment": {"type": "payment_intent", "payment_intent": found.payment_intent},
+            "status": "paid",
+        }
+    )
+    [payment] = [p async for p in payments.auto_paging_iter()]
+    assert isinstance(payment, stripe.InvoicePayment)
+    assert isinstance(payment.invoice, str)
+    invoice = await client.v1.invoices.retrieve_async(payment.invoice)
+    assert isinstance(invoice, stripe.Invoice)
+    assert invoice.parent is not None
+    assert invoice.parent.type == "subscription_details"
+    assert invoice.parent.subscription_details is not None
+    assert invoice.parent.subscription_details.subscription in fake_stripe.store.subscriptions
 
 
 async def test_the_sdk_reads_the_fake_s_refusals_as_stripe_errors() -> None:

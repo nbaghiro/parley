@@ -230,6 +230,11 @@ def _stage_text(row: Activity, name: str, to: str) -> str | None:
     return words.get(to)
 
 
+def _dollars(cents: JsonValue) -> str:
+    amount = cents if isinstance(cents, int) else 0
+    return f"${amount // 100:,}" if amount % 100 == 0 else f"${amount / 100:,.2f}"
+
+
 def _message_label(data: Json) -> str:
     label = str(data.get("label") or "").strip().lower()
     return label or "message"
@@ -297,6 +302,7 @@ def text_for(row: Activity, name: str, title: str) -> str | None:
             else "The plan ended, so everything is paused"
         ),
         "plan.payment_failed": "A payment for the plan failed. Stripe will try again",
+        "plan.refunded": f"Refunded {_dollars(data.get('amount'))} of a payment for the plan",
         "file.uploaded": f"Uploaded {data.get('name') or 'a file'}",
         "brief.sent": "Wrote the morning brief",
         "search.find_more": f"Asked for more people for {title}",

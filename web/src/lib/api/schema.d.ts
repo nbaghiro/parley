@@ -1113,6 +1113,7 @@ export interface components {
             cancels_at: string | null;
             /** First Payment Due */
             first_payment_due: boolean;
+            last_refund: components["schemas"]["RefundOut"] | null;
             /** Paid Until */
             paid_until: string | null;
             /** Payment Failed */
@@ -2502,6 +2503,16 @@ export interface components {
         Received: {
             /** Received */
             received: boolean;
+        };
+        /** RefundOut */
+        RefundOut: {
+            /** Amount */
+            amount: number;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
         };
         /** ReplyAnswer */
         ReplyAnswer: {

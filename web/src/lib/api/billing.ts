@@ -128,6 +128,18 @@ export function billingLine(billing: Billing, tz: string, now: Date = new Date()
     };
 }
 
+/** "$99", or "$49.50" when there are cents. */
+export function dollars(cents: number): string {
+    return cents % 100 === 0 ? `$${String(cents / 100)}` : `$${(cents / 100).toFixed(2)}`;
+}
+
+/** The most recent refund of a payment for the plan, in a line: "Refunded $99 on Feb 2." */
+export function refundLine(billing: Billing, tz: string, now: Date = new Date()): string | null {
+    const refund = billing.last_refund;
+    if (!refund) return null;
+    return `Refunded ${dollars(refund.amount)} on ${shortDate(refund.at, tz, now)}.`;
+}
+
 /** What the shell says about billing above every screen, if anything. */
 export function billingNote(billing: Billing, now: Date = new Date()): string | null {
     if (billing.plan === "ended")
