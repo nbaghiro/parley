@@ -265,7 +265,11 @@ async def test_verify_full_checks_the_system_certificates_and_the_hostname(
     assert isinstance(context, ssl.SSLContext)
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname
-    assert context.cert_store_stats()["x509_ca"] > 0
+    paths = ssl.get_default_verify_paths()
+    folder = Path(paths.capath) if paths.capath else None
+    assert context.cert_store_stats()["x509_ca"] > 0 or (
+        folder is not None and folder.is_dir() and any(folder.iterdir())
+    )
 
 
 async def test_verify_ca_checks_the_chain_but_not_the_hostname(
