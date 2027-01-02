@@ -220,7 +220,12 @@ def payments_brief(by: By = "parley") -> Brief:
             value=Criteria(
                 must=["Payments or ledger systems", "Go or Java", "6+ years backend"],
                 nice=["Postgres at scale", "Mentoring"],
-                titles=["Senior Backend Engineer", "Staff Engineer", "Backend Lead"],
+                titles=[
+                    "Senior Backend Engineer",
+                    "Senior Software Engineer",
+                    "Staff Engineer",
+                    "Backend Lead",
+                ],
                 locations=["Toronto", "Remote, Canada"],
             ),
             by="parley",

@@ -39,8 +39,9 @@
 # --live (`make e2e-live`) runs the live suite instead (web/e2e/live/): the same stack, but with
 # the real model (LLM from the environment, else anthropic) and the real People Data Labs, on
 # the ANTHROPIC_API_KEY, GEMINI_API_KEY and PDL_API_KEY from the environment or the repository's
-# .env. Gmail, Findymail and MillionVerifier stay fake, so every address is invented and nothing
-# is sent outside the fake mailboxes. It costs model tokens and PDL credits on every run, so it's
+# .env. Gmail, Findymail and MillionVerifier stay fake, so nothing is sent outside the fake
+# mailboxes, though on a paid or trial PDL key the people found have their real addresses. When
+# the run ends it rebuilds the e2e database and clears the fake mailboxes, so those don't stay. It costs model tokens and PDL credits on every run, so it's
 # run by hand or from .github/workflows/live.yml (on demand and nightly), never on a push. Waits
 # are scaled by 60 rather than 14400, so a search doesn't run a new (paid) sourcing round every
 # 42 seconds. Before anything starts, it refuses to run when PDL has fewer than 20 credits left
@@ -162,6 +163,12 @@ if [[ "$LIVE" == 1 ]]; then
   # raised to the mailbox workflow's minimum), and a running search tops itself up every 2.8
   # hours, so only Start and Find more run a round.
   export TIME_SCALE=60 SEND_GRACE_SECONDS=120 SEND_RETRY_SECONDS=60 MAIL_POLL_SECONDS=120 SOURCE_EVERY_HOURS=168
+  # The people PDL finds have real addresses, and only the fake Gmail keeps the journey's emails
+  # from reaching them. The Gmail step's InboxOnly is the one real sender.
+  if [[ ",$FAKE_PROVIDERS," != *,gmail,* ]]; then
+    echo "The live suite runs only with the fake Gmail (FAKE_PROVIDERS=$FAKE_PROVIDERS)." >&2
+    exit 1
+  fi
 fi
 
 UV="${UV:-uv}"
@@ -278,6 +285,12 @@ if [[ "$LIVE" == 1 ]]; then
   elif [[ "$status" == 0 ]]; then
     echo "Live Gmail step skipped: it runs after the whole journey, not a chosen spec."
   fi
+  # The run stored real people's names and contact details from PDL in the e2e database and the
+  # fake mailboxes. Both go now, and the database is seeded again as a fake run leaves it.
+  cleanup
+  rm -rf "$LOGS/storage"
+  (cd "$ROOT/api" && LLM=fake FAKE_PROVIDERS=true PDL_API_KEY='' "$PY" -m app.e2e >/dev/null) ||
+    echo "e2e.sh: couldn't clear the live run's people from the e2e database; the next run's setup does." >&2
   exit "$status"
 fi
 status=0

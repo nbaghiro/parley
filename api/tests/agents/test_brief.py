@@ -16,6 +16,9 @@ def test_the_fake_reads_a_description_by_pattern() -> None:
     assert draft.role.company == "Northwind"
     assert draft.role.level == "Senior"
     assert draft.role.location == "Toronto or remote in Canada"
+    # A role that takes remote people says so in its locations, so the search isn't held to
+    # Toronto.
+    assert draft.criteria.locations == ["Toronto", "Remote"]
     assert "Go" in draft.criteria.must
     assert "Java" in draft.criteria.must
     assert "6+ years of experience" in draft.criteria.must

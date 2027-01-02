@@ -1278,7 +1278,7 @@ def fake_brief(user: str) -> JsonObject:
             "nice": nice,
             "titles": [title],
             "companies": [],
-            "locations": cities[:3],
+            "locations": [*cities[:3], *(["Remote"] if remote else [])],
             "exclude": [],
         },
         "rubric": rubric,

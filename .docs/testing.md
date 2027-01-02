@@ -151,7 +151,9 @@ without a model, so Today looks the same whatever time the seed runs.
   pool of invented people on `.example` domains. It's switched per account with
   `PUT /api/dev/people-search {mode}`: `off` (the default, as when `PDL_API_KEY` isn't set),
   `on`, `refused` (as if PDL revoked the key), `unreachable`, `empty` or `slow`. The demo seed
-  turns it on for the accounts that search.
+  turns it on for the accounts that search. It matches a search as the real query does
+  (`pdl.md`, section 5a): a title needs each of its core words, so a spec that should find
+  someone gives them a title that has them.
 - **Gmail** (`api/app/providers/fake_outreach.py`) skips the consent screen: the start route
   points straight at the callback with the code `fake-gmail-ok`, and the mailbox is the
   recruiter's own address. A code containing `bad` is refused at the exchange, `noscope` lacks
@@ -641,7 +643,9 @@ Tier 7 reaches real services on purpose, so it runs by hand and from `.github/wo
 (on demand, and nightly once its secrets are in), never on a push.
 
 - **`make e2e-live`**: one recruiter's first search (`web/e2e/live/journey.spec.ts`) on the real
-  model and People Data Labs, with Gmail, Findymail and MillionVerifier fake. It reads
+  model and People Data Labs, with Gmail, Findymail and MillionVerifier fake. The people it
+  finds are real, with real addresses on a paid or trial key, and only the fake Gmail keeps the
+  journey's emails from them (Keeping the live tier away from real people, below). It reads
   `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `PDL_API_KEY` from `.env` and uses `LLM=anthropic`
   unless `LLM` names another provider. Waits are scaled by 60 rather than 14400, so a running
   search doesn't start a new sourcing round every few seconds. The spec walks one new recruiter
@@ -708,11 +712,19 @@ contacted has to hold in code, not only in configuration.
 - **Every tier below 7 reaches nothing.** The pytest setup blanks the provider and model keys, so
   a local `.env` can't reach a live service, and `make e2e` runs with `FAKE_PROVIDERS=true` and
   FakeLLM.
-- **The live journey keeps mail fake.** `scripts/e2e.sh` sets
-  `FAKE_PROVIDERS=gmail,findymail,millionverifier` for `make e2e-live`, which is also what
-  `live.yml` runs. The fake Findymail makes up each address on the reserved `.example` domain,
-  and the fake Gmail keeps every message in its own mailbox, so a person PDL returns is scored
-  and drafted to but never sent anything.
+- **The live journey keeps mail fake.** On a paid or trial PDL key the people the journey finds
+  come with their real addresses, so the fake Gmail is what stops a send reaching them.
+  `scripts/e2e.sh` sets `FAKE_PROVIDERS=gmail,findymail,millionverifier` for `make e2e-live`,
+  which is also what `live.yml` runs, and refuses to start the live stack if that list doesn't
+  fake Gmail. The fake Gmail keeps every message in its own mailbox, so a person PDL returns is
+  scored and drafted to but never sent anything. The journey checks this: the intro it sends is
+  the only email to a candidate in the fake mailbox, which answers only when Gmail is the fake.
+- **Real people's details are cleared after the run.** A live run stores the names, titles and
+  contact details PDL returns in the e2e database and the fake mailboxes. When the run ends,
+  `scripts/e2e.sh` stops the stack, deletes the storage folder (the fake mailboxes) and rebuilds
+  and reseeds the e2e database, so none of it stays. A run cut short keeps them until the next
+  `make e2e` or `make e2e-live`, which starts by rebuilding the database. The logs in `.e2e/` can
+  still mention them until the next run.
 - **The one real send can only reach `LIVE_TEST_INBOX`.** The live Gmail step readdresses the
   approved intro to that inbox, and `InboxOnly` refuses the send unless the finished message is
   addressed to that one address and nobody else. `test_live_tier.py` checks that it refuses other

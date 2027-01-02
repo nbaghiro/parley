@@ -139,7 +139,7 @@ really sends.
 
 - builds an Elasticsearch bool query from the brief: titles, locations, current companies,
   keywords matched against skills and summary, excluded companies, limited to Canada and the
-  United States;
+  United States (how each part matches is in section 5a);
 - pages with `scroll_token`, at most 100 per page. PDL's last page still carries a token, and
   the request after it is a free 404, read as an empty page;
 - leaves out, with a `must_not` on `id`, the PDL ids of the people the search already has and
@@ -157,6 +157,52 @@ Since 2026-12-05 it runs on Parley's own key (`PDL_API_KEY`, read by `people_sea
 and Settings no longer asks for a key. A key PDL refuses is logged as an error, not shown to
 the recruiter. Charges follow PDL's billing: one credit per record a search returns, and one per
 enrichment that matches.
+
+## 5a. How the query matches, from the live test
+
+A live test on 2027-01-02 (the trial key, section 8's log) showed how PDL's fields behave, and
+`es_query` was rebuilt to match. `job_title`, `location_locality`, `skills` and
+`job_company_name` are `keyword` fields: a `match` on one is the whole value, case-insensitive,
+and `summary` is text.
+
+- **Titles.** A `match` on `job_title` behaves like `term`: "Senior Backend Engineer" found 51
+  people in Toronto and "Senior Backend Engineer, Payments" found none anywhere. Each title now
+  drops what follows a comma, a dash, a bar or a bracket, and its seniority words (senior, sr,
+  staff, principal, lead, junior, jr, mid) when two or more words are left. Every word left must
+  match as a lower-case `wildcard` (`*backend*`), with a few spellings (engineer or developer;
+  backend, back end or back-end; the same for frontend and full stack; senior or sr). Words of
+  three letters or fewer match only as whole words, so "ml" doesn't match "html". With that, the
+  same title found 607 people in Toronto and 12,761 across Canada and the United States. A title
+  like "Staff Engineer" keeps its level: as "engineer" alone it found 105,141 in Toronto, and as
+  "staff" and "engineer" 2,310. PDL's `job_title_levels` has no staff, principal or lead value,
+  so levels aren't mapped to it.
+- **Cities.** `location_locality` is an exact city, so "Greater Toronto Area" and "San Francisco
+  Bay" found nobody. A short table in `pdl.py` expands the common metros (Toronto, the Bay Area,
+  New York City, Kitchener-Waterloo, Vancouver, Montreal, Seattle) to their cities, held to the
+  metro's `location_region`: without it, Kitchener-Waterloo's "cambridge" found people in
+  Massachusetts and Vancouver's "richmond" people in Texas. A country named as a location
+  ("USA") adds no city. Backend engineers found per metro: Toronto 770, the Bay Area 899, New
+  York 762, Kitchener-Waterloo 115, Vancouver 295, Seattle 332.
+- **Remote.** A brief whose role or any location says "remote" searches every city, so "Toronto
+  or remote in Canada" is no longer held to Toronto (8,188 people for that brief's titles and
+  keywords). It still searches both countries; keeping a "remote in Canada" role to Canada is
+  open work.
+- **Keywords.** A must-have splits on "or", commas and slashes into terms ("Go or Java" is "go"
+  and "java"), loses small words and "at scale", and each term matches one whole skill or has
+  every word in the summary. PDL refuses `match` with `operator` ("Query clause [query] not
+  allowed"), so each word is its own `match`. The default OR `match` of "postgresql at scale"
+  on summaries found 2,020,139 people in Canada; every word of "postgresql scale" found 1,671.
+- **Credit headers.** Every answer, including the free `HEAD`, carries
+  `x-totallimit-remaining`, `x-totallimit-purchased-remaining`, `x-totallimit-overages-remaining`
+  and `x-lifetime-used`. Neither balance is exact: a `HEAD` to `/person/enrich` raised
+  `x-totallimit-remaining` by one, and over 20 billed records it fell by 20 while the purchased
+  balance fell by 17. `x-lifetime-used` rose by exactly the records billed. `credits()` takes
+  the smaller balance. A `HEAD` to `/person/search` also uses one of the 10 searches a minute.
+- **Enrichment on the free plan** answers `true` for contact and location fields; the adapter
+  reads those as absent.
+
+`FakePeople` applies the same rules (the same title patterns, whole localities and regions,
+whole company names, and the same keyword terms), so the e2e suite sees the same recall.
 
 ## 6. How Parley should spend credits
 
@@ -229,6 +275,7 @@ customers use it.
 | Date | Step | Outcome |
 |---|---|---|
 | 2027-01-02 | Read the SSA, ADUP and DPA; started a 30-day trial with 500 search credits | No approval step; Pro or a trial needed for contact fields; steps 1 to 7 added |
+| 2027-01-02 | Live test of the rebuilt query (section 5a): 24 searches of one record each, 4 of them a free 404 or 400 | 20 search credits and no enrichment: `x-lifetime-used` 156 to 176, search balances 443/444 to 423/427, enrich 96/97 unchanged |
 
 ## Sources
 

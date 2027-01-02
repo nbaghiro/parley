@@ -28,6 +28,9 @@ QUERY = Query(
     exclude=["Acme"],
 )
 
+# The titles a payments brief searches for (`app.demo.payments_brief`).
+PAYMENTS = replace(QUERY, titles=["Senior Backend Engineer", "Staff Engineer", "Backend Lead"])
+
 PDL_RECORD = {
     "id": "pdl-1",
     "full_name": "jane doe",
@@ -74,7 +77,32 @@ async def test_pdl_search_maps_records_and_sends_the_query() -> None:
     assert sent["size"] == 10
     must = sent["query"]["bool"]["must"]
     assert must[0] == {"terms": {"location_country": ["canada", "united states"]}}
-    assert {"match": {"job_title": "Senior Backend Engineer"}} in must[1]["bool"]["should"]
+    backend = ["*backend*", "*back end*", "*back-end*"]
+    engineer = ["*engineer*", "*developer*"]
+    assert must[1] == {
+        "bool": {
+            "should": [
+                {
+                    "bool": {
+                        "must": [
+                            {"bool": {"should": [{"wildcard": {"job_title": p}} for p in words]}}
+                            for words in (backend, engineer)
+                        ]
+                    }
+                }
+            ]
+        }
+    }
+    assert must[2] == {"bool": {"should": [{"match": {"location_locality": "toronto"}}]}}
+    # A keyword is one whole skill, or every word of it in the summary.
+    assert must[3] == {
+        "bool": {
+            "should": [
+                {"match": {"skills": "payments"}},
+                {"bool": {"must": [{"match": {"summary": "payments"}}]}},
+            ]
+        }
+    }
     assert sent["query"]["bool"]["must_not"][0]["bool"]["should"] == [
         {"match_phrase": {"job_company_name": "Acme"}}
     ]
@@ -262,9 +290,47 @@ def test_the_query_comes_from_the_brief() -> None:
     assert q.exclude == ["Acme"]
 
 
+def test_a_role_open_to_remote_people_searches_every_city() -> None:
+    # What the live test's brief gave: the role says remote, the criteria name only Toronto.
+    brief = Brief(
+        role=Section[Role](
+            value=Role(title="Backend Engineer", location="Toronto or remote in Canada")
+        ),
+        criteria=Section[Criteria](value=Criteria(locations=["Toronto"])),
+    )
+    q = query_from_brief(brief)
+    assert (q.locations, q.remote) == (["Toronto"], True)
+    assert pdl.searched_places(q) == []
+    # "Remote" has to be the word, not part of one.
+    brief = Brief(role=Section[Role](value=Role(location="Remoteville, ON")))
+    assert not query_from_brief(brief).remote
+
+
+def test_a_must_have_searches_for_its_terms() -> None:
+    brief = Brief(
+        criteria=Section[Criteria](
+            value=Criteria(must=["PostgreSQL at scale", "Payments, billing or ledger systems"])
+        )
+    )
+    q = query_from_brief(brief)
+    assert q.keywords == ["PostgreSQL", "Payments, billing or ledger systems"]
+    assert [t for k in q.keywords for t in pdl.keyword_terms(k)] == [
+        "postgresql",
+        "payments",
+        "billing",
+        "ledger systems",
+    ]
+    assert pdl.keyword_terms("Experience with the Go runtime") == ["experience go runtime"]
+    # Every word of a term has to be in the summary.
+    query = pdl.es_query(Query(keywords=["ledger systems"]))
+    assert {
+        "bool": {"must": [{"match": {"summary": "ledger"}}, {"match": {"summary": "systems"}}]}
+    } in (json.loads(json.dumps(query))["bool"]["must"][1]["bool"]["should"])
+
+
 async def test_the_fake_ranks_pages_and_steers_by_mode() -> None:
     fake = FakePeople("on")
-    wide = replace(QUERY, remote=True)
+    wide = replace(PAYMENTS, remote=True)
     first = await fake.search(wide, limit=3)
     assert len(first.hits) == 3
     assert first.cursor == "3"
@@ -301,16 +367,30 @@ async def test_the_fake_matches_every_group_of_the_query_like_pdl() -> None:
     async def names(query: Query) -> set[str]:
         return {h.name for h in (await fake.search(query, limit=25)).hits}
 
-    # Each group needs one of its words: "Senior", "Backend" or "Engineer" in the title, the
-    # city, and "payments" in the skills or summary.
-    assert await names(QUERY) == {"Amara Osei", "Jonah Whitfield", "Owen Fraser"}
-    assert await names(replace(QUERY, companies=["Harbour Bank"])) == {"Owen Fraser"}
+    # Each group has to match: a title with one of the titles' core words, the city, and
+    # "payments" as a skill or in the summary.
+    assert await names(PAYMENTS) == {"Amara Osei", "Jonah Whitfield", "Owen Fraser", "Grace Kim"}
+    # The Greater Toronto Area takes in Mississauga.
+    gta = await names(replace(PAYMENTS, locations=["Greater Toronto Area"]))
+    assert "Tomás Silva" in gta
+    assert await names(replace(PAYMENTS, companies=["Harbour Bank"])) == {"Owen Fraser"}
+    # A company is its whole name, as PDL matches `job_company_name`.
+    assert await names(replace(PAYMENTS, companies=["Harbour"])) == set()
     # A remote role searches every city.
-    everywhere = await names(replace(QUERY, remote=True))
-    assert {"Amara Osei", "Mei Lin", "Elena Petrova"} <= everywhere
+    everywhere = await names(replace(PAYMENTS, remote=True))
+    assert {"Amara Osei", "Lucas Bergeron", "Chloé Martin"} <= everywhere
     assert "Priyanka Rao" not in everywhere
+    # A term is one whole skill or every word of it in the summary, so "at" finds no one, and
+    # either side of an "or" will do.
+    assert await names(replace(PAYMENTS, keywords=["Rust at scale"])) == set()
+    assert await names(replace(PAYMENTS, keywords=["idempotent payment flows"])) == {"Amara Osei"}
+    assert await names(replace(PAYMENTS, keywords=["Kafka or Java"])) == {
+        "Amara Osei",
+        "Jonah Whitfield",
+        "Owen Fraser",
+    }
     # Nobody in Halifax is PDL's 404, read as an empty page, not everyone else.
-    nobody = await fake.search(replace(QUERY, locations=["Halifax, NS"]), limit=5)
+    nobody = await fake.search(replace(PAYMENTS, locations=["Halifax, NS"]), limit=5)
     assert nobody.hits == []
     assert nobody.cursor is None
 
@@ -396,7 +476,7 @@ async def test_a_later_round_asks_pdl_to_leave_out_the_people_the_search_has() -
 
 async def test_the_fake_leaves_out_skipped_ids_and_ends_like_pdl() -> None:
     fake = FakePeople("on")
-    wide = replace(QUERY, remote=True)
+    wide = replace(PAYMENTS, remote=True)
     everyone = await fake.search(wide, limit=25)
     # The last page still carries a scroll token, and the page after it is PDL's 404.
     assert everyone.cursor is not None
@@ -410,7 +490,7 @@ async def test_the_fake_leaves_out_skipped_ids_and_ends_like_pdl() -> None:
 
 def test_a_remote_role_searches_every_city() -> None:
     q = Query(titles=["Engineer"], locations=["Toronto"], remote=True)
-    assert pdl.searched_cities(q) == []
+    assert pdl.searched_places(q) == []
     must = pdl.es_query(q)["bool"]
     assert isinstance(must, dict)
     assert "location_locality" not in json.dumps(must)
@@ -459,7 +539,7 @@ def test_the_fake_is_switched_per_account(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_locations_match_the_city_on_pdl() -> None:
-    q = Query(titles=["Engineer"], locations=["Toronto, ON", "Greater Toronto Area", "Waterloo"])
+    q = Query(titles=["Engineer"], locations=["Toronto, ON", "Waterloo"])
     query = pdl.es_query(q)["bool"]
     assert isinstance(query, dict)
     must = query["must"]
@@ -467,11 +547,131 @@ def test_locations_match_the_city_on_pdl() -> None:
     assert must[2] == {
         "bool": {
             "should": [
-                {"match": {"location_locality": "Toronto"}},
-                {"match": {"location_locality": "Waterloo"}},
+                {"match": {"location_locality": "toronto"}},
+                {"match": {"location_locality": "waterloo"}},
             ]
         }
     }
+
+
+@pytest.mark.parametrize(
+    ("location", "localities"),
+    [
+        ("Toronto, ON", ["toronto"]),
+        (
+            "Greater Toronto Area",
+            [
+                "toronto",
+                "mississauga",
+                "brampton",
+                "markham",
+                "vaughan",
+                "richmond hill",
+                "oakville",
+            ],
+        ),
+        (
+            "GTA",
+            [
+                "toronto",
+                "mississauga",
+                "brampton",
+                "markham",
+                "vaughan",
+                "richmond hill",
+                "oakville",
+            ],
+        ),
+        (
+            "San Francisco Bay Area",
+            [
+                "san francisco",
+                "oakland",
+                "san jose",
+                "palo alto",
+                "mountain view",
+                "sunnyvale",
+                "santa clara",
+                "redwood city",
+                "berkeley",
+            ],
+        ),
+        ("New York City", ["new york", "brooklyn"]),
+        ("NYC", ["new york", "brooklyn"]),
+        ("New York, NY", ["new york"]),
+        ("Kitchener-Waterloo", ["kitchener", "waterloo", "cambridge"]),
+        ("Metro Vancouver", ["vancouver", "burnaby", "surrey", "richmond", "north vancouver"]),
+        ("Greater Seattle Area", ["seattle", "bellevue", "redmond"]),
+        ("Seattle, WA", ["seattle"]),
+        ("USA", []),
+        ("United States", []),
+        ("Canada", []),
+    ],
+)
+def test_a_metro_covers_the_cities_pdl_files_people_under(
+    location: str, localities: list[str]
+) -> None:
+    # PDL's `location_locality` is an exact city: "greater toronto" or "san francisco bay"
+    # finds nobody, and a country is already in every query.
+    places = pdl.searched_places(Query(locations=[location]))
+    assert [p.locality for p in places] == localities
+    # A metro's cities are held to its region: "cambridge" alone is also in Massachusetts.
+    assert [p.region is not None for p in places] == [len(localities) > 1] * len(localities)
+
+
+@pytest.mark.parametrize(
+    ("title", "same_as"),
+    [
+        ("Senior Backend Engineer, Payments", "backend engineer"),
+        ("Sr. Back-end Developer - Payments", "backend developer"),
+        ("Staff Software Engineer (Platform)", "software engineer"),
+        ("Principal Back End Engineer | Ledger", "backend engineer"),
+    ],
+)
+def test_a_title_drops_its_qualifiers_and_seniority(title: str, same_as: str) -> None:
+    assert pdl.title_patterns(title) == pdl.title_patterns(same_as)
+
+
+def test_a_title_needs_each_core_word_or_a_spelling_of_it() -> None:
+    assert pdl.title_patterns("Senior Backend Engineer") == [
+        ["*backend*", "*back end*", "*back-end*"],
+        ["*engineer*", "*developer*"],
+    ]
+    # A short word matches only as a whole word, so "ml" doesn't match "html".
+    assert pdl.title_patterns("ML Engineer")[0] == ["ml", "ml *", "* ml", "* ml *"]
+    assert pdl.title_patterns("VP of Engineering") == [
+        ["vp", "vp *", "* vp", "* vp *"],
+        ["*engineering*"],
+    ]
+    # A level stays when dropping it would leave one word, so "Staff Engineer" isn't every
+    # engineer.
+    assert pdl.title_patterns("Staff Engineer") == [["*staff*"], ["*engineer*", "*developer*"]]
+    assert pdl.title_patterns("Sr Designer")[0] == ["sr", "sr *", "* sr", "* sr *", "*senior*"]
+
+
+async def test_the_fake_finds_titles_that_have_the_core_words_like_pdl() -> None:
+    fake = FakePeople("on")
+
+    async def titles(title: str) -> set[str]:
+        hits = (await fake.search(Query(titles=[title], remote=True), limit=25)).hits
+        return {h.title for h in hits}
+
+    # What a brief's title "Senior Backend Engineer, Payments" finds on PDL: the backend
+    # engineers and developers at any level, on any team and however "backend" is spelled, and
+    # not a staff engineer or a backend lead.
+    assert await titles("Senior Backend Engineer, Payments") == {
+        "Senior Backend Engineer",
+        "Senior Backend Engineer, Ledger",
+        "Backend Engineer",
+        "Backend Developer",
+        "Senior Back-End Engineer",
+    }
+    assert await titles("Backend Lead") == {"Backend Lead"}
+    assert await titles("Staff Engineer") == {"Staff Engineer, Payments", "Staff Software Engineer"}
+    # "Engineer" also finds developers, "full stack" is spelled three ways, and the words can
+    # come in any order.
+    assert "Full-Stack Developer" in await titles("Fullstack Engineer")
+    assert "Staff Engineer, Payments" in await titles("Payments Engineer")
 
 
 @respx.mock
@@ -491,6 +691,27 @@ async def test_pdl_enrich_asks_by_every_identifier_it_was_given() -> None:
     # A name alone doesn't identify anyone, so nothing is asked.
     assert await pdl.PDLProvider("k").enrich(name="Jane Doe") is None
     assert route.call_count == 1
+
+
+@respx.mock
+async def test_a_plan_that_withholds_fields_enriches_to_no_address_and_the_country() -> None:
+    # The free plan's enrichment answers `true` for every contact and location field.
+    flagged = {
+        **PDL_RECORD,
+        "work_email": True,
+        "recommended_personal_email": True,
+        "personal_emails": True,
+        "mobile_phone": True,
+        "phone_numbers": True,
+        "location_name": True,
+        "location_locality": True,
+        "location_country": "canada",
+    }
+    respx.get(PDL_ENRICH).mock(return_value=Response(200, json={"data": flagged}))
+    hit = await pdl.PDLProvider("k").enrich(provider_id="pdl-1")
+    assert hit is not None
+    assert (hit.emails, hit.kinds, hit.location) == ([], {}, "Canada")
+    assert (hit.name, hit.title) == ("Jane Doe", "Staff Engineer")
 
 
 @respx.mock

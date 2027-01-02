@@ -42,6 +42,21 @@ async def test_pdl_credits_reads_each_pool_from_a_free_head() -> None:
 
 
 @respx.mock
+async def test_pdl_credits_take_the_smallest_balance_pdl_gives() -> None:
+    # What PDL sent on 2027-01-02: `x-totallimit-remaining` rose by one with each HEAD to
+    # /person/enrich, and overages are a separate allowance, not credits left.
+    headers = {
+        "x-totallimit-remaining": "97",
+        "x-totallimit-purchased-remaining": "96",
+        "x-totallimit-overages-remaining": "0",
+        "x-call-credits-spent": "0",
+    }
+    respx.head(f"{pdl.BASE}/person/search").mock(return_value=_credits(443))
+    respx.head(f"{pdl.BASE}/person/enrich").mock(return_value=Response(400, headers=headers))
+    assert await pdl.PDLProvider("k").credits() == {"search": 443, "enrich": 96}
+
+
+@respx.mock
 async def test_pdl_credits_raise_when_pdl_refuses_doesnt_say_or_bills() -> None:
     respx.head(f"{pdl.BASE}/person/search").mock(return_value=Response(401))
     with pytest.raises(ProviderError) as refused:

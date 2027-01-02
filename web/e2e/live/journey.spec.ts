@@ -8,6 +8,7 @@ import {
     newAccount,
     openAs,
     openDecisions,
+    outboxOf,
     peopleIn,
     type PeopleRow,
     personSheet,
@@ -27,8 +28,9 @@ import {
 import { must } from "../../src/test/helpers";
 
 /* One new recruiter's first search, end to end, on the real model and the real People Data Labs
-   (`make e2e-live`). Gmail, Findymail and MillionVerifier are the in-process fakes, so every
-   address is invented (`.example`) and every email lands in the fake mailbox.
+   (`make e2e-live`). Gmail, Findymail and MillionVerifier are the in-process fakes. On a paid or
+   trial PDL key the people found have their real addresses, so what keeps them from being
+   emailed is the fake Gmail: every email lands in its mailbox and goes nowhere else.
 
    The steps share one account and one search and run in order, so a run spends one sourcing
    round. The model's wording changes from run to run, so the checks are on what it did (the
@@ -235,7 +237,11 @@ test("Approve and send sends the intro from the recruiter's Gmail", async ({ pag
     await openAs(page, account, "/needs?tab=drafts");
     await draftCard(page, chosen.name).getByRole("button", { name: "Approve and send" }).click();
     const [sent] = await waitForSent(request, account, chosen.candidate_id, 1, 120_000);
-    expect(must(sent).to).toMatch(/\.example$/);
+    // The fake Gmail's mailbox answers only when the stack's Gmail is the fake, and the intro is
+    // the one email to anyone in it.
+    expect((await outboxOf(request, account)).map((o) => o.gmail_id)).toEqual([
+        must(sent).gmail_id,
+    ]);
     expect(must(sent).subject.length).toBeGreaterThan(0);
     expect(must(sent).unsubscribe_url).toMatch(/\/u\//);
     await expect

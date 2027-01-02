@@ -29,11 +29,14 @@ accounts that search. The modes steer it into the states that are otherwise hard
   enough for a browser test to read it.
 
 A search matches like the real query (`app.providers.pdl.es_query`): every group the brief
-gives (titles, cities, companies, keywords) must match at least one word, and a remote role
-searches every city. When nobody matches, the answer is an empty page, as PDL's 404 is read.
-Like PDL, the last page of results still carries a scroll token, and asking with it gives that
-empty page. Like People Data Labs (`must_not`), it leaves out people at the brief's excluded
-companies and the people whose ids the query skips (`Query.skip_ids`, capped as PDL caps them).
+gives must match. A title matches when the person's title has each of its core words or a
+spelling of it (`title_patterns`, the same `wildcard`s PDL gets), a city is a whole locality
+(and region, in a metro), a company the whole name, and a keyword term one whole skill or every
+word of it in the summary. A remote role searches every city. When nobody matches, the answer
+is an empty page, as PDL's 404 is read. Like PDL, the last page of results still carries a
+scroll token, and asking with it gives that empty page. Like People Data Labs (`must_not`), it
+leaves out people at the brief's excluded companies and the people whose ids the query skips
+(`Query.skip_ids`, capped as PDL caps them).
 """
 
 import asyncio
@@ -41,11 +44,18 @@ import re
 import time
 import uuid
 from dataclasses import replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final, Literal, get_args
 
 from app.providers import storage
-from app.providers.pdl import searched_cities, skipped_ids
+from app.providers.pdl import (
+    Place,
+    keyword_terms,
+    searched_places,
+    skipped_ids,
+    title_patterns,
+)
 from app.providers.people import PersonHit, ProviderError, Query, SearchPage, excluded
 from app.shapes import CareerItem
 
@@ -185,7 +195,7 @@ POOL: list[PersonHit] = [
     _person(
         6,
         "Ravi Shankar",
-        "Software Engineer",
+        "Full-Stack Developer",
         "Pinecrest",
         "Calgary, Alberta, Canada",
         3,
@@ -296,26 +306,69 @@ POOL: list[PersonHit] = [
         ["TypeScript", "Go", "Postgres"],
         "Backend and API work on a reporting product.",
     ),
+    _person(
+        17,
+        "Grace Kim",
+        "Backend Developer",
+        "Lumen Pay",
+        "Toronto, Ontario, Canada",
+        5,
+        ["Go", "Postgres", "payments"],
+        "Payouts and refunds services in Go.",
+    ),
+    _person(
+        18,
+        "Tomás Silva",
+        "Senior Back-End Engineer",
+        "Harbour Bank",
+        "Mississauga, Ontario, Canada",
+        8,
+        ["Java", "Kafka", "payments"],
+        "Card authorisation services in Java.",
+    ),
+    _person(
+        19,
+        "Aisha Karim",
+        "Software Engineer, Payments Platform",
+        "Brightledger",
+        "Kitchener, Ontario, Canada",
+        4,
+        ["Go", "payments", "SQL"],
+        "Payment routing and retries for merchant payouts.",
+    ),
 ]
 
 
-def _words(*texts: str) -> set[str]:
-    # Elasticsearch's standard analyser: lower-cased runs of letters and digits.
-    return {w for t in texts for w in re.findall(r"[a-z0-9]+", t.lower())}
+def _titled(person: PersonHit, titles: list[list[list[str]]]) -> bool:
+    """Whether the person's title matches one of the titles' patterns as PDL's `wildcard`s do
+    (`app.providers.pdl.title_patterns`)."""
+    title = person.title.lower()
+    return any(all(any(fnmatchcase(title, p) for p in group) for group in t) for t in titles)
+
+
+def _skilled(person: PersonHit, terms: list[str]) -> bool:
+    """Whether a keyword term matches as PDL's query does (`keyword_terms`): one whole skill, or
+    every word of it in the summary."""
+    skills = {s.lower() for s in person.skills}
+    summary = set(re.findall(r"[a-z0-9]+", person.summary.lower()))
+    return any(t in skills or all(w in summary for w in re.findall(r"[a-z0-9]+", t)) for t in terms)
 
 
 def _matches(person: PersonHit, query: Query) -> bool:
-    """Whether the person meets every `must` group of PDL's query: a `match` in each group
-    needs any one of its words in the field."""
+    """Whether the person meets every `must` group of PDL's query (`es_query`)."""
     if person.provider_id in skipped_ids(query):
         return False
-    groups = [
-        (query.titles, _words(person.title)),
-        (searched_cities(query), _words(person.location.split(",")[0])),
-        (query.companies, _words(person.company)),
-        (query.keywords, _words(person.summary, *person.skills)),
-    ]
-    return all(not wanted or _words(*wanted) & found for wanted, found in groups)
+    titles = [g for t in query.titles if (g := title_patterns(t))]
+    places = searched_places(query)
+    city, region = [*(p.strip().lower() for p in person.location.split(",")), ""][:2]
+    companies = {c.lower() for c in query.companies}
+    terms = [t for k in query.keywords for t in keyword_terms(k)]
+    return (
+        (not titles or _titled(person, titles))
+        and (not places or Place(city) in places or Place(city, region) in places)
+        and (not companies or person.company.lower() in companies)
+        and (not terms or _skilled(person, terms))
+    )
 
 
 def _relevance(person: PersonHit, query: Query) -> int:

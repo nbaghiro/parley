@@ -105,7 +105,7 @@ test("a new recruiter goes from a pasted description to a sent intro and a hand-
     await expect(update).toBeVisible({ timeout: 20_000 });
     const fit = (await candidateRow(request, account, must(search).id, candidate)).fit;
     const item = update
-        .getByRole("list", { name: /proposed people, list$/ })
+        .getByRole("list", { name: /proposed (person|people), list$/ })
         .getByRole("listitem", { name: `${name}, fit ${String(fit)}` });
     await expect(item).toBeVisible();
     // FakeLLM's reason reads the profile against the rubric ("Lists SQL as a skill.").

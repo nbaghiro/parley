@@ -79,7 +79,10 @@ async def test_a_round_that_finds_no_one_says_so_once_per_plan(
 ) -> None:
     setup = await outreach.ready(session, make_user)
     fake_people.set_mode(setup.user.id, "on")
+    # A role in Halifax only: a remote one would search every city.
     criteria = setup.search.brief.criteria.value.model_copy(update={"locations": ["Halifax"]})
+    role = setup.search.brief.role.value.model_copy(update={"location": "Halifax, NS"})
+    await searches.edit_section(session, setup.search, "role", role.model_dump(), by="you")
     await searches.edit_section(session, setup.search, "criteria", criteria.model_dump(), by="you")
     await session.commit()
     first = await work.source_round(setup.search.id, llm=FakeLLM(), key="round:test:1")

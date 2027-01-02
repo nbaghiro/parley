@@ -90,10 +90,15 @@ test("a search that finds no one says so; widening the location and Find more fi
 }) => {
     test.slow();
     const { account, search } = await readyRecruiter(request, { line: 50 });
-    const criteria = (await searchOf(request, account, search.id)).brief.criteria.value;
+    const { brief } = await searchOf(request, account, search.id);
+    // A role in Halifax only: one open to remote people would search every city.
+    await act(request, account, "edit_section", `plan:search:${search.id}`, {
+        section: "role",
+        value: { ...brief.role.value, location: "Halifax, NS" },
+    });
     await act(request, account, "edit_section", `plan:search:${search.id}`, {
         section: "criteria",
-        value: { ...criteria, locations: ["Halifax"] },
+        value: { ...brief.criteria.value, locations: ["Halifax"] },
     });
     await openAs(page, account);
     await sidebar(page).getByRole("link", { name: search.title }).click();

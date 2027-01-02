@@ -174,7 +174,8 @@ _SHORT = 40
 def _keyword(must: str) -> str | None:
     """A must-have as a search keyword: short phrases only, minus the years requirement."""
     text = re.sub(r"\b\d+\+?\s*years?\b.*", "", must, flags=re.I).strip(" ,.-")
-    text = re.sub(r"\b(experience|in production|background)\b", "", text, flags=re.I).strip(" ,.-")
+    text = re.sub(r"\b(experience|in production|at scale|background)\b", "", text, flags=re.I)
+    text = text.strip(" ,.-")
     if not text or len(text) > _SHORT:
         return None
     return text
@@ -187,7 +188,8 @@ def query_from_brief(brief: Brief) -> Query:
     places = [loc.strip() for loc in criteria.locations if loc.strip()]
     if not places and role.location:
         places = [p.strip() for p in re.split(r"\bor\b|/|;", role.location) if p.strip()]
-    locations = [p for p in places if "remote" not in p.lower()]
+    remote = [p for p in [*places, role.location] if re.search(r"\bremote\b", p, re.I)]
+    locations = [p for p in places if p not in remote]
     keywords = [k for m in criteria.must if (k := _keyword(m))][:4]
     return Query(
         titles=titles[:6],
@@ -195,7 +197,7 @@ def query_from_brief(brief: Brief) -> Query:
         keywords=keywords,
         companies=[c for c in criteria.companies if c.strip()][:10],
         exclude=[e for e in criteria.exclude if e.strip()][:10],
-        remote=len(locations) < len(places),
+        remote=bool(remote),
     )
 
 

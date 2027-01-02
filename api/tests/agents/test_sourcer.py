@@ -312,9 +312,14 @@ async def test_a_search_pdl_matches_no_one_in_says_so_and_charges_nothing(
     setup = await with_pdl(session, make_user)
     search = await session.get(Search, setup.search.id)
     assert search is not None
+    # A role in Halifax only: a remote one would search every city.
     criteria = search.brief.criteria.value.model_copy(update={"locations": ["Halifax"]})
+    role = search.brief.role.value.model_copy(update={"location": "Halifax, NS"})
     search.brief = search.brief.model_copy(
-        update={"criteria": search.brief.criteria.model_copy(update={"value": criteria})}
+        update={
+            "criteria": search.brief.criteria.model_copy(update={"value": criteria}),
+            "role": search.brief.role.model_copy(update={"value": role}),
+        }
     )
     await session.commit()
     ctx, out, failed = await run_tool(
