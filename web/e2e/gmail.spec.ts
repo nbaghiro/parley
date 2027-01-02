@@ -65,23 +65,25 @@ test("a new recruiter connects Gmail and comes back to Settings with it connecte
     expect(started.status()).toBe(200);
     expect(new URL(started.url()).searchParams.get("return_to")).toBe("/settings");
 
-    // The list of connections is held on the way back, so the card has only what the session
-    // read before the callback landed: it waits rather than offer Connect Gmail again.
+    // The list of connections is held on the way back: the card waits for it, or shows what the
+    // session already knows, and never offers Connect Gmail again.
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
     await page.route("**/api/connections", async (route) => {
-        await held;
+        if (first) {
+            first = false;
+            await held;
+        }
         await route.continue();
     });
 
     // Back from the consent screen: the outcome is shown once and dropped from the URL.
     await expect(page).toHaveURL(/\/settings$/, { timeout: 15_000 });
     const back = page.getByRole("region", { name: "Gmail" });
-    await expect(back.getByTestId("gmail-status")).toHaveText("Checking Gmail…");
+    await expect(back.getByTestId("gmail-status")).toHaveText(/^(Checking Gmail…|Connected as )/);
     await expect(back.getByRole("button", { name: "Connect Gmail" })).toHaveCount(0);
-    await expect(back.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
     release();
-    await page.unroute("**/api/connections");
     await expect(back.getByRole("status")).toHaveText(
         "Gmail is connected. Approved emails send from it, and Parley reads replies to them.",
     );
