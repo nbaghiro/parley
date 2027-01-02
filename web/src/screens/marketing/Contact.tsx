@@ -16,7 +16,7 @@ const CHANNELS: { icon: IconName; title: string; body: string; email: string }[]
     {
         icon: "shield",
         title: "Privacy and security",
-        body: "Deleting your account, a candidate asking about their data, or a security issue to report.",
+        body: "A candidate asking about their data, a security issue to report, or deleting an account you can't sign in to. You can delete your own account in Settings.",
         email: PRIVACY_EMAIL,
     },
 ];

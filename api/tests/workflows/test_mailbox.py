@@ -105,13 +105,16 @@ async def test_a_reply_after_reconnecting_as_another_address_is_read(
     new = "avery.chen@other.example"
     grant = gmail.Grant(refresh_token="fake-refresh-ok", scopes=gmail.SCOPES, email=new)
     await connect_gmail(session, user, grant)
+    await flow.send(session)
+    await flow.skip(POLL)
     sent = await sent_intro(c)
     assert sent is not None
     person = await session.get(Person, c.person_id)
     assert person is not None
+    # Gmail thread ids belong to one mailbox, so a reply written to the new address starts a
+    # thread of its own there; it names the intro's Message-ID.
     raw = dev.inbox_mail("reply", candidate=person, sent=sent, mailbox=new, body="No, thanks.")
-    fake_outreach.deliver(new, raw, thread_id=sent.thread_id)
-    await flow.send(session)
+    fake_outreach.deliver(new, raw)
     await flow.skip(POLL)
     await eventually(lambda: stage_of(c), lambda s: s == "declined")
     await flow.keep(

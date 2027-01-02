@@ -33,7 +33,8 @@ Two ways to drive it:
     on the next call, or the fake refuses the request as Claude would.
   - The Writer (when the tools include `draft_message`) finds and verifies an email address for an
     email step, falls back to a LinkedIn note when there's no usable address, and drafts from a
-    template. Asked again after the address couldn't be checked, it drafts the email anyway.
+    template (with a subject for an InMail step, within LinkedIn's limits). Asked again after
+    the address couldn't be checked, it drafts the email anyway.
     Given a draft to rewrite (`<asked>` with `current`), it keeps the channel and writes a new
     version, shorter when the instructions say so, and writes a follow-up as the check-in a
     "not now" reply agreed to when they ask for one. Given a reply (`<reply>`), it drafts an
@@ -93,6 +94,7 @@ from app.agents.runtime import (
     TurnDone,
 )
 from app.imports import emails_in, normalize_linkedin, parse_linkedin_pdf, parse_profile_text
+from app.replies import INMAIL_BODY_MAX, INMAIL_SUBJECT_MAX
 from app.settings import get_settings
 from app.status import first_name
 from app.tables import Json
@@ -330,6 +332,7 @@ _SHOW_PEOPLE = re.compile(
 )
 
 
+_SEND_NOW = re.compile(r"\bsend\b.{0,60}\bnow\b", re.I)
 _REWRITE = re.compile(
     r"\b(rewrite|redraft|re-draft|shorter|another version|different version)\b", re.I
 )
@@ -456,6 +459,8 @@ def _intent(latest: str) -> str:
         return "facts"
     if _REWRITE.search(latest) and short:
         return "rewrite"
+    if _SEND_NOW.search(latest) and short:
+        return "send_now"
     if _FIND.search(latest):
         return "find_more"
     if "Attached file" in latest or not short:
@@ -776,6 +781,21 @@ def _flow_person_action(f: Flow, tool: str) -> LLMTurn | None:
     return f.say(f"Resumed {name}. Their sequence picks up from where it stopped.")
 
 
+def _flow_send_now(f: Flow) -> LLMTurn:
+    """ "send the follow-up to Chloé now": that person, found in the search's pipeline."""
+    search_id, first = f.target()
+    if first is not None:
+        return first
+    if not f.called("read_pipeline"):
+        return f.call("read_pipeline", {"search_id": search_id or "", "filter": "all", "limit": 50})
+    person = _named(f.latest, (f.result("read_pipeline") or {}).get("people", []))
+    if person is None:
+        return f.say("I couldn't find that person in this search.")
+    if not f.called("send_now"):
+        return f.call("send_now", {"candidate_id": str(person["candidate_id"])})
+    return f.say(f"Sending it to {first_name(str(person['name']))} now.")
+
+
 def _flow_pause(f: Flow) -> LLMTurn:
     return _flow_person_action(f, "pause") or _flow_search_action(
         f, "pause", "Paused. Nothing is sent or sourced for it until you resume it."
@@ -884,6 +904,7 @@ FLOWS: dict[str, Callable[[Flow], LLMTurn]] = {
     "guidance": _flow_guidance,
     "start": _flow_start,
     "find_more": _flow_find_more,
+    "send_now": _flow_send_now,
     "people": _flow_people,
     "rewrite": _flow_rewrite,
     "stats": _flow_stats,
@@ -1570,6 +1591,14 @@ def fake_message(
     where = str(person.get("company") or "").strip()
     work = f"your work as {their}{f' at {where}' if where else ''}" if their else "your background"
     number = int(step.get("number", 0) or 0)
+    if channel == "linkedin" and step.get("inmail"):
+        body = (
+            f"Hi {first},\n\nI'm hiring {_article(title)} {title}{at}. {work[0].upper()}"
+            f"{work[1:]} stood out to me, and I think the role would suit you.\n\nI'd be glad "
+            "to share more about the role and the team, and to answer any questions before you "
+            f"decide. Would you be open to a short call next week?\n\n{sender}"
+        )
+        return {"subject": f"{title}{at}"[:INMAIL_SUBJECT_MAX], "body": body[:INMAIL_BODY_MAX]}
     if channel == "linkedin":
         body = (
             f"Hi {first}, I'm hiring {_article(title)} {title}{at} and {work} stood out. "
@@ -1899,6 +1928,8 @@ def writer_turn(history: list[Msg], usage: Usage, names: set[str]) -> LLMTurn:
                 f"I couldn't find a usable email address for {first}, so I wrote a LinkedIn note "
                 "instead."
             )
+        elif channel == "linkedin" and step.get("inmail"):
+            text = f"Here's a LinkedIn InMail for {first}."
         elif channel == "linkedin":
             text = f"Here's a LinkedIn note for {first}."
         elif asked.get("instructions"):

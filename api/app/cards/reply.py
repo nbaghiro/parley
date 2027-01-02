@@ -33,7 +33,7 @@ from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.replies import Thread
 from app.sending import mark_sent
 from app.shapes import Channel, Intent
-from app.stage import MOVES, set_stage
+from app.stage import ENDED, ENDED_WORDS, MOVES, set_stage
 from app.tables import Json, Message, Stage, User
 
 TYPE = "reply"
@@ -163,7 +163,7 @@ async def card(session: AsyncSession, user: User, t: Thread) -> ReplyCard:
         created_at=reply.created_at,
         can_send_answer=open_ and pending and answerable and not problem,
         can_edit_answer=open_ and answerable and (answer is None or pending),
-        can_take_over=open_ and c.stage != "declined",
+        can_take_over=open_ and c.stage not in ENDED,
         can_not_now=open_,
     )
 
@@ -269,8 +269,8 @@ async def send_answer(session: AsyncSession, user: User, ref: Ref, args: Args) -
 async def take_over(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
     t = await _open(session, user, ref)
     c, p = t.candidate, t.person
-    if c.stage == "declined":
-        raise ActionRefused(f"{p.name} is declined, so there's nothing to take over.")
+    if c.stage in ENDED:
+        raise ActionRefused(f"{p.name} is {ENDED_WORDS[c.stage]}, so there's nothing to take over.")
     answer = await replies.answer_for(session, t.reply)
     if answer is not None:
         await replies.cancel_unsent(session, answer)

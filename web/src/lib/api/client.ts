@@ -5,20 +5,30 @@
 
 import createClient from "openapi-fetch";
 
+import { offeredZone } from "@/lib/rules";
+
 import { authorizedSend, send } from "./http";
 import type { components, paths } from "./schema";
+
+/** Every request names the browser's time zone; the API starts a new account in it and leaves
+    an existing account's zone alone. */
+function withZone(request: Request): Request {
+    const zone = offeredZone();
+    if (zone) request.headers.set("X-Time-Zone", zone);
+    return request;
+}
 
 export const api = createClient<paths>({
     // Same origin. Without a window (a node test) the paths stay relative, so no localhost URL
     // ends up in the production bundle (make image-check looks).
     baseUrl: typeof window === "undefined" ? "" : window.location.origin,
-    fetch: (request) => authorizedSend(request),
+    fetch: (request) => authorizedSend(withZone(request)),
 });
 
 /** The same client without the bearer token, for the sign-in routes that run before there is one. */
 export const publicApi = createClient<paths>({
     baseUrl: typeof window === "undefined" ? "" : window.location.origin,
-    fetch: (request) => send(request),
+    fetch: (request) => send(withZone(request)),
 });
 
 /** A response shape from the API's OpenAPI schema. */

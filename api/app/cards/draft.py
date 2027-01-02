@@ -19,7 +19,8 @@ Actions:
   step or an answer leaves the person where they are, and their sequence stops there.
 - `cancel`: an approved email waiting to send (its time, or the grace period) goes back to a
   draft, with a `message` decision, so nothing goes until it's approved again.
-- `copy_open` (LinkedIn): checks the note can go; the web app copies it and opens the profile.
+- `copy_open` (LinkedIn): checks the note or InMail can go; the web app copies it and opens the
+  profile. An InMail's subject and message are copied one at a time.
 - `mark_sent` (LinkedIn): the recruiter sent it themselves. It becomes `sent` and the candidate
   moves to `contacted`.
 """
@@ -66,6 +67,8 @@ class DraftCard(CardData):
     search_id: str
     candidate: DraftCandidate
     channel: Channel
+    # A LinkedIn InMail, with a subject, rather than a connection note.
+    inmail: bool
     # The step's label ("Intro", "Follow-up", "Answer") and its place (0 is the intro).
     step: str
     step_number: int
@@ -173,6 +176,7 @@ async def card(session: AsyncSession, ctx: Context) -> DraftCard:
             email_status=outreach.email_status(ctx.address),
         ),
         channel=m.channel,
+        inmail=outreach.is_inmail(m),
         step=label,
         step_number=number if number is not None else 0,
         from_=connection.handle if connection else None,
@@ -266,7 +270,13 @@ async def edit(session: AsyncSession, user: User, ref: Ref, args: Args) -> None:
         )
     new_subject = (m.subject or "") if subject_line is None else subject_line
     new_body = m.body if body is None else body
-    m.subject, m.body = check_text(m.channel, new_subject, new_body, note=not outreach.is_answer(m))
+    m.subject, m.body = check_text(
+        m.channel,
+        new_subject,
+        new_body,
+        note=not outreach.is_answer(m),
+        inmail=outreach.is_inmail(m),
+    )
     m.author = "you"
     if m.status == "failed":
         m.status = "draft"

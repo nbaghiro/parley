@@ -1,7 +1,8 @@
 /* The draft card (plan 5, M4; d2's draftCard): a message Parley wrote, waiting for the
    recruiter. An email is approved here and the worker sends it from Gmail once the send checks
    pass. A LinkedIn note is never sent by Parley: Copy and open puts the note on the clipboard and
-   opens the person's profile, the recruiter sends it there, then marks it sent.
+   opens the person's profile, the recruiter sends it there, then marks it sent. An InMail works
+   the same way, with its subject and message copied one at a time.
 
    Keyboard, while the card has focus: A approves an email, E edits, O opens the person. While
    editing, Ctrl+Enter
@@ -21,8 +22,11 @@ import { Pill } from "@/ui/Pill";
 import { cx } from "@/ui/cx";
 
 import {
+    INMAIL_BODY_MAX,
+    LINKEDIN_NOTE_MAX,
     draftCan,
     draftEditErrors,
+    draftKind,
     draftNeedsYou,
     draftStatusLine,
     draftTitle,
@@ -55,6 +59,8 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
     const need = draftNeedsYou(draft);
     const status = draftStatusLine(draft);
     const linkedin = draft.channel === "linkedin";
+    const kind = draftKind(draft);
+    const inmail = kind === "inmail";
     // In the person sheet the person is already open.
     const openable = useContext(CardPlacementContext).place !== "sheet";
     const ids = { subject: useId(), body: useId() };
@@ -107,10 +113,10 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
 
     async function save() {
         const edit = { subject, body };
-        const found = draftEditErrors(draft.channel, edit);
+        const found = draftEditErrors(kind, edit);
         setErrors(found);
         if (Object.keys(found).length) return;
-        const args = editArgs(draft.channel, { subject: draft.subject, body: draft.body }, edit);
+        const args = editArgs(kind, { subject: draft.subject, body: draft.body }, edit);
         if (!args) {
             stopEditing();
             return;
@@ -118,18 +124,49 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
         if (await run("edit", args, "Your changes are saved.")) stopEditing();
     }
 
+    // Without a clipboard (an insecure page, an old browser) the text still shows to copy by hand.
+    function copyText(text: string): Promise<boolean> {
+        return Promise.resolve()
+            .then(() => navigator.clipboard.writeText(text))
+            .then(
+                () => true,
+                () => false,
+            );
+    }
+
+    async function copyPart(part: "subject" | "message") {
+        setNote(null);
+        const copied = await copyText(part === "subject" ? draft.subject : draft.body);
+        setNote(
+            copied
+                ? {
+                      tone: "good",
+                      text:
+                          part === "subject"
+                              ? "The subject is copied. Paste it into the InMail on LinkedIn."
+                              : "The message is copied. Paste it into the InMail, send it, then mark it sent here.",
+                  }
+                : {
+                      tone: "bad",
+                      text: `The ${part} couldn't be copied. Select the text above and copy it.`,
+                  },
+        );
+    }
+
     async function copyOpen() {
         const href = linkedinHref(draft.candidate.linkedin);
         if (!href) return;
         // Opened inside the click, before anything is awaited, so the browser allows the new tab.
         window.open(href, "_blank", "noopener,noreferrer");
-        // Without a clipboard (an insecure page, an old browser) the note still shows to copy by hand.
-        const copied = await Promise.resolve()
-            .then(() => navigator.clipboard.writeText(draft.body))
-            .then(
-                () => true,
-                () => false,
-            );
+        if (inmail) {
+            if (await run("copy_open"))
+                setNote({
+                    tone: "good",
+                    text: "Their profile is open. Start an InMail there, then copy the subject and message.",
+                });
+            return;
+        }
+        const copied = await copyText(draft.body);
         const ok = await run("copy_open");
         if (ok) {
             setNote(
@@ -175,7 +212,9 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
         }
     }
 
-    const counter = linkedin ? noteCounter(editing ? body : draft.body) : null;
+    const counter = linkedin
+        ? noteCounter(editing ? body : draft.body, inmail ? INMAIL_BODY_MAX : LINKEDIN_NOTE_MAX)
+        : null;
     const shortcuts = [can.approve ? "A" : null, can.edit ? "E" : null, openable ? "O" : null]
         .filter(Boolean)
         .join(" ");
@@ -220,7 +259,7 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
                         save().catch(() => undefined);
                     }}
                 >
-                    {linkedin ? null : (
+                    {linkedin && !inmail ? null : (
                         <div>
                             <label
                                 htmlFor={ids.subject}
@@ -249,7 +288,7 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
                             htmlFor={ids.body}
                             className="mb-1 block text-[12.5px] font-medium text-faint"
                         >
-                            {linkedin ? "Note" : "Message"}
+                            {linkedin && !inmail ? "Note" : "Message"}
                         </label>
                         <textarea
                             id={ids.body}
@@ -279,8 +318,10 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
                                 : ""}
                         </div>
                     ) : null}
-                    {draft.subject && !linkedin ? (
-                        <div className="mb-2 text-[14px] font-semibold">{draft.subject}</div>
+                    {draft.subject && (!linkedin || inmail) ? (
+                        <div data-testid="draft-subject" className="mb-2 text-[14px] font-semibold">
+                            {draft.subject}
+                        </div>
                     ) : null}
                     <div
                         data-testid="draft-body"
@@ -446,8 +487,30 @@ export function DraftCard({ card: draft, act }: CardProps<CardOf<"draft">>) {
                             }}
                         >
                             <Icon name="linkedin" size={13} />
-                            Copy and open LinkedIn
+                            {inmail ? "Open LinkedIn" : "Copy and open LinkedIn"}
                         </Button>
+                    ) : null}
+                    {can.copyOpen && inmail ? (
+                        <>
+                            <Button
+                                size="sm"
+                                disabled={busy !== null}
+                                onClick={() => {
+                                    copyPart("subject").catch(() => undefined);
+                                }}
+                            >
+                                Copy subject
+                            </Button>
+                            <Button
+                                size="sm"
+                                disabled={busy !== null}
+                                onClick={() => {
+                                    copyPart("message").catch(() => undefined);
+                                }}
+                            >
+                                Copy message
+                            </Button>
+                        </>
                     ) : null}
                     {can.markSent ? (
                         <Button

@@ -162,16 +162,15 @@ function DraftArt() {
                     <span className="size-3.5">
                         <LinkedIn />
                     </span>
-                    <b className="font-semibold">LinkedIn message</b>
+                    <b className="font-semibold">LinkedIn InMail</b>
                     <span className="ml-auto text-[10.5px] text-mute">Day 3</span>
                 </div>
                 <div className="flex items-center justify-end gap-1.5 px-3 py-2">
                     <span className="rounded-md border border-line2 px-2 py-0.5 text-[11px]">
-                        Edit
+                        Copy message
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-md bg-pri px-2 py-0.5 text-[11px] font-medium text-pri-ink">
-                        <Icon name="check" size={10} stroke={2.4} />
-                        Approve
+                        <Icon name="check" size={10} stroke={2.4} />I sent it
                     </span>
                 </div>
             </div>
@@ -314,7 +313,7 @@ const STEPS: Step[] = [
         body: "For each person you approve, Parley writes an intro grounded in their profile, with follow-ups to match.",
         points: [
             "Email from your Gmail, after the address is found and checked",
-            "Connection requests and messages from your own LinkedIn",
+            "LinkedIn connection notes and InMails for you to send yourself",
             "You approve, edit or discard every draft",
         ],
         Art: DraftArt,
@@ -327,7 +326,7 @@ const STEPS: Step[] = [
     },
     {
         title: "Replies come back to the conversation",
-        body: "Parley reads replies on Gmail and LinkedIn, along with bounces and opt-outs, and stops follow-ups as soon as someone answers.",
+        body: "Parley reads replies in Gmail, along with bounces, opt-outs and any replies you paste in from LinkedIn, and stops follow-ups as soon as someone answers.",
         points: [
             "Each reply sorted: interested, a question, not now, a decline or an opt-out",
             "Answers drafted for you to check before they go",
@@ -435,7 +434,7 @@ export function HowItWorks() {
                     </div>
                     <p className="mt-8 mb-0 text-center text-[14.5px] text-mute">
                         Available in Canada and the US. Email goes from Gmail and Google Workspace
-                        accounts, and messages from your own LinkedIn account.
+                        accounts, and you send LinkedIn notes and InMails from your own account.
                     </p>
                 </div>
             </section>

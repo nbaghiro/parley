@@ -1,6 +1,7 @@
 """SearchWorkflow on the time-skipping test server: sourcing rounds up to the target, Autopilot
 approving and starting candidate workflows, find more, rescoring, pause and close."""
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from httpx import AsyncClient
@@ -24,6 +25,7 @@ from tests.workflows.conftest import (
     fetch,
     fetch_all,
     ready,
+    reply,
     rounds,
     search_wf,
     start,
@@ -204,21 +206,23 @@ async def test_a_lost_rubric_change_is_picked_up_when_the_search_looks_again(
     )
 
 
-async def test_closing_stops_candidates_and_proposes_a_closing_note(
+async def test_closing_stops_candidates_and_offers_a_closing_note_only_to_people_who_replied(
     session: AsyncSession, flow: Flow, make_user: MakeUser
 ) -> None:
     setup = await ready(session, make_user, autonomy="autopilot")
     await start(session, flow, setup.search)
     await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
     await flow.skip(GRACE)
-    await eventually(
+    emailed = await eventually(
         lambda: fetch_all(
-            select(Candidate.id).where(
+            select(Candidate).where(
                 Candidate.search_id == setup.search.id, Candidate.stage == "contacted"
             )
         ),
-        lambda ids: len(ids) >= 1,
+        lambda rows: len(rows) >= 2,
     )
+    replier = emailed[0]
+    await reply(session, setup, replier, "Could you tell me more about the on-call rotation?")
     search = await session.get(Search, setup.search.id)
     assert search is not None
     await session.refresh(search)
@@ -231,18 +235,17 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
             Candidate.stage.in_(("contacted", "replied", "interested")),
         )
     )
+    assert replier.id in talking
+    assert len(talking) >= 2
     proposal = await fetch(
         select(Decision).where(Decision.kind == "proposal", Decision.search_id == search.id)
     )
     assert proposal is not None
     assert proposal.key == "closing_note"
-    # The count is taken when the search closes. A send that passed its gate just before the
-    # close can still land after it, so the count may be behind by the sends in flight; accepting
-    # the note (below) reaches everyone in conversation at that moment, which is what matters.
-    why = proposal.payload["why"]
-    assert isinstance(why, str)
-    counted = int(why.split(" ", 1)[0])
-    assert 1 <= counted <= len(talking)
+    assert proposal.payload["why"] == (
+        "1 person who replied is still in conversation. Send each a short note saying the role "
+        "is closed."
+    )
     posted = await fetch(select(Turn).where(Turn.key == f"proposal:{proposal.id}"))
     assert posted is not None
     assert posted.cards == [CardRef(type="proposal", ref=f"decision:{proposal.id}")]
@@ -253,8 +256,7 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
     assert [i.decision_id for i in found.groups["proposals"]] == [proposal.id]
     assert datetime.now(UTC) - (search.closed_at or datetime.now(UTC)) < timedelta(minutes=5)
 
-    # Accepting it sends each of them a short note from the recruiter's Gmail.
-
+    # Accepting it sends the note to the person who replied, and nothing to those who didn't.
     before = len(FakeGmail.sent)
     user = await session.get(User, setup.user.id)
     assert user is not None
@@ -262,13 +264,65 @@ async def test_closing_stops_candidates_and_proposes_a_closing_note(
     await flow.send(session)
     notes = await eventually(
         lambda: fetch_all(select(Message).where(Message.key == "closing")),
-        lambda rows: len(rows) == len(talking) and all(m.status == "sent" for m in rows),
+        lambda rows: len(rows) == 1 and rows[0].status == "sent",
     )
-    assert all("role has been filled" in m.body for m in notes)
-    assert len(FakeGmail.sent) - before == len(talking)
+    assert notes[0].candidate_id == replier.id
+    assert "role has been filled" in notes[0].body
+    assert len(FakeGmail.sent) - before == 1
     for candidate_id in talking:
         await flow.finished(signals.candidate_workflow(candidate_id))
     await flow.keep("search-autopilot-closed", search_wf(setup.search))
+
+
+async def test_two_autopilot_searches_after_the_same_people_write_to_each_from_one_only(
+    session: AsyncSession, flow: Flow, make_user: MakeUser
+) -> None:
+    """A second search finds the people the first has just approved, before any intro has
+    gone. Each person gets one intro, from one search; in the other search they wait, and
+    nothing of theirs is asked about there."""
+    setup = await ready(session, make_user, autonomy="autopilot")
+    ledger = Search(
+        user_id=setup.user.id,
+        title="Staff Engineer, Ledger",
+        brief=setup.search.brief,
+        status="draft",
+    )
+    session.add(ledger)
+    await session.commit()
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+    await start(session, flow, ledger)
+    await eventually(lambda: rounds(ledger), lambda t: len(t) == 1)
+    for workflow_id in [
+        search_wf(setup.search),
+        search_wf(ledger),
+        *(signals.candidate_workflow(c) for c in await fetch_all(select(Candidate.id))),
+    ]:
+        await flow.settle(workflow_id)
+    await flow.skip(GRACE)
+
+    async def intros() -> dict[uuid.UUID, int]:
+        found = await session.execute(
+            select(Candidate.person_id, func.count())
+            .join(Message, Message.candidate_id == Candidate.id)
+            .where(Message.key == "step:0", Message.status.in_(("sending", "sent")))
+            .group_by(Candidate.person_id)
+        )
+        return {person_id: int(n) for person_id, n in found.all()}
+
+    await eventually(intros, lambda by: len(by) >= 1)
+    for c in await fetch_all(select(Candidate.id)):
+        await flow.settle(signals.candidate_workflow(c))
+    per_person = await intros()
+    assert set(per_person.values()) == {1}
+    shared = await fetch_all(select(Candidate).where(Candidate.person_id.in_(per_person)))
+    assert {c.search_id for c in shared} == {setup.search.id, ledger.id}
+    asked = select(Decision.candidate_id).where(Decision.status == "open")
+    written = select(Message.candidate_id).where(Message.status.in_(("sending", "sent")))
+    waiting = [c for c in shared if c.id not in set(await fetch_all(written))]
+    assert waiting
+    assert {c.stage for c in waiting} == {"new"}
+    assert not {c.id for c in waiting} & set(await fetch_all(asked))
 
 
 async def test_autopilot_stops_at_the_target_and_tops_up_when_someone_leaves(

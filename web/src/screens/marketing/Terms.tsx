@@ -60,9 +60,9 @@ const SECTIONS: LegalSection[] = [
                             year and are charged to your payment method on file until you cancel.
                         </>,
                         <>
-                            <B>Cancelling.</B> You can cancel at any time from Settings. Your plan
-                            stays active until the end of the period you've paid for, and you won't
-                            be charged again.
+                            <B>Cancelling.</B> You can cancel at any time by writing to{" "}
+                            <Mail to={SUPPORT_EMAIL} />. Your plan stays active until the end of the
+                            period you've paid for, and you won't be charged again.
                         </>,
                         <>
                             <B>Refunds.</B> Payments aren't refundable, except where the law
@@ -92,7 +92,7 @@ const SECTIONS: LegalSection[] = [
                         "follow the laws that apply to your outreach and hiring, including CAN-SPAM, Canada's Anti-Spam Legislation, privacy laws and employment and anti-discrimination laws;",
                         "have a lawful basis for contacting each person and for the information you add about them;",
                         "keep your real name and postal address in your email footer, and honour opt-outs;",
-                        "follow LinkedIn's User Agreement and its limits when you connect your LinkedIn account and send messages from it;",
+                        "follow LinkedIn's User Agreement and its limits when you send the LinkedIn notes and InMails Parley drafts;",
                         "review what you approve: drafts, answers and changes to a search's plan;",
                         "not base searches or scoring on protected characteristics, such as race, religion, sex, age, disability or national origin;",
                         "use Parley only for recruiting, and not for marketing, sales prospecting or bulk unsolicited email.",

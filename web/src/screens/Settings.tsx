@@ -56,13 +56,14 @@ export function Settings() {
                         .
                     </p>
 
-                    <Section title="Email" sub="Where approved emails send from">
+                    <Section title="Email" sub="Where approved emails send from" id="email">
                         <GmailConnection />
                     </Section>
 
                     <Section
                         title="Email footer"
                         sub="Added to every email, with an unsubscribe link"
+                        id="email-footer"
                     >
                         <Card className="mt-0">
                             <div className="flex flex-col gap-4 p-4">

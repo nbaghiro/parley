@@ -86,7 +86,7 @@ LIMIT_WAIT = timedelta(hours=1)
 # The longest a mailbox's sending limit holds its email before Gmail is asked again: inside
 # the window `checks.gmail_limited_until` reads, so the card still explains the hold.
 LONGEST_LIMIT_HOLD = checks.GMAIL_LIMIT_WINDOW - timedelta(hours=1)
-CANCELS: frozenset[str] = frozenset({"stage", "do_not_contact", "excluded", "address"})
+CANCELS: frozenset[str] = frozenset({"stage", "do_not_contact", "excluded", "elsewhere", "address"})
 UNRENDERABLE = (
     "Parley couldn't turn it into an email, so nothing went to Gmail. Edit the subject and "
     "message, then approve it again."
@@ -216,6 +216,8 @@ async def prepare(
             message.due_at = check.retry_at
             return Prepared("held", check)
         await fail(session, ctx, check)
+        if check.name == "elsewhere":
+            await candidates.set_aside(session, ctx.candidate, ctx.person, why=check.reason)
         return Prepared("cancelled" if check.name in CANCELS else "failed", check)
     if message.channel != "email":
         return Prepared("held", Check("stage", "LinkedIn messages are sent by you."))
@@ -284,6 +286,17 @@ async def _verified(
     return risky, None
 
 
+def _thread_in(m: Message | None, mailbox: str) -> str | None:
+    """The Gmail thread `m` is on, when it's a thread of `mailbox`: Gmail's thread ids belong to
+    one mailbox, so after the recruiter reconnected as another address the email starts a new
+    thread (its References still name the earlier emails)."""
+    if m is None or not m.thread_id:
+        return None
+    if m.mailbox is not None and m.mailbox.lower() != mailbox.lower():
+        return None
+    return m.thread_id
+
+
 def attempt_id(message_id: uuid.UUID, mailbox: str) -> str:
     """What a `sending` message keeps in `external_id`: our Message-ID and the mailbox sending
     it, so a retry looks in the Sent folder that has it."""
@@ -340,6 +353,8 @@ async def _record_sent(
     m.sent_at = at
     if thread_id:
         m.thread_id = thread_id
+    if sender:
+        m.mailbox = sender
     ctx.person.last_contacted_at = at
     engaged(ctx.person)
     step = ctx.candidate.next_step
@@ -447,13 +462,13 @@ async def deliver(
         return await _settle(session, ctx, gmail, token, connection, at, stop)
 
     parent = await outreach.thread_parent(session, message)
-    thread_id = parent.thread_id if parent else None
+    thread_id = _thread_in(parent, connection.handle)
     reply_id = outreach.answer_reply_id(message.key)
     in_reply_to: str | None = None
     if reply_id is not None:
         reply = await session.get(Message, reply_id)
         if reply is not None and reply.user_id == message.user_id:
-            thread_id = reply.thread_id or thread_id
+            thread_id = _thread_in(reply, connection.handle) or thread_id
             in_reply_to = reply.rfc_id
     try:
         raw = outreach.render(
@@ -644,6 +659,6 @@ async def mark_sent(
             ctx.candidate,
             "contacted",
             actor=actor,
-            why="Sent a LinkedIn note",
+            why="Sent a LinkedIn InMail" if outreach.is_inmail(m) else "Sent a LinkedIn note",
             name=ctx.person.name,
         )

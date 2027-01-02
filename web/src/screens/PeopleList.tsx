@@ -1,6 +1,8 @@
 /* People by stage, from GET /api/people: everyone across searches on the People screen, or one
    search's people in its Pipeline view. Each row opens the person sheet. The stage tabs carry
-   counts, a name filter narrows the list, and older people page in with Show more. */
+   counts, a name filter narrows the list, and older people page in with Show more. Contacted and
+   Handed off count the way Today does, so someone who replied is under Contacted too, and a
+   hand-off waiting in Needs you is under Handed off. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -25,19 +27,24 @@ interface Ready {
     rows: PeopleRow[];
     /** Whether Show more has brought in older pages, which a poll of the first page keeps. */
     paged: boolean;
-    counts: PeoplePage["counts"];
+    tally: Tally;
     before: string | null;
     more: "idle" | "loading" | "failed";
 }
 
-/** A new stage or name loads with the last counts kept, so the tabs don't drop to zero meanwhile. */
-type State =
-    | { status: "loading"; counts: PeoplePage["counts"] }
-    | { status: "failed"; error: unknown }
-    | Ready;
+type Tally = Pick<PeoplePage, "counts" | "everyone">;
 
-function countsOf(state: State): PeoplePage["counts"] {
-    return state.status === "failed" ? {} : state.counts;
+const NO_TALLY: Tally = { counts: {}, everyone: 0 };
+
+/** A new stage or name loads with the last counts kept, so the tabs don't drop to zero meanwhile. */
+type State = { status: "loading"; tally: Tally } | { status: "failed"; error: unknown } | Ready;
+
+function tallyOf(state: State): Tally {
+    return state.status === "failed" ? NO_TALLY : state.tally;
+}
+
+function tallyOfPage(page: PeoplePage): Tally {
+    return { counts: page.counts, everyone: page.everyone };
 }
 
 /** Rows come newest first, by when the person joined the search. */
@@ -56,14 +63,14 @@ function withFirstPage(state: State, page: PeoplePage): Ready {
             status: "ready",
             rows: page.people,
             paged: false,
-            counts: page.counts,
+            tally: tallyOfPage(page),
             before: page.before,
             more: "idle",
         };
     }
     const fresh = new Set(page.people.map((r) => r.candidate_id));
     const older = state.rows.filter((r) => !fresh.has(r.candidate_id) && olderThan(r, last));
-    return { ...state, rows: [...page.people, ...older], counts: page.counts };
+    return { ...state, rows: [...page.people, ...older], tally: tallyOfPage(page) };
 }
 
 export function PeopleList({
@@ -75,7 +82,7 @@ export function PeopleList({
     filter: StageFilter;
     onFilter: (next: StageFilter) => void;
 }) {
-    const [state, setState] = useState<State>({ status: "loading", counts: {} });
+    const [state, setState] = useState<State>({ status: "loading", tally: NO_TALLY });
     const [query, setQuery] = useState("");
     const [applied, setApplied] = useState("");
     // Only the newest read of the first page is applied, and Show more for an earlier query is dropped.
@@ -87,12 +94,12 @@ export function PeopleList({
     const load = useCallback(
         async (quiet: boolean) => {
             const request = ++latest.current;
-            if (!quiet) setState((s) => ({ status: "loading", counts: countsOf(s) }));
+            if (!quiet) setState((s) => ({ status: "loading", tally: tallyOf(s) }));
             try {
                 const page = await listPeople({ search: searchId, stage, q: applied, limit: PAGE });
                 if (request !== latest.current) return;
                 setState((s) =>
-                    withFirstPage(quiet ? s : { status: "loading", counts: countsOf(s) }, page),
+                    withFirstPage(quiet ? s : { status: "loading", tally: tallyOf(s) }, page),
                 );
             } catch (error) {
                 if (request !== latest.current) return;
@@ -151,10 +158,9 @@ export function PeopleList({
         }
     }
 
-    const counts = countsOf(state);
+    const { counts, everyone } = tallyOf(state);
     const rows = state.status === "ready" ? state.rows : [];
     const before = state.status === "ready" ? state.before : null;
-    const all = Object.values(counts).reduce((sum, n) => sum + n, 0);
 
     return (
         <div>
@@ -182,7 +188,7 @@ export function PeopleList({
                         >
                             {FILTER_LABELS[f]}
                             <b className="font-mono text-xs font-medium text-faint">
-                                {f === "all" ? all : (counts[f] ?? 0)}
+                                {f === "all" ? everyone : (counts[f] ?? 0)}
                             </b>
                         </button>
                     ))}
@@ -269,7 +275,9 @@ export function PeopleList({
                                         ) : null}
                                     </span>
                                     <span className="text-[12.5px] whitespace-nowrap text-mute max-sm:hidden">
-                                        {STAGE_LABELS[row.stage]}
+                                        {row.handoff_waiting
+                                            ? "Handed to you"
+                                            : STAGE_LABELS[row.stage]}
                                     </span>
                                     <FitScore score={row.fit} />
                                 </button>

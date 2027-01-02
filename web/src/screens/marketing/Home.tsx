@@ -13,7 +13,7 @@ import { SiteLayout } from "./SiteLayout";
 
 const HEADLINE = "Agentic recruiting, under your rules.";
 const LEDE =
-    "Parley's agents find and score candidates, then draft email and LinkedIn outreach for you to approve.";
+    "Parley's agents find and score candidates, then draft emails for you to approve and LinkedIn messages for you to send.";
 
 const CHAPTERS = [
     {
@@ -29,7 +29,7 @@ const CHAPTERS = [
     {
         label: "03 · Approve",
         title: "Approve every message",
-        body: "Emails go out from your Gmail and messages from your LinkedIn only after you approve them, and replies come back into the same conversation.",
+        body: "Emails go out from your Gmail only after you approve them, and LinkedIn notes and InMails are drafted for you to send yourself. Replies come back into the same conversation, and you paste in the ones from LinkedIn.",
     },
 ];
 

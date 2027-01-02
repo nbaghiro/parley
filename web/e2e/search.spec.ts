@@ -67,11 +67,14 @@ test("the pipeline strip opens each stage in the Pipeline view, and the view swi
     const account = await newAccount(request, "outreach");
     const search = must((await searchesOf(request, account)).find((s) => s.title === PAYMENTS));
     const people = await peopleIn(request, account, search.id);
-    const contacted = people.filter((r) => r.stage === "contacted");
+    const contacted = await peopleIn(request, account, search.id, "contacted");
     expect(contacted.length, "the outreach stage has people contacted").toBeGreaterThan(0);
     await openSearch(page, account, PAYMENTS);
 
     const strip = (await openSearchMenu(page)).getByRole("list", { name: "Pipeline" });
+    await expect(strip.getByRole("button", { name: /Contacted$/ })).toHaveText(
+        `${String(contacted.length)}Contacted`,
+    );
     await strip.getByRole("button", { name: /Contacted$/ }).click();
     await expect(page.getByRole("dialog", { name: "About this search" })).toBeHidden();
     await expect(page).toHaveURL(/view=pipeline/);

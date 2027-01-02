@@ -1,4 +1,4 @@
-/* Security and data: how Parley handles sign-in, Gmail, LinkedIn, keys, candidate data and
+/* Security and data: how Parley handles sign-in, Gmail, LinkedIn, candidate data and
    deletion. A row of commitments up top, then one section per area with an icon on every point. */
 
 import { PRIVACY_EMAIL } from "@/lib/site";
@@ -13,23 +13,23 @@ const link =
 const COMMITMENTS: { icon: IconName; title: string; body: string }[] = [
     {
         icon: "userCheck",
-        title: "Nothing sends without you",
-        body: "Every email and LinkedIn message waits for your approval, unless you change that for a search.",
+        title: "You decide what sends",
+        body: "By default you approve each first email, and follow-ups go on the search's schedule. You send LinkedIn notes and InMails yourself.",
     },
     {
         icon: "eyeOff",
-        title: "Your Google and LinkedIn passwords stay with them",
-        body: "Parley never sees or stores your Google or LinkedIn password.",
+        title: "Your Google password stays with Google",
+        body: "Parley never sees or stores your Google password, and it never signs in to your LinkedIn.",
     },
     {
         icon: "ban",
         title: "Not used to train AI",
-        body: "Your mail, LinkedIn messages and candidates are never used to train AI models.",
+        body: "Your mail, messages and candidates are never used to train AI models.",
     },
     {
         icon: "trash",
         title: "Yours to delete",
-        body: "Closing your account removes everything it holds, including connections and files.",
+        body: "Deleting your account in Settings removes everything it holds, including your Gmail connection and files.",
     },
 ];
 
@@ -58,7 +58,7 @@ const SECTIONS: Section[] = [
             },
             {
                 icon: "key",
-                text: "Every request carries a short-lived sign-in token, and Parley checks it before doing anything with your data.",
+                text: "Your session is checked against a short-lived sign-in token on every request, before Parley does anything with your data.",
             },
             {
                 icon: "shield",
@@ -85,6 +85,10 @@ const SECTIONS: Section[] = [
                 text: "It reads new mail only to find replies, bounces and opt-outs on its own threads. Other mail is skipped and not stored.",
             },
             {
+                icon: "lock",
+                text: "Parley encrypts your Gmail grant before storing it and never shows it back. If Google stops accepting it, Parley marks Gmail failed and asks you to reconnect.",
+            },
+            {
                 icon: "ban",
                 text: "Gmail data isn't sold, used for ads or used to train AI, under Google's API Services User Data Policy and its Limited Use requirements.",
             },
@@ -98,47 +102,23 @@ const SECTIONS: Section[] = [
         id: "linkedin",
         icon: "linkedin",
         title: "Your LinkedIn",
-        summary: "Messages from your own account, only the ones you approve.",
+        summary: "Parley drafts the notes and you send them yourself.",
         points: [
             {
                 icon: "link",
-                text: "Connect your LinkedIn account in Settings. Parley doesn't see or store your LinkedIn password.",
+                text: "Parley doesn't connect to your LinkedIn account, and it never sees or stores your LinkedIn password.",
             },
             {
                 icon: "send",
-                text: "Parley sends only the connection requests and messages you approve, from your account, within a daily limit you set.",
+                text: "When a search uses LinkedIn, Parley drafts the connection note or InMail. You copy it, send it from LinkedIn yourself and mark it sent. InMail credits are your own on LinkedIn; Parley doesn't track them.",
             },
             {
                 icon: "message",
-                text: "It reads only the conversations it started, to bring replies into the search. Your other LinkedIn messages aren't stored.",
+                text: "Parley can't read LinkedIn. To bring a reply into the search, paste it in.",
             },
             {
                 icon: "gauge",
-                text: "LinkedIn has its own rules on automated activity. Keep daily limits modest; the Terms explain your responsibilities.",
-            },
-            {
-                icon: "unlink",
-                text: "Disconnect LinkedIn in Settings at any time, and Parley stops sending and reading straight away.",
-            },
-        ],
-    },
-    {
-        id: "keys",
-        icon: "key",
-        title: "Keys and connections",
-        summary: "Encrypted at rest and never shown again.",
-        points: [
-            {
-                icon: "lock",
-                text: "Your Gmail grant and LinkedIn connection are encrypted before they're stored.",
-            },
-            {
-                icon: "eyeOff",
-                text: "A stored key is never shown again. Settings shows only the provider, its status and the last four characters.",
-            },
-            {
-                icon: "refresh",
-                text: "When a provider stops accepting a key or connection, Parley marks it failed and asks you to reconnect.",
+                text: "LinkedIn has its own rules on automated activity. The Terms explain your responsibilities.",
             },
         ],
     },
@@ -159,7 +139,7 @@ const SECTIONS: Section[] = [
             },
             {
                 icon: "ban",
-                text: "Anyone who opts out, bounces or complains goes on your never-contact list for email and LinkedIn, across every search.",
+                text: "Anyone who opts out or complains, or whose every address bounces, goes on your never-contact list for email and LinkedIn, across every search.",
             },
             {
                 icon: "scale",
@@ -171,7 +151,7 @@ const SECTIONS: Section[] = [
         id: "assistant",
         icon: "sparkle",
         title: "The assistant",
-        summary: "Runs on Claude, scoped to the search you're in.",
+        summary: "Runs on Claude and works only with your own account's data.",
         points: [
             {
                 icon: "server",
@@ -179,11 +159,11 @@ const SECTIONS: Section[] = [
             },
             {
                 icon: "eyeOff",
-                text: "It sees only the search you're working in: the plan, the candidates' profiles and that search's messages.",
+                text: "In a search it sees that search's plan, candidates and messages. On Today it sees a summary of your open searches.",
             },
             {
                 icon: "gauge",
-                text: "Each search has a daily limit on assistant use, so a runaway task can't keep working without you.",
+                text: "Every run has its own limit and each account a daily one, so a task that goes wrong can't keep working without you.",
             },
         ],
     },
@@ -219,7 +199,7 @@ export function Security() {
             <PageHead
                 eyebrow="Security and data"
                 title="How Parley handles your accounts and your candidates"
-                lede="Parley sends from your Gmail and LinkedIn and works with people's profiles. Here is what it can do with each, and what it doesn't."
+                lede="Parley sends from your Gmail, drafts LinkedIn notes and InMails for you to send and works with people's profiles. Here is what it can do with each, and what it doesn't."
             />
 
             <section
@@ -313,10 +293,10 @@ export function Security() {
                             </div>
                             <p className="m-0 text-[15px] leading-[1.65] text-mute">
                                 When your account is deleted, everything it owns goes with it:
-                                searches, candidates, messages, the activity log, your Gmail and
-                                LinkedIn connections, the never-contact list and uploaded files. To
-                                delete your account, or if you're a candidate who wants your details
-                                removed, write to{" "}
+                                searches, candidates, messages, the activity log, your Gmail
+                                connection, the never-contact list and uploaded files. Delete your
+                                account at the foot of Settings. If you can't sign in, or you're a
+                                candidate who wants your details removed, write to{" "}
                                 <a href={`mailto:${PRIVACY_EMAIL}`} className={link}>
                                     {PRIVACY_EMAIL}
                                 </a>

@@ -658,8 +658,13 @@ export async function peopleIn(
     request: APIRequestContext,
     account: Token,
     searchId?: string,
+    stage?: PeopleRow["stage"],
 ): Promise<PeopleRow[]> {
-    const query = { limit: 200, ...(searchId ? { search: searchId } : {}) };
+    const query = {
+        limit: 200,
+        ...(searchId ? { search: searchId } : {}),
+        ...(stage ? { stage: [stage] } : {}),
+    };
     return (await ok(apiAs(request, account).GET("/api/people", { params: { query } }))).people;
 }
 

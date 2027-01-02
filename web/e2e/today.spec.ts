@@ -325,3 +325,59 @@ test("a description pasted on Today becomes a draft search whose own thread open
     const [search] = await searchesOf(request, account);
     expect(must(search).status).toBe("running");
 });
+
+test("a new account's Today lists what's left to set up, ticks each step off, and goes once they're all done", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const account = await signedInAt(page, request, "new");
+    const setup = page.getByRole("region", { name: "Get set up" });
+    await expect(setup).toContainText("0 of 3 done");
+    const step = (name: string) => setup.getByRole("listitem").filter({ hasText: name });
+    await expect(step("Connect Gmail")).toContainText("to do");
+
+    // Each step links to where it's done.
+    await setup.getByRole("link", { name: "Connect Gmail" }).click();
+    await expect(page).toHaveURL(/\/settings#email$/);
+    await page
+        .getByRole("region", { name: "Gmail" })
+        .getByRole("button", { name: "Connect Gmail" })
+        .click();
+    await expect(
+        page.getByRole("region", { name: "Gmail" }).getByTestId("gmail-status"),
+    ).toHaveText(/^Connected/, { timeout: 15_000 });
+
+    await sidebar(page).getByRole("link", { name: "Today", exact: true }).click();
+    await expect(setup).toContainText("1 of 3 done");
+    await expect(step("Connect Gmail")).toContainText("done");
+    await setup.getByRole("link", { name: "Add a postal address" }).click();
+    await expect(page).toHaveURL(/\/settings#email-footer$/);
+    await page.getByLabel("Postal address").fill("100 King St W, Toronto ON");
+    await page.getByRole("button", { name: "Save changes" }).first().click();
+    await expect(
+        page.getByRole("status").filter({ hasText: "Your settings are saved." }),
+    ).toBeVisible();
+
+    await sidebar(page).getByRole("link", { name: "Today", exact: true }).click();
+    await expect(setup).toContainText("2 of 3 done");
+    await setup.getByRole("link", { name: "Start a search" }).click();
+    await expect(page).toHaveURL(/\/new$/);
+    await send(page, JOB_DESCRIPTION, "Job description");
+    await expect(page).toHaveURL(/\/searches\/[^/?]+$/);
+    await expect(planCard(page, JOB_TITLE).first()).toBeVisible({ timeout: 20_000 });
+    await replied(page);
+
+    // A drafted plan isn't a started search: the step now leads to the plan.
+    await sidebar(page).getByRole("link", { name: "Today", exact: true }).click();
+    await expect(setup).toContainText("2 of 3 done");
+    await expect(step("Start a search")).toContainText("Press Start on it");
+    await setup.getByRole("link", { name: "Start a search" }).click();
+    await planCard(page, JOB_TITLE).first().getByRole("button", { name: "Start search" }).click();
+    await expectStatus(page, /^Running/);
+
+    await sidebar(page).getByRole("link", { name: "Today", exact: true }).click();
+    await expect(todayHeading(page, account.name)).toBeVisible();
+    await expect(page.getByTestId("today-summary")).not.toBeEmpty();
+    await expect(setup).toHaveCount(0);
+});

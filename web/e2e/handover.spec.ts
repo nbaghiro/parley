@@ -6,6 +6,7 @@ import {
     candidateRow,
     messagesOf,
     contactedCandidate,
+    openSearchMenu,
     deliver,
     draftCard,
     eventually,
@@ -15,11 +16,13 @@ import {
     openAs,
     personCard,
     personSheet,
+    planCard,
     readyRecruiter,
     replyCard,
     resolve,
     sentTo,
     sourced,
+    todayHeading,
     waitForCandidate,
     waitForDecisions,
 } from "./helpers";
@@ -131,6 +134,49 @@ test("a hand-off marked handled leaves the person sheet with nothing waiting and
     await expect(main).not.toContainText("Took over");
 });
 
+test("a waiting hand-off counts as Handed off on Today, People and the search, and someone who replied still counts as Contacted", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request);
+    await deliver(request, account, candidateId, "Sounds good, I'm interested. Happy to talk.");
+    await waitForDecisions(request, account, "handoff", 1, { candidate: candidateId });
+
+    await openAs(page, account);
+    await expect(todayHeading(page, account.name)).toBeVisible();
+    await page.getByRole("button", { name: "This week" }).click();
+    const funnel = page
+        .getByRole("dialog", { name: "This week" })
+        .getByRole("list", { name: "Funnel" });
+    await expect(funnel.locator('[data-funnel="contacted"]')).toContainText("1");
+    await expect(funnel.locator('[data-funnel="handed_off"]')).toContainText("1");
+    await page.keyboard.press("Escape");
+
+    await page.goto("/people");
+    const tabs = page.getByRole("tablist", { name: "Stages" });
+    const list = page.getByRole("list", { name: "People" });
+    await expect(tabs.getByRole("tab", { name: /^Contacted/ })).toHaveText("Contacted1");
+    await expect(tabs.getByRole("tab", { name: /^Handed off/ })).toHaveText("Handed off1");
+    await tabs.getByRole("tab", { name: /^Contacted/ }).click();
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(list).toContainText(name);
+    await tabs.getByRole("tab", { name: /^Handed off/ }).click();
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(list.getByRole("listitem")).toContainText("Handed to you");
+
+    await page.goto(`/searches/${search.id}`);
+    const strip = (await openSearchMenu(page)).getByRole("list", { name: "Pipeline" });
+    await expect(strip.getByRole("button", { name: /Contacted$/ })).toHaveText("1Contacted");
+    await expect(strip.getByRole("button", { name: /Handed off$/ })).toHaveText("1Handed off");
+
+    // It still waits on the recruiter in Needs you.
+    await page.goto("/needs?tab=handoffs");
+    await expect(
+        personCard(page, name).getByRole("button", { name: "Mark handled" }),
+    ).toBeVisible();
+});
+
 test("a question about pay is handed over naming the rule, in the thread and in the email to the recruiter", async ({
     page,
     request,
@@ -153,6 +199,87 @@ test("a question about pay is handed over naming the rule, in the thread and in 
         `${name} asks about pay, so Parley handed them to you.`,
     );
     await expect(update.first()).not.toContainText("ready to talk");
+});
+
+test("an InMail chosen for a step on the plan card is drafted with a subject, refused past LinkedIn's limit, copied a part at a time from the person sheet and marked sent onto the timeline", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+
+    await openAs(page, account, `/searches/${search.id}?view=plan`);
+    const sequence = planCard(page, search.title).getByRole("region", {
+        name: "Sequence",
+        exact: true,
+    });
+    await sequence.getByRole("button", { name: "Edit sequence" }).click();
+    await sequence.getByLabel("Channel for step 1").selectOption({ label: "LinkedIn InMail" });
+    await sequence.getByLabel("Label for step 1").fill("InMail");
+    await sequence.getByRole("button", { name: "Save" }).click();
+    await expect(sequence.getByRole("button", { name: "Edit sequence" })).toBeVisible();
+    await expect(sequence).toContainText("InMail");
+
+    const [person] = await sourced(request, account, search.id);
+    const candidateId = must(must(person).candidate_id);
+    const name = must(person).person_name;
+    await resolve(request, account, must(person).id, "approve");
+    await waitForDecisions(request, account, "message", 1, { candidate: candidateId });
+
+    await page.goto("/needs?tab=drafts");
+    const card = draftCard(page, name);
+    await expect(card).toHaveAccessibleName(`LinkedIn InMail to ${name}`);
+    await expect(card.getByTestId("draft-status")).toHaveText("You send this one on LinkedIn.");
+    const subject = await card.getByTestId("draft-subject").innerText();
+    expect(subject).not.toBe("");
+    const body = await card.getByTestId("draft-body").innerText();
+    expect(body.length).toBeGreaterThan(300);
+    await expect(card.getByRole("button", { name: "Approve and send" })).toHaveCount(0);
+
+    // LinkedIn takes 1,900 characters in an InMail, so a longer message isn't saved.
+    await card.getByRole("button", { name: "Edit" }).click();
+    const form = card.getByRole("form", { name: "Edit draft" });
+    await form.getByLabel("Message").fill("x".repeat(1_901));
+    await card.getByRole("button", { name: "Save" }).click();
+    await expect(form.getByRole("alert")).toHaveText(
+        "InMails are limited to 1,900 characters. This one has 1,901.",
+    );
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await expect(card.getByTestId("draft-body")).toHaveText(body);
+
+    await page.goto(`/people?candidate=${candidateId}`);
+    const sheet = personSheet(page);
+    const inmail = draftCard(sheet, name);
+    await inmail.getByRole("button", { name: "Copy subject" }).click();
+    await expect(inmail.getByRole("status")).toHaveText(
+        "The subject is copied. Paste it into the InMail on LinkedIn.",
+    );
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(subject);
+    await inmail.getByRole("button", { name: "Copy message" }).click();
+    await expect(inmail.getByRole("status")).toHaveText(
+        "The message is copied. Paste it into the InMail, send it, then mark it sent here.",
+    );
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(body);
+    await inmail.getByRole("button", { name: "I sent it" }).click();
+    await expect(inmail.getByRole("status")).toHaveText(`Marked sent. ${name} is now contacted.`);
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        candidateId,
+        (r) => r.stage === "contacted",
+        20_000,
+        "contacted",
+    );
+
+    await page.reload();
+    const row = sheet.getByRole("region", { name: "Timeline" }).getByRole("listitem").filter({
+        hasText: subject,
+    });
+    await expect(row).toHaveAttribute("data-status", "sent");
+    await expect(row).toContainText("Sent");
+    expect(await sentTo(request, account, candidateId)).toHaveLength(0);
 });
 
 test("a LinkedIn step waits for the recruiter: Copy and open puts the note on the clipboard and opens the profile, I sent it records it, and a LinkedIn reply is answered and marked sent there", async ({

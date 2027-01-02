@@ -2,7 +2,9 @@
 Parley's own keys, so they're never connected here.
 
 - `GET /api/connections` lists what's connected: the provider, its status, a label (the Gmail
-  address) and when it was connected.
+  address) and when it was connected. For Gmail, `other_mailboxes` names any other address
+  Parley sent from in the last 90 days: after reconnecting as someone else, replies to those
+  emails arrive in the old mailbox, which Parley can't read, and Settings says so.
 - `DELETE /api/connections/{provider}` removes the connection and its sealed secret. For Gmail
   it also asks Google to revoke the grant (best effort).
 
@@ -52,7 +54,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import crypto, signals
+from app import crypto, mail, signals
 from app.activity import record
 from app.auth import CurrentUser, allowed_origins
 from app.db import Session
@@ -73,17 +75,9 @@ class ConnectionOut(BaseModel):
     failure: str | None
     checked_at: datetime | None
     created_at: datetime
-
-
-def _out(c: Connection) -> ConnectionOut:
-    return ConnectionOut(
-        provider=c.provider,
-        status=c.status,
-        handle=c.handle,
-        failure=c.failure,
-        checked_at=c.checked_at,
-        created_at=c.created_at,
-    )
+    # Other Gmail addresses Parley sent from recently. Replies to those emails arrive in that
+    # mailbox, so they aren't read while this one is connected (`app.mail.other_mailboxes`).
+    other_mailboxes: list[str]
 
 
 @router.get("/connections", response_model=list[ConnectionOut])
@@ -91,7 +85,20 @@ async def list_connections(user: CurrentUser, session: Session) -> list[Connecti
     rows = await session.scalars(
         select(Connection).where(Connection.user_id == user.id).order_by(Connection.provider)
     )
-    return [_out(c) for c in rows.all()]
+    return [
+        ConnectionOut(
+            provider=c.provider,
+            status=c.status,
+            handle=c.handle,
+            failure=c.failure,
+            checked_at=c.checked_at,
+            created_at=c.created_at,
+            other_mailboxes=await mail.other_mailboxes(session, user.id, c.handle)
+            if c.provider == "gmail"
+            else [],
+        )
+        for c in rows.all()
+    ]
 
 
 @router.delete("/connections/{provider}", status_code=204, responses=errors(404))

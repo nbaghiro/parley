@@ -74,6 +74,7 @@ PLANNER = Role(
         "pause",
         "resume",
         "close_search",
+        "send_now",
         "decide",
         "find_more",
         "import_people",

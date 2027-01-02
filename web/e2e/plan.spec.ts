@@ -341,8 +341,8 @@ test("a follow-up added to the sequence on the plan card is scheduled for its da
     await sequence.getByRole("button", { name: "Save" }).click();
     await expect(sequence).toContainText("Day 1");
     expect((await searchOf(request, account, search.id)).rules.sequence).toEqual([
-        { day: 0, channel: "email", label: "Intro" },
-        { day: 1, channel: "email", label: "Follow-up" },
+        { day: 0, channel: "email", label: "Intro", inmail: false },
+        { day: 1, channel: "email", label: "Follow-up", inmail: false },
     ]);
     await card.getByRole("button", { name: "Start search" }).click();
     await expectStatus(page, /^Running/);

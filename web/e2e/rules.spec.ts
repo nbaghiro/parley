@@ -160,7 +160,7 @@ test("the sequence and hand-off rules change in Ground rules, and a search on th
     // The default sequence is Intro, Follow-up on day 3 and a LinkedIn note on day 7.
     await page.getByRole("button", { name: "Remove step 3" }).click();
     await page.getByLabel("Day for step 2").fill("4");
-    await page.getByLabel("Channel for step 2").selectOption("linkedin");
+    await page.getByLabel("Channel for step 2").selectOption({ label: "LinkedIn InMail" });
     await page.getByRole("button", { name: "Add step" }).click();
     await expect(page.getByLabel("Day for step 3")).toHaveValue("7");
     await page.getByLabel("Label for step 3").fill("Last check-in");
@@ -183,9 +183,9 @@ test("the sequence and hand-off rules change in Ground rules, and a search on th
 
     const rules = await ok(apiAs(request, account).GET("/api/settings"));
     expect(rules.sequence).toEqual([
-        { day: 0, channel: "email", label: "Intro" },
-        { day: 4, channel: "linkedin", label: "Follow-up" },
-        { day: 7, channel: "email", label: "Last check-in" },
+        { day: 0, channel: "email", label: "Intro", inmail: false },
+        { day: 4, channel: "linkedin", label: "Follow-up", inmail: true },
+        { day: 7, channel: "email", label: "Last check-in", inmail: false },
     ]);
     expect(rules.handoff).toEqual([
         "asks about visas or terms",
@@ -194,7 +194,7 @@ test("the sequence and hand-off rules change in Ground rules, and a search on th
     ]);
 
     await page.reload();
-    await expect(page.getByLabel("Channel for step 2")).toHaveValue("linkedin");
+    await expect(page.getByLabel("Channel for step 2")).toHaveValue("inmail");
     await expect(page.getByLabel("Label for step 3")).toHaveValue("Last check-in");
     await expect(page.getByLabel("Hand-off rule 3")).toHaveValue("asks about equity");
 

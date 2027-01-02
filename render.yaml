@@ -116,10 +116,6 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: VITE_SUPPORT_EMAIL
-        value: support@galleo.app
-      - key: VITE_PRIVACY_EMAIL
-        value: privacy@galleo.app
     # Render applies these only to paths with no file behind them, in order. A missing
     # /assets/* file (a chunk an older tab asks for after a deploy) goes to a path that doesn't
     # exist, so it answers 404 rather than index.html, and the app reloads (vite:preloadError).

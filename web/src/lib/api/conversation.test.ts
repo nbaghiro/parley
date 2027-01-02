@@ -131,6 +131,7 @@ describe("turns and searches", () => {
                 handed_off: 0,
                 skipped: 0,
                 declined: 0,
+                bounced: 0,
                 in_outreach: 0,
             },
             created_at: "2026-11-28T10:00:00Z",

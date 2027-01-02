@@ -81,8 +81,9 @@ export interface paths {
         };
         /**
          * Google Start
-         * @description Sends the browser to Google by way of Neon, keeping Neon's challenge, a CSRF state and
-         *     the return path in short-lived cookies for the callback.
+         * @description Sends the browser to Google by way of Neon, keeping Neon's challenge, a CSRF state, the
+         *     return path and the browser's time zone (for a new account) in short-lived cookies for the
+         *     callback.
          */
         get: operations["google_start"];
         put?: never;
@@ -1160,6 +1161,8 @@ export interface components {
             failure: string | null;
             /** Handle */
             handle: string;
+            /** Other Mailboxes */
+            other_mailboxes: string[];
             /**
              * Provider
              * @enum {string}
@@ -1339,9 +1342,11 @@ export interface components {
             /** Guard */
             guard: string | null;
             /** Held */
-            held: ("stage" | "paused" | "do_not_contact" | "excluded" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
+            held: ("stage" | "paused" | "do_not_contact" | "excluded" | "elsewhere" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
             /** Held Reason */
             held_reason: string | null;
+            /** Inmail */
+            inmail: boolean;
             /** Key */
             key: string;
             /** Message Id */
@@ -1925,7 +1930,7 @@ export interface components {
              * Filter
              * @enum {string}
              */
-            filter: "proposed" | "new" | "approved" | "skipped" | "contacted" | "declined" | "all";
+            filter: "proposed" | "new" | "approved" | "skipped" | "contacted" | "declined" | "bounced" | "all";
             /** Key */
             key: string;
             /** Limit */
@@ -1959,6 +1964,8 @@ export interface components {
             all: number;
             /** Approved */
             approved: number;
+            /** Bounced */
+            bounced: number;
             /** Contacted */
             contacted: number;
             /** Declined */
@@ -1978,6 +1985,8 @@ export interface components {
             counts: {
                 [key: string]: number;
             };
+            /** Everyone */
+            everyone: number;
             /** People */
             people: components["schemas"]["PeopleRow"][];
             /** Total */
@@ -2000,6 +2009,8 @@ export interface components {
             do_not_contact: ("opted_out" | "bounced" | "complained" | "by_you") | null;
             /** Fit */
             fit: number | null;
+            /** Handoff Waiting */
+            handoff_waiting: boolean;
             /** Location */
             location: string;
             /** Name */
@@ -2024,7 +2035,7 @@ export interface components {
              * Stage
              * @enum {string}
              */
-            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "bounced" | "handed_off";
             /** Title */
             title: string;
         };
@@ -2108,7 +2119,7 @@ export interface components {
              * Stage
              * @enum {string}
              */
-            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "bounced" | "handed_off";
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -2150,6 +2161,8 @@ export interface components {
             candidate_id: string;
             /** Company */
             company: string;
+            /** Contacted */
+            contacted: boolean;
             /**
              * Created At
              * Format: date-time
@@ -2172,7 +2185,7 @@ export interface components {
              * Stage
              * @enum {string}
              */
-            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "bounced" | "handed_off";
             /** Title */
             title: string;
             /** Years */
@@ -2180,11 +2193,14 @@ export interface components {
         };
         /**
          * Pipeline
-         * @description People by stage, for the search header's pipeline strip.
+         * @description People by stage, for the search header's pipeline strip. `contacted` is everyone Parley
+         *     has sent an email and `handed_off` includes a hand-off still waiting (`app.stats`).
          */
         Pipeline: {
             /** Approved */
             approved: number;
+            /** Bounced */
+            bounced: number;
             /** Contacted */
             contacted: number;
             /** Declined */
@@ -2389,7 +2405,7 @@ export interface components {
             /** From */
             from: string | null;
             /** Held */
-            held: ("stage" | "paused" | "do_not_contact" | "excluded" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
+            held: ("stage" | "paused" | "do_not_contact" | "excluded" | "elsewhere" | "address" | "footer" | "schedule" | "daily_limit" | "quiet_hours" | "gmail" | "unconfirmed" | "content") | null;
             /** Held Reason */
             held_reason: string | null;
             /** Message Id */
@@ -2422,7 +2438,7 @@ export interface components {
              * Stage
              * @enum {string}
              */
-            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "bounced" | "handed_off";
             /** Title */
             title: string;
         };
@@ -2569,7 +2585,7 @@ export interface components {
              * Stage
              * @enum {string}
              */
-            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off";
+            stage: "new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "bounced" | "handed_off";
         };
         /** Role */
         Role: {
@@ -2967,6 +2983,12 @@ export interface components {
             /** Day */
             day: number;
             /**
+             * Inmail
+             * @description A LinkedIn step only: true for an InMail (a subject and a longer message), false for a connection note
+             * @default false
+             */
+            inmail: boolean;
+            /**
              * Label
              * @default
              */
@@ -2981,6 +3003,12 @@ export interface components {
             channel: "email" | "linkedin";
             /** Day */
             day: number;
+            /**
+             * Inmail
+             * @description A LinkedIn step only: true for an InMail (a subject and a longer message), false for a connection note
+             * @default false
+             */
+            inmail: boolean;
             /**
              * Label
              * @default
@@ -3601,6 +3629,7 @@ export interface operations {
             query?: {
                 return?: string | null;
                 origin?: string | null;
+                zone?: string | null;
             };
             header?: never;
             path?: never;
@@ -5185,7 +5214,7 @@ export interface operations {
     list_people: {
         parameters: {
             query?: {
-                stage?: ("new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "handed_off")[] | null;
+                stage?: ("new" | "approved" | "skipped" | "contacted" | "replied" | "interested" | "declined" | "bounced" | "handed_off")[] | null;
                 search?: string | null;
                 q?: string | null;
                 before?: string | null;

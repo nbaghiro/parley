@@ -309,7 +309,7 @@ async def test_a_bounce_reduces_the_person_at_once(
     assert [r.status for r in person.emails] == ["invalid"]
     assert storage.read(setup.user.id, cv.key) is None
     assert all(v.evidence == "" for v in c.verdicts)
-    assert c.stage == "declined"
+    assert c.stage == "bounced"
     assert said.body == "someone is ready to go."
     again = await people.find(session, setup.user.id, emails=[email])
     assert again is not None

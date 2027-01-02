@@ -19,6 +19,7 @@ const GMAIL: Schema<"ConnectionOut"> = {
     failure: null,
     checked_at: null,
     created_at: "2026-11-20T10:00:00Z",
+    other_mailboxes: [],
 };
 
 function start(extra: FakeTable = routes({}), resetUrl = true) {
@@ -150,5 +151,19 @@ describe("Settings", () => {
             expect(within(gmail).getByRole("button", { name: "Reconnect Gmail" })).toBeTruthy();
         });
         expect(gmail.getAttribute("data-need")).toBe("true");
+    });
+
+    it("names the mailbox Parley sent from before a reconnect as someone else", async () => {
+        start(
+            routes({
+                "GET /api/connections": {
+                    body: [{ ...GMAIL, other_mailboxes: ["avery@oldco.example"] }],
+                },
+            }),
+        );
+        const note = await screen.findByTestId("gmail-other-mailboxes");
+        expect(note.textContent).toMatch(
+            /emails sent from avery@oldco\.example arrive in that mailbox, which Parley can't read while avery@northwind\.example is connected/,
+        );
     });
 });

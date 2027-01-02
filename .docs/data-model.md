@@ -218,7 +218,8 @@ create table candidate (
   verdicts    jsonb not null default '[]',
   fit         smallint check (fit between 0 and 100),   -- null until scored
   stage       text not null default 'new' check (stage in
-              ('new','approved','skipped','contacted','replied','interested','declined','handed_off')),
+              ('new','approved','skipped','contacted','replied','interested','declined','bounced',
+               'handed_off')),
   next_step   jsonb,                            -- mirror of the candidate workflow's current wait
   paused_at   timestamptz,
   created_at  timestamptz not null default now(),
@@ -256,6 +257,7 @@ create table message (
   address       citext,                         -- the address an email went to, set as it starts sending
   external_id   text,                           -- our Message-ID before sending; Gmail's id after
   thread_id     text,
+  mailbox       citext,                         -- email: the Gmail mailbox it was sent from or arrived in
   due_at        timestamptz,
   sent_at       timestamptz,                    -- or received
   rfc_id        text,                           -- inbound email: its own Message-ID
@@ -270,11 +272,17 @@ create index on message (candidate_id, created_at);
 create index on message (user_id, sent_at) where direction = 'out' and status = 'sent';
 ```
 
+A LinkedIn message with a `subject` is an InMail, drafted for an InMail step and held to its
+limits when it's edited; a connection note and an answer on LinkedIn have no subject. Changing a
+step between a note and an InMail cancels its draft that hasn't gone, as changing its channel
+does, so the step is written afresh.
+
 `key` makes every outbound message exactly-once, whatever retries happen:
 `step:0` is the intro, `step:2` the second follow-up, and `answer:{inbound id}` the answer to a
 reply. A retried activity that drafts `step:2` finds the existing row. Two fixed notes have keys
 of their own: `confirm:{inbound id}` confirms an opt-out, and `closing` is the note sent when the
-recruiter accepts a closed search's closing-note suggestion.
+recruiter accepts a closed search's closing-note suggestion. That suggestion is made only for
+people who replied and are still in conversation; someone who never wrote back gets no note.
 
 Sending is two-phase:
 
@@ -435,7 +443,7 @@ The recruiter's defaults, plus settings that only exist at account level:
   "sequence": [
     {"day": 0, "channel": "email", "label": "Intro"},
     {"day": 3, "channel": "email", "label": "Follow-up"},
-    {"day": 7, "channel": "linkedin", "label": "Note"}
+    {"day": 7, "channel": "linkedin", "label": "Note", "inmail": false}
   ],
   "answers": ["not_now", "question", "opt_out"],
   "handoff": ["asks about pay", "asks about visas or terms", "asks to speak to a person"],
@@ -453,12 +461,23 @@ The recruiter's defaults, plus settings that only exist at account level:
   - `intros`: they approve each person and the first message;
   - `autopilot`: they approve only exceptions.
 - `target` is how many people Parley keeps in outreach for a search.
+- `sequence` is the outreach steps, day 0 first. A `linkedin` step is a connection note (300
+  characters, no subject) unless `inmail` is true, when it's an InMail: a subject of up to 200
+  characters and a message of up to 1,900, LinkedIn's own limits. Only a LinkedIn step can be an
+  InMail, and a step stored before the field existed reads as a note. Parley never sends on
+  LinkedIn: the recruiter copies the note or InMail, sends it there and marks it sent. InMail
+  credits are the recruiter's own on LinkedIn, and Parley doesn't track them.
 - `answers` lists the reply intents Parley may answer alone under `intros` and `autopilot`.
   Interest always becomes a hand-off, and so does anything that matches `handoff`.
 - `credits` is how many provider credits a search may spend (people searched, enriched, emails
   found and verified). A sourcing round that reaches it stops and proposes raising it.
 - Account-level only: `daily_limit`, `quiet_hours`, `exclude`, `footer` and `brief_at`. The daily
   limit and quiet hours belong to the mailbox, so a search can't raise them.
+- `quiet_hours.tz` is also the zone of `brief_at` and of the dates Parley shows. A new account
+  starts in the browser's zone: the web app names it on every request (`X-Time-Zone`, and a
+  `zone` parameter through Google's redirects), and the API uses it only when it creates the
+  `user` row. A zone the web app doesn't offer on Ground rules (Canada and the US), or one Python
+  doesn't know, starts the account on `America/Toronto`. After that only the recruiter changes it.
 
 ### 3.2 `search.rules`
 
@@ -551,18 +570,24 @@ before the field existed reads as a sequence step.
 ### 4.1 Candidate stages
 
 `stage` changes only through `set_stage(candidate, new, actor, why)`, which writes the activity
-row in the same transaction. The allowed moves are unchanged from today:
+row in the same transaction. The allowed moves:
 
 | From | To |
 |---|---|
-| new | approved, skipped, declined |
-| approved | new, skipped, contacted, declined |
-| skipped | new, approved, declined |
-| contacted | replied, interested, handed_off, declined |
-| replied | contacted, interested, handed_off, declined |
-| interested | handed_off, declined |
-| handed_off | declined |
+| new | approved, skipped, declined, bounced |
+| approved | new, skipped, contacted, declined, bounced |
+| skipped | new, approved, declined, bounced |
+| contacted | replied, interested, handed_off, declined, bounced |
+| replied | contacted, interested, handed_off, declined, bounced |
+| interested | handed_off, declined, bounced |
+| handed_off | declined, bounced |
 | declined | none (final) |
+| bounced | none (final) |
+
+`declined` is someone who said no or opted out (or the recruiter put on the never-contact
+list). `bounced` is someone every address of whose bounced or failed verification, so Parley
+can't reach them: it's final like `declined`, but it's its own stage and no count takes it for a
+decline (`api/app/stage.py`, migration `0008`).
 
 Pause is never a stage. It's `candidate.paused_at`, `search.status = 'paused'` or
 `user.paused_at`, and a workflow checks all three before it sends anything.
@@ -610,6 +635,13 @@ The candidate workflow sends only when all of these hold, checked in this order
 - the recruiter, search and candidate are not paused;
 - the person has no `do_not_contact`;
 - their company and none of their email domains are in `exclude`;
+- for a step of a sequence this search hasn't started with them, no other of the recruiter's
+  searches is writing to them (`contacted`, `replied`, `interested` or `handed_off` in a search
+  that isn't closed) or wrote to them in the last 90 days (an email sent or under way, or a
+  reply received). This is `people.elsewhere`, and it runs under the same lock on the
+  recruiter's `user` row as the daily limit, so of two searches sending the same person an
+  intro at once only the first goes; the other's intro is cancelled and the person goes back
+  to `new` in that search (check `elsewhere`);
 - for an email, there's an address that didn't fail verification, and the footer has the
   recruiter's postal address;
 - a follow-up's day in the sequence has come (Send now skips this one);
@@ -649,6 +681,13 @@ The opt-out confirmation (`confirm:{inbound id}`) skips the stage, `do_not_conta
 `exclude` checks: it's the one message that goes to someone on the never-contact list. The
 closing note skips only the closed-search check.
 
+One search at a time holds before the send too: a person another search is writing to, has
+approved or wrote to in the last 90 days isn't proposed or approved by Autopilot in this one,
+approving them by hand is refused with the reason ("Maya is in your Payments search, so Parley
+won't write to them from this one."), and the People list, the people card and the person sheet
+show that reason in place of their next step. Approving someone in one search withdraws the
+open `person` decisions about them in the others.
+
 The daily limit counts `message` rows sent today in the recruiter's time zone. Two candidate
 workflows could pass the check at the same moment, so the count and the move to `sending` happen
 in one transaction that locks the recruiter's `user` row.
@@ -683,7 +722,8 @@ A bounce (`mail.record_bounce`) marks the address it bounced from `invalid`. If 
 another address that isn't invalid, that's all: they stay contactable, their workflow carries on
 and the next email goes to that address (the activity row `person.address_bounced` says so).
 The email that bounced stays as it was. Once every address they have is invalid, the bounce
-puts them on the list as `bounced`. A complaint puts them on the list at once, whatever
+puts them on the list as `bounced` and moves them to the `bounced` stage in every search
+(section 4.1), not `declined`. A complaint puts them on the list at once, whatever
 addresses they have.
 
 ## 5. Files in R2
@@ -799,6 +839,8 @@ to be confirmed (decision 4 in its section 6).
 | Needs you | Open decisions, plus connections with `status = 'failed'` |
 | The search status line | Counts of candidates by stage, and the earliest `next_step.at` |
 | Funnel, reply rate, trends | Counts over `candidate` and `message` |
+| Contacted | At least one sequence message sent to the candidate (`app.stats.contacted`). Today's funnel, the People tabs, a search's pipeline strip and the people card count it the same way, so it includes people who replied or declined since |
+| Handed off | `stage = 'handed_off'`, or an open `handoff` decision while the hand-off waits in Needs you (`app.stats.handed_off`). The decision stays open until the recruiter takes over or marks it handled |
 | Sends today | Sent outbound emails for the recruiter since local midnight, plus attempts under way that started today |
 | The morning brief's facts | Activity since the last brief, and open decisions |
 | Spend against budget | Sums over `activity.data` |

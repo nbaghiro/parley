@@ -92,6 +92,11 @@ each time (section 4, "Signing in").
   `credential` row in `neon_auth.account`, every other session, and the name sign-up chose.
   The owner can set a password with "Forgot password". In production a failure to reach
   `neon_auth` refuses the sign-in (503); elsewhere it's logged and sign-in goes on.
+- **A reset doesn't keep a stranger's sign-up name either.** When the owner resets the password
+  on such an account and then confirms the address with the code, the account is named from
+  its address, in Parley's `user` row and in Neon Auth (`update-user` with the new session), so
+  the stranger's name doesn't come back in the next session's token. If the rename fails, it's
+  logged and sign-in goes on; only Neon's copy of the name stays behind.
 
 Sessions renew while they're used, so a recruiter who opens Parley most days stays signed in.
 Phase 1 records Neon's actual session lifetime and renewal in section 9.
@@ -104,7 +109,7 @@ rewrite of `/api/*` when hosted).
 | Route | What it does | What the API asks Neon |
 |---|---|---|
 | `POST /api/auth/sign-up` `{name, email, password}` | Answers `code` (a code was emailed) or `sign-in` (the address already has an account) | `sign-up/email`; on a known address, `sign-in/email` to tell the cases apart |
-| `POST /api/auth/verify` `{email, code}` | Verifies the address from sign-up and sets `parley_session` | `email-otp/verify-email` (needs sign-in after verification) |
+| `POST /api/auth/verify` `{email, code}` | Verifies the address from sign-up and sets `parley_session`. After a reset on an account Parley has no row for, it also names the account from its address | `email-otp/verify-email` (needs sign-in after verification); after a reset, `update-user` |
 | `POST /api/auth/sign-in` `{email, password}` | Sets `parley_session`. An unverified address answers `verify` and gets a fresh code | `sign-in/email`; on `email_not_confirmed`, `email-otp/send-verification-otp`, type `email-verification` |
 | `POST /api/auth/code` `{email}` | Emails a sign-in code. Answers 202 whatever the address | `email-otp/send-verification-otp`, type `sign-in` |
 | `POST /api/auth/code/sign-in` `{email, code}` | Signs in with the code and sets `parley_session` | `sign-in/email-otp` |
@@ -292,6 +297,7 @@ that it still holds (it needs the neon CLI signed in and network access;
 | `POST sign-out` | the session cookie, body `{}` | `200 {success: true}`; clears `session_token`, `session_data` and `dont_remember`. The old cookie then gets `200 null` from `get-session` |
 | `POST sign-in/social` | `{provider: "google", callbackURL}` | `200 {url, redirect: true}` and two cookies (below) |
 | `POST delete-user` | a fresh session, body `{}` | `404` with an empty body. The endpoint isn't enabled on Neon |
+| `POST update-user` | the session cookie, body `{name}` | From Better Auth's source, not yet recorded on `dev`: `200 {status: true}` and the session cookie set again. An `email` in the body answers `400 EMAIL_CAN_NOT_BE_UPDATED`, and a body with nothing to change `400` |
 
 Every code-checking call allows three wrong codes; the fourth answers
 `403 TOO_MANY_ATTEMPTS` and the code is spent, so a new one has to be sent.

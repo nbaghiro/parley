@@ -41,6 +41,7 @@ DECISION_VERBS = (
     "candidate.skipped",
     "candidate.new",
     "candidate.declined",
+    "candidate.bounced",
     "candidate.handed_off",
     "candidate.restarted",
     "message.approved",
@@ -188,7 +189,7 @@ async def describe(session: AsyncSession, rows: Sequence[Activity]) -> dict[uuid
     declined = {
         (str(person_of[r.candidate_id]), r.created_at)
         for r in rows
-        if r.verb == "candidate.declined" and r.candidate_id in person_of
+        if r.verb in ("candidate.declined", "candidate.bounced") and r.candidate_id in person_of
     }
     titles: dict[uuid.UUID, str] = {}
     if s_ids:
@@ -224,6 +225,7 @@ def _stage_text(row: Activity, name: str, to: str) -> str | None:
         "interested": f"{name} is interested",
         "handed_off": None if you else f"Handed {name} to you",
         "declined": f"Declined {name}" if you else f"{name} declined",
+        "bounced": f"Couldn't reach {name}: every address bounced",
     }
     return words.get(to)
 

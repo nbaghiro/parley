@@ -88,7 +88,7 @@ export function SequenceFields({
             {steps.map((s, i) => (
                 <div
                     key={i}
-                    className="grid grid-cols-[72px_120px_minmax(0,1fr)_32px] items-center gap-2 max-sm:grid-cols-[64px_minmax(0,1fr)_32px]"
+                    className="grid grid-cols-[72px_150px_minmax(0,1fr)_32px] items-center gap-2 max-sm:grid-cols-[64px_minmax(0,1fr)_32px]"
                 >
                     <input
                         aria-label={`Day for step ${String(i + 1)}`}
@@ -104,15 +104,18 @@ export function SequenceFields({
                     <select
                         aria-label={`Channel for step ${String(i + 1)}`}
                         className={small}
-                        value={s.channel}
+                        value={s.channel === "email" ? "email" : s.inmail ? "inmail" : "linkedin"}
                         onChange={(e) => {
+                            const value = e.target.value;
                             set(i, {
-                                channel: e.target.value === "linkedin" ? "linkedin" : "email",
+                                channel: value === "email" ? "email" : "linkedin",
+                                inmail: value === "inmail",
                             });
                         }}
                     >
                         <option value="email">Email</option>
-                        <option value="linkedin">LinkedIn</option>
+                        <option value="linkedin">LinkedIn note</option>
+                        <option value="inmail">LinkedIn InMail</option>
                     </select>
                     <input
                         aria-label={`Label for step ${String(i + 1)}`}
@@ -142,7 +145,12 @@ export function SequenceFields({
                             : -3;
                         onChange([
                             ...steps,
-                            { day: Math.min(60, last + 3), channel: "email", label: "Follow-up" },
+                            {
+                                day: Math.min(60, last + 3),
+                                channel: "email",
+                                label: "Follow-up",
+                                inmail: false,
+                            },
                         ]);
                     }}
                 >
@@ -151,8 +159,8 @@ export function SequenceFields({
                 </Button>
             </div>
             <p className="m-0 text-xs text-mute">
-                A reply stops the steps that are left. LinkedIn steps are drafted for you to send
-                from your own LinkedIn.
+                A reply stops the steps that are left. LinkedIn notes and InMails are drafted for
+                you to send from your own LinkedIn.
             </p>
         </div>
     );
@@ -171,7 +179,12 @@ export function SequenceView({ steps }: { steps: readonly Step[] }) {
                         <Icon name={s.channel === "email" ? "mail" : "linkedin"} size={12} />
                         Day {s.day}
                     </b>
-                    {s.label || (s.channel === "email" ? "Email" : "LinkedIn note")}
+                    {s.label ||
+                        (s.channel === "email"
+                            ? "Email"
+                            : s.inmail
+                              ? "LinkedIn InMail"
+                              : "LinkedIn note")}
                 </li>
             ))}
         </ol>

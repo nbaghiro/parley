@@ -85,6 +85,8 @@ class SearchInput(BaseModel):
     # Signals that arrived and haven't been acted on yet.
     rescore: bool = False
     find_more: bool = False
+    # The stored Find more (`SearchView.more_asked`) the workflow last acted on.
+    more_seen: str | None = None
 
 
 class MailboxInput(BaseModel):
@@ -197,6 +199,9 @@ class SearchView(BaseModel):
     target: int = 20
     # People at the line not yet proposed: kept back at the target, or left after a lost rescore.
     waiting: int = 0
+    # When the recruiter asked for more people, while that ask is still to be answered
+    # (`app.agents.work.pending_more`), so a Find more whose signal was lost still runs.
+    more_asked: str | None = None
 
 
 class SourceIn(BaseModel):

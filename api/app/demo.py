@@ -474,8 +474,8 @@ OUTREACH_PEOPLE = [
         83,
         "elena.petrova@catchall.tallypay.example",
     ),
-    # Approved with an intro waiting, and written to from an earlier search three weeks ago. Her
-    # sheet shows both searches; nothing holds the intro back (no cross-search check is built).
+    # Approved with an intro waiting, and written to from an earlier search four months ago, past
+    # the 90 days before another search may write to her. Her sheet shows both searches.
     Sketch(
         "Ines Moreau",
         "Senior Backend Engineer",
@@ -1194,31 +1194,31 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
     ines = people["Ines Moreau"]
     intro = "Senior Backend Engineer, Payments at Northwind"
 
-    # An earlier search, closed, in which Ines was written to three weeks ago.
+    # An earlier search, closed, in which Ines was written to four months ago.
     earlier = await seed.search(
         "Backend Engineer, Ledger",
         _brief("Backend Engineer", "Northwind", "Toronto", ["Ledger systems", "Python"]),
         "closed",
-        days_ago=40,
+        days_ago=150,
         closed_reason="cancelled",
     )
     seed.plan_turns(
         earlier,
-        ago=timedelta(days=40),
+        ago=timedelta(days=150),
         jd="Backend Engineer at Northwind in Toronto. Ledger systems and Python.",
     )
     ines_person = await session.get(Person, ines.person_id)
     assert ines_person is not None
-    ines_before = await seed.candidate(earlier, ines_person, stage="contacted", days_ago=35)
+    ines_before = await seed.candidate(earlier, ines_person, stage="contacted", days_ago=140)
     await seed.message(
         ines_before,
         "Hi Ines,\n\nI'm hiring a backend engineer for Northwind's ledger team. Would you be "
         "open to a short call?\n\nCasey",
-        days_ago=21,
+        days_ago=120,
         key="step:0",
         subject_line="Backend Engineer, Ledger at Northwind",
     )
-    ines_person.last_contacted_at = _now() - timedelta(days=21)
+    ines_person.last_contacted_at = _now() - timedelta(days=120)
 
     daniel_intro = await seed.message(
         daniel,
@@ -1302,7 +1302,7 @@ async def _seed_outreach(session: AsyncSession, account: Account) -> None:
             timedelta(minutes=50),
         ),
         (
-            "Here's an intro for Ines. You wrote to her from your ledger search three weeks ago.",
+            "Here's an intro for Ines. You wrote to her from your ledger search four months ago.",
             ines_intro,
             timedelta(minutes=40),
         ),

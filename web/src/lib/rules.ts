@@ -82,6 +82,13 @@ export function browserZone(): string | null {
     }
 }
 
+/** The browser's zone when Ground rules offers it, for a new account to start in; null
+    otherwise, so the account starts on the API's default. */
+export function offeredZone(): string | null {
+    const zone = browserZone();
+    return TIME_ZONES.some((z) => z.id === zone) ? zone : null;
+}
+
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function isTime(value: string): boolean {

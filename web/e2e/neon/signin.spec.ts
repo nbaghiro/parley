@@ -315,6 +315,46 @@ test("Continue with Google leaves the page and comes back signed in to the page 
     await expect(page.getByTestId("account-email")).toHaveText(email);
 });
 
+test.describe("in a browser set to Vancouver time", () => {
+    test.use({ timezoneId: "America/Vancouver" });
+
+    test("a new account starts in the browser's time zone, and signing in from another zone keeps it", async ({
+        page,
+        browser,
+    }) => {
+        const email = uniqueEmail("neon.zone");
+        await page.goto("/signup");
+        await page.getByLabel("Name").fill("Dana Cho");
+        await page.getByLabel("Work email").fill(email);
+        await page.getByLabel("Password").fill(PASSWORD);
+        await page.getByRole("button", { name: "Continue", exact: true }).click();
+        await page.getByLabel("Code").fill(CODE);
+        await page.getByRole("button", { name: "Create account" }).click();
+        await expect(todayHeading(page, "Dana Cho")).toBeVisible();
+        await page.goto("/rules");
+        await expect(page.getByLabel("Time zone")).toHaveValue("America/Vancouver");
+
+        const other = await browser.newContext({ baseURL: ORIGIN, timezoneId: "America/Halifax" });
+        const elsewhere = await other.newPage();
+        await elsewhere.goto("/signin?next=%2Frules");
+        await signInWithPassword(elsewhere, email);
+        await expect(elsewhere.getByLabel("Time zone")).toHaveValue("America/Vancouver");
+        await other.close();
+    });
+
+    test("an account Continue with Google creates starts in the browser's time zone", async ({
+        page,
+    }) => {
+        await page.goto("/signin?next=%2Frules");
+        await page.getByRole("button", { name: "Continue with Google" }).click();
+        await page.getByLabel("Email").fill(uniqueEmail("neon.google.zone"));
+        await page.getByLabel("Name").fill("Ari Stone");
+        await page.getByRole("button", { name: "Approve" }).click();
+        await expect(page.getByRole("heading", { name: "Ground rules", level: 1 })).toBeVisible();
+        await expect(page.getByLabel("Time zone")).toHaveValue("America/Vancouver");
+    });
+});
+
 test("cancelling Google comes back to sign in and says so", async ({ page }) => {
     await page.goto("/signin?next=%2Fsettings");
     await page.getByRole("button", { name: "Continue with Google" }).click();

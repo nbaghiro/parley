@@ -126,6 +126,7 @@ async def test_needs_counts_open_decisions_per_search(
         "handed_off": 0,
         "skipped": 0,
         "declined": 0,
+        "bounced": 0,
         "in_outreach": 1,
     }
     assert one["status_line"] == "Running · 1 in outreach · 2 waiting for you"

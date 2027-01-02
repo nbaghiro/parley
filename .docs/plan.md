@@ -44,7 +44,7 @@ sections 12 and 15 still hold.
    `reply` card. The recruiter sends it, edits it, or takes over.
 
 The MVP is done when a recruiter can run that loop on a real role without leaving Parley except
-to send LinkedIn notes.
+to send LinkedIn notes and InMails.
 
 ## 3. Design system
 
@@ -156,8 +156,9 @@ The worker runs the search, candidate, mailbox and day workflows on Temporal
 the candidate's stage still allows the send, nothing is paused, the person isn't on the
 never-contact list or the account's exclusions, the address is usable, the step's day has come,
 sends today are under the daily limit, it's outside quiet hours, and the Gmail connection works.
-A check that a person wasn't contacted from another search in the last 90 days isn't built. Every outbound email gets the
-footer and an unsubscribe link.
+A person is written to from one search at a time: while another search is writing to them, or
+for 90 days after it last did, the send is cancelled and they wait in this search. Every
+outbound email gets the footer and an unsubscribe link.
 
 ## 9. Integrations
 
@@ -347,31 +348,30 @@ The public pages (home, how it works, pricing, security, privacy, terms, contact
 Parley as it will work at launch. Signed-out visitors get the home page at `/`, and anyone can
 open `/how-it-works`, `/pricing`, `/security`, `/privacy`, `/terms` and `/contact`
 (`web/src/screens/marketing/`). They render without waiting on the session and stay in the
-light theme. The company, the plan's price and trial, and the date the legal pages last changed
-live in `web/src/lib/site.ts`; the contact addresses come from `VITE_SUPPORT_EMAIL` and
-`VITE_PRIVACY_EMAIL` at build time. The Privacy Policy and Terms were drafted from what the
-product does. These have to be true before it goes live:
+light theme. The company, the contact addresses (`support@` and `privacy@parleyhq.ai`), the
+plan's price and trial, and the date the legal pages last changed live in `web/src/lib/site.ts`.
+The Privacy Policy and Terms were drafted from what the product does. These have to be true
+before it goes live:
 
 - [ ] Billing with Stripe: the trial clock from sign-up, choosing monthly or annual, pausing
       searches when a trial ends without a plan, cancelling from Settings, renewal and receipts.
 - [x] Deleting an account from Settings. Settings has a Delete account control, and
       `DELETE /api/me` deletes the rows, files and workflows, revokes the Gmail grant and removes
       the Neon Auth user and its sessions ([`data-model.md`](data-model.md) section 6).
-- [ ] The domain, and `VITE_SUPPORT_EMAIL` and `VITE_PRIVACY_EMAIL` pointing at real mailboxes.
+- [ ] The `parleyhq.ai` mailboxes the pages list receiving mail (`deploy.md`, pre-deploy checklist).
 - [ ] A lawyer's review of the Privacy Policy and Terms.
 - [ ] The service providers listed in the Privacy Policy match production (Temporal Cloud and R2
       included; the sign-in email sender is still open).
 - [ ] Google's verification for the Gmail scopes, which needs the privacy page live on the domain.
-- [ ] LinkedIn as an outreach channel. The site, Privacy Policy and Terms say a recruiter connects
-      their own LinkedIn account in Settings and Parley sends the connection requests and messages
-      they approve from it, then reads the replies. Today Parley only drafts a LinkedIn note to copy
-      and send by hand. What the pages promise: Parley never sees or stores the LinkedIn password;
-      the connection is sealed like the Gmail grant; only conversations Parley started are read;
-      sends respect a daily LinkedIn limit, quiet hours and the never-contact list across both
-      channels; disconnecting stops sending and reading at once. Sending from a personal account
-      through an unofficial integration (Unipile and similar) breaches LinkedIn's User Agreement
-      section 8.2 and puts the recruiter's account at risk (`linkedin-channel.md` in the Sourcewell
-      docs), which the Terms now make the recruiter responsible for. Decided by Naib 2026-11-29.
+- [x] LinkedIn as an outreach channel. On 2026-11-29 Naib decided the pages would describe a
+      LinkedIn connection that sends and reads messages. On 2027-01-02 Naib replaced that:
+      connecting a LinkedIn account, and Parley sending and reading LinkedIn messages, wait until
+      LinkedIn's permission and a legal review are in place. Until then LinkedIn is manual.
+      Parley drafts a connection note or an InMail (a step's `inmail` in the sequence), the
+      recruiter copies it, sends it from LinkedIn and marks it sent, and pastes replies in. The
+      site, Security, Privacy and Terms now say so. Sending from a personal account through an unofficial integration
+      (Unipile and similar) breaches LinkedIn's User Agreement section 8.2 and puts the
+      recruiter's account at risk (`linkedin-channel.md` in the Sourcewell docs).
 
 ### Deferred during the build
 

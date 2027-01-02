@@ -27,7 +27,7 @@ describe("validateRules", () => {
         expect(
             validateRules({
                 ...fixtureRules(),
-                sequence: [{ day: 61, channel: "email", label: "" }],
+                sequence: [{ day: 61, channel: "email", label: "", inmail: false }],
             }).sequence,
         ).toBeDefined();
         expect(
@@ -87,8 +87,8 @@ describe("helpers", () => {
             ...fixtureRules(),
             handoff: [" asks about pay ", "Asks about pay", "", "wants to reschedule"],
             sequence: [
-                { day: 4, channel: "email", label: " Follow-up " },
-                { day: 0, channel: "email", label: "Intro" },
+                { day: 4, channel: "email", label: " Follow-up ", inmail: false },
+                { day: 0, channel: "email", label: "Intro", inmail: false },
             ],
             exclude: { companies: [" Acme ", "acme", ""], domains: ["Acme.com", "acme.com "] },
             footer: { name: " Avery ", address: " 1 Main St " },
@@ -120,7 +120,9 @@ describe("helpers", () => {
 
     it("summarises a sequence", () => {
         expect(sequenceSummary(fixtureRules().sequence)).toBe("3 steps over 7 days");
-        expect(sequenceSummary([{ day: 0, channel: "email", label: "" }])).toBe("1 step on day 0");
+        expect(sequenceSummary([{ day: 0, channel: "email", label: "", inmail: false }])).toBe(
+            "1 step on day 0",
+        );
         expect(sequenceSummary([])).toBe("No steps yet");
     });
 });

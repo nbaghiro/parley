@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import checks, decisions, drafts, sending
 from app import outreach as steps
 from app.providers.fake_outreach import FakeGmail
-from app.refusals import ActionRefused
-from app.shapes import Exclude, Footer, NextStep, QuietHours
+from app.refusals import ActionRefused, BadArgs
+from app.shapes import Exclude, Footer, NextStep, QuietHours, Step
 from app.signals import RecordingClient
 from app.status import when
 from app.tables import Activity, Decision, Message, User
@@ -277,6 +277,70 @@ async def test_a_linkedin_note_is_marked_sent_by_the_recruiter(
     assert c.stage == "contacted"
 
 
+async def test_an_inmail_step_is_drafted_with_a_subject_and_edited_within_linkedin_limits(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup = await outreach.ready(
+        session,
+        make_user,
+        sequence=[Step(day=0, channel="linkedin", label="InMail", inmail=True)],
+    )
+    sign_in(client, setup.user)
+    c = await outreach.candidate(session, setup, email=None)
+    person = await outreach.person_of(session, c)
+    with pytest.raises(BadArgs, match="Add a subject line for the InMail"):
+        await drafts.draft_step(
+            session,
+            setup.user,
+            setup.search,
+            c,
+            person,
+            channel="linkedin",
+            subject_line="",
+            body="Hi Maya",
+        )
+    inmail = await drafts.draft_step(
+        session,
+        setup.user,
+        setup.search,
+        c,
+        person,
+        channel="linkedin",
+        subject_line="Payments role at Lumen",
+        body="Hi Maya, " + "a longer note than a connection request allows. " * 10,
+    )
+    assert await drafts.gate(session, setup.user, setup.search, c, person, inmail) is not None
+    await session.commit()
+    key = f"draft:message:{inmail.id}"
+    shown = await card(client, key)
+    assert (shown["channel"], shown["inmail"], shown["subject"]) == (
+        "linkedin",
+        True,
+        "Payments role at Lumen",
+    )
+    r = await client.post(
+        "/api/act", json={"verb": "edit", "ref": key, "args": {"body": "x" * 1_901}}
+    )
+    assert r.status_code == 422
+    assert "InMails are limited to 1,900 characters" in r.text
+    r = await client.post(
+        "/api/act", json={"verb": "edit", "ref": key, "args": {"subject": "Still hiring"}}
+    )
+    assert r.status_code == 200
+    assert (await card(client, key))["subject"] == "Still hiring"
+    r = await client.post("/api/act", json={"verb": "mark_sent", "ref": key})
+    assert r.json()["status"] == "sent"
+    await session.refresh(c)
+    assert c.stage == "contacted"
+    moved = await session.scalar(
+        select(Activity).where(
+            Activity.candidate_id == c.id, Activity.verb == "candidate.contacted"
+        )
+    )
+    assert moved is not None
+    assert moved.data["why"] == "Sent a LinkedIn InMail"
+
+
 async def test_two_phase_send(session: AsyncSession, make_user: MakeUser) -> None:
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)
@@ -396,7 +460,7 @@ async def test_the_closing_note_is_still_held_to_the_exclusions(
     assert FakeGmail.sent == []
 
 
-async def test_accepting_the_closing_note_leaves_out_excluded_people(
+async def test_accepting_the_closing_note_leaves_out_excluded_people_and_people_who_never_replied(
     client: AsyncClient, session: AsyncSession, make_user: MakeUser
 ) -> None:
     setup = await outreach.ready(session, make_user, exclude=Exclude(companies=["Fernpay"]))
@@ -404,6 +468,12 @@ async def test_accepting_the_closing_note_leaves_out_excluded_people(
     maya = await outreach.candidate(session, setup, stage="replied")
     nina = await outreach.candidate(
         session, setup, name="Nina Volkova", company="Fernpay", stage="replied"
+    )
+    for c in (maya, nina):
+        await outreach.reply(session, setup, c)
+    # Emailed and never wrote back: the sequence stopping is all they hear.
+    await outreach.candidate(
+        session, setup, name="Dan Ray", company="Brightledger", stage="contacted"
     )
     setup.search.status = "closed"
     setup.search.closed_reason = "filled"

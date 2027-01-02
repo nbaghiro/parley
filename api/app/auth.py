@@ -58,6 +58,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,7 +70,7 @@ from app.db import Session
 from app.errors import problem
 from app.observability import set_user
 from app.settings import get_settings
-from app.shapes import Footer, Rules
+from app.shapes import Footer, QuietHours, Rules
 from app.tables import User
 
 ALGORITHM = "EdDSA"
@@ -323,10 +324,27 @@ async def verify_token(token: str) -> Claims:
     )
 
 
-async def provision(session: AsyncSession, claims: Claims) -> User:
-    """The `user` row for these claims, created on the first request. Two first requests in
-    parallel both land on the same row. Raises `InvalidToken` rather than make a row for an
-    account that is being deleted or was just deleted (`SessionCache.retire_sub`)."""
+# The web app names the browser's IANA time zone on every request, so a new account starts in
+# it rather than in `QuietHours`' default.
+ZONE_HEADER = "x-time-zone"
+
+
+def starting_hours(zone: str | None) -> QuietHours:
+    """A new account's quiet hours: the default hours in the browser's zone, or the default
+    zone when the browser named none or one Python doesn't know."""
+    if zone and len(zone) <= 64:
+        try:
+            return QuietHours(tz=zone)
+        except ValidationError:
+            pass
+    return QuietHours()
+
+
+async def provision(session: AsyncSession, claims: Claims, zone: str | None = None) -> User:
+    """The `user` row for these claims, created on the first request, in the browser's time
+    `zone`. Two first requests in parallel both land on the same row. Raises `InvalidToken`
+    rather than make a row for an account that is being deleted or was just deleted
+    (`SessionCache.retire_sub`). An existing row's zone is never changed here."""
     user = await session.scalar(select(User).where(User.auth_id == claims.sub))
     if user is None:
         if sessions.retired(claims.sub):
@@ -338,7 +356,7 @@ async def provision(session: AsyncSession, claims: Claims) -> User:
                 email=claims.email,
                 name=claims.name,
                 image=claims.image,
-                rules=Rules(footer=Footer(name=claims.name)),
+                rules=Rules(footer=Footer(name=claims.name), quiet_hours=starting_hours(zone)),
             )
             .on_conflict_do_nothing(index_elements=[User.auth_id])
             .returning(User.id)
@@ -618,7 +636,7 @@ async def current_user(request: Request, session: Session) -> User:
     """FastAPI dependency: the signed-in recruiter, or a 401."""
     try:
         claims = await identify(request)
-        user = await provision(session, claims)
+        user = await provision(session, claims, request.headers.get(ZONE_HEADER))
     except InvalidToken:
         raise problem(
             401, "unauthenticated", "Please sign in to continue.", headers=_CHALLENGE

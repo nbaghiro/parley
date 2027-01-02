@@ -12,6 +12,7 @@
 
 import { publicApi } from "@/lib/api/client";
 import { ApiError, describeError, errorCode, send, unwrap } from "@/lib/api/http";
+import { offeredZone } from "@/lib/rules";
 
 import { AuthFailure, type NeonAuthClient, type SignInNext } from "./types";
 
@@ -113,7 +114,10 @@ export function createNeonAuth(): NeonAuthClient {
             // A full page load: the API sends the browser on to Google by way of Neon, and its
             // callback comes back to `returnTo`, or to /signin?error=... when it can't. `origin`
             // brings Google back to this origin when the API allows it, where the cookies are.
+            // `zone` is the browser's time zone, for an account Google creates.
             const query = new URLSearchParams({ return: returnTo, origin: window.location.origin });
+            const zone = offeredZone();
+            if (zone) query.set("zone", zone);
             window.location.assign(`/api/auth/google?${query.toString()}`);
             return Promise.resolve();
         },

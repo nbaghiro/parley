@@ -15,6 +15,7 @@ const STAGE_ORDER: readonly Stage[] = [
     "handed_off",
     "skipped",
     "declined",
+    "bounced",
 ];
 
 export const FILTER_LABELS: Record<StageFilter, string> = {
@@ -27,11 +28,12 @@ export const FILTER_LABELS: Record<StageFilter, string> = {
     handed_off: "Handed off",
     skipped: "Skipped",
     declined: "Declined",
+    bounced: "Bounced",
 };
 
 /** The pipeline strip on a search's header: label, count key and the filter it opens. */
 export const PIPELINE_STRIP: readonly {
-    key: "found" | Exclude<Stage, "new" | "skipped" | "declined">;
+    key: "found" | Exclude<Stage, "new" | "skipped" | "declined" | "bounced">;
     label: string;
     filter: StageFilter;
 }[] = [

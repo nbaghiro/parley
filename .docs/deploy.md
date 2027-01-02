@@ -81,6 +81,60 @@ the app its publishing status is Testing (`.docs/connections.md`). Two things fo
   production". Unverified, that shows Google's warning screen and keeps the 100-user cap, but
   the tokens stop expiring after a week.
 
+### Sign-in under Parley's name
+
+Neon Auth starts with two shared pieces: Google sign-in runs on Neon's Google OAuth client, so
+Google's consent screen names Neon, and sign-up codes, sign-in codes and password resets come
+from Neon's shared sender (`auth@mail.myneon.app`). Replace both before testers sign up
+(`.docs/neon-auth-plan.md`, decisions D4 and D5). The steps follow Neon's
+[Set up OAuth](https://neon.com/docs/auth/guides/setup-oauth) and
+[production checklist](https://neon.com/docs/auth/production-checklist) pages as of
+2027-01-02; check them again, since menu names change.
+
+**Google OAuth client for sign-in.**
+
+1. In the Google Cloud project that holds the Gmail OAuth client, open the OAuth consent screen
+   (Google Auth Platform) and set the app name to Parley, a support email on `parleyhq.ai`,
+   the developer contact email and `parleyhq.ai` under authorised domains. The consent screen
+   belongs to the project, so the Gmail connection shows the same name. Sign-in asks only for
+   `openid`, `email` and `profile`, which Google doesn't treat as sensitive.
+2. Create a new OAuth client of type Web application for sign-in, separate from the Gmail one.
+   Its authorised redirect URI is the branch's Neon Auth URL followed by `/callback/google`,
+   with no other slash between them. For `main` that is `NEON_AUTH_URL` in `render.yaml` plus
+   `/callback/google`. Every Neon branch has its own auth URL, so a branch that needs Google
+   sign-in needs its own redirect URI here. Add the web origins as JavaScript origins only if
+   Google asks for them. Copy the client ID and secret.
+3. In the Neon Console, open the project, select `main` and go to its Auth settings. Neon can't
+   switch the shared Google provider to your own keys in place: remove Google from the provider
+   list, then choose Add OAuth provider, pick Google and enter the client ID and secret. The
+   dialog shows the exact callback URL; if it differs from the one in step 2, register the
+   dialog's. Google sign-in fails between removing and adding, so do both together. Neon's CLI
+   can update it in place instead (`neon neon-auth oauth-provider update --provider-id google
+   --oauth-client-id ... --oauth-client-secret ...`), and `neon neon-auth oauth-provider list`
+   then shows the provider as `standard` rather than `shared`.
+4. Sign in with Google on `https://parleyhq.ai` and check that the consent screen says Parley.
+   `.docs/neon-auth-plan.md` section 9, note 7, records that the redirect URI for our own
+   client hadn't been confirmed by a real sign-in; this step confirms it.
+
+**Email sender on `parleyhq.ai`.**
+
+1. In Resend (the provider chosen in D5), add the sending domain. Resend recommends a subdomain
+   so its reputation stays separate from `parleyhq.ai`'s own mail, for example
+   `mail.parleyhq.ai`. Copy the DKIM and SPF records from the domain's Records tab into the DNS
+   exactly as Resend generates them: TXT records and an MX record on the Return-Path subdomain
+   (`send.` by default). If the DNS is on Cloudflare, leave any CNAME record unproxied (DNS
+   only), or verification won't finish. Once the domain verifies, add a DMARC TXT record at
+   `_dmarc.parleyhq.ai`.
+2. Create a Resend API key that can only send.
+3. In the Neon Console, in `main`'s Auth settings (the production checklist calls the page
+   Better Auth), choose the custom SMTP provider and enter host `smtp.resend.com`, port 465 or
+   587, username `resend`, the API key as the password, a sender on the verified domain (for
+   example `auth@mail.parleyhq.ai`) and Parley as the sender name. Save.
+4. Send a test with `neon neon-auth config email-provider test --recipient-email <you>`, then
+   sign up with a new address and request a password reset, and check both emails arrive from
+   the new sender and pass SPF and DKIM. A custom sender changes the address but keeps Neon's
+   default email templates.
+
 ## Deploy order
 
 Only `parley-api` runs the migrations, as its pre-deploy command. Render deploys the two
@@ -137,21 +191,25 @@ the repository, so nothing here can check it.
    authorised redirect URI, and so is the onrender.com web origin's `/connect/gmail` if testers
    may use it. The Gmail API is enabled. Every tester's Google address is a test user, or the app
    is "In production" (see Gmail while the Google app is in Testing).
-7. **Neon Auth on `main`.** The Google sign-in provider is configured. A custom SMTP sender is
-   optional; without it sign-up codes come from Neon's shared sender.
-8. **Cloudflare R2.** The `parley` bucket exists and the key is scoped to it with read, write
+7. **Neon Auth on `main`.** Google sign-in uses Parley's own OAuth client, and codes and resets
+   come from the custom sender on `parleyhq.ai` (Sign-in under Parley's name). Neon's shared
+   client and shared sender are gone.
+8. **The `parleyhq.ai` mailboxes.** `support@parleyhq.ai` and `privacy@parleyhq.ai`, which the
+   public pages list (`web/src/lib/site.ts`), receive mail, as mailboxes or forwarding to one
+   someone reads. Send a test message to each.
+9. **Cloudflare R2.** The `parley` bucket exists and the key is scoped to it with read, write
    and delete.
-9. **People Data Labs, MillionVerifier, Findymail, Anthropic.** Each key is a live key with
-   credit and a spend limit.
-10. **After the deploy.** The API's pre-deploy log shows `alembic upgrade head` reaching 0007,
+10. **People Data Labs, MillionVerifier, Findymail, Anthropic.** Each key is a live key with
+    credit and a spend limit.
+11. **After the deploy.** The API's pre-deploy log shows `alembic upgrade head` reaching 0007,
     and the worker logs "worker started on parley". `curl https://parleyhq.ai/api/health`
     answers 200 with `"database":"ok"`, and `curl -sI https://parleyhq.ai/` shows the
     Strict-Transport-Security and Content-Security-Policy headers. Run
     `make hosted-check URL=https://parleyhq.ai`. Check that `CF-Connecting-IP` reaches the API
     through the rewrite (Before and after a deploy, step 3). Sign in once by code and once with Google, connect a
     Gmail, send one email to yourself, then use its unsubscribe link and the one-click header.
-11. **Testers.** Send them `https://parleyhq.ai`. The onrender.com address works for sign-in and
-    Gmail only while it's trusted in Neon Auth and registered on the OAuth client.
+12. **Testers.** Send them `https://parleyhq.ai`. The onrender.com address works for sign-in and
+    Gmail only while it's trusted in Neon Auth and registered on both OAuth clients.
 
 ## Recovery
 

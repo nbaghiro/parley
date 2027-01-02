@@ -11,6 +11,7 @@ import {
     openAs,
     personSheet,
     sentTo,
+    sidebar,
     type InboxKind,
     finished,
     waitForCandidate,
@@ -19,8 +20,9 @@ import {
 /* A bounce or a spam complaint about an email Parley sent: the fake Gmail drops a delivery
    report or an abuse report into the recruiter's mailbox (POST /api/dev/gmail/inbox), the
    mailbox is read, and app/mail.py's record_bounce puts the person on the never-contact list.
-   That declines them and stops their follow-ups. The recruiter sees why on Ground rules' Never
-   contact and on the person sheet. A bounce is matched even when Gmail files it off the
+   That stops their follow-ups and ends them in the search: a complaint as Declined, a bounce
+   as Bounced, which no count takes for a decline. The recruiter sees why on Ground rules' Never
+   contact, on People and on the person sheet. A bounce is matched even when Gmail files it off the
    thread and only its References header names the email. */
 
 const CASES: {
@@ -28,18 +30,24 @@ const CASES: {
     reason: string;
     label: string;
     line: string;
+    stage: "bounced" | "declined";
+    tab: string;
 }[] = [
     {
         kind: "bounce",
         reason: "bounced",
         label: "Bounced",
         line: "Their address bounced. Parley won't email them again.",
+        stage: "bounced",
+        tab: "Bounced",
     },
     {
         kind: "complaint",
         reason: "complained",
         label: "Marked as spam",
         line: "Marked an email as spam. Parley won't contact them again.",
+        stage: "declined",
+        tab: "Declined",
     },
 ];
 
@@ -63,15 +71,25 @@ for (const c of CASES) {
         expect(list.find((n) => n.person_id === personId)?.reason).toBe(c.reason);
         const row = await candidateRow(request, account, search.id, candidateId);
         expect(row.do_not_contact).toBe(c.reason);
-        expect(row.stage).toBe("declined");
+        expect(row.stage).toBe(c.stage);
 
         await openAs(page, account, "/rules");
         const never = page.getByRole("region", { name: "Never contact" });
         const entry = never.getByRole("listitem").filter({ hasText: name });
         await expect(entry).toContainText(c.label);
 
-        await page.goto(`/people?candidate=${candidateId}`);
-        await expect(personSheet(page).getByTestId("next-step")).toContainText(c.line);
+        await sidebar(page).getByRole("link", { name: "People", exact: true }).click();
+        const tabs = page.getByRole("tablist", { name: "Stages" });
+        await expect(tabs.getByRole("tab", { name: new RegExp(`^${c.tab}`) })).toContainText("1");
+        const other = c.stage === "bounced" ? "Declined" : "Bounced";
+        await expect(tabs.getByRole("tab", { name: new RegExp(`^${other}`) })).toHaveCount(0);
+        await tabs.getByRole("tab", { name: new RegExp(`^${c.tab}`) }).click();
+        const people = page.getByRole("list", { name: "People" });
+        await expect(people.getByRole("listitem")).toHaveCount(1);
+        await people.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+        const sheet = personSheet(page);
+        await expect(sheet.getByTestId("next-step")).toContainText(c.line);
+        await expect(sheet).toContainText(c.tab);
 
         await waitForCandidate(
             request,

@@ -96,6 +96,11 @@ def is_final_note(message: Message) -> bool:
     return is_confirmation(message) or is_closing(message)
 
 
+def is_inmail(message: Message) -> bool:
+    """A LinkedIn InMail: the only LinkedIn message with a subject."""
+    return message.channel == "linkedin" and message.subject is not None
+
+
 def steps_only() -> ColumnElement[bool]:
     return Message.key.like(f"{STEP_PREFIX}%")
 
@@ -147,6 +152,7 @@ class StepInfo:
     day: int
     channel: Channel
     label: str
+    inmail: bool = False
 
 
 def sequence_day(days: int) -> timedelta:
@@ -160,7 +166,7 @@ def step_info(sequence: list[Step], number: int) -> StepInfo | None:
         return None
     step = sequence[number]
     label = step.label.strip() or ("Intro" if number == 0 else "Follow-up")
-    return StepInfo(number, len(sequence), step.day, step.channel, label)
+    return StepInfo(number, len(sequence), step.day, step.channel, label, step.inmail)
 
 
 def label_of(message: Message, sequence: list[Step]) -> str:

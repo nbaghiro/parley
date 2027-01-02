@@ -22,6 +22,8 @@ import { Popover } from "radix-ui";
 
 import { ThreadCard } from "@/cards/registry";
 import { CardEventsContext, type CardEvents } from "@/cards/types";
+import type { Me } from "@/lib/api/endpoints";
+import { listConnections } from "@/lib/api/gmail";
 import { describeError } from "@/lib/api/http";
 import { cardStore } from "@/lib/cards";
 import { todayQuestion } from "@/lib/format";
@@ -34,7 +36,9 @@ import {
     dayLine,
     noSummaryLine,
     promptCards,
+    setupSteps,
     statsCardFor,
+    type SetupStep,
     todayMode,
     useToday,
 } from "@/lib/today";
@@ -44,9 +48,11 @@ import { Prose } from "@/thread/Prose";
 import { Thread } from "@/thread/Thread";
 import { useConversation } from "@/thread/useConversation";
 import { Button } from "@/ui/Button";
+import { Card, CardHeader } from "@/ui/Card";
 import { Icon } from "@/ui/Icon";
 import { Link } from "@/ui/Link";
 import { TopBar } from "@/ui/TopBar";
+import { cx } from "@/ui/cx";
 
 /** How often the Today thread is read again for the morning summary and other posts. */
 const TODAY_POLL_MS = 10_000;
@@ -93,6 +99,11 @@ export function Today({ now: fixedNow }: { now?: Date }) {
     });
 
     const now = fixedNow ?? new Date();
+    const connections = useConnections(me.connections);
+    const setup =
+        searches.status === "ready"
+            ? setupSteps({ connections, rules: me.rules }, searches.searches)
+            : null;
     const today = todayLoad.status === "ready" ? todayLoad.today : null;
     const mode = todayMode(
         Boolean(today?.started) || startedHere,
@@ -278,6 +289,8 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                             placeholder="Describe a role, ask about a search, or give an instruction"
                         />
 
+                        {setup ? <SetupChecklist steps={setup} /> : null}
+
                         {todayLoad.status !== "loading" ? (
                             <div className="mt-[22px]">
                                 {promptCards(summary, me.user.id).map((c) => (
@@ -349,6 +362,73 @@ export function Today({ now: fixedNow }: { now?: Date }) {
                 </div>
             )}
         </CardEventsContext.Provider>
+    );
+}
+
+/** The recruiter's connections, read again on arrival: Gmail connected from Settings since the
+    session was read isn't in `me` yet. */
+function useConnections(initial: Me["connections"]): Me["connections"] {
+    const [connections, setConnections] = useState(initial);
+    useEffect(() => {
+        let live = true;
+        listConnections().then(
+            (rows) => {
+                if (live) setConnections(rows);
+            },
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, []);
+    return connections;
+}
+
+/** What a new account needs before Parley can send, each step ticked off once it's done and
+    linking to where it's done. Today leaves it out once every step is done. */
+function SetupChecklist({ steps }: { steps: SetupStep[] }) {
+    const done = steps.filter((s) => s.done).length;
+    return (
+        <Card label="Get set up" className="mt-[22px]">
+            <CardHeader
+                icon={<Icon name="sparkle" size={14} />}
+                title="Get set up"
+                sub={`${String(done)} of ${String(steps.length)} done`}
+            />
+            <ul className="m-0 list-none border-t border-line p-0">
+                {steps.map((step) => (
+                    <li
+                        key={step.key}
+                        className="flex items-start gap-3 border-b border-line px-4 py-3 last:border-b-0"
+                    >
+                        <span
+                            aria-hidden="true"
+                            className={cx(
+                                "mt-px flex size-[18px] shrink-0 items-center justify-center rounded-full border",
+                                step.done
+                                    ? "border-good bg-good text-card"
+                                    : "border-line2 bg-card text-transparent",
+                            )}
+                        >
+                            <Icon name="check" size={11} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                            <Link
+                                to={step.to}
+                                className={cx(
+                                    "text-[14px] font-medium no-underline hover:underline",
+                                    step.done ? "text-mute line-through" : "text-ink",
+                                )}
+                            >
+                                {step.title}
+                            </Link>
+                            <span className="sr-only">{step.done ? ", done" : ", to do"}</span>
+                            <p className="m-0 mt-0.5 text-[13px] text-mute">{step.detail}</p>
+                        </div>
+                    </li>
+                ))}
+            </ul>
+        </Card>
     );
 }
 

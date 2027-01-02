@@ -414,8 +414,9 @@ What the tests hold the code to, and where it differs from the plan:
   retries included, each workflow's signals in the order they were queued, and a send still
   going after a minute is logged and dropped. A waiting workflow finds a dropped change at its
   next re-read of Postgres (`RECHECK`, six hours), and reconcile, hourly in the worker, starts a
-  workflow whose start was dropped. A dropped `send_now` or `rules_changed` loses its meaning:
-  the send goes at its usual time. The plan expected delivery once Temporal is back; the test
+  workflow whose start was dropped and wakes a search whose Find more was dropped (the request
+  is stored with the search, so the round still runs, once). A dropped `send_now` or
+  `rules_changed` loses its meaning: the send goes at its usual time. The plan expected delivery once Temporal is back; the test
   asserts what the code does.
 - **A raised credit allowance isn't a workflow signal.** `searches.set_rules` restarts approved
   people's sequences and signals `rules_changed` to the search.
@@ -555,16 +556,21 @@ for Neon Auth (every code is 000000), not Neon itself. Real Neon Auth is checked
 | Code sign-in | `neon/signin.spec.ts` "a recruiter signs in with an emailed code instead, after a wrong one" and the two tests after it | `test_sign_in.py` test_sign_in_with_a_code | 6 |
 | Password reset | `neon/signin.spec.ts` "Forgot password sets a new one with a code and signs in, and the old password stops working" | `test_sign_in.py` test_a_reset_signs_in_and_ends_the_other_sessions (a second browser signed out is integration only) | 6 |
 | Google | `neon/signin.spec.ts` "Continue with Google leaves the page and comes back signed in to the page asked for", "cancelling Google comes back to sign in and says so" | `test_sign_in.py` Google tests; real Google is never exercised | 6 |
+| A new account's time zone | `neon/signin.spec.ts` "a new account starts in the browser's time zone, and signing in from another zone keeps it", "an account Continue with Google creates starts in the browser's time zone" | `test_sign_in.py` test_a_new_account_takes_the_browsers_time_zone_and_keeps_it (an unknown zone falls back), test_google_brings_the_browsers_time_zone_through_the_redirects; `lib/auth/neon.test.ts` (a zone Ground rules doesn't offer isn't sent) | 6 |
+| A stranger's sign-up name after the owner's reset | No screen shows Neon's copy of the name, so this is API only | `test_sign_in.py` test_a_strangers_sign_up_name_doesnt_survive_the_owners_password_reset (stand-in), test_neon_renames_a_strangers_sign_up_after_the_owners_reset (Better Auth's `update-user` on the Neon fake) | 2 |
 | Sign-out and sessions | `neon/signin.spec.ts` "signing out ends the session, so a reload stays signed out"; `auth.spec.ts` "a session survives a reload, and signing out ends it"; `settings.spec.ts` "signing out from Settings returns to sign in"; `session.spec.ts` | `test_sign_in.py` | 6 |
 | Delete account | `neon/signin.spec.ts` "deleting the account from Settings signs out, and the password no longer signs in"; `hosted/smoke.spec.ts` | `integration/test_me.py` test_deleting_the_account_removes_everything_and_stops_its_workflows; `workflows/test_resilience.py` (a deleted account) | 6, 8 |
 
 ### First run
 
-There is no guided first run. The postal address and Gmail are on Settings, quiet hours and the
-daily limit on Ground rules, and Today greets a new recruiter with nothing waiting.
+Today greets a new recruiter with a setup checklist under the composer: Connect Gmail, Add a
+postal address and Start a search. Each step links to where it's done (Settings' Email and Email
+footer sections, New search, or the plan of a drafted search), ticks off once it's done, and the
+checklist goes once all three are. Quiet hours and the daily limit are on Ground rules.
 
 | Flow | Spec and test | Lower tiers | Tier |
 |---|---|---|---|
+| The setup checklist on Today | `today.spec.ts` "a new account's Today lists what's left to set up, ticks each step off, and goes once they're all done" | | 6 |
 | Postal address in the footer, and the send gate without one | `journey.spec.ts` "a new recruiter goes from a pasted description to a sent intro and a hand-off" (the intro can't be approved and says to add the address in Settings; adding it there lets it go, with the address in the email); `settings.spec.ts` "the footer and the summary time save, and Ground rules' fields are left as they were" | `integration/test_outreach.py` test_an_email_waits_for_a_postal_address_in_the_footer | 6 |
 | Gmail: connect, disconnect, reconnect | `gmail.spec.ts` (18 tests, including "a new recruiter connects Gmail and comes back to Settings with it connected"); `rules.spec.ts` "Gmail that stops working shows in Needs you with Reconnect, which connects it again"; `journey.spec.ts` | `integration/test_gmail.py`; `workflows/test_mailbox.py` | 6 (fake Gmail) |
 
@@ -592,8 +598,9 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Editing a drafted answer before it goes | `autonomy.spec.ts` (the answer is edited on its reply card, and the edited text is what's sent) | `integration/test_replies.py` | 6 |
 | Follow-ups stop on a reply | `replies.spec.ts` "a question the brief answers, found by the mailbox poll, is answered alone once, and the follow-up never goes" (it watches well past the follow-up's day); `bounces.spec.ts` for a bounce or a complaint | `workflows/test_candidate.py` test_a_reply_stops_the_follow_ups_and_an_opt_out_ends_it; `test_replies.py` test_a_reply_stops_the_follow_ups | 6 |
 | Unsubscribe: an opt-out reply, the link and the public page | `replies.spec.ts` "an opt-out puts the person on the never-contact list, confirms it once, and nothing more goes to them"; `unsubscribe.spec.ts` (all four) | `unit/test_checks.py` test_unsubscribe_tokens_are_signed | 6 |
-| A bounce or a spam complaint | `bounces.spec.ts` "a bounce puts the person on Never contact as Bounced, and the follow-up never goes", "a complaint puts the person on Never contact as Marked as spam, and the follow-up never goes" | `workflows/test_mailbox.py` test_a_bounce_stops_contact; `test_replies.py` test_the_mailbox_records_a_reply_once_and_a_bounce; `unit/test_mail.py` | 6 |
+| A bounce or a spam complaint (a bounce ends them as Bounced, a complaint as Declined, each under its own People tab) | `bounces.spec.ts` "a bounce puts the person on Never contact as Bounced, and the follow-up never goes", "a complaint puts the person on Never contact as Marked as spam, and the follow-up never goes" | `workflows/test_mailbox.py` test_a_bounce_stops_contact; `test_replies.py` test_the_mailbox_records_a_reply_once_and_a_bounce; `unit/test_mail.py` | 6 |
 | LinkedIn steps and replies | `handover.spec.ts` "a LinkedIn step waits for the recruiter: Copy and open puts the note on the clipboard and opens the profile, I sent it records it, and a LinkedIn reply is answered and marked sent there" | `workflows/test_candidate.py` test_a_linkedin_step_always_waits_for_the_recruiter; `test_replies.py` test_a_linkedin_reply_is_pasted_in | 6 |
+| LinkedIn InMail steps | `handover.spec.ts` "an InMail chosen for a step on the plan card is drafted with a subject, refused past LinkedIn's limit, copied a part at a time from the person sheet and marked sent onto the timeline"; `rules.spec.ts` chooses one in Ground rules | `test_outreach.py` test_an_inmail_step_is_drafted_with_a_subject_and_edited_within_linkedin_limits; `unit/test_checks.py` test_check_text_holds_an_inmail_to_linkedin_limits | 6 |
 
 ### Every day
 
@@ -601,10 +608,12 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 |---|---|---|---|
 | Today: the morning brief, the digest and fit-line suggestions | `today.spec.ts` (eight tests); `shell.spec.ts` "Today greets a new recruiter with nothing waiting", "Today and the sidebar show an active recruiter's searches and what needs them" | `workflows/test_day.py`; `integration/test_today.py`; the schedule is a unit test | 6 (the day run is started through `/api/dev/day`) |
 | Limits: quiet hours, the daily limit | `limits.spec.ts` (six tests) | `workflows/test_candidate.py`; `test_settings.py` | 6 |
-| Pause and resume (a person, a search, everything), and closing a search | `pause.spec.ts` (ten tests); `temporal.spec.ts` (Disconnect, Pause and a plan edit while Temporal is slow); `chat.spec.ts` "from Today, pausing the design search pauses it and says so in its own thread" | `workflows/test_candidate.py`, `test_search.py`, `test_resilience.py` | 6 |
+| Pause and resume (a person, a search, everything), and closing a search (Activity says why it closed; the closing note goes only to people who replied) | `pause.spec.ts` (twelve tests, "accepting the closing note sends it once to each person who replied, leaving out a person you paused and people who never wrote back" among them); `temporal.spec.ts` (Disconnect, Pause and a plan edit while Temporal is slow); `chat.spec.ts` "from Today, pausing the design search pauses it and says so in its own thread" | `workflows/test_candidate.py`, `test_search.py`, `test_resilience.py` | 6 |
 | Imports: CSV, PDF, pasted profiles and URLs | `imports.spec.ts` (21 tests) | `unit/test_imports.py`, `test_extract.py`; `integration/test_files.py` | 6 |
 | People, the person sheet, Activity | `people.spec.ts` (eight tests); `rules.spec.ts` "recent decisions list what the recruiter approved and skipped" | `integration/test_people.py`, `test_decisions_api.py` | 6 |
 | Chat with the agent | `chat.spec.ts`, `conversation.spec.ts`; `responsive.spec.ts` "Today on a phone: the question fits, and the composer sends" | `integration/test_chat*.py`, `test_turns.py`; `api/tests/agents` | 6 |
+| Send now from chat | `chat.spec.ts` "asking chat to send the follow-up now sends it, as Send now on the sheet does", "asking chat to send now at the daily limit says when it goes and sends nothing" | `unit/test_registry.py` | 6 |
+| Contacted and Handed off mean the same on Today, People and a search's pipeline | `handover.spec.ts` "a waiting hand-off counts as Handed off on Today, People and the search, and someone who replied still counts as Contacted"; `people.spec.ts` and `search.spec.ts` for the Contacted tab and strip | `integration/test_people.py` test_contacted_counts_everyone_emailed_and_handed_off_counts_a_waiting_hand_off | 6 |
 
 ### Settings and rules
 
@@ -615,6 +624,8 @@ daily limit on Ground rules, and Today greets a new recruiter with nothing waiti
 | Approve intros | `outreach.spec.ts`, `needs.spec.ts`, `journey.spec.ts` | `test_outreach.py` test_the_gate_by_autonomy | 6 |
 | Review everything | `autonomy.spec.ts` "under Review everything the intro, the follow-up and the answer to a reply each wait for the recruiter; an edited answer is what goes" | `workflows/test_candidate.py` test_review_everything_asks_before_each_step, test_an_opt_out_isnt_confirmed_when_you_review_everything | 6 |
 | Autopilot | `autopilot.spec.ts` "Autopilot sources, approves and writes on its own, and asks only about the hand-off" | `test_outreach.py` test_the_gate_by_autonomy | 6 |
+| Switching to Autopilot lets the intros waiting for approval go, still held by a pause | `autonomy.spec.ts` "switching a search to Autopilot sends the intros waiting for approval, and a pause still holds one" | | 6 |
+| One search at a time, then 90 days (someone another search is writing to isn't proposed, approved or sent to; two intros at once send only the first) | None yet: a second search with the same people needs a second drafted plan in e2e | `workflows/test_search.py` test_two_autopilot_searches_after_the_same_people_write_to_each_from_one_only; `integration/test_sending.py` test_two_searches_sending_one_person_an_intro_at_once_send_only_the_first; `integration/test_people.py` test_a_person_another_search_is_writing_to_isnt_asked_about_or_approved_here, test_after_a_search_ends_with_someone_no_other_search_writes_to_them_for_90_days, test_approving_someone_in_one_search_withdraws_the_other_searches_asks | 3 |
 | Never contact: add by hand and lift | `rules.spec.ts` "the never-contact list takes an address and gives it back"; an opt-out listed without Remove is `unsubscribe.spec.ts` | `integration/test_people.py` | 6 |
 
 ### Across the app

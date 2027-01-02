@@ -17,7 +17,7 @@ const CONTROLS: { title: string; body: string; icon: IconName }[] = [
     },
     {
         title: "Your accounts",
-        body: "Emails go out from your own Gmail and messages from your own LinkedIn, within daily limits and outside quiet hours you set.",
+        body: "Emails go out from your own Gmail, within daily limits and outside quiet hours you set. You send the LinkedIn notes and InMails Parley drafts from your own account.",
         icon: "mail",
     },
     {

@@ -396,3 +396,27 @@ async def test_a_last_page_without_a_history_id_reads_on_from_its_last_entry() -
     )
     changes = await client().changes("rt", mailbox="a@example.com", since="100")
     assert changes == gmail.Changes(messages=(), history_id="140")
+
+
+@respx.mock
+async def test_a_thread_lists_its_messages_and_one_the_mailbox_doesnt_have_is_empty() -> None:
+    route = respx.get(f"{gmail.API}/threads/t1").mock(
+        return_value=Response(
+            200,
+            json={
+                "id": "t1",
+                "historyId": "900",
+                "messages": [
+                    {"id": "m1", "threadId": "t1", "labelIds": ["SENT"]},
+                    {"id": "m2", "threadId": "t1", "labelIds": ["INBOX", "UNREAD"]},
+                ],
+            },
+        )
+    )
+    found = await client().thread("rt", mailbox="a@example.com", thread_id="t1")
+    assert [(m.id, m.labels) for m in found] == [("m1", ("SENT",)), ("m2", ("INBOX", "UNREAD"))]
+    assert route.calls.last.request.url.params["format"] == "minimal"
+    respx.get(f"{gmail.API}/threads/elsewhere").mock(
+        return_value=Response(404, json={"error": {"code": 404, "message": "Not Found"}})
+    )
+    assert await client().thread("rt", mailbox="a@example.com", thread_id="elsewhere") == []

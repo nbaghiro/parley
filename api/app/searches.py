@@ -309,8 +309,9 @@ async def _wake_sequences(
     they're waiting for moves to its new day. A finished sequence isn't started again.
 
     A step that hasn't gone is cancelled when its place in the sequence is gone or the step
-    there now goes on another channel, so it neither waits in Needs you nor goes on the wrong
-    channel. A new label alone keeps it: its words and channel are as they were approved."""
+    there now goes on another channel (or changes between a LinkedIn note and an InMail), so it
+    neither waits in Needs you nor goes on the wrong channel. A new label alone keeps it: its
+    words and channel are as they were approved."""
 
     def kept(number: int | None) -> bool:
         if number is None:
@@ -318,7 +319,7 @@ async def _wake_sequences(
         old, new = outreach.step_info(before, number), outreach.step_info(after, number)
         if new is None:
             return False
-        return old is None or old.channel == new.channel
+        return old is None or (old.channel, old.inmail) == (new.channel, new.inmail)
 
     waiting = await _unsent(session, search, outreach.steps_only())
     gone = [(m, p) for m, p in waiting if not kept(outreach.step_number(m.key))]

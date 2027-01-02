@@ -1,9 +1,10 @@
 """The status line and next-step wording, in the recruiter's time zone."""
 
 from datetime import UTC, datetime
+from typing import get_args
 
 from app.shapes import NextStep
-from app.status import search_line, step_line, when
+from app.status import CLOSED_WHY, search_line, step_line, when
 from app.tables import ClosedReason, SearchStatus
 
 TZ = "America/Toronto"
@@ -77,3 +78,7 @@ def test_search_lines() -> None:
     assert line("paused", at(2, 14), 0) == "Paused · 18 in outreach"
     assert line("draft", None, 0).startswith("Draft")
     assert line("closed", None, 0, "filled") == "Closed, filled"
+
+
+def test_every_close_reason_has_words() -> None:
+    assert set(CLOSED_WHY) == set(get_args(ClosedReason))

@@ -4,9 +4,10 @@ against the `dev` branch (`.docs/neon-auth-plan.md`, section 9).
 It keeps accounts, codes and sessions in memory and answers the Better Auth endpoints
 `app.identity.Neon` calls, with Neon's status codes, error codes and cookies: the session in
 `__Secure-neon-auth.session_token` (a URL-encoded `<token>.<signature>`), a JWT in
-`set-auth-jwt` on `get-session`, the Google challenge under both of Neon's names, and
-`delete-user` answering 404. It also serves the key set, so the JWTs it signs pass
-`app.auth.verify_token`. Every code is `CODE`. Set `down` to make every call answer 503.
+`set-auth-jwt` on `get-session`, the Google challenge under both of Neon's names,
+`delete-user` answering 404, and `update-user` as Better Auth's source has it (not recorded
+on `dev`). It also serves the key set, so the JWTs it signs pass `app.auth.verify_token`.
+Every code is `CODE`. Set `down` to make every call answer 503.
 """
 
 import base64
@@ -242,6 +243,22 @@ class FakeNeon:
                     200,
                     json={"url": url, "redirect": True},
                     headers=[("set-cookie", c) for c in cookies],
+                )
+            case ("POST", "update-user"):
+                # Better Auth's `update-user`: the session's account, `name` or `image` only,
+                # `{"status": true}`, and the session cookie set again.
+                found = self._live(request)
+                if found is None:
+                    return self._error(401, "UNAUTHORIZED")
+                if "email" in body:
+                    return self._error(400, "EMAIL_CAN_NOT_BE_UPDATED")
+                if "name" not in body:
+                    return httpx.Response(400, json={"message": "No fields to update"})
+                found[1].name = body["name"]
+                return httpx.Response(
+                    200,
+                    json={"status": True},
+                    headers={"set-cookie": self._session_cookie(found[0])},
                 )
             case ("POST", "delete-user"):
                 if not self.delete_enabled:

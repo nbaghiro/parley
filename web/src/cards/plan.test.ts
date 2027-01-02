@@ -100,7 +100,10 @@ describe("section editing", () => {
         expect(sectionProblem({ key: "line", value: 85 })).toBeNull();
         expect(sectionProblem({ key: "sequence", value: [] })).toBe("Add at least one step.");
         expect(
-            sectionProblem({ key: "sequence", value: [{ day: 61, channel: "email", label: "" }] }),
+            sectionProblem({
+                key: "sequence",
+                value: [{ day: 61, channel: "email", label: "", inmail: false }],
+            }),
         ).toBe("Days are whole numbers from 0 to 60.");
         expect(sectionProblem({ key: "handoff", value: [] })).toBeNull();
         expect(sectionProblem({ key: "target", value: 0 })).toBe(
@@ -127,13 +130,13 @@ describe("section editing", () => {
             cleanSection({
                 key: "sequence",
                 value: [
-                    { day: 7, channel: "linkedin", label: " Note " },
-                    { day: 0, channel: "email", label: "Intro" },
+                    { day: 7, channel: "linkedin", label: " Note ", inmail: false },
+                    { day: 0, channel: "email", label: "Intro", inmail: false },
                 ],
             }),
         ).toEqual([
-            { day: 0, channel: "email", label: "Intro" },
-            { day: 7, channel: "linkedin", label: "Note" },
+            { day: 0, channel: "email", label: "Intro", inmail: false },
+            { day: 7, channel: "linkedin", label: "Note", inmail: false },
         ]);
         expect(
             cleanSection({ key: "rubric", value: [{ line: " Go ", detail: " ", weight: 5 }] }),

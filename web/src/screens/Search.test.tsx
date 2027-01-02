@@ -34,8 +34,8 @@ const EFFECTIVE: Rules = {
     autonomy: "intros",
     target: 20,
     sequence: [
-        { day: 0, channel: "email", label: "Intro" },
-        { day: 3, channel: "email", label: "Follow-up" },
+        { day: 0, channel: "email", label: "Intro", inmail: false },
+        { day: 3, channel: "email", label: "Follow-up", inmail: false },
     ],
     answers: ["not_now"],
     handoff: ["asks about pay"],
@@ -70,6 +70,7 @@ const SEARCH: Schema<"SearchOut"> = {
         handed_off: 0,
         skipped: 0,
         declined: 0,
+        bounced: 0,
         in_outreach: 0,
     },
     next_step: null,
@@ -92,6 +93,7 @@ const RUNNING: Schema<"SearchOut"> = {
         handed_off: 1,
         skipped: 40,
         declined: 2,
+        bounced: 0,
         in_outreach: 18,
     },
 };

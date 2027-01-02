@@ -200,9 +200,7 @@ say "Building web/ as Render does"
 mkdir -p "$WORK/env" "$WORK/dist"
 (
   cd web
-  PARLEY_ENV_DIR="$WORK/env" VITE_SUPPORT_EMAIL=support@galleo.app \
-    VITE_PRIVACY_EMAIL=privacy@galleo.app \
-    npx vite build --outDir "$WORK/dist" --emptyOutDir --logLevel error
+  PARLEY_ENV_DIR="$WORK/env" npx vite build --outDir "$WORK/dist" --emptyOutDir --logLevel error
 )
 pass "built"
 for marker in "/api/dev/" "parley.dev.session" "demo.new@example.com" "http://localhost" \
@@ -212,8 +210,6 @@ for marker in "/api/dev/" "parley.dev.session" "demo.new@example.com" "http://lo
   fi
 done
 pass "no dev issuer, demo accounts or localhost URL in the bundle"
-grep -rqF "support@galleo.app" "$WORK/dist" || die "the bundle is missing Render's VITE_SUPPORT_EMAIL"
-pass "Render's VITE_* settings are in the bundle"
 python3 scripts/csp_check.py "$WORK/dist" render.yaml ||
   die "render.yaml's Content-Security-Policy would refuse part of the bundle (above)"
 pass "render.yaml's Content-Security-Policy allows the inline scripts and fonts"

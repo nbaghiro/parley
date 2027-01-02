@@ -10,8 +10,10 @@ Each turn of the loop reads the search (`search.look`):
   every fit is recomputed, and people who reach the line are proposed (approved on Autopilot,
   up to the target);
 - when fewer than `target` people are in outreach or awaiting approval and the next round is
-  due, or after `find_more`: one sourcing round (the Sourcer proposes each new person above
-  the line, or approves them on Autopilot, which starts their candidate workflow);
+  due, or after `find_more` (the signal, or a Find more `search.look` finds still unanswered,
+  which reconcile wakes the workflow for when the signal was lost): one sourcing round (the
+  Sourcer proposes each new person above the line, or approves them on Autopilot, which starts
+  their candidate workflow);
 - otherwise it waits for the next round, `pipeline_changed`, `rules_changed`, `find_more`,
   `pause` or `close`.
 
@@ -45,6 +47,8 @@ PUT_BACK = "search-put-back-gave-up-request"
 PUT_BACKS = 3
 # Runs recorded before a rescore for people kept back stopped being tried once it kept failing.
 HOLD_BACK = "search-hold-back-failing-rescore"
+# Runs recorded before a Find more stored with the search ran a round without its signal.
+STORED_MORE = "search-find-more-stored-with-the-search"
 
 
 @workflow.defn(name="SearchWorkflow")
@@ -122,6 +126,14 @@ class SearchWorkflow(Woken):
         if v.status != "running" or v.paused:
             await self._wait(timing.recheck)
             return False
+        if (
+            v.more_asked is not None
+            and v.more_asked != self._input.more_seen
+            and workflow.patched(STORED_MORE)
+        ):
+            # Acted on once, whether or not its signal also arrived.
+            self._input.more_seen = v.more_asked
+            self._input.find_more = True
         if self._input.rescore or (v.waiting and v.active < v.target and not self._held_back()):
             # Cleared first so a signal during the activity asks again.
             asked, self._input.rescore = self._input.rescore, False

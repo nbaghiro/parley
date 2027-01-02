@@ -23,6 +23,7 @@ from tests.helpers import sign_in
 
 PERSONAL = "maya.okafor@gmail.com"
 WORK = "maya@lumenpay.example"
+MAILBOX = "avery@example.com"
 
 
 async def _two_addresses(
@@ -201,7 +202,7 @@ async def test_a_bounce_marks_only_that_address_invalid_while_another_is_usable(
         session, setup, c, status="sent", sent_at=datetime.now(UTC), thread_id="t-1"
     )
     assert intro.address == PERSONAL
-    [reached] = await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL))
+    [reached] = await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL), MAILBOX)
     await session.commit()
     assert reached.do_not_contact is None
     assert reached.profile != Profile()
@@ -210,7 +211,7 @@ async def test_a_bounce_marks_only_that_address_invalid_while_another_is_usable(
         WORK: "verified",
     }
     await session.refresh(c)
-    assert c.stage != "declined"
+    assert c.stage not in ("declined", "bounced")
     await session.refresh(intro)
     assert intro.status == "sent"
     said = await session.scalar(select(Activity).where(Activity.verb == "person.address_bounced"))
@@ -228,7 +229,7 @@ async def test_a_bounce_from_the_last_usable_address_stops_the_person(
     intro = await outreach.message(
         session, setup, c, status="sent", sent_at=datetime.now(UTC), thread_id="t-1"
     )
-    [stopped] = await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL))
+    [stopped] = await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL), MAILBOX)
     await session.commit()
     assert stopped.do_not_contact == "bounced"
     assert stopped.profile == Profile()
@@ -245,7 +246,7 @@ async def test_after_a_bounce_the_sequence_carries_on_at_the_next_address_on_a_n
     intro = await session.scalar(select(Message).where(Message.key == "step:0"))
     assert intro is not None
     first = FakeGmail.sent[-1]
-    await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL))
+    await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL), MAILBOX)
     c.stage = "contacted"
     await session.commit()
 
@@ -283,7 +284,7 @@ async def test_a_follow_up_to_an_address_that_never_had_the_intro_is_written_to_
 
     intro = await session.scalar(select(Message).where(Message.key == "step:0"))
     assert intro is not None
-    await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL))
+    await mail.record_bounce(session, setup.user.id, _bounce(intro, PERSONAL), MAILBOX)
     await session.commit()
     after = await work.write_trigger(session, setup.user, setup.search, c, person, step)
     assert f"this one goes to {WORK}" in after

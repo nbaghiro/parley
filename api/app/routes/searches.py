@@ -10,7 +10,9 @@ A draft starts from its plan card (`POST /api/act {verb: start}`). After that,
 answers, hand-off triggers); a key set to null goes back to the recruiter's default.
 
 Each search carries its status line ("Running · 18 in outreach · next send tomorrow 9:00 AM"),
-worked out in the recruiter's time zone, and its pipeline counts by stage.
+worked out in the recruiter's time zone, and its pipeline counts by stage. `contacted` and
+`handed_off` count the way Today and People do (`app.stats`): everyone Parley has sent an email,
+and everyone handed to the recruiter, a hand-off still waiting in Needs you included.
 
 A move that isn't allowed answers 409 `action_refused` with a message that can be shown as it is.
 """
@@ -23,7 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import decisions, searches, status
+from app import decisions, searches, stats, status
 from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
@@ -46,7 +48,8 @@ class SearchSummary(BaseModel):
 
 
 class Pipeline(BaseModel):
-    """People by stage, for the search header's pipeline strip."""
+    """People by stage, for the search header's pipeline strip. `contacted` is everyone Parley
+    has sent an email and `handed_off` includes a hand-off still waiting (`app.stats`)."""
 
     found: int
     approved: int
@@ -56,6 +59,7 @@ class Pipeline(BaseModel):
     handed_off: int
     skipped: int
     declined: int
+    bounced: int
     # Approved and not finished: approved, contacted, replied or interested.
     in_outreach: int
 
@@ -103,16 +107,25 @@ async def _pipelines(
     counted: dict[uuid.UUID, dict[Stage, int]] = {s: {} for s in search_ids}
     for search_id, stage, n in rows:
         counted[search_id][stage] = int(n)
+    worked_out: dict[str, dict[uuid.UUID, int]] = {}
+    for name, cond in (("contacted", stats.contacted()), ("handed_off", stats.handed_off())):
+        found = await session.execute(
+            select(Candidate.search_id, func.count())
+            .where(Candidate.search_id.in_(search_ids), cond)
+            .group_by(Candidate.search_id)
+        )
+        worked_out[name] = {search_id: int(n) for search_id, n in found.all()}
     return {
         search_id: Pipeline(
             found=sum(by.values()),
             approved=by.get("approved", 0),
-            contacted=by.get("contacted", 0),
+            contacted=worked_out["contacted"].get(search_id, 0),
             replied=by.get("replied", 0),
             interested=by.get("interested", 0),
-            handed_off=by.get("handed_off", 0),
+            handed_off=worked_out["handed_off"].get(search_id, 0),
             skipped=by.get("skipped", 0),
             declined=by.get("declined", 0),
+            bounced=by.get("bounced", 0),
             in_outreach=sum(by.get(stage, 0) for stage in IN_OUTREACH),
         )
         for search_id, by in counted.items()

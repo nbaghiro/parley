@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, type Schema } from "@/lib/api/client";
 import type { CardRef } from "@/lib/api/conversation";
+import type { Me, SearchSummary } from "@/lib/api/endpoints";
 import { unwrap } from "@/lib/api/http";
 import { browserZone } from "@/lib/rules";
 
@@ -142,4 +143,49 @@ export function dayLine(isoDate: string): string | null {
 export function dailyLabel(briefAt: string): string {
     const time = clockLabel(briefAt);
     return time ? `Daily at ${time}` : "Daily summary";
+}
+
+export interface SetupStep {
+    key: "gmail" | "address" | "search";
+    title: string;
+    detail: string;
+    done: boolean;
+    /** Where the step is done. */
+    to: string;
+}
+
+/** The first-run checklist on Today: what Parley needs before it can send, and a first search.
+    Null once every step is done, so the checklist goes away. A draft's plan is where its search
+    starts, so an unstarted draft links there. */
+export function setupSteps(
+    me: Pick<Me, "connections" | "rules">,
+    searches: readonly Pick<SearchSummary, "id" | "status">[],
+): SetupStep[] | null {
+    const draft = searches.find((s) => s.status === "draft");
+    const steps: SetupStep[] = [
+        {
+            key: "gmail",
+            title: "Connect Gmail",
+            detail: "Parley sends from your Gmail, so nothing goes out until it's connected.",
+            done: me.connections.some((c) => c.provider === "gmail" && c.status === "ok"),
+            to: "/settings#email",
+        },
+        {
+            key: "address",
+            title: "Add a postal address",
+            detail: "Every email's footer includes one, as commercial email in Canada and the US must.",
+            done: me.rules.footer.address.trim() !== "",
+            to: "/settings#email-footer",
+        },
+        {
+            key: "search",
+            title: "Start a search",
+            detail: draft
+                ? "Your plan is drafted. Press Start on it when it's ready."
+                : "Paste a job description and Parley drafts a plan for you to check.",
+            done: searches.some((s) => s.status !== "draft"),
+            to: draft ? `/searches/${encodeURIComponent(draft.id)}` : "/new",
+        },
+    ];
+    return steps.every((s) => s.done) ? null : steps;
 }

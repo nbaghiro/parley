@@ -54,7 +54,7 @@ with workflow.unsafe.imports_passed_through():
         until,
     )
 
-FINAL_STAGES = ("new", "skipped", "declined", "handed_off")
+FINAL_STAGES = ("new", "skipped", "declined", "bounced", "handed_off")
 DRAFTABLE = ("approved", "contacted")
 # Drafts that came back empty in a row before Parley stops trying for this person.
 EMPTY_DRAFTS = 3

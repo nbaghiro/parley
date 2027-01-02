@@ -32,6 +32,7 @@ export const STAGE_LABELS: Record<Stage, string> = {
     replied: "Replied",
     interested: "Interested",
     declined: "Declined",
+    bounced: "Bounced",
     handed_off: "Handed off",
 };
 

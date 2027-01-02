@@ -4,6 +4,7 @@ import type { CardOf } from "@/lib/api/conversation";
 import { fixtureOf } from "@/test/cards";
 
 import {
+    INMAIL_BODY_MAX,
     LINKEDIN_NOTE_MAX,
     draftCan,
     draftEditErrors,
@@ -136,6 +137,9 @@ describe("labels", () => {
         );
         expect(draftTitle(draft({ channel: "linkedin", step: "LinkedIn connect" }))).toBe(
             "LinkedIn connect to Maya Okafor",
+        );
+        expect(draftTitle(draft({ channel: "linkedin", inmail: true, step: "Follow-up" }))).toBe(
+            "LinkedIn InMail to Maya Okafor",
         );
     });
 
@@ -297,6 +301,19 @@ describe("editing", () => {
         ).toBe("LinkedIn notes are limited to 300 characters. This one has 301.");
     });
 
+    it("holds an InMail to LinkedIn's subject and message limits", () => {
+        expect(
+            draftEditErrors("inmail", { subject: "Ledger work", body: "x".repeat(1_900) }),
+        ).toEqual({});
+        expect(draftEditErrors("inmail", { subject: " ", body: "x".repeat(1_901) })).toEqual({
+            subject: "Add a subject line for the InMail.",
+            body: "InMails are limited to 1,900 characters. This one has 1,901.",
+        });
+        expect(draftEditErrors("inmail", { subject: "x".repeat(201), body: "Hi" }).subject).toBe(
+            "InMail subjects are limited to 200 characters. This one has 201.",
+        );
+    });
+
     it("sends only what changed, trimmed", () => {
         const before = { subject: "Ledger work", body: "Hi Maya" };
         expect(editArgs("email", before, { subject: "Ledger work ", body: "Hi Maya" })).toBeNull();
@@ -308,11 +325,18 @@ describe("editing", () => {
             body: "New body",
         });
         expect(editArgs("linkedin", before, { subject: "Ignored", body: "Hi Maya" })).toBeNull();
+        expect(editArgs("inmail", before, { subject: "New", body: "Hi Maya" })).toEqual({
+            subject: "New",
+        });
     });
 
     it("counts a LinkedIn note against the limit", () => {
         expect(noteCounter("  Hi Maya  ")).toEqual({ text: "7 of 300", over: false });
         expect(noteCounter("x".repeat(301)).over).toBe(true);
+        expect(noteCounter("x".repeat(1_901), INMAIL_BODY_MAX)).toEqual({
+            text: "1,901 of 1,900",
+            over: true,
+        });
     });
 });
 

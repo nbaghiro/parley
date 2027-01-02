@@ -9,7 +9,10 @@ A message goes only when all of these hold, checked in this order:
 3. `do_not_contact`: the person isn't on the never-contact list. The short note confirming an
    opt-out is the one exception: it skips the stage, never-contact and exclusion checks.
 4. `excluded`: their company and the domains of their addresses aren't in the account's
-   exclusions.
+   exclusions. Then `elsewhere`: no other search is writing to them or wrote to them in the
+   last 90 days (`app.people.elsewhere`). Only a sequence step from a search that hasn't
+   written to them yet is held to it, and `sending.prepare` runs it under the recruiter's lock,
+   so of two searches sending an intro at once only the first goes.
 5. `address` and `footer` (email): there's an address to use (`app.addresses`: the one the
    conversation is on, else the first, personal before work, that didn't fail verification),
    and the footer has the postal address CAN-SPAM requires.
@@ -41,7 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import addresses, outreach
 from app.activity import day_start
-from app.people import excluded
+from app.people import elsewhere, excluded
 from app.shapes import Rules, effective_rules
 from app.stage import IN_CONVERSATION
 from app.status import clock_label, first_name, when
@@ -62,6 +65,7 @@ CheckName = Literal[
     "paused",
     "do_not_contact",
     "excluded",
+    "elsewhere",
     "address",
     "footer",
     "schedule",
@@ -91,6 +95,7 @@ STAGE_WORDS: dict[Stage, str] = {
     "replied": "in conversation with you",
     "interested": "interested and talking with you",
     "declined": "declined",
+    "bounced": "unreachable at every address",
     "handed_off": "handed to you",
 }
 
@@ -265,6 +270,17 @@ def standing(ctx: Context) -> Check | None:
     return _address(ctx)
 
 
+async def another_search(session: AsyncSession, ctx: Context, now: datetime) -> Check | None:
+    """Another search has the person (`app.people.elsewhere`). A step of a sequence this
+    search hasn't started with them is held to it; answers and final notes aren't."""
+    if outreach.step_number(ctx.message.key) is None:
+        return None
+    held = await elsewhere(session, ctx.candidate, now=now)
+    if held is None:
+        return None
+    return Check("elsewhere", held.note(ctx.person.name, ctx.rules.quiet_hours.tz))
+
+
 def _address(ctx: Context) -> Check | None:
     m, rules = ctx.message, ctx.rules
     if m.channel == "email":
@@ -347,7 +363,7 @@ async def send_checks(
     `early` is Send now: a follow-up goes before its day."""
     if ctx.message.status not in ("approved", "sending"):
         return Check("stage", "This message isn't approved."), None
-    found = standing(ctx) or paused(ctx, now)
+    found = standing(ctx) or await another_search(session, ctx, now) or paused(ctx, now)
     if found is not None:
         return found, None
     rules = ctx.rules
@@ -373,7 +389,7 @@ async def problem(session: AsyncSession, ctx: Context, now: datetime | None = No
     """Why this message couldn't go as things stand, for the draft card; empty when nothing
     stands in the way."""
     at = now or datetime.now(UTC)
-    found = standing(ctx)
+    found = standing(ctx) or await another_search(session, ctx, at)
     if found is not None:
         return found.reason
     if ctx.message.channel == "email":

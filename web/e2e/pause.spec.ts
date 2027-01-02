@@ -29,6 +29,7 @@ import {
     heldForLater,
     holds,
     messagesOf,
+    newAccount,
     quietAroundNow,
     planCard,
     searchesOf,
@@ -314,6 +315,39 @@ test("closing a search stops its sequences and suggests a closing note for peopl
         "the sequence stopped",
     );
     expect(await sentTo(request, c.account, c.candidateId)).toHaveLength(1);
+
+    // Activity says why it closed in words, not the reason's code.
+    await sidebar(page).getByRole("link", { name: "Activity", exact: true }).click();
+    const closed = page
+        .getByRole("main")
+        .getByRole("listitem")
+        .filter({
+            hasText: `Closed ${c.search.title}`,
+        });
+    await expect(closed).toContainText(`The role is filled · ${c.search.title}`);
+});
+
+test("a search closed as cancelled says so in Activity", async ({ page, request }) => {
+    const account = await newAccount(request, "drafting");
+    const [search] = await searchesOf(request, account);
+    const title = must(search).title;
+    await openAs(page, account, `/searches/${must(search).id}`);
+    await (await openSearchMenu(page)).getByRole("button", { name: "Close" }).click();
+    await page
+        .getByRole("dialog", { name: "Close this search" })
+        .getByRole("button", { name: "The search is cancelled" })
+        .click();
+    await expectStatus(page, /^Closed/);
+    await closeSearchMenu(page);
+
+    await sidebar(page).getByRole("link", { name: "Activity", exact: true }).click();
+    const closed = page
+        .getByRole("main")
+        .getByRole("listitem")
+        .filter({
+            hasText: `Closed ${title}`,
+        });
+    await expect(closed).toContainText(`The search was cancelled · ${title}`);
 });
 
 test("an intro approved while everything is paused says it's paused, not when it sends", async ({
@@ -377,22 +411,27 @@ test("an intro approved while everything is paused says it's paused, not when it
     );
 });
 
-test("accepting the closing note sends it once to each person in conversation, leaving out a person you paused", async ({
+test("accepting the closing note sends it once to each person who replied, leaving out a person you paused and people who never wrote back", async ({
     page,
     request,
 }) => {
     test.slow();
     // The follow-up is a month out (three minutes under TIME_SCALE), so the only email left to
     // go once the search closes is the closing note. With a day-2 follow-up it could go before
-    // the close, while the second person is set up.
+    // the close, while the others are set up.
     const c = await contactedCandidate(request, { sequence: LATER_FOLLOW_UP });
-    const other = await anotherContacted(request, c);
+    const paused = await anotherContacted(request, c);
+    const silent = await anotherContacted(request, c);
+    for (const id of [c.candidateId, paused.candidateId]) {
+        await deliver(request, c.account, id, "Could you tell me more about the on-call rotation?");
+        await waitForDecisions(request, c.account, "reply", 1, { candidate: id });
+    }
 
-    await openAs(page, c.account, `/people?candidate=${other.candidateId}`);
+    await openAs(page, c.account, `/people?candidate=${paused.candidateId}`);
     const sheet = personSheet(page);
     await sheet.getByRole("button", { name: "Pause" }).click();
     await expect(sheet.getByRole("status")).toHaveText(
-        `Paused. Nothing goes to ${other.name} until you resume.`,
+        `Paused. Nothing goes to ${paused.name} until you resume.`,
     );
     await page.keyboard.press("Escape");
 
@@ -414,14 +453,17 @@ test("accepting the closing note sends it once to each person in conversation, l
         .getByRole("tab", { name: /^Suggestions/ })
         .click();
     // Before Accept, the suggestion names who the note goes to and shows what it says.
-    const notes = proposalCards(page).first().getByRole("list", { name: "Closing notes" });
+    const card = proposalCards(page).first();
+    await expect(card).toContainText("1 person who replied is still in conversation.");
+    const notes = card.getByRole("list", { name: "Closing notes" });
     await expect(notes.getByRole("listitem")).toHaveCount(1);
     await expect(notes.getByRole("listitem")).toContainText(`To ${c.name}`);
     await expect(notes.getByRole("listitem")).toContainText(
         `a quick note to let you know the ${c.search.title} role has been filled`,
     );
-    await expect(notes).not.toContainText(other.name);
-    await proposalCards(page).first().getByRole("button", { name: "Accept" }).click();
+    await expect(notes).not.toContainText(paused.name);
+    await expect(notes).not.toContainText(silent.name);
+    await card.getByRole("button", { name: "Accept" }).click();
     await expect
         .poll(async () => (await openDecisions(request, c.account, { kind: "proposal" })).length)
         .toBe(0);
@@ -431,15 +473,19 @@ test("accepting the closing note sends it once to each person in conversation, l
     await holds(
         async () => [
             await sentTo(request, c.account, c.candidateId),
-            await sentTo(request, c.account, other.candidateId),
+            await sentTo(request, c.account, paused.candidateId),
+            await sentTo(request, c.account, silent.candidateId),
         ],
-        ([mine, theirs]) => mine?.length === 2 && theirs?.length === 1,
+        ([mine, theirs, quiet]) =>
+            mine?.length === 2 && theirs?.length === 1 && quiet?.length === 1,
         Date.now() + 6_000,
-        "one closing note, and none to the paused person",
+        "one closing note, and none to the paused or silent person",
     );
-    expect(
-        (await messagesOf(request, c.account, other.candidateId)).map((m) => m.key),
-    ).not.toContain("closing");
+    for (const other of [paused, silent]) {
+        expect(
+            (await messagesOf(request, c.account, other.candidateId)).map((m) => m.key),
+        ).not.toContain("closing");
+    }
 });
 
 test("an intro a pause held goes as soon as you press Resume everything", async ({

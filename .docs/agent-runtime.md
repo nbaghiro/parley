@@ -64,6 +64,11 @@ policy, so a duplicate is harmless):
 - `reply_received` for every reply that has gone five minutes unread with no reply decision, in
   any search, closed ones included, so an opt-out is always applied;
 - a start for every approved closing note or opt-out confirmation, in any search;
+- `pipeline_changed` for every running search with a Find more from the last day that no round
+  has searched for since. The request is its `search.find_more` activity row, written with the
+  request, and `search.look` reports it, so the workflow runs the round even when the
+  `find_more` signal was lost. The workflow keeps the time of the last request it acted on
+  (`SearchInput.more_seen`), so a delivered signal and the stored request run one round;
 - a `MailboxWorkflow` for every Gmail connection.
 
 Each pass also syncs every recruiter's daily schedule and removes the schedules of recruiters
@@ -109,10 +114,11 @@ Keeps the pipeline at its target.
 - `close`: signal every running candidate workflow to stop (the search's messages that haven't
   gone are cancelled with the reason "Search closed", and their decisions withdrawn; the closing
   notes and opt-out confirmations aren't), create a `proposal` decision for a
-  closing note to people mid-conversation, set the retention clock, and finish. Accepting the
-  proposal writes a fixed closing note (keyed `closing`) to each of them by email, approved by
-  that answer, and starts their candidate workflows again to send it. A person the recruiter
-  paused gets none, since a closed search can't be resumed.
+  closing note to people mid-conversation who replied, set the retention clock, and finish.
+  Accepting the proposal writes a fixed closing note (keyed `closing`) to each of them by
+  email, approved by that answer, and starts their candidate workflows again to send it.
+  Someone who never wrote back gets none: their sequence just stops. A person the recruiter
+  paused gets none either, since a closed search can't be resumed.
 
 ### 2.2 `CandidateWorkflow`
 
@@ -141,8 +147,12 @@ For each step:
    including ones held by quiet hours or the daily limit. One it would now ask about goes back
    to a draft with a `message` decision, and its workflow gets an `edit` signal, so it stops
    waiting to send and waits for the recruiter instead. Emails the recruiter approved
-   themselves stay approved, and so do the two fixed notes. Loosening the rules later doesn't
-   approve anything again; the recruiter answers the decision.
+   themselves stay approved, and so do the two fixed notes. When they loosen (Approve intros to
+   Autopilot, say), the drafts waiting on a `message` decision that the gate would now approve
+   alone are approved as it would have: the decision is withdrawn, the workflow gets an `edit`
+   signal, and the Guard reads the draft before it goes. The send checks still hold it (pause,
+   never contact, quiet hours, the daily limit). A draft the Guard stopped stays with the
+   recruiter.
 3. **Guard.** Before any message that would send without the recruiter approving it, the Guard
    checks it (section 4.4). A failed check turns the send into a `message` decision, with the
    Guard's reason in its payload. This also runs on answers to replies. It's the activity
@@ -262,12 +272,23 @@ the `mailbox.sync` activity reads Gmail's history since the last history id. It 
 reply on a Parley thread as an inbound `message`, then signals that candidate's workflow with
 `reply_received`.
 
-A message is a reply when it's on the Gmail thread of an email Parley sent, or names one of
-Parley's Message-IDs in `In-Reply-To` or `References` (`api/app/mail.py`). It's recorded once:
-Gmail's id is its `external_id`, unique per recruiter. An automatic answer, such as an out of
-office, is noted but isn't a reply. Other mail is left alone. The first sync, one after
-Gmail's history has expired, and one after Gmail was reconnected as another address, catches
-up on the last seven days of Parley's own threads. When Postgres can't be reached while a
+A message is a reply when it's on the Gmail thread of an email Parley sent from this mailbox,
+or names one of Parley's Message-IDs in `In-Reply-To` or `References` (`api/app/mail.py`), and
+it came from one of the person's addresses (any of them) or one Parley wrote to them at. It's
+recorded once: Gmail's id is its `external_id`, unique per recruiter. An automatic answer, such
+as an out of office, is noted but isn't a reply. A message on the thread from anyone else (a
+colleague answering, the person forwarding the thread on) isn't read as theirs: the follow-ups
+stop and a `handoff` decision tells the recruiter who wrote and what, once per message. Other
+mail is left alone.
+
+Each email keeps the mailbox it was sent from or arrived in (`message.mailbox`), since a Gmail
+thread id means something only in its own mailbox. The first sync (after connecting, or
+reconnecting after a disconnect), one after Gmail's history has expired, and one after Gmail
+was reconnected as another address, catch up by reading each thread Parley wrote on from this
+mailbox in the last 90 days (`users/me/threads/{id}`, the newest 500), however long ago a reply
+on it came. After a reconnect as another address, a follow-up starts a new thread from the new
+mailbox, and Settings names the old mailbox: replies to emails sent from it arrive there, and
+Parley can't read them until it's connected again. When Postgres can't be reached while a
 message is recorded, the sync stops without moving the history id on, so the next one reads it
 again; only a message that can't be parsed or stored is set aside.
 
@@ -390,6 +411,7 @@ The Planner acts for the recruiter: what they ask for in chat has the same effec
 | "Hiring a staff ML engineer, here's the JD" | Parse the brief (a structured call), save it, show the plan card |
 | "Make the rubric weight payments more" | Edit the brief; `rubric_changed` signal to the search |
 | "Find more people like Priya" | Add criteria hints; `find_more` signal |
+| "Send the follow-up to Chloé now" | The person card's `send_now`; a `send_now` signal to their workflow, whose send checks still run |
 | "Approve the top five" | Resolve those `person` decisions; each starts a candidate workflow |
 | "Make the reply to Fatima shorter" | Writer sub-run rewrites the draft in place; the decision stays open |
 | "Pause the design search" | `search.status = 'paused'`; `pause` signal |
@@ -522,6 +544,7 @@ The voice of Parley in chat, and the author of the morning brief.
 | `set_brief_section` | write, signal | Edit the role, criteria, rubric, fit line or standing guidance |
 | `set_rules` | write, signal | Change autonomy, target, sequence, answers or hand-off triggers for a search |
 | `start_search`, `pause`, `resume`, `close_search` | write, signal | Control a search |
+| `send_now` | write, signal | Send one person's next message now, the person sheet's Send now: refused, with when it goes, while quiet hours or the daily limit hold it |
 | `decide` | write, signal | Resolve open decisions the recruiter named |
 | `find_more` | signal | Ask the search to source another round now |
 | `import_people` | write | Turn pasted text, a LinkedIn PDF or an export into people |

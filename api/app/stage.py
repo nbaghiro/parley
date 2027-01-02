@@ -7,8 +7,10 @@ the same transaction, so the activity history and the candidate can't disagree.
 - `approved` becomes `contacted` when the first message is sent.
 - `contacted` becomes `replied` when the person answers, and a reply read as interest moves them
   to `interested`. Any of these can be handed to the recruiter (`handed_off`).
-- `declined` is reachable from every stage, because an opt-out, a bounce or a "no thanks" can
-  arrive at any point. It is final.
+- `declined` is reachable from every stage, because an opt-out or a "no thanks" can arrive at
+  any point. It is final.
+- `bounced` is reachable from the same stages: every address the person has bounced or failed
+  verification, so Parley can't reach them. It is final too, and it isn't a decline.
 
 Pause is never a stage: it's `candidate.paused_at`, `search.status = 'paused'` or
 `user.paused_at`.
@@ -22,20 +24,25 @@ from app.activity import record
 from app.tables import Actor, Candidate, Stage
 
 MOVES: dict[Stage, frozenset[Stage]] = {
-    "new": frozenset({"approved", "skipped", "declined"}),
-    "approved": frozenset({"new", "skipped", "contacted", "declined"}),
-    "skipped": frozenset({"new", "approved", "declined"}),
-    "contacted": frozenset({"replied", "interested", "handed_off", "declined"}),
-    "replied": frozenset({"contacted", "interested", "handed_off", "declined"}),
-    "interested": frozenset({"handed_off", "declined"}),
-    "handed_off": frozenset({"declined"}),
+    "new": frozenset({"approved", "skipped", "declined", "bounced"}),
+    "approved": frozenset({"new", "skipped", "contacted", "declined", "bounced"}),
+    "skipped": frozenset({"new", "approved", "declined", "bounced"}),
+    "contacted": frozenset({"replied", "interested", "handed_off", "declined", "bounced"}),
+    "replied": frozenset({"contacted", "interested", "handed_off", "declined", "bounced"}),
+    "interested": frozenset({"handed_off", "declined", "bounced"}),
+    "handed_off": frozenset({"declined", "bounced"}),
     "declined": frozenset(),
+    "bounced": frozenset(),
 }
+# Where Parley is done with the person for good: they said no, or can't be reached.
+ENDED: tuple[Stage, ...] = ("declined", "bounced")
+ENDED_WORDS: dict[Stage, str] = {"declined": "declined", "bounced": "unreachable at every address"}
 
 # Approved and not yet finished: Parley is writing to them or waiting on them.
 IN_OUTREACH: tuple[Stage, ...] = ("approved", "contacted", "replied", "interested")
 IN_CONVERSATION: tuple[Stage, ...] = ("contacted", "replied", "interested")
-# Everyone Parley has written to who hasn't declined: the People card's "contacted" filter.
+# Written to and not declined: the stages a reply can be logged for. "Contacted" in counts is
+# wider (`app.stats.contacted`): everyone Parley has sent an email, whatever their stage now.
 CONTACTED: tuple[Stage, ...] = (*IN_CONVERSATION, "handed_off")
 
 

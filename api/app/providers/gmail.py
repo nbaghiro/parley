@@ -25,9 +25,13 @@ Google adapter only uses in error messages and the fake uses to find its mailbox
   thread id and labels; `users/me/history`, `historyTypes=messageAdded`), and the history id to
   start from next time. Gmail keeps about a week of history; an older start raises
   `HistoryGone`.
-- `recent(refresh_token, mailbox=, days=)`: the messages from the last few days (id and thread
-  id; `users/me/messages?q=newer_than:Nd`), oldest first, for the first sync and to catch up
-  after `HistoryGone`.
+- `thread(refresh_token, mailbox=, thread_id=)`: the messages on one Gmail thread (id, thread
+  id and labels; `users/me/threads/{id}?format=minimal`), oldest first, or none when the
+  mailbox has no such thread. A thread id is stable within its mailbox and means nothing in
+  another. The first sync and a catch-up after `HistoryGone` read the threads Parley wrote on.
+- `recent(refresh_token, mailbox=, days=)`, on the Google adapter only: the messages from the
+  last few days (`users/me/messages?q=newer_than:Nd`), oldest first, for the live suite's
+  Gmail step (`app.live_gmail`).
 - `fetch(refresh_token, mailbox=, message_id=)`: one message as raw RFC 2822 bytes with its thread
   id and labels (`format=raw`), or None when it has been deleted since.
 
@@ -205,7 +209,7 @@ class Gmail(Protocol):
 
     async def changes(self, refresh_token: str, *, mailbox: str, since: str) -> Changes: ...
 
-    async def recent(self, refresh_token: str, *, mailbox: str, days: int) -> list[Listed]: ...
+    async def thread(self, refresh_token: str, *, mailbox: str, thread_id: str) -> list[Listed]: ...
 
     async def fetch(
         self, refresh_token: str, *, mailbox: str, message_id: str
@@ -441,6 +445,10 @@ class _History(BaseModel):
 class _Messages(BaseModel):
     messages: list[_Message] = Field(default_factory=list)
     next_page: str | None = Field(default=None, alias="nextPageToken")
+
+
+class _Thread(BaseModel):
+    messages: list[_Message] = Field(default_factory=list)
 
 
 class _Raw(BaseModel):
@@ -698,6 +706,15 @@ class GoogleGmail:
         # Oldest first, so replies are recorded in the order they arrived.
         ids.reverse()
         return ids
+
+    async def thread(self, refresh_token: str, *, mailbox: str, thread_id: str) -> list[Listed]:
+        resp = await self._read(refresh_token, f"/threads/{thread_id}", {"format": "minimal"})
+        if resp.status_code == 404:
+            return []
+        if resp.status_code >= 400:
+            raise classify(resp)
+        page = _parsed(_Thread, resp, _unreadable())
+        return [m.listed for m in page.messages if m.listed is not None]
 
     async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
         query = f"in:sent rfc822msgid:{rfc_id.strip('<>')}"

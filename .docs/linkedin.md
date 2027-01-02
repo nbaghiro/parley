@@ -6,6 +6,20 @@ this doc is the checklist for getting access. Details below come from LinkedIn's
 docs as of this date. Partner programmes change, so check each link again before applying.
 Updated 2026-12-05 after the research in `research/people-data/report.md`.
 
+> **Status, 2027-01-02.** Naib decided that connecting a LinkedIn account, and Parley sending and
+> reading LinkedIn messages, wait until LinkedIn's permission and a legal review are in place. The
+> levels below are that later work. Today LinkedIn is manual: a sequence's LinkedIn step is a
+> connection note or an InMail (`inmail` on the step), Parley drafts it, and the recruiter copies
+> it, sends it from LinkedIn and marks it sent. Replies are pasted into the person's sheet. InMail
+> credits are the recruiter's own, and Parley doesn't track them.
+>
+> The limits Parley drafts to: a note of 300 characters, and an InMail subject of 200 characters
+> with a message of 1,900. LinkedIn's help page on invitations says a note "can be up to 200
+> characters" (checked 2027-01-02), so a note over 200 may not fit a free account; Parley still
+> allows 300, which Premium and Recruiter seats have been reported to take. The InMail figures
+> come from LinkedIn's InMail guidance and several third-party summaries; some summaries give
+> 2,000 for the message, so 1,900 is the safer of the two.
+
 ## What we want, and what LinkedIn allows
 
 The goal: a recruiter signs in to LinkedIn through LinkedIn's own OAuth, and Parley works with
@@ -137,6 +151,8 @@ Record each step here as it happens: date, who we spoke to, what was submitted, 
 
 ## Sources
 
+- [Personalize invitations to connect](https://www.linkedin.com/help/linkedin/answer/46662)
+- [Improve InMail response rates: keep readability in mind](https://business.linkedin.com/sales-solutions/resources/improve-inmail-response-rates/keep-readability-in-mind)
 - [Getting access to LinkedIn APIs](https://learn.microsoft.com/en-us/linkedin/shared/authentication/getting-access)
 - [Messages API](https://learn.microsoft.com/en-us/linkedin/shared/integrations/communications/messages)
 - [Recruiter System Connect overview](https://learn.microsoft.com/en-au/linkedin/talent/recruiter-system-connect)

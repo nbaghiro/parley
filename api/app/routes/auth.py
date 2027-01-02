@@ -71,6 +71,7 @@ router = APIRouter(prefix="/api", tags=["auth"])
 
 GOOGLE_STATE = "parley_google_state"
 GOOGLE_CHALLENGE = "parley_google_challenge"
+GOOGLE_ZONE = "parley_google_zone"
 GOOGLE_RETURN = "parley_google_return"
 GOOGLE_COOKIE_PATH = "/api/auth/google"
 GOOGLE_COOKIE_AGE = 600  # Neon's challenge lasts ten minutes
@@ -229,8 +230,9 @@ async def _provision(request: Request, session: AsyncSession, claims: auth.Claim
     """`auth.provision` for a session that just opened. An account deleted in the last hour
     (`auth.SessionCache.retire_sub`) isn't made again; the sign-in answers as if Neon were
     unavailable, and works again once the hour is up."""
+    zone = request.headers.get(auth.ZONE_HEADER) or request.cookies.get(GOOGLE_ZONE)
     try:
-        await auth.provision(session, claims)
+        await auth.provision(session, claims, zone)
     except auth.InvalidToken:
         auth.slot_of(request).clear()
         raise problem(503, "auth_unavailable", auth.AUTH_UNAVAILABLE) from None
@@ -342,11 +344,19 @@ def _proven_by_reset(request: Request, email: str) -> bool:
 async def _reset_then_confirmed(request: Request, session: Session, new: NewSession) -> SessionUser:
     """As `_signed_in`, for an address the recruiter proved with a reset and then confirmed. An
     account with no Parley row yet is named from its address, as `_proven` does, rather than by
-    whoever signed up with it."""
+    whoever signed up with it, in Neon Auth as well so the name doesn't come back with the next
+    session's token."""
     claims = await _open(request, new)
     known = await session.scalar(select(User.id).where(User.auth_id == claims.sub))
     if known is None:
-        claims = auth.Claims(sub=claims.sub, email=claims.email, name=claims.email.split("@")[0])
+        name = claims.email.split("@")[0]
+        try:
+            await identity.get_identity().rename(new.token, name)
+            auth.sessions.forget(new.token)
+        except (IdentityError, identity.Unavailable) as e:
+            # Parley's row still takes the address's name; only Neon's copy stays behind.
+            log.warning("couldn't rename an account after its reset: %s", type(e).__name__)
+        claims = auth.Claims(sub=claims.sub, email=claims.email, name=name)
     await _provision(request, session, claims)
     return SessionUser(email=claims.email, name=claims.name)
 
@@ -533,9 +543,11 @@ async def google_start(
     request: Request,
     return_to: Annotated[str | None, Query(alias="return")] = None,
     origin: Annotated[str | None, Query(max_length=200)] = None,
+    zone: Annotated[str | None, Query(max_length=64)] = None,
 ) -> RedirectResponse:
-    """Sends the browser to Google by way of Neon, keeping Neon's challenge, a CSRF state and
-    the return path in short-lived cookies for the callback."""
+    """Sends the browser to Google by way of Neon, keeping Neon's challenge, a CSRF state, the
+    return path and the browser's time zone (for a new account) in short-lived cookies for the
+    callback."""
     path = safe_return(return_to)
     if path is None:
         raise problem(400, "bad_return", "That return address isn't on this site.")
@@ -554,6 +566,8 @@ async def google_start(
     _google_cookie(response, GOOGLE_STATE, state)
     _google_cookie(response, GOOGLE_CHALLENGE, started.challenge)
     _google_cookie(response, GOOGLE_RETURN, path)
+    if zone:
+        _google_cookie(response, GOOGLE_ZONE, zone)
     return response
 
 
@@ -573,7 +587,7 @@ async def google_callback(
     path = safe_return(request.cookies.get(GOOGLE_RETURN)) or "/"
 
     def finish(response: RedirectResponse) -> RedirectResponse:
-        for name in (GOOGLE_STATE, GOOGLE_CHALLENGE, GOOGLE_RETURN):
+        for name in (GOOGLE_STATE, GOOGLE_CHALLENGE, GOOGLE_RETURN, GOOGLE_ZONE):
             _google_cookie(response, name, None)
         return response
 

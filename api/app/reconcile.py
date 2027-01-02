@@ -18,6 +18,9 @@ as it starts and every hour after:
   allowance was raised in the last `RAISED_WITHIN`: the raise restarts the people the Writer gave
   up on (`app.searches`), and this recovers a restart that was lost. Only a recent raise counts,
   so someone the Writer can't write to isn't retried every hour;
+- `pipeline_changed` for every running search with a Find more still unanswered
+  (`app.agents.work.pending_more`), so one whose signal was lost runs its round. The workflow
+  acts on each ask once, so waking it again changes nothing;
 - a MailboxWorkflow for every Gmail connection.
 
 A demo account seeded with open searches (`app.demo`) is history no workflow ever ran, so
@@ -45,6 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app import candidates, outreach, signals
+from app.agents import work
 from app.db import get_sessionmaker
 from app.settings import get_settings
 from app.stage import IN_OUTREACH
@@ -175,6 +179,16 @@ def _raised() -> Ids:
     )
 
 
+def _asked_for_more() -> Ids:
+    return select(Search.id).where(
+        Search.status == "running", work.has_pending_more(Search.id), _live(Search.user_id)
+    )
+
+
+def _wake_search(session: AsyncSession, search_id: uuid.UUID) -> None:
+    signals.queue(session, signals.search_workflow(search_id), "pipeline_changed")
+
+
 def _mailboxes() -> Ids:
     return select(Connection.id).where(
         Connection.provider == "gmail",
@@ -189,6 +203,7 @@ FINDERS: tuple[Finder, ...] = (
     (_unread, Message.candidate_id, _reply_received),
     (_final_notes, Message.candidate_id, signals.start_candidate),
     (_raised, Candidate.id, signals.start_candidate),
+    (_asked_for_more, Search.id, _wake_search),
     (_mailboxes, Connection.id, signals.start_mailbox),
 )
 

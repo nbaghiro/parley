@@ -66,7 +66,7 @@ function Mailbox() {
                     <span className="size-4">
                         <LinkedIn />
                     </span>
-                    <span className="font-medium">From your LinkedIn</span>
+                    <span className="font-medium">Sent by you on LinkedIn</span>
                     <span className="ml-auto font-mono text-[11px] text-mute">Sam Patel</span>
                 </div>
                 <div className="mb-1 flex justify-between text-[11.5px] text-mute">

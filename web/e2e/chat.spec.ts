@@ -21,7 +21,10 @@ import {
     sourced,
     turnsOf,
     expectStatus,
+    firstName,
     planCard,
+    sentTo,
+    waitForSent,
     proposalCards,
     thread,
 } from "./helpers";
@@ -294,4 +297,47 @@ test("pausing a person by name in a search's thread pauses only them, and resumi
             async () => (await candidateRow(request, c.account, c.search.id, c.candidateId)).paused,
         )
         .toBe(false);
+});
+
+// The follow-up is two months out, so only Send now can bring it forward during the test.
+const FAR_FOLLOW_UP = [
+    { day: 0, channel: "email" as const, label: "Intro" },
+    { day: 60, channel: "email" as const, label: "Follow-up" },
+];
+
+test("asking chat to send the follow-up now sends it, as Send now on the sheet does", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request, {
+        sequence: FAR_FOLLOW_UP,
+    });
+    await openAs(page, account, `/searches/${search.id}`);
+    await send(page, `Send the follow-up to ${name} now`);
+    await replied(page);
+    await expect(parleyTurns(page).last()).toContainText(`Sending it to ${firstName(name)} now.`);
+    const [followUp] = await waitForSent(request, account, candidateId, 2);
+    expect(must(followUp).text).toContain("follow up");
+
+    await page.goto(`/people?candidate=${candidateId}`);
+    await expect(personSheet(page).getByTestId("next-step")).not.toContainText("Follow-up");
+});
+
+test("asking chat to send now at the daily limit says when it goes and sends nothing", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search, candidateId, name } = await contactedCandidate(request, {
+        sequence: FAR_FOLLOW_UP,
+        dailyLimit: 1,
+    });
+    await openAs(page, account, `/searches/${search.id}`);
+    await send(page, `Send the follow-up to ${name} now`);
+    await replied(page);
+    await expect(parleyTurns(page).last()).toContainText(
+        "You've reached today's limit of 1 email, so this goes tomorrow.",
+    );
+    expect(await sentTo(request, account, candidateId)).toHaveLength(1);
 });

@@ -94,11 +94,10 @@ function Drafts() {
                     style={{ animationDelay: "0.37s" }}
                 >
                     <Icon name="linkedin" size={13} />
-                    <b className="font-semibold">LinkedIn message</b>
+                    <b className="font-semibold">LinkedIn note</b>
                     <span className="text-mute">Day 3</span>
                     <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-pri px-2 py-0.5 text-[11px] font-medium text-pri-ink">
-                        <Icon name="check" size={11} stroke={2.4} />
-                        Approve
+                        <Icon name="check" size={11} stroke={2.4} />I sent it
                     </span>
                 </div>
             </div>

@@ -47,7 +47,7 @@ from app.activity import record
 from app.people import engaged, excluded, stop_contact
 from app.refusals import ActionRefused, BadArgs
 from app.shapes import By, Channel, Intent, NextStep, Rules, effective_rules
-from app.stage import CONTACTED, MOVES, set_stage
+from app.stage import CONTACTED, ENDED, ENDED_WORDS, MOVES, set_stage
 from app.status import first_name
 from app.tables import Activity, Actor, Candidate, Decision, Message, Person, Search, User
 
@@ -56,6 +56,10 @@ REPLY_MAX = 10_000
 SUBJECT_MAX = 200
 BODY_MAX = 10_000
 LINKEDIN_MESSAGE_MAX = 8_000
+# LinkedIn's own limits: a connection note, and an InMail's subject and message.
+NOTE_MAX = 300
+INMAIL_SUBJECT_MAX = 200
+INMAIL_BODY_MAX = 1_900
 
 
 @dataclass(frozen=True)
@@ -145,7 +149,7 @@ async def state_of(
         return "answered" if got.get("send") else "not_now"
     if decision is not None and decision.status == "withdrawn":
         return "closed"
-    if c.stage == "declined" or reply.intent in ("decline", "opt_out"):
+    if c.stage in ENDED or reply.intent in ("decline", "opt_out"):
         return "closed"
     if reply.intent is None and decision is None and not await gave_up_reading(session, reply):
         return "reading"
@@ -263,6 +267,7 @@ async def record_reply(
     external_id: str | None = None,
     thread_id: str | None = None,
     rfc_id: str | None = None,
+    mailbox: str | None = None,
     at: datetime | None = None,
     actor: Actor = "system",
 ) -> Message:
@@ -279,6 +284,7 @@ async def record_reply(
         external_id=external_id,
         thread_id=thread_id,
         rfc_id=rfc_id,
+        mailbox=mailbox,
         sent_at=received,
     )
     session.add(row)
@@ -316,8 +322,10 @@ async def record_linkedin_reply(
         raise ActionRefused("This search is closed, so its conversations can't change.")
     await session.refresh(c, with_for_update=True)
     first = first_name(p.name)
-    if c.stage == "declined":
-        raise ActionRefused(f"{p.name} is declined, so there's no conversation to add to.")
+    if c.stage in ENDED:
+        raise ActionRefused(
+            f"{p.name} is {ENDED_WORDS[c.stage]}, so there's no conversation to add to."
+        )
     if c.stage not in CONTACTED:
         raise ActionRefused(f"Nothing has gone to {first} yet, so there's no reply to add.")
     text = body.replace("\r\n", "\n").strip()
@@ -331,17 +339,33 @@ async def record_linkedin_reply(
 
 
 def check_text(
-    channel: Channel, subject_line: str, body: str, *, note: bool = True
+    channel: Channel, subject_line: str, body: str, *, note: bool = True, inmail: bool = False
 ) -> tuple[str | None, str]:
     """The subject and body, trimmed, or `BadArgs` saying what's wrong. On LinkedIn, `note` is a
-    first note (300 characters); an answer in a conversation already going is a message."""
+    first note (300 characters), `inmail` an InMail (a subject and up to 1,900 characters), and
+    an answer in a conversation already going is a message."""
     body = body.strip()
     if not body:
         raise BadArgs("The message is empty. Write something or discard the draft.")
-    if channel == "linkedin":
-        if note and len(body) > 300:
+    if channel == "linkedin" and inmail:
+        subject_line = " ".join(subject_line.split())
+        if not subject_line:
+            raise BadArgs("Add a subject line for the InMail.")
+        if len(subject_line) > INMAIL_SUBJECT_MAX:
             raise BadArgs(
-                f"LinkedIn notes are limited to 300 characters. This one has {len(body)}."
+                f"InMail subjects are limited to {INMAIL_SUBJECT_MAX} characters. This one has "
+                f"{len(subject_line)}."
+            )
+        if len(body) > INMAIL_BODY_MAX:
+            raise BadArgs(
+                f"InMails are limited to {INMAIL_BODY_MAX:,} characters. This one has "
+                f"{len(body):,}."
+            )
+        return subject_line, body
+    if channel == "linkedin":
+        if note and len(body) > NOTE_MAX:
+            raise BadArgs(
+                f"LinkedIn notes are limited to {NOTE_MAX} characters. This one has {len(body)}."
             )
         if len(body) > LINKEDIN_MESSAGE_MAX:
             raise BadArgs(
@@ -597,7 +621,7 @@ async def apply_reading(
     decided = await reply_decision(session, reply)
     if (
         (decided is not None and decided.status == "resolved")
-        or c.stage in ("handed_off", "declined")
+        or c.stage in ("handed_off", *ENDED)
         or t.search.status == "closed"
     ):
         quiet = True
@@ -657,7 +681,7 @@ async def mark_handoff_done(session: AsyncSession, user: User, c: Candidate, p: 
     if d is None:
         if c.stage == "handed_off":
             raise ActionRefused(f"{p.name}'s hand-off is already marked handled.")
-        words = "declined" if c.stage == "declined" else "not handed to you"
+        words = ENDED_WORDS.get(c.stage, "not handed to you")
         raise ActionRefused(f"{p.name} is {words}, so there's nothing to mark handled.")
     await decisions.resolve(session, d, {"handled": True})
     if "handed_off" in MOVES[c.stage]:

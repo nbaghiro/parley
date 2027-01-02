@@ -90,7 +90,7 @@ The Focus layout stays: a sidebar, one 720px column and cards.
    rules, and interest becomes a hand-off.
 4. **Pause.** Everything stops where it is and resumes from the same point.
 5. **Close.** Filled or cancelled. Parley stops every sequence and proposes a short closing note
-   to people still in conversation.
+   to the people who replied and are still in conversation.
 
 Proactive work: the morning brief, topping up a thin pipeline, follow-ups on time, noticing a
 search that has gone quiet, proposing rubric changes from what the recruiter approves and skips,

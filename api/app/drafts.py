@@ -10,9 +10,11 @@ approves it, from the effective autonomy level:
 - Autopilot: every step is approved.
 
 An answer to a reply goes alone only when the autonomy isn't Review everything and the reply's
-intent is in the rules' `answers` (`would_ask`). When the rules tighten, `regate` applies the
-same gate to what it already approved and hasn't gone: anything it would now ask about goes
-back to a draft with a `message` decision. What the recruiter approved stays approved.
+intent is in the rules' `answers` (`would_ask`). When the rules change, `regate` applies the
+same gate again to what hasn't gone. Tighter rules put anything the gate approved alone and
+would now ask about back to a draft with a `message` decision; what the recruiter approved
+stays approved. Looser rules (Approve intros to Autopilot, say) approve the drafts waiting for
+the recruiter that the gate would now approve alone, and the send checks still hold them.
 """
 
 import uuid
@@ -86,13 +88,15 @@ async def approved_by_you(session: AsyncSession, message: Message) -> bool:
 
 
 async def regate(session: AsyncSession, user: User, searches: Sequence[Search]) -> None:
-    """Put the searches' approved emails that haven't gone through the gate again, after their
-    rules changed. One the gate approved alone, and would now ask about, goes back to a draft
-    with a `message` decision, and its workflow is told so it stops waiting to send it. Final
-    notes, and anything the recruiter approved, are left as they are."""
+    """Put the searches' emails that haven't gone through the gate again, after their rules
+    changed. One the gate approved alone, and would now ask about, goes back to a draft with a
+    `message` decision, and its workflow is told so it stops waiting to send it. Final notes,
+    and anything the recruiter approved, are left as they are. Then `_release` approves the
+    drafts the gate would now approve alone."""
     by_id = {s.id: s for s in searches}
     if not by_id:
         return
+    await _release(session, user, by_id)
     found = await session.execute(
         select(Message, Candidate)
         .join(Candidate, Candidate.id == Message.candidate_id)
@@ -123,6 +127,48 @@ async def regate(session: AsyncSession, user: User, searches: Sequence[Search]) 
             search_id=c.search_id,
             candidate_id=c.id,
             message_id=m.id,
+        )
+        signals.queue(session, signals.candidate_workflow(c.id), "edit", {"message_id": str(m.id)})
+
+
+async def _release(session: AsyncSession, user: User, by_id: dict[uuid.UUID, Search]) -> None:
+    """Drafts waiting on a `message` decision that the gate, under the searches' rules now,
+    would approve alone: the decision is withdrawn and the draft approved as the gate would
+    have, so the Guard reads it and the send checks (pause, never contact, quiet hours, the
+    daily limit) still hold it. A draft the Guard stopped stays with the recruiter."""
+    found = await session.execute(
+        select(Decision, Message, Candidate, Person)
+        .join(Message, Message.id == Decision.message_id)
+        .join(Candidate, Candidate.id == Message.candidate_id)
+        .join(Person, Person.id == Candidate.person_id)
+        .where(
+            Decision.user_id == user.id,
+            Decision.kind == "message",
+            Decision.status == "open",
+            Message.status == "draft",
+            Candidate.search_id.in_(by_id),
+        )
+        .order_by(Message.id)
+        .with_for_update(of=Message)
+        .execution_options(populate_existing=True)
+    )
+    for d, m, c, p in found.all():
+        rules = effective_rules(user.rules, by_id[c.search_id].rules)
+        if d.key.endswith(":guard") or await would_ask(session, rules, m):
+            continue
+        if not await decisions.withdraw(session, d):
+            continue
+        label = outreach.label_of(m, rules.sequence)
+        m.status = "approved"
+        show_send(c, p, m, label)
+        await record(
+            session,
+            user_id=user.id,
+            actor="parley",
+            verb="message.approved",
+            search_id=c.search_id,
+            candidate_id=c.id,
+            data={"message_id": str(m.id), "label": label},
         )
         signals.queue(session, signals.candidate_workflow(c.id), "edit", {"message_id": str(m.id)})
 
@@ -187,7 +233,8 @@ async def draft_step(
             .limit(1)
         )
         subject_line = default_subject(parent)
-    subject_text, body_text = check_text(channel, subject_line, body)
+    inmail = channel == "linkedin" and info.channel == "linkedin" and info.inmail
+    subject_text, body_text = check_text(channel, subject_line, body, inmail=inmail)
     if existing is None:
         message = Message(
             user_id=user.id,

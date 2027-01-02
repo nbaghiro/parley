@@ -3,6 +3,7 @@ mailbox recording replies and bounces from Gmail."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
 
 import pytest
@@ -12,10 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import candidates, mail, people, replies, sending, signals
 from app.db import get_sessionmaker
-from app.providers import fake_outreach
+from app.providers import fake_outreach, gmail
 from app.providers.fake_outreach import FakeGmail
 from app.refusals import ActionRefused
 from app.replies import Reading, Thread
+from app.routes.connections import connect_gmail
 from app.routes.dev import inbox_mail
 from app.sending import send_now
 from app.signals import RecordingClient
@@ -453,7 +455,7 @@ async def test_the_mailbox_records_a_reply_once_and_a_bounce(
     await session.refresh(gone)
     await session.refresh(other)
     assert gone.do_not_contact == "bounced"
-    assert other.stage == "declined"
+    assert other.stage == "bounced"
 
 
 async def test_an_answer_replies_to_the_persons_email(
@@ -558,8 +560,11 @@ async def test_a_reply_postgres_refuses_to_store_is_set_aside(
 
 
 async def test_after_reconnecting_as_another_address_the_new_mailbox_is_caught_up(
-    session: AsyncSession, make_user: MakeUser
+    session: AsyncSession, make_user: MakeUser, client: AsyncClient
 ) -> None:
+    """A Gmail thread id means something only in its own mailbox. The new mailbox is caught up
+    on its own threads, a follow-up to someone written to from the old one starts a new thread,
+    and Settings names the old mailbox, whose replies Parley can't read now."""
     setup = await outreach.ready(session, make_user)
     c = await outreach.candidate(session, setup)
     intro = await outreach.message(session, setup, c, status="approved")
@@ -574,15 +579,70 @@ async def test_after_reconnecting_as_another_address_the_new_mailbox_is_caught_u
 
     new = "avery.chen@other.example"
     setup.connection.handle = new
+    intro.sent_at = datetime.now(UTC) - timedelta(days=10)
     await session.commit()
-    person = await outreach.person_of(session, c)
-    raw = inbox_mail("reply", candidate=person, sent=intro, mailbox=new, body="Not now, thanks.")
-    fake_outreach.deliver(new, raw, thread_id=intro.thread_id)
+    follow_up = await outreach.message(session, setup, c, status="approved", key="step:1")
+    assert (await send_now(session, follow_up.id)).outcome == "ready"
+    assert FakeGmail.sent[-1].thread_id != intro.thread_id
+    other = await outreach.candidate(session, setup, name="Dan Ray")
+    second = await outreach.message(session, setup, other, status="approved")
+    assert (await send_now(session, second.id)).outcome == "ready"
+    await session.refresh(second)
+    raw = inbox_mail(
+        "reply",
+        candidate=await outreach.person_of(session, other),
+        sent=second,
+        mailbox=new,
+        body="Not now, thanks.",
+    )
+    fake_outreach.deliver(new, raw, thread_id=second.thread_id)
     # The old mailbox's history id is ahead of the new one's: read from it, the reply is missed.
     result = await mail.sync(setup.connection.id, since=old.history_id, mailbox=old.mailbox)
     assert result.caught_up
     assert len(result.replies) == 1
     assert result.mailbox == new
+
+    sign_in(client, setup.user)
+    [gmail] = (await client.get("/api/connections")).json()
+    assert (gmail["handle"], gmail["other_mailboxes"]) == (new, ["avery@example.com"])
+
+
+async def test_a_reply_that_came_while_gmail_was_disconnected_is_read_after_reconnecting(
+    session: AsyncSession, make_user: MakeUser, client: AsyncClient
+) -> None:
+    """Disconnecting removes the connection, so reconnecting the same mailbox starts reading it
+    afresh. The first sync reads every thread Parley wrote on from it, however long ago the
+    reply came."""
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    intro = await outreach.message(session, setup, c, status="approved")
+    assert (await send_now(session, intro.id)).outcome == "ready"
+    await session.refresh(intro)
+    sign_in(client, setup.user)
+    assert (await client.delete("/api/connections/gmail")).status_code == 204
+    person = await outreach.person_of(session, c)
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Sounds good."
+    )
+    fake_outreach.deliver(
+        "avery@example.com",
+        raw,
+        thread_id=intro.thread_id,
+        at=datetime.now(UTC) - timedelta(days=10),
+    )
+
+    user = await session.get(User, setup.user.id)
+    assert user is not None
+    grant = gmail.Grant(refresh_token="fake-refresh-ok", scopes=gmail.SCOPES, email=user.email)
+    again = await connect_gmail(session, user, grant)
+    await session.commit()
+    result = await mail.sync(again.id)
+
+    assert result.first
+    assert len(result.replies) == 1
+    row = await session.get(Message, result.replies[0])
+    assert row is not None
+    assert (row.candidate_id, row.mailbox) == (c.id, "avery@example.com")
 
 
 async def test_a_reply_to_an_email_gmail_never_confirmed_is_still_recorded(
@@ -756,7 +816,7 @@ async def test_a_bounce_for_an_email_gmail_never_confirmed_still_counts(
     await session.refresh(c)
     assert [e.status for e in person.emails] == ["invalid"]
     assert person.do_not_contact == "bounced"
-    assert c.stage == "declined"
+    assert c.stage == "bounced"
     assert intro.status == "sent"
     follow_up = await outreach.message(session, setup, c, status="approved", key="step:1")
     assert (await send_now(session, follow_up.id)).outcome == "cancelled"
@@ -844,3 +904,82 @@ async def test_activity_gives_a_reply_one_line_and_a_never_contact_entry_no_repe
     assert [line for line in lines if "Dan" in line[0]] == [
         ("Dan Ray has an address that bounced", None)
     ]
+
+
+def sent_by(raw: bytes, sender: str) -> bytes:
+    """The same email, from another address."""
+    message = message_from_bytes(raw)
+    message.replace_header("From", sender)
+    return message.as_bytes()
+
+
+async def test_someone_elses_reply_in_the_thread_is_handed_to_you(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """A colleague answering, or the person forwarding the thread on, isn't the person's reply:
+    Parley doesn't read it as theirs. It stops the follow-ups and hands the conversation to the
+    recruiter, saying who wrote."""
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    intro = await outreach.message(session, setup, c, status="approved")
+    assert (await send_now(session, intro.id)).outcome == "ready"
+    await session.refresh(intro)
+    follow_up = await outreach.message(session, setup, c, status="approved", key="step:1")
+    assert setup.connection is not None
+    person = await outreach.person_of(session, c)
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Maya left."
+    )
+    fake_outreach.deliver(
+        "avery@example.com", sent_by(raw, "Sam Lee <sam@acme.example>"), thread_id=intro.thread_id
+    )
+
+    first = await mail.sync(setup.connection.id)
+    again = await mail.sync(setup.connection.id, since=None)
+
+    assert first.replies == again.replies == []
+    inbound = select(func.count()).select_from(Message).where(Message.direction == "in")
+    assert await session.scalar(inbound) == 0
+    [handoff] = (
+        await session.scalars(
+            select(Decision).where(Decision.candidate_id == c.id, Decision.kind == "handoff")
+        )
+    ).all()
+    assert handoff.status == "open"
+    assert handoff.payload["why"] == (
+        "Someone else replied in the thread, from sam@acme.example: Maya left."
+    )
+    await session.refresh(follow_up)
+    await session.refresh(c)
+    assert follow_up.status == "cancelled"
+    assert c.stage == "contacted"
+
+
+async def test_a_reply_from_another_address_of_theirs_is_theirs(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    c = await outreach.candidate(session, setup)
+    intro = await outreach.message(session, setup, c, status="approved")
+    assert (await send_now(session, intro.id)).outcome == "ready"
+    await session.refresh(intro)
+    assert setup.connection is not None
+    person = await outreach.person_of(session, c)
+    other = outreach.address(setup.user, "maya.personal@gmail.example")
+    other.person_id = person.id
+    session.add(other)
+    await session.commit()
+    raw = inbox_mail(
+        "reply", candidate=person, sent=intro, mailbox="avery@example.com", body="Tell me more."
+    )
+    fake_outreach.deliver(
+        "avery@example.com",
+        sent_by(raw, "Maya <Maya.Personal@gmail.example>"),
+        thread_id=intro.thread_id,
+    )
+
+    result = await mail.sync(setup.connection.id)
+
+    assert len(result.replies) == 1
+    handoffs = select(func.count()).select_from(Decision).where(Decision.kind == "handoff")
+    assert await session.scalar(handoffs) == 0

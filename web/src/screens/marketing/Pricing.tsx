@@ -13,7 +13,7 @@ const INCLUDED = [
     "People search across our data on 850M+ people, within each search's allowance",
     "Email finding and verification before every send",
     "Intros and follow-ups sent from your Gmail, up to 200 a day",
-    "Connection requests and messages from your own LinkedIn account",
+    "LinkedIn connection notes and InMails drafted for you to send from your own account",
     "Replies read and sorted, with answers drafted for you to approve",
     "The morning brief and the Needs you queue",
 ];
@@ -25,11 +25,11 @@ const FAQ = [
     },
     {
         q: "What do I need to get started?",
-        a: "A Gmail or Google Workspace address to send email from, and the role you're hiring for. Connect your LinkedIn account in Settings to message people there too. You can describe the role in the chat or paste a job description. Outlook isn't supported yet.",
+        a: "A Gmail or Google Workspace address to send email from, and the role you're hiring for. Parley also drafts LinkedIn notes and InMails for you to send from your own account. You can describe the role in the chat or paste a job description. Outlook isn't supported yet.",
     },
     {
         q: "Does Parley work with LinkedIn?",
-        a: "Yes. Connect your LinkedIn account in Settings and Parley drafts connection requests and messages for you to approve, sent from your own account, with replies coming back into the search. You can also bring people in from LinkedIn Recruiter, Sales Navigator and profile PDFs.",
+        a: "Yes. Parley drafts connection notes and InMails, and you copy them, send them from your own LinkedIn account and mark them sent. Parley doesn't connect to LinkedIn, so you paste replies into the search and Parley reads them with the rest. Sending from LinkedIn through Parley is planned for later. You can also bring people in from LinkedIn Recruiter, Sales Navigator and profile PDFs.",
     },
     {
         q: "Do I need my own people data subscription?",

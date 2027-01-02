@@ -45,11 +45,9 @@ const SECTIONS: LegalSection[] = [
                     email threads. Parley skips all other mail and doesn't store it.
                 </P>
                 <P>
-                    <B>LinkedIn information.</B> When you connect LinkedIn, we store an encrypted
-                    connection that lets Parley send connection requests and messages from your
-                    account and read the conversations it started. We keep the requests and messages
-                    Parley sends and the replies in those conversations. We don't store your
-                    LinkedIn password or your other LinkedIn messages.
+                    <B>LinkedIn information.</B> Parley doesn't connect to your LinkedIn account. It
+                    keeps the LinkedIn notes and InMails it drafts for you to send yourself, and the
+                    replies you paste in. It never has your LinkedIn password.
                 </P>
                 <P>
                     <B>What you give Parley.</B> Your messages to the assistant, job descriptions
@@ -64,9 +62,9 @@ const SECTIONS: LegalSection[] = [
                     verification providers. Parley records where each candidate came from.
                 </P>
                 <P>
-                    <B>Billing information.</B> Your plan and billing history. Card details are
-                    collected and held by our payment processor, Stripe; we don't store card
-                    numbers.
+                    <B>Billing information.</B> When you choose a plan, we keep your plan and
+                    billing history. Card details are collected and held by our payment processor,
+                    Stripe; we don't store card numbers.
                 </P>
                 <P>
                     <B>Technical information.</B> Logs of activity in your account, your IP address,
@@ -82,7 +80,7 @@ const SECTIONS: LegalSection[] = [
             <>
                 <List
                     items={[
-                        "To provide Parley: planning searches, finding and scoring candidates, drafting messages, sending the ones you approve and reading the replies.",
+                        "To provide Parley: planning searches, finding and scoring candidates, drafting messages, sending the emails you approve and reading the replies.",
                         "To keep Parley secure, prevent abuse and enforce our Terms.",
                         "To answer your questions and give you support.",
                         "To send you service messages, such as sign-in codes, trial and billing notices, and changes to these policies.",
@@ -148,14 +146,17 @@ const SECTIONS: LegalSection[] = [
                             <B>Render</B>: application hosting
                         </>,
                         <>
+                            <B>Temporal</B>: running Parley's background work, such as scheduled
+                            follow-ups
+                        </>,
+                        <>
+                            <B>Cloudflare</B>: storage for uploaded files
+                        </>,
+                        <>
                             <B>Anthropic</B>: the AI models behind Parley's assistant
                         </>,
                         <>
                             <B>Google</B>: Gmail sending and reading, and Google sign-in
-                        </>,
-                        <>
-                            <B>LinkedIn</B>: connection requests and messages from your connected
-                            account
                         </>,
                         <>
                             <B>Findymail</B>: finding work email addresses
@@ -172,7 +173,7 @@ const SECTIONS: LegalSection[] = [
                         <>
                             <B>Sentry</B>: error monitoring
                         </>,
-                        "Cloud storage and email delivery providers, for uploaded files and sign-in emails",
+                        "An email delivery provider, for sign-in and password reset emails",
                     ]}
                 />
                 <P>
@@ -227,11 +228,11 @@ const SECTIONS: LegalSection[] = [
                     it or object to how it's used.
                 </P>
                 <P>
-                    You can change most of your information in Settings, disconnect Gmail or remove
-                    a provider key at any time. To delete your account or make any other request,
-                    write to <Mail to={PRIVACY_EMAIL} /> from the address on your account. We
-                    respond within 30 days. We won't treat you differently for exercising these
-                    rights.
+                    You can change most of your information in Settings and disconnect Gmail at any
+                    time. To delete your account, use Delete account at the foot of Settings. For
+                    any other request, or if you can't sign in, write to <Mail to={PRIVACY_EMAIL} />{" "}
+                    from the address on your account. We respond within 30 days. We won't treat you
+                    differently for exercising these rights.
                 </P>
             </>
         ),
@@ -249,10 +250,10 @@ const SECTIONS: LegalSection[] = [
                 </P>
                 <P>
                     Every email sent through Parley has an unsubscribe link. Using it, or replying
-                    to an email or LinkedIn message to ask not to be contacted, stops all further
-                    messages from that recruiter through Parley. To ask what information we hold
-                    about you or to have it deleted, write to <Mail to={PRIVACY_EMAIL} />. You can
-                    also contact the recruiter directly.
+                    to the email to ask not to be contacted, stops all further messages from that
+                    recruiter through Parley. To ask what information we hold about you or to have
+                    it deleted, write to <Mail to={PRIVACY_EMAIL} />. You can also contact the
+                    recruiter directly.
                 </P>
             </>
         ),
@@ -262,10 +263,10 @@ const SECTIONS: LegalSection[] = [
         title: "Security",
         body: (
             <P>
-                We encrypt Gmail grants and provider keys before storing them, limit every query to
-                the account it belongs to, and use encrypted connections throughout. No system is
-                perfectly secure, so we can't guarantee that information will never be accessed
-                without permission. The{" "}
+                We encrypt Gmail grants before storing them, limit every query to the account it
+                belongs to, and use encrypted connections throughout. No system is perfectly secure,
+                so we can't guarantee that information will never be accessed without permission.
+                The{" "}
                 <Link
                     to="/security"
                     className="font-medium text-ink underline decoration-line2 underline-offset-[3px]"

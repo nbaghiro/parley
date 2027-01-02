@@ -9,6 +9,10 @@ import {
     openDecisions,
     readyRecruiter,
     replyCard,
+    resolve,
+    sourced,
+    personSheet,
+    holds,
     personCard,
     searchOf,
     sentTo,
@@ -25,8 +29,9 @@ import { must } from "../src/test/helpers";
    of them until the recruiter approves it. The recruiter picks it on the search's plan card
    and starts the search; the person, the intro, the follow-up on its day and the answer to a
    reply each wait in Needs you. The answer is edited on its reply card before it goes, and what
-   goes is the edited text. (Approve intros is covered by outreach.spec.ts and Autopilot by
-   autopilot.spec.ts.) */
+   goes is the edited text. Switching a search from asking first to Autopilot lets the intros
+   already waiting go, while a pause still holds them. (Approve intros is covered by
+   outreach.spec.ts and Autopilot by autopilot.spec.ts.) */
 
 test("under Review everything the intro, the follow-up and the answer to a reply each wait for the recruiter; an edited answer is what goes", async ({
     page,
@@ -124,4 +129,66 @@ test("under Review everything the intro, the follow-up and the answer to a reply
                     .length,
         )
         .toBe(0);
+});
+
+test("switching a search to Autopilot sends the intros waiting for approval, and a pause still holds one", async ({
+    page,
+    request,
+}) => {
+    test.slow();
+    const { account, search } = await readyRecruiter(request, { autonomy: "intros" });
+    const people = await sourced(request, account, search.id, 2);
+    const [going, held] = people.map((d) => ({
+        id: d.id,
+        name: d.person_name,
+        candidate: must(d.candidate_id),
+    }));
+    for (const p of [must(going), must(held)]) {
+        await resolve(request, account, p.id, "approve");
+        await waitForDecisions(request, account, "message", 1, { candidate: p.candidate });
+    }
+
+    await openAs(page, account, `/people?candidate=${must(held).candidate}`);
+    const sheet = personSheet(page);
+    await sheet.getByRole("button", { name: "Pause" }).click();
+    await expect(sheet.getByRole("status")).toHaveText(
+        `Paused. Nothing goes to ${must(held).name} until you resume.`,
+    );
+    await page.keyboard.press("Escape");
+
+    await page.goto(`/searches/${search.id}?view=plan`);
+    const autonomy = planCard(page, search.title).getByRole("region", {
+        name: "Autonomy",
+        exact: true,
+    });
+    await autonomy.getByRole("button", { name: "Edit autonomy" }).click();
+    await autonomy.getByRole("radio", { name: /Autopilot/ }).click();
+    await autonomy.getByRole("button", { name: "Save" }).click();
+    await expect(autonomy).toContainText("Autopilot");
+
+    // Neither intro waits for the recruiter any more; the one to the person not paused goes.
+    await expect
+        .poll(
+            async () =>
+                (await openDecisions(request, account, { kind: "message" })).filter((d) =>
+                    [must(going).candidate, must(held).candidate].includes(d.candidate_id ?? ""),
+                ).length,
+        )
+        .toBe(0);
+    await waitForSent(request, account, must(going).candidate, 1, 30_000);
+    await waitForCandidate(
+        request,
+        account,
+        search.id,
+        must(held).candidate,
+        (r) => r.next_step?.label === "Paused",
+        30_000,
+        "the released intro held by the pause",
+    );
+    await holds(
+        () => sentTo(request, account, must(held).candidate),
+        (rows) => rows.length === 0,
+        Date.now() + 6_000,
+        "nothing sent to the paused person",
+    );
 });

@@ -30,6 +30,7 @@ from app.providers.people import ProviderError
 from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.replies import Thread
 from app.shapes import Channel, effective_rules
+from app.stage import ENDED, ENDED_WORDS
 from app.status import first_name
 from app.tables import Candidate, Message, Person, Search, User
 
@@ -45,17 +46,18 @@ class CandidateInput(Input):
 class DraftInput(Input):
     candidate_id: str = Field(description="The candidate's id")
     channel: Channel = Field(
-        description="email for the sequence step's email, or linkedin for a LinkedIn note (also "
-        "when there's no usable email address but there is a LinkedIn profile)"
+        description="email for the sequence step's email, or linkedin for the step's LinkedIn "
+        "note or InMail (also a note when there's no usable email address but there is a "
+        "LinkedIn profile)"
     )
     subject: str = Field(
         "",
-        description="The email's subject line. Leave it empty for LinkedIn, and for a follow-up "
-        "email to reply in the same thread",
+        description="The email's or InMail's subject line, up to 200 characters. Leave it empty "
+        "for a LinkedIn note, and for a follow-up email to reply in the same thread",
     )
     body: str = Field(
         description="The message, without a sign-off block, postal address or unsubscribe line: "
-        "Parley adds the footer. A LinkedIn note is at most 300 characters"
+        "Parley adds the footer. A LinkedIn note is at most 300 characters, an InMail 1,900"
     )
 
 
@@ -231,6 +233,7 @@ async def _rewritten(
             subject or m.subject or "",
             body,
             note=not outreach.is_answer(m),
+            inmail=outreach.is_inmail(m),
         )
     except BadArgs as e:
         raise ToolFailed(str(e)) from None
@@ -363,8 +366,8 @@ async def draft_answer(ctx: RunContext, args: AnswerInput) -> JsonObject:
     rewriting = ctx.inputs.rewrite
     if rewriting is not None and (answer is None or answer.id != rewriting):
         raise ToolFailed("The draft being rewritten isn't the answer to this reply.")
-    if t.candidate.stage in ("declined", "handed_off"):
-        words = "declined" if t.candidate.stage == "declined" else "handed to the recruiter"
+    if t.candidate.stage in ("handed_off", *ENDED):
+        words = ENDED_WORDS.get(t.candidate.stage, "handed to the recruiter")
         raise ToolFailed(f"{t.person.name} is {words}, so Parley doesn't answer them.")
     try:
         message = await replies.save_answer(

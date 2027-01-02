@@ -16,7 +16,15 @@ from datetime import datetime
 from typing import Annotated, Literal, get_args, overload
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -78,6 +86,17 @@ class Step(Shape):
     day: int = Field(ge=0, le=60)
     channel: Channel
     label: str = Field("", max_length=60)
+    inmail: bool = Field(
+        False,
+        description="A LinkedIn step only: true for an InMail (a subject and a longer message), "
+        "false for a connection note",
+    )
+
+    @model_validator(mode="after")
+    def _inmail_on_linkedin(self) -> "Step":
+        if self.inmail and self.channel != "linkedin":
+            raise ValueError("Only a LinkedIn step can be an InMail")
+        return self
 
 
 def default_sequence() -> list[Step]:

@@ -123,7 +123,7 @@ def create_app() -> FastAPI:
         allow_origins=[settings.app_url],
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Time-Zone"],
     )
 
     # Outermost, so every request has its id before anything else runs, and the CORS headers

@@ -78,6 +78,13 @@ def step_line(
     return f"Checking in with {first} {at}" if at else f"Checking in with {first} later"
 
 
+# Why a search closed, as Activity shows it under "Closed <search>".
+CLOSED_WHY: dict[ClosedReason, str] = {
+    "filled": "The role is filled",
+    "cancelled": "The search was cancelled",
+}
+
+
 def search_line(
     *,
     status: SearchStatus,

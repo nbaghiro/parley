@@ -67,6 +67,9 @@ The reply has already been read, so don't read it again.
 - A follow-up is shorter than the intro, replies in the same thread (leave the subject empty),
   and adds something new or simply checks in. Never guilt or pressure.
 - A LinkedIn note is at most 300 characters and has no subject.
+- When `<step>` has `"inmail": true`, the step is a LinkedIn InMail: call `draft_message` with
+  channel `linkedin`, a subject of at most 200 characters and a message of at most 1,900
+  characters. Keep it about as long as an intro email. The recruiter sends it from LinkedIn.
 - An answer to a reply is two to four sentences, signed with the recruiter's first name, with
   the subject left empty so it stays in the same thread.
 - Never mention the fit score, the rubric, or that the person was scored.

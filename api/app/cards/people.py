@@ -4,8 +4,8 @@ Ref: `search:<id>[:<filter>[:<limit>]]`, for example `search:0193...:proposed`. 
 
 - `proposed` (the default): still `new` and scoring at or above the bar;
 - `new`: everyone waiting for a decision, scored or not;
-- `approved`, `skipped`, `declined`;
-- `contacted`: contacted, replied, interested or handed off;
+- `approved`, `skipped`, `declined`, `bounced` (every address bounced: not a decline);
+- `contacted`: everyone Parley has sent an email, whatever their stage now (`app.stats`);
 - `all`.
 
 Rows are sorted by fit, highest first, with people not scored yet last; `limit` (default 20, up
@@ -27,16 +27,17 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import addresses, candidates, outreach, scoring
+from app import addresses, candidates, outreach, scoring, stats
 from app.cards.base import Args, BadKey, CardData, Ref, card_search, key_of, ref_uuid
 from app.outreach import AddressState
-from app.people import excluded
+from app.people import elsewhere_for, excluded
 from app.shapes import Brief, Rules
-from app.stage import CONTACTED
 from app.tables import Candidate, EmailKind, Person, Search, SearchStatus, Stage, User
 
 TYPE = "people"
-Filter = Literal["proposed", "new", "approved", "skipped", "contacted", "declined", "all"]
+Filter = Literal[
+    "proposed", "new", "approved", "skipped", "contacted", "declined", "bounced", "all"
+]
 FILTERS: tuple[Filter, ...] = get_args(Filter)
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
@@ -92,6 +93,8 @@ class PersonRow(BaseModel):
     proposed: bool
     reason: str
     stage: Stage
+    # Parley has sent them an email.
+    contacted: bool
     reach: Reach
     created_at: datetime
     # False for someone on the never-contact list or ruled out by the account's exclusions,
@@ -108,6 +111,7 @@ class PeopleCounts(BaseModel):
     skipped: int
     contacted: int
     declined: int
+    bounced: int
     all: int
 
 
@@ -148,14 +152,14 @@ def parse(ref: Ref) -> tuple[uuid.UUID, Filter, int]:
     return search_id, chosen, limit
 
 
-def matches(filter: Filter, stage: Stage, proposed: bool) -> bool:
+def matches(filter: Filter, r: PersonRow) -> bool:
     if filter == "all":
         return True
     if filter == "proposed":
-        return proposed
+        return r.proposed
     if filter == "contacted":
-        return stage in CONTACTED
-    return stage == filter
+        return r.contacted
+    return r.stage == filter
 
 
 def left_out(rules: Rules | None, p: Person) -> bool:
@@ -179,12 +183,17 @@ def row(
     brief: Brief,
     rules: Rules | None = None,
     sent: Sequence[str] = (),
+    *,
+    contacted: bool = False,
+    held: str | None = None,
 ) -> PersonRow:
     """One person's row. `rules` are the account's, for its exclusions; `sent` the addresses
-    emails to them have gone to (`app.addresses.sent_to`)."""
+    emails to them have gone to (`app.addresses.sent_to`); `contacted` whether Parley has sent
+    them an email (`app.stats.contacted_among`); `held` why another search has them
+    (`app.people.elsewhere_for`)."""
     scored = scoring.score(c.stage, c.verdicts, brief)
     profile = p.profile
-    why = why_left_out(rules, p)
+    why = why_left_out(rules, p) or held
     out = why is not None
     return PersonRow(
         candidate_id=str(c.id),
@@ -197,6 +206,7 @@ def row(
         proposed=scoring.proposed(c.stage, c.fit, brief.line.value) and not out,
         reason=scored.reason,
         stage=c.stage,
+        contacted=contacted,
         reach=reach_of(p, sent),
         created_at=c.created_at,
         can_approve=c.stage in candidates.FROM["approve"] and not out,
@@ -215,23 +225,36 @@ async def rows_for(session: AsyncSession, search: Search, rules: Rules) -> list[
             .order_by(Candidate.created_at, Candidate.id)
         )
     ).all()
-    sent = await addresses.sent_to(session, [c.id for c, _ in found])
-    rows = [row(c, p, brief, rules, sent.get(c.id, [])) for c, p in found]
+    ids = [c.id for c, _ in found]
+    sent = await addresses.sent_to(session, ids)
+    emailed = await stats.contacted_among(session, ids)
+    away = await elsewhere_for(session, [c for c, _ in found], approved=True)
+    tz = rules.quiet_hours.tz
+    rows = [
+        row(
+            c,
+            p,
+            brief,
+            rules,
+            sent.get(c.id, []),
+            contacted=c.id in emailed,
+            held=away[c.id].note(p.name, tz) if c.id in away else None,
+        )
+        for c, p in found
+    ]
     rows.sort(key=lambda r: (r.fit is None, -(r.fit or 0)))
     return rows
 
 
 def counts(rows: list[PersonRow]) -> PeopleCounts:
-    return PeopleCounts(
-        **{f: sum(1 for r in rows if matches(f, r.stage, r.proposed)) for f in FILTERS}
-    )
+    return PeopleCounts(**{f: sum(1 for r in rows if matches(f, r)) for f in FILTERS})
 
 
 async def card(
     session: AsyncSession, user: User, search: Search, filter: Filter, limit: int
 ) -> PeopleCard:
     every = await rows_for(session, search, user.rules)
-    chosen = [r for r in every if matches(filter, r.stage, r.proposed)]
+    chosen = [r for r in every if matches(filter, r)]
     ref = ref_of(search, filter, limit if limit != DEFAULT_LIMIT else None)
     return PeopleCard(
         key=key_of(TYPE, ref),

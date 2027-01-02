@@ -24,6 +24,7 @@ from app.auth import CurrentUser
 from app.db import Session
 from app.errors import UNAUTHENTICATED, errors, not_found, problem
 from app.routes.searches import owned_search
+from app.status import CLOSED_WHY
 from app.tables import Activity, Candidate, Json
 
 router = APIRouter(prefix="/api", tags=["activity"], responses=UNAUTHENTICATED)
@@ -52,6 +53,9 @@ class ActivityPage(BaseModel):
 
 
 def _why(verb: str, data: Json) -> str | None:
+    if verb == "search.closed":
+        reason = data.get("reason")
+        return next((why for code, why in CLOSED_WHY.items() if code == reason), None)
     # A never-contact row's reason is a code (`opted_out`), and its text already words it.
     for key in ("why",) if verb == "person.do_not_contact" else ("why", "reason"):
         value = data.get(key)

@@ -10,7 +10,7 @@ from app.agents import work
 from app.agents.llm import llm_for
 from app.cards import proposal as proposal_card
 from app.db import get_sessionmaker
-from app.people import excluded
+from app.people import elsewhere_for, excluded
 from app.shapes import CardRef, effective_rules
 from app.stage import IN_CONVERSATION
 from app.tables import Activity, Candidate, Decision, Person, Search, User
@@ -22,8 +22,8 @@ async def look(search_id: str) -> SearchView:
     """What the search workflow decides on. `waiting` counts the people at the line who were
     never proposed, in every mode: on Autopilot those kept back while the pipeline was full,
     and in any mode those a rubric or line change brought up whose `rubric_changed` signal was
-    lost. The workflow rescores and proposes them once the pipeline has room. A lost `find_more`
-    isn't recovered: the next round comes on its schedule."""
+    lost. The workflow rescores and proposes them once the pipeline has room. `more_asked` is a
+    Find more still to be answered, so one whose signal was lost runs a round too."""
     async with get_sessionmaker()() as session:
         found = (
             await session.execute(
@@ -36,12 +36,14 @@ async def look(search_id: str) -> SearchView:
             return SearchView(exists=False)
         search, user = found
         rules = effective_rules(user.rules, search.rules)
+        asked = await work.pending_more(session, search.id)
         return SearchView(
             status=search.status,
             paused=user.paused_at is not None,
             active=await candidates.in_outreach(session, search.id),
             target=rules.target,
             waiting=len(await _unproposed(session, user, search)),
+            more_asked=asked.isoformat() if asked else None,
         )
 
 
@@ -49,9 +51,10 @@ async def _unproposed(
     session: AsyncSession, user: User, search: Search
 ) -> list[tuple[Candidate, Person]]:
     """People at or above the line who were never proposed: after the rubric changed, or kept
-    back on Autopilot because the pipeline was full. Anyone the exclusions rule out isn't, as
-    `candidates.propose` leaves them out. An ask that was withdrawn counts as proposed, unless
-    the recruiter picked the person up again since (Resume on a lifted exclusion's card)."""
+    back on Autopilot because the pipeline was full. Anyone the exclusions rule out, or another
+    search has (`people.elsewhere_for`), isn't, as `candidates.propose` leaves them out. An ask
+    that was withdrawn counts as proposed, unless the recruiter picked the person up again since
+    (Resume on a lifted exclusion's card)."""
     rules = effective_rules(user.rules, search.rules)
     line = search.brief.line.value
     resumed = select(Activity.id).where(
@@ -76,7 +79,9 @@ async def _unproposed(
         )
         .order_by(Candidate.fit.desc(), Candidate.created_at, Candidate.id)
     )
-    return [(c, p) for c, p in rows.all() if excluded(rules, p) is None]
+    found = [(c, p) for c, p in rows.all() if excluded(rules, p) is None]
+    held = await elsewhere_for(session, [c for c, _ in found], approved=True)
+    return [(c, p) for c, p in found if c.id not in held]
 
 
 @activity.defn(name="search.source_round")
@@ -128,11 +133,19 @@ async def rescore(search_id: str) -> int:
 @activity.defn(name="search.close")
 async def close(search_id: str) -> str | None:
     """The search closed: every candidate workflow still running is told to stop, and when
-    people are mid-conversation a proposal asks whether to send them a short closing note."""
+    people who replied are mid-conversation a proposal asks whether to send them a short
+    closing note."""
     async with get_sessionmaker()() as session:
-        search = await session.get(Search, uid(search_id))
-        if search is None:
+        found = (
+            await session.execute(
+                select(Search, User)
+                .join(User, User.id == Search.user_id)
+                .where(Search.id == uid(search_id))
+            )
+        ).first()
+        if found is None:
             return None
+        search, user = found
         talking = (
             await session.scalars(
                 select(Candidate.id).where(
@@ -145,9 +158,9 @@ async def close(search_id: str) -> str | None:
                 session, signals.candidate_workflow(candidate_id), "stop", {"why": "Search closed"}
             )
         decision_id = None
-        if talking:
-            n = len(talking)
-            people = "person is" if n == 1 else "people are"
+        n = len(await proposal_card.closing_recipients(session, user, search))
+        if n:
+            people = "person who replied is" if n == 1 else "people who replied are"
             d = await decisions.ask(
                 session,
                 user_id=search.user_id,

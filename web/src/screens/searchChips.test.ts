@@ -20,6 +20,7 @@ const NOBODY = {
     handed_off: 0,
     skipped: 0,
     declined: 0,
+    bounced: 0,
     in_outreach: 0,
 };
 

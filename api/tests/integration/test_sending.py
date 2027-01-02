@@ -24,12 +24,23 @@ from app.agents import credits
 from app.cards import draft as draft_card
 from app.cards.base import Ref
 from app.db import get_sessionmaker
+from app.demo import payments_brief
 from app.providers import fake_outreach, gmail
 from app.providers.fake_outreach import FakeGmail, FakeMillionVerifier
 from app.providers.millionverifier import Verification
 from app.refusals import ActionRefused
 from app.settings import get_settings
-from app.tables import Activity, Candidate, Connection, Decision, Json, Message, Person, User
+from app.tables import (
+    Activity,
+    Candidate,
+    Connection,
+    Decision,
+    Json,
+    Message,
+    Person,
+    Search,
+    User,
+)
 from tests import outreach as rows
 from tests.conftest import MakeUser
 from tests.helpers import sign_in
@@ -749,3 +760,57 @@ async def test_pausing_while_an_address_is_checked_waits_for_the_check_without_d
     release.set()
     assert await preparing == "ready"
     assert (await pausing).status_code == 200
+
+
+async def test_two_searches_sending_one_person_an_intro_at_once_send_only_the_first(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    """Two open searches approved the same person at the same moment, and both intros are due.
+    The check runs under the recruiter's lock, so the first to move its intro to `sending`
+    goes, and the other is cancelled and its person put back to waiting in that search."""
+    setup, first = await approved(session, make_user)
+    c = await session.get(Candidate, first.candidate_id)
+    assert c is not None
+    ledger = Search(
+        user_id=setup.user.id,
+        title="Staff Engineer, Ledger",
+        brief=payments_brief(),
+        status="running",
+    )
+    session.add(ledger)
+    await session.flush()
+    other = Candidate(
+        user_id=setup.user.id,
+        search_id=ledger.id,
+        person_id=c.person_id,
+        verdicts=c.verdicts,
+        fit=c.fit,
+        stage="approved",
+    )
+    session.add(other)
+    await session.commit()
+    second = await rows.message(session, setup, other, status="approved")
+
+    async def prepare(message_id: uuid.UUID) -> sending.Prepared:
+        async with get_sessionmaker()() as s:
+            out = await sending.prepare(s, message_id)
+            await s.commit()
+            return out
+
+    outcomes = await asyncio.gather(prepare(first.id), prepare(second.id))
+    assert sorted(o.outcome for o in outcomes) == ["cancelled", "ready"]
+    [stopped] = [o for o in outcomes if o.outcome == "cancelled"]
+    assert stopped.check is not None
+    assert stopped.check.name == "elsewhere"
+    won = first if outcomes[0].outcome == "ready" else second
+    lost = second if won is first else first
+    states = await session.execute(
+        select(Message.id, Message.status, Candidate.stage)
+        .join(Candidate, Candidate.id == Message.candidate_id)
+        .where(Message.id.in_([won.id, lost.id]))
+        .execution_options(populate_existing=True)
+    )
+    assert {m: (status, stage) for m, status, stage in states.all()} == {
+        won.id: ("sending", "approved"),
+        lost.id: ("cancelled", "new"),
+    }

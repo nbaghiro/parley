@@ -48,6 +48,7 @@ const row = (
     next_step: null,
     next_step_line: "",
     paused: false,
+    handoff_waiting: false,
     do_not_contact: null,
     card_key: `person:candidate:${id}`,
     created_at: "2026-11-28T10:00:00Z",
@@ -87,6 +88,7 @@ describe("People", () => {
             body: {
                 people: url.searchParams.get("q") ? [] : [row("c1", "Maya Okafor", "new")],
                 counts: COUNTS,
+                everyone: 2,
                 total: 1,
                 before: null,
             },
@@ -106,6 +108,7 @@ describe("People", () => {
                 body: {
                     people: [row("c1", "Maya Okafor", "new")],
                     counts: COUNTS,
+                    everyone: 2,
                     total: 2,
                     before: null,
                 },
@@ -145,8 +148,8 @@ describe("People", () => {
             let first = [maya];
             start((_body, url) => ({
                 body: url.searchParams.get("before")
-                    ? { people: [daniel], counts: COUNTS, total: 3, before: null }
-                    : { people: first, counts: COUNTS, total: 3, before: "c1" },
+                    ? { people: [daniel], counts: COUNTS, everyone: 2, total: 3, before: null }
+                    : { people: first, counts: COUNTS, everyone: 2, total: 3, before: "c1" },
             }));
             fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
             await screen.findByText("Daniel Reyes");

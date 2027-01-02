@@ -31,6 +31,7 @@ from app import (
     resolving,
     searches,
     signals,
+    stats,
 )
 from app.activity import record
 from app.agents.brief import apply_draft, parse_brief
@@ -46,6 +47,7 @@ from app.cards import reply as reply_card
 from app.cards import stats as stats_card
 from app.cards.base import parse_ref
 from app.decisions import DecisionRefused
+from app.people import elsewhere_for
 from app.providers import storage
 from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.resolving import Answer
@@ -99,7 +101,7 @@ class PipelineInput(Input):
     filter: people_card.Filter = Field(
         "all",
         description="proposed (clear the line and wait for a decision), new, approved, skipped, "
-        "contacted, declined or all",
+        "contacted, declined, bounced or all",
     )
     limit: int = Field(20, description="How many people, best fit first, up to 50")
 
@@ -320,11 +322,28 @@ async def read_pipeline(ctx: RunContext, args: PipelineInput) -> JsonObject:
             .where(Candidate.search_id == search.id)
         )
     ).all()
-    sent = await addresses.sent_to(ctx.session, [c.id for c, _ in found])
+    ids = [c.id for c, _ in found]
+    sent = await addresses.sent_to(ctx.session, ids)
+    emailed = await stats.contacted_among(ctx.session, ids)
+    away = await elsewhere_for(ctx.session, [c for c, _ in found], approved=True)
+    tz = ctx.user.rules.quiet_hours.tz
     rows = [
-        (c, p, people_card.row(c, p, brief, ctx.user.rules, sent.get(c.id, []))) for c, p in found
+        (
+            c,
+            p,
+            people_card.row(
+                c,
+                p,
+                brief,
+                ctx.user.rules,
+                sent.get(c.id, []),
+                contacted=c.id in emailed,
+                held=away[c.id].note(p.name, tz) if c.id in away else None,
+            ),
+        )
+        for c, p in found
     ]
-    rows = [r for r in rows if people_card.matches(args.filter, r[2].stage, r[2].proposed)]
+    rows = [r for r in rows if people_card.matches(args.filter, r[2])]
     rows.sort(key=lambda r: (r[0].fit is None, -(r[0].fit or 0), r[1].name))
     rows = rows[:limit]
     open_ = await _open_decisions(ctx, [c.id for c, _, _ in rows])
@@ -661,7 +680,10 @@ async def start_search(ctx: RunContext, args: SearchInput) -> JsonObject:
     return {"search_id": str(search.id), "status": search.status}
 
 
-async def _person_action(ctx: RunContext, candidate_id: str, verb: str) -> JsonObject:
+async def _on_person(
+    ctx: RunContext, candidate_id: str, verb: str
+) -> tuple[Candidate, Person, Search]:
+    """Run a person card action, the same one the person sheet's button runs."""
     c, p, s = await candidates.owned(ctx.session, ctx.user, candidate_id)
     try:
         await cards.act(
@@ -669,9 +691,20 @@ async def _person_action(ctx: RunContext, candidate_id: str, verb: str) -> JsonO
         )
     except (ActionRefused, BadArgs) as e:
         raise _refused(e) from None
+    return c, p, s
+
+
+async def _person_action(ctx: RunContext, candidate_id: str, verb: str) -> JsonObject:
+    c, p, s = await _on_person(ctx, candidate_id, verb)
     words = "Paused" if verb == "pause" else "Resumed"
     ctx.note_change(s, f"{words} {p.name}.")
     return {"candidate_id": str(c.id), "name": p.name, "paused": c.paused_at is not None}
+
+
+async def send_now(ctx: RunContext, args: CandidateInput) -> JsonObject:
+    c, p, s = await _on_person(ctx, args.candidate_id, "send_now")
+    ctx.note_change(s, f"Asked for the next message to {p.name} to go now.")
+    return {"candidate_id": str(c.id), "name": p.name, "sending": "now"}
 
 
 async def pause(ctx: RunContext, args: PauseInput) -> JsonObject:
@@ -1033,6 +1066,16 @@ TOOLS: list[AnyTool] = [
         "Close a search as filled or cancelled. Every sequence stops.",
         CloseInput,
         close_search,
+        WRITE_SIGNAL,
+    ),
+    Tool(
+        "send_now",
+        "Send one person's next message now, as Send now on their sheet does: an approved "
+        "email, the next step of their sequence or the check-in a not-now reply asked for goes "
+        "without waiting for its day or the grace period. Quiet hours and the daily limit "
+        "still hold: while either would hold the email it refuses, and says when it goes.",
+        CandidateInput,
+        send_now,
         WRITE_SIGNAL,
     ),
     Tool(

@@ -41,6 +41,7 @@ from app.activities import candidate as candidate_acts
 from app.activities.candidate import CHECK_IN_INSTRUCTIONS
 from app.activity import RUN_FINISHED
 from app.agents import scorer, work
+from app.agents.roles import PLANNER
 from app.cards import person as person_card
 from app.cards.base import Ref
 from app.checks import PAUSE_RETRY
@@ -57,7 +58,7 @@ from app.workflows.search import PUT_BACKS
 from app.workflows.shared import AskIn, MailboxInput, NextStepIn, SearchInput, Timing
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import eventually, sign_in
+from tests.helpers import eventually, run_tool, sign_in
 from tests.workflows.conftest import (
     DAY,
     GRACE,
@@ -1158,3 +1159,39 @@ async def test_a_reply_whose_signal_was_lost_is_read_after_reconcile(
     assert intent == "opt_out"
     gone = await fetch(select(Person.do_not_contact).where(Person.id == person.id))
     assert gone == "opted_out"
+
+
+async def test_find_more_whose_signal_was_lost_still_runs_one_round(
+    session: AsyncSession, flow: Flow, make_user: MakeUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Temporal couldn't take the Find more signal, so it was dropped, and the next round isn't
+    due for a day. The request is kept with the search (its `search.find_more` row, written in
+    the same transaction), so reconcile wakes the workflow and the round runs once."""
+    setup = await ready(session, make_user)
+    await start(session, flow, setup.search)
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 1)
+    await flow.settle(search_wf(setup.search))
+    calls: list[int] = []
+    monkeypatch.setattr(work, "source_round", count_calls(work.source_round, calls))
+
+    _, _, failed = await run_tool(
+        session,
+        setup.user,
+        setup.search,
+        "find_more",
+        {"search_id": str(setup.search.id), "hints": []},
+        role=PLANNER,
+    )
+    assert not failed
+    await session.commit()
+    signals.discard(session)
+
+    await reconcile()
+    await eventually(lambda: asyncio.sleep(0, len(calls)), lambda n: n == 1)
+    await flow.settle(search_wf(setup.search))
+    await eventually(lambda: rounds(setup.search), lambda t: len(t) == 2)
+
+    # Answered: another pass, or a late copy of the signal, doesn't run a second round.
+    await reconcile()
+    await flow.settle(search_wf(setup.search))
+    assert len(calls) == 1

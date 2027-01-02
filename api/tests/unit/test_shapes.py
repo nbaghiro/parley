@@ -204,3 +204,10 @@ def test_partial_rules_take_the_same_fields_and_bounds_as_the_rules(
     for key, schema in partial.items():
         assert schema["default"] is None, key
         assert schema["anyOf"] == [_bounds(rules[key]), {"type": "null"}], key
+
+
+def test_only_a_linkedin_step_is_an_inmail() -> None:
+    assert Step(day=7, channel="linkedin", label="InMail", inmail=True).inmail
+    assert Step.model_validate({"day": 7, "channel": "linkedin"}).inmail is False
+    with pytest.raises(ValidationError, match="Only a LinkedIn step can be an InMail"):
+        Step(day=0, channel="email", inmail=True)

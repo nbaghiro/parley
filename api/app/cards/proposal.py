@@ -118,7 +118,7 @@ async def apply_change(session: AsyncSession, search: Search, change: Mapping[st
         await searches.set_rules(session, search, rules, actor="you")
 
 
-# The suggestion a closed search makes when people are still in conversation.
+# The suggestion a closed search makes when people who replied are still in conversation.
 CLOSING_NOTE = "closing_note"
 
 
@@ -134,9 +134,13 @@ def closing_note(user: User, search: Search, person: Person) -> str:
 async def closing_recipients(
     session: AsyncSession, user: User, search: Search
 ) -> list[tuple[Candidate, Person]]:
-    """Everyone still in conversation by email whom the exclusions don't rule out and who has no
-    closing note yet. A person the recruiter paused gets none: pause means nothing goes, and a
-    closed search can't be resumed."""
+    """Everyone who replied and is still in conversation by email, whom the exclusions don't
+    rule out and who has no closing note yet. Someone who never wrote back gets none: the
+    sequence stopping is all they need. A person the recruiter paused gets none either: pause
+    means nothing goes, and a closed search can't be resumed."""
+    replied = select(Message.id).where(
+        Message.candidate_id == Candidate.id, Message.direction == "in"
+    )
     rows = (
         await session.execute(
             select(Candidate, Person)
@@ -144,6 +148,7 @@ async def closing_recipients(
             .where(
                 Candidate.search_id == search.id,
                 Candidate.stage.in_(IN_CONVERSATION),
+                replied.exists(),
                 Candidate.paused_at.is_(None),
                 Person.do_not_contact.is_(None),
                 select(PersonEmail.id).where(PersonEmail.person_id == Person.id).exists(),

@@ -169,8 +169,10 @@ def deliver(
     thread_id: str | None = None,
     labels: tuple[str, ...] = ("INBOX", "UNREAD"),
     message_id: str | None = None,
+    at: datetime | None = None,
 ) -> Fetched:
-    """Put a message in `mailbox`, as Gmail would on receiving (or sending) it."""
+    """Put a message in `mailbox`, as Gmail would on receiving (or sending) it, at `at` (now,
+    unless a test says it came earlier)."""
     with _open_mailbox(mailbox) as data:
         data.history_id += 1
         item = _Stored(
@@ -178,7 +180,7 @@ def deliver(
             thread_id=thread_id or f"fake-thread-{uuid.uuid4().hex[:12]}",
             labels=labels,
             history_id=data.history_id,
-            internal_date=int(time.time() * 1000),
+            internal_date=int((at.timestamp() if at else time.time()) * 1000),
             raw=base64.b64encode(raw).decode(),
         )
         data.messages.append(item)
@@ -311,13 +313,10 @@ class FakeGmail:
             found = tuple(m.listed for m in data.messages if m.history_id > start)
             return Changes(messages=found, history_id=str(data.history_id))
 
-    async def recent(self, refresh_token: str, *, mailbox: str, days: int) -> list[Listed]:
+    async def thread(self, refresh_token: str, *, mailbox: str, thread_id: str) -> list[Listed]:
         self._check_read(refresh_token)
-        cutoff = (time.time() - days * 86400) * 1000
         with _open_mailbox(mailbox) as data:
-            return [
-                Listed(m.id, m.thread_id) for m in data.messages if (m.internal_date or 0) >= cutoff
-            ]
+            return [m.listed for m in data.messages if m.thread_id == thread_id]
 
     async def find_sent(self, refresh_token: str, *, mailbox: str, rfc_id: str) -> Sent | None:
         self._check_read(refresh_token)

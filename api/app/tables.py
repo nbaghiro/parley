@@ -68,6 +68,7 @@ Stage = Literal[
     "replied",
     "interested",
     "declined",
+    "bounced",
     "handed_off",
 ]
 Direction = Literal["out", "in"]
@@ -355,6 +356,9 @@ class Message(Base):
     # While sending, our Message-ID and sending address (`sending.attempt_id`); then Gmail's id.
     external_id: Mapped[str | None] = mapped_column(Text)
     thread_id: Mapped[str | None] = mapped_column(Text)
+    # Email: the Gmail mailbox it was sent from or arrived in. A Gmail thread id means something
+    # only in its own mailbox.
+    mailbox: Mapped[str | None] = mapped_column(CITEXT)
     # Outbound email: the address it goes to, fixed when the send starts.
     address: Mapped[str | None] = mapped_column(CITEXT)
     due_at: Mapped[datetime | None] = _at()

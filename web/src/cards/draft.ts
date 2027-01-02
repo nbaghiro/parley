@@ -1,6 +1,7 @@
 /* The draft card's logic: what the recruiter can do with it right now, the labels it shows, and
    the checks an edit has to pass before it's sent. Actions: approve, edit {subject?, body},
-   discard, cancel; LinkedIn: copy_open, mark_sent. The API's `can_*` flags say what's allowed. */
+   discard, cancel; LinkedIn (a connection note or an InMail): copy_open, mark_sent. The API's
+   `can_*` flags say what's allowed. */
 
 import type { CardOf } from "@/lib/api/conversation";
 import { whenLabel } from "@/thread/days";
@@ -8,10 +9,14 @@ import { whenLabel } from "@/thread/days";
 import { EMAIL_LABELS, type EmailStatus } from "./people";
 
 type Draft = CardOf<"draft">;
-type DraftChannel = Draft["channel"];
+/** What an edit is checked against: an email, a LinkedIn connection note or an InMail. */
+export type DraftKind = Draft["channel"] | "inmail";
 
-/** LinkedIn caps a connection request note at 300 characters. */
+/** LinkedIn caps a connection request note at 300 characters, and an InMail's subject at 200
+    and its message at 1,900. */
 export const LINKEDIN_NOTE_MAX = 300;
+export const INMAIL_SUBJECT_MAX = 200;
+export const INMAIL_BODY_MAX = 1_900;
 export const SUBJECT_MAX = 200;
 export const BODY_MAX = 10_000;
 
@@ -78,9 +83,15 @@ export function draftNeedsYou(d: Pick<Draft, "status">): boolean {
     return d.status === "draft" || d.status === "failed";
 }
 
-/** "Intro email to Priya Natarajan", "LinkedIn note to Maya Okafor". */
-export function draftTitle(d: Pick<Draft, "channel" | "step" | "candidate">): string {
+export function draftKind(d: Pick<Draft, "channel" | "inmail">): DraftKind {
+    return d.channel === "linkedin" && d.inmail ? "inmail" : d.channel;
+}
+
+/** "Intro email to Priya Natarajan", "LinkedIn note to Maya Okafor", "LinkedIn InMail to Sam
+    Lee". */
+export function draftTitle(d: Pick<Draft, "channel" | "inmail" | "step" | "candidate">): string {
     const step = d.step.trim();
+    if (d.channel === "linkedin" && d.inmail) return `LinkedIn InMail to ${d.candidate.name}`;
     if (d.channel === "linkedin") {
         const label =
             step && !/linkedin/i.test(step)
@@ -166,18 +177,24 @@ export interface DraftEditErrors {
 }
 
 /** What's wrong with an edit, field by field; empty when it can be saved. */
-export function draftEditErrors(channel: DraftChannel, edit: DraftEdit): DraftEditErrors {
+export function draftEditErrors(kind: DraftKind, edit: DraftEdit): DraftEditErrors {
     const errors: DraftEditErrors = {};
     const subject = edit.subject.trim();
     const body = edit.body.trim();
-    if (channel === "email") {
+    if (kind === "email") {
         if (!subject) errors.subject = "Add a subject line.";
         else if (subject.length > SUBJECT_MAX)
             errors.subject = `Keep the subject under ${String(SUBJECT_MAX)} characters.`;
+    } else if (kind === "inmail") {
+        if (!subject) errors.subject = "Add a subject line for the InMail.";
+        else if (subject.length > INMAIL_SUBJECT_MAX)
+            errors.subject = `InMail subjects are limited to ${String(INMAIL_SUBJECT_MAX)} characters. This one has ${String(subject.length)}.`;
     }
     if (!body) errors.body = "The message is empty. Write something or discard the draft.";
-    else if (channel === "linkedin" && body.length > LINKEDIN_NOTE_MAX) {
+    else if (kind === "linkedin" && body.length > LINKEDIN_NOTE_MAX) {
         errors.body = `LinkedIn notes are limited to ${String(LINKEDIN_NOTE_MAX)} characters. This one has ${String(body.length)}.`;
+    } else if (kind === "inmail" && body.length > INMAIL_BODY_MAX) {
+        errors.body = `InMails are limited to ${INMAIL_BODY_MAX.toLocaleString("en-US")} characters. This one has ${body.length.toLocaleString("en-US")}.`;
     } else if (body.length > BODY_MAX)
         errors.body = "This message is too long to send. Shorten it.";
     return errors;
@@ -185,24 +202,30 @@ export function draftEditErrors(channel: DraftChannel, edit: DraftEdit): DraftEd
 
 /** The args `edit` sends: only what changed, trimmed. Null when nothing changed. */
 export function editArgs(
-    channel: DraftChannel,
+    kind: DraftKind,
     before: DraftEdit,
     after: DraftEdit,
 ): Record<string, string> | null {
     const args: Record<string, string> = {};
     const body = after.body.trim();
     if (body !== before.body.trim()) args.body = body;
-    if (channel === "email") {
+    if (kind !== "linkedin") {
         const subject = after.subject.trim();
         if (subject !== before.subject.trim()) args.subject = subject;
     }
     return Object.keys(args).length ? args : null;
 }
 
-/** "212 of 300", for the LinkedIn note counter. */
-export function noteCounter(body: string): { text: string; over: boolean } {
+/** "212 of 300", for the LinkedIn note counter; "212 of 1,900" for an InMail's. */
+export function noteCounter(
+    body: string,
+    max: number = LINKEDIN_NOTE_MAX,
+): { text: string; over: boolean } {
     const n = body.trim().length;
-    return { text: `${String(n)} of ${String(LINKEDIN_NOTE_MAX)}`, over: n > LINKEDIN_NOTE_MAX };
+    return {
+        text: `${n.toLocaleString("en-US")} of ${max.toLocaleString("en-US")}`,
+        over: n > max,
+    };
 }
 
 /** A LinkedIn profile URL that's safe to open: https on linkedin.com only. A bare

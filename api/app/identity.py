@@ -33,7 +33,9 @@ verified and keep the stranger's password, which would then sign in. So the firs
 account is proven that way and Parley has no `user` row for it yet (the row is made at the
 first verified sign-in, `app.routes.auth`), `drop_unproven_password` removes the password, ends
 every other session and resets the name. On Neon that's SQL on its `neon_auth` tables, through
-`NEON_AUTH_DATABASE_URL` (or `DATABASE_URL`, when that's the branch Neon Auth runs on).
+`NEON_AUTH_DATABASE_URL` (or `DATABASE_URL`, when that's the branch Neon Auth runs on). An
+owner who proves the address with a reset instead keeps the new password, and `rename` (Better
+Auth's `update-user`) replaces the name sign-up chose.
 """
 
 import asyncio
@@ -165,6 +167,10 @@ class Identity(Protocol):
     async def drop_unproven_password(self, auth_id: str, keep: str, name: str) -> bool:
         """Remove the account's password, end every session but `keep` and set its name to
         `name`. True when there was a password to remove."""
+        ...
+
+    async def rename(self, token: str, name: str) -> None:
+        """Set the name of the account `token`'s session belongs to."""
         ...
 
 
@@ -511,6 +517,15 @@ class Neon:
         # Neon answers 404: the endpoint isn't enabled (plan section 9).
         return resp.status_code == 200
 
+    async def rename(self, token: str, name: str) -> None:
+        # Better Auth's `update-user` answers `{"status": true}` and sets the session cookie
+        # again with the same token, which the caller already holds.
+        resp = await self._call(
+            "POST", "update-user", body={"name": name}, cookies={NEON_SESSION: token}
+        )
+        if resp.status_code != 200:
+            raise self._refuse(resp, "update-user")
+
     async def drop_unproven_password(self, auth_id: str, keep: str, name: str) -> bool:
         # Better Auth keeps the password on the `credential` row of `neon_auth.account`, and
         # each session's bare token (the part of the cookie before the signature) in
@@ -805,6 +820,13 @@ class StandIn:
             if s.account_id == account.id and t != keep:
                 del self.sessions[t]
         return True
+
+    async def rename(self, token: str, name: str) -> None:
+        found = self.sessions.get(token)
+        account = self._account_by_id(found.account_id) if found else None
+        if account is None:
+            raise Unavailable("update-user needs a live session")
+        account.name = name
 
     async def delete_user(self, token: str | None, auth_id: str) -> bool:
         account = self._account_by_id(auth_id.removeprefix(STAND_IN_PREFIX))

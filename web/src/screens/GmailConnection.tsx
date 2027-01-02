@@ -133,6 +133,10 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
         ? { text: "Checking Gmail…", tone: "neutral" as const }
         : gmailLine(connection);
     const failed = connection?.status === "failed";
+    const full = connection && "other_mailboxes" in connection && !settling ? connection : null;
+    const others = full
+        ? new Intl.ListFormat("en", { type: "conjunction" }).format(full.other_mailboxes)
+        : "";
 
     return (
         <Card className="mt-0" label="Gmail" need={failed} aria-busy={loading || undefined}>
@@ -160,6 +164,16 @@ export function GmailConnection({ returnTo = "/settings" }: { returnTo?: string 
                         >
                             {line.text}
                         </p>
+                        {others && full ? (
+                            <p
+                                data-testid="gmail-other-mailboxes"
+                                className="mt-1.5 mb-0 text-[12.5px] text-mute"
+                            >
+                                Replies to the emails sent from {others} arrive in that mailbox,
+                                which Parley can't read while {full.handle} is connected. Connect{" "}
+                                {others} again to read them.
+                            </p>
+                        ) : null}
                     </div>
                     <div className="flex items-center gap-1.5">
                         {settling ? null : !connection || failed ? (

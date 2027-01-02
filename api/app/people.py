@@ -8,13 +8,15 @@ per recruiter, and the never-contact rules that hold across every search.
   checked once and an opt-out holds in every search.
 - **Never contact** is `person.do_not_contact` (`opted_out`, `bounced`, `complained`, `by_you`)
   and the account's `rules.exclude` (companies, and email domains matched against every address
-  the person has). `stop_contact` sets it and
-  stops everything waiting: the person is declined in every search, messages that haven't
-  gone are cancelled and their open decisions withdrawn. Only `by_you` can be lifted.
+  the person has). `stop_contact` sets it and stops everything waiting: the person is declined
+  in every search (`bounced` when every address they have bounced), messages that haven't gone
+  are cancelled and their open decisions withdrawn. Only `by_you` can be lifted.
   `excluded` is the exclusions test, and `leave_out` applies a change to them: for everyone
   they now rule out in an open search, open decisions are withdrawn and what hasn't gone is
   cancelled. Their stage stays. Lifting an exclusion lists the people it had stopped on one
   `resume` decision (`ask_to_resume`), and Resume on that card picks them up again.
+- **One search at a time**: `elsewhere` says when another of the recruiter's searches is writing
+  to the person, or wrote to them less than 90 days ago, so this one leaves them be.
 - **Retention**: a person sourced from a provider gets `delete_after` 90 days ahead, cleared
   when they're approved in any search. `sweep` deletes the expired (with every address they
   have), and reduces someone on the never-contact list to name, email addresses and LinkedIn
@@ -34,6 +36,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Text, cast, delete, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,7 +48,8 @@ from app.outreach import PENDING
 from app.providers import storage
 from app.providers.people import domain_excluded
 from app.shapes import FileRef, Origin, OriginKind, Profile, ResumePayload, Rules
-from app.stage import set_stage
+from app.stage import ENDED, set_stage
+from app.status import first_name
 from app.tables import (
     Activity,
     Actor,
@@ -56,6 +60,7 @@ from app.tables import (
     Message,
     Person,
     Search,
+    Stage,
     Turn,
     User,
 )
@@ -245,6 +250,10 @@ async def add_to_search(
     candidate, skipping anyone already in it. Writes one `people.added` activity row."""
     out = Added()
     seen: set[uuid.UUID] = set()
+    # Two searches finding the same new person at once would both insert a row for them.
+    await session.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(f"people:{search.user_id}", 0)))
+    )
     for incoming in people:
         merged = await upsert(session, search.user_id, incoming)
         person = merged.person
@@ -294,6 +303,107 @@ def excluded(rules: Rules, person: Person) -> str | None:
         if domain is not None:
             return f"{domain} is on your excluded domains."
     return None
+
+
+# After a search's conversation with someone, how long before another search may write to them.
+ANOTHER_SEARCH_DAYS = 90
+# A search in these stages is writing to or talking with the person.
+WRITING: tuple[Stage, ...] = ("contacted", "replied", "interested", "handed_off")
+# Someone in these stages hasn't been written to from their search.
+UNWRITTEN: tuple[Stage, ...] = ("new", "approved", "skipped")
+
+
+@dataclass(frozen=True)
+class Elsewhere:
+    """Another of the recruiter's searches has this person: it's writing to them, or wrote to
+    them less than `ANOTHER_SEARCH_DAYS` ago. Parley writes to a person from one search at a
+    time."""
+
+    search_title: str
+    # When another search may write to them; None while that search is still talking to them.
+    until: datetime | None
+
+    def note(self, name: str, tz: str) -> str:
+        first = first_name(name)
+        if self.until is None:
+            return (
+                f"{first} is in your {self.search_title} search, so Parley won't write to them "
+                "from this one."
+            )
+        local = self.until.astimezone(ZoneInfo(tz))
+        return (
+            f"Parley wrote to {first} for your {self.search_title} search. Another search can "
+            f"write to them from {local.strftime('%b')} {local.day}."
+        )
+
+
+async def elsewhere_for(
+    session: AsyncSession,
+    candidates: Sequence[Candidate],
+    *,
+    now: datetime | None = None,
+    approved: bool = False,
+) -> dict[uuid.UUID, Elsewhere]:
+    """For each candidate not written to yet, the other search that has the person, if one
+    does. `approved` counts someone approved in another open search too, which holds when
+    proposing or approving; a send counts only another search's email under way or sent, so of
+    two searches that approved someone at once the first to send goes (`checks.send_checks`
+    runs under the recruiter's lock)."""
+    at = now or datetime.now(UTC)
+    asking = [c for c in candidates if c.stage in UNWRITTEN]
+    if not asking:
+        return {}
+    others = (
+        await session.execute(
+            select(Candidate.id, Candidate.person_id, Candidate.search_id, Candidate.stage)
+            .add_columns(Search.title, Search.status)
+            .join(Search, Search.id == Candidate.search_id)
+            .where(Candidate.person_id.in_({c.person_id for c in asking}))
+        )
+    ).all()
+    written = await session.execute(
+        select(
+            Message.candidate_id,
+            func.max(func.coalesce(Message.sent_at, Message.due_at, Message.created_at)),
+        )
+        .where(
+            Message.candidate_id.in_([o.id for o in others]),
+            or_(Message.direction == "in", Message.status.in_(("sending", "sent"))),
+        )
+        .group_by(Message.candidate_id)
+    )
+    last: dict[uuid.UUID, datetime] = dict(written.all())
+    gap = timedelta(days=ANOTHER_SEARCH_DAYS)
+    holding = (*WRITING, "approved") if approved else WRITING
+    out: dict[uuid.UUID, Elsewhere] = {}
+    for c in asking:
+        found: Elsewhere | None = None
+        for o in others:
+            if o.person_id != c.person_id or o.search_id == c.search_id:
+                continue
+            if o.status != "closed" and o.stage in holding:
+                found = Elsewhere(o.title, None)
+                break
+            wrote = last.get(o.id)
+            if wrote is not None and wrote + gap > at:
+                until = wrote + gap
+                if found is None or (found.until is not None and until > found.until):
+                    found = Elsewhere(o.title, until)
+        if found is not None:
+            out[c.id] = found
+    return out
+
+
+async def elsewhere(
+    session: AsyncSession,
+    candidate: Candidate,
+    *,
+    now: datetime | None = None,
+    approved: bool = False,
+) -> Elsewhere | None:
+    """`elsewhere_for` for one candidate."""
+    found = await elsewhere_for(session, [candidate], now=now, approved=approved)
+    return found.get(candidate.id)
 
 
 async def leave_out(session: AsyncSession, user: User) -> list[uuid.UUID]:
@@ -465,7 +575,8 @@ async def ask_to_resume(session: AsyncSession, user: User, before: Rules) -> Dec
 
 @dataclass
 class Stopped:
-    declined: list[Candidate] = field(default_factory=list)
+    # Moved to `bounced` for a bounce, `declined` otherwise.
+    ended: list[Candidate] = field(default_factory=list)
     cancelled: list[uuid.UUID] = field(default_factory=list)
     # The workflows to tell.
     candidates: list[uuid.UUID] = field(default_factory=list)
@@ -483,6 +594,7 @@ async def stop_contact(
     docstring). Idempotent: a second call changes nothing. A `by_you` entry takes the stronger
     reason when one arrives."""
     out = Stopped()
+    ended: Stage = "bounced" if reason == "bounced" else "declined"
     now = datetime.now(UTC)
     if person.do_not_contact is None or (person.do_not_contact == "by_you" and reason != "by_you"):
         newly = person.do_not_contact is None
@@ -521,9 +633,9 @@ async def stop_contact(
             m.status = "cancelled"
             out.cancelled.append(m.id)
         await decisions.withdraw_for(session, user_id=person.user_id, candidate_id=c.id)
-        if c.stage != "declined":
-            await set_stage(session, c, "declined", actor=actor, why=why, name=person.name)
-            out.declined.append(c)
+        if c.stage not in ENDED:
+            await set_stage(session, c, ended, actor=actor, why=why, name=person.name)
+            out.ended.append(c)
             out.candidates.append(c.id)
             signals.queue(session, signals.candidate_workflow(c.id), "stop", {"why": why})
     return out

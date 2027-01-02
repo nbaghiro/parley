@@ -11,7 +11,17 @@ let restore: (() => void) | undefined;
 afterEach(() => {
     restore?.();
     restore = undefined;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
+
+function inZone(timeZone: string): void {
+    const real = new Intl.DateTimeFormat().resolvedOptions();
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({
+        ...real,
+        timeZone,
+    });
+}
 
 function refused(
     status: 400 | 401 | 422 | 429 | 503,
@@ -161,12 +171,35 @@ describe("the sign-in client", () => {
     });
 
     it("sends the browser to the API's Google route with the page and origin to come back to", async () => {
+        inZone("Asia/Tokyo");
         const assign = vi.fn();
         vi.stubGlobal("location", { assign, origin: "https://parley-web-x.onrender.com" });
         await createNeonAuth().google("/settings?tab=1");
         expect(assign).toHaveBeenCalledWith(
             "/api/auth/google?return=%2Fsettings%3Ftab%3D1&origin=https%3A%2F%2Fparley-web-x.onrender.com",
         );
+    });
+
+    it("names the browser's time zone for a new account when Parley offers it", async () => {
+        inZone("America/Vancouver");
+        const api = fakeApi({ "POST /api/auth/sign-in": { body: { next: "verify" } } });
+        restore = api.restore;
+        await createNeonAuth().signIn({ email: "a@b.co", password: "long enough" });
+        expect(api.calls[0]?.headers["x-time-zone"]).toBe("America/Vancouver");
+        const assign = vi.fn();
+        vi.stubGlobal("location", { assign, origin: "https://parley.example" });
+        await createNeonAuth().google("/today");
+        expect(assign).toHaveBeenCalledWith(
+            "/api/auth/google?return=%2Ftoday&origin=https%3A%2F%2Fparley.example&zone=America%2FVancouver",
+        );
+    });
+
+    it("leaves the zone out when Ground rules doesn't offer it, so the account starts on the default", async () => {
+        inZone("Asia/Tokyo");
+        const api = fakeApi({ "POST /api/auth/sign-in": { body: { next: "verify" } } });
+        restore = api.restore;
+        await createNeonAuth().signIn({ email: "a@b.co", password: "long enough" });
+        expect(api.calls[0]?.headers).not.toHaveProperty("x-time-zone");
     });
 });
 

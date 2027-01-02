@@ -8,11 +8,14 @@ change only through `app.stage.set_stage`.
   pipeline sorts on an index; `rescore(...)` recomputes every fit when the rubric changes.
 - `propose(...)` is what happens to a new candidate at or above the fit line: a `person`
   decision under Review everything and Approve intros, or approval under Autopilot. Someone on
-  the never-contact list or ruled out by the account's exclusions is left out.
+  the never-contact list, ruled out by the account's exclusions, or whom another search has
+  (`people.elsewhere`: one search at a time, then 90 days) is left out.
   `withdraw_below(...)` takes back the open ones a raised line or a new rubric leaves below it.
-- `decide(...)` approves, skips or undoes. Approving resolves the person decision and starts
-  the candidate's workflow, and is refused for someone Parley may not contact; moving someone
-  back from approved cancels what hadn't gone and stops their workflow.
+- `decide(...)` approves, skips or undoes. Approving resolves the person decision, withdraws
+  the other searches' open asks about the person and starts the candidate's workflow, and is
+  refused for someone Parley may not contact; moving someone back from approved cancels what
+  hadn't gone and stops their workflow. `set_aside` puts back someone another search reached
+  first.
 """
 
 import uuid
@@ -24,7 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import decisions, scoring, signals
-from app.people import engaged, excluded
+from app.people import elsewhere, engaged, excluded
 from app.refusals import ActionRefused, BadArgs, CardNotFound
 from app.shapes import Brief, NextStep, Verdict, effective_rules
 from app.stage import IN_OUTREACH, set_stage
@@ -51,6 +54,7 @@ STAGE_WORDS: dict[Stage, str] = {
     "replied": "already in conversation",
     "interested": "already interested",
     "declined": "declined",
+    "bounced": "unreachable at every address",
     "handed_off": "handed to you",
 }
 VERB_WORDS = {"approve": "approved", "skip": "skipped", "undo": "moved back"}
@@ -257,6 +261,8 @@ async def propose(
     rules = effective_rules(user.rules, search.rules)
     if person.do_not_contact is not None or excluded(rules, person) is not None:
         return "left_out"
+    if await elsewhere(session, candidate, approved=True) is not None:
+        return "left_out"
     if rules.autonomy == "autopilot":
         if await in_outreach(session, search.id) >= rules.target:
             return "waiting"
@@ -293,7 +299,30 @@ async def approve(
         engaged(person)
         candidate.next_step = NextStep(kind="none", label=WRITING_INTRO)
         signals.start_candidate(session, candidate.id)
+        # One search at a time: the other searches stop asking about them.
+        others = await session.scalars(
+            select(Decision)
+            .join(Candidate, Candidate.id == Decision.candidate_id)
+            .where(
+                Candidate.person_id == person.id,
+                Candidate.id != candidate.id,
+                Decision.kind == "person",
+                Decision.status == "open",
+            )
+            .order_by(Decision.id)
+        )
+        for d in others.all():
+            await decisions.withdraw(session, d)
     return changed
+
+
+async def set_aside(session: AsyncSession, c: Candidate, p: Person, *, why: str) -> None:
+    """Another search got to the person first (`people.elsewhere`, say two searches approved
+    them at once): back to waiting in this one, with nothing of theirs left to go, and the
+    workflow stopped."""
+    if c.stage == "approved":
+        await set_stage(session, c, "new", actor="parley", why=why, name=p.name)
+    await drop_unsent(session, c, why=why)
 
 
 async def decide(
@@ -324,6 +353,9 @@ async def decide(
         ruled_out = excluded(owner.rules, p) if choice == "approve" else None
         if ruled_out is not None:
             raise ActionRefused(ruled_out)
+        held = await elsewhere(session, c, approved=True) if choice == "approve" else None
+        if held is not None:
+            raise ActionRefused(held.note(p.name, owner.rules.quiet_hours.tz))
     changed = 0
     for c, p in people:
         was = c.stage

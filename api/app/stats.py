@@ -10,10 +10,12 @@ The funnel, each step counting people (not messages):
 - `qualified`: scored at or above the search's bar, or chosen by the recruiter (approved, or
   anywhere past it);
 - `contacted`: at least one message of the sequence sent to them (answers to replies don't
-  count);
+  count). `contacted()` is that rule as a query condition, so People, the search's pipeline and
+  the chat cards count "Contacted" the same way;
 - `replied`: at least one reply from them, by email or pasted in from LinkedIn;
 - `interested`: their stage is `interested`, or a reply of theirs was read as interested;
-- `handed_off`: their stage is `handed_off`.
+- `handed_off`: their stage is `handed_off`, or a hand-off to the recruiter is waiting in Needs
+  you (`handed_off()`).
 
 `reply_rate` is replied over contacted, as a whole percent, or null before anyone is contacted.
 `trend` is replies per day and `sent_trend` sequence messages sent per day, over the last
@@ -26,11 +28,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import outreach
-from app.tables import Candidate, Message, Search
+from app.tables import Candidate, Decision, Message, Search
 
 TREND_DAYS = 12
 CHOSEN = frozenset({"approved", "contacted", "replied", "interested", "handed_off"})
@@ -52,6 +54,43 @@ class Funnel:
         self.replied += other.replied
         self.interested += other.interested
         self.handed_off += other.handed_off
+
+
+def contacted() -> ColumnElement[bool]:
+    """Parley has sent the candidate a message of the sequence: what "Contacted" counts."""
+    return exists().where(
+        Message.candidate_id == Candidate.id,
+        Message.direction == "out",
+        Message.status == "sent",
+        outreach.steps_only(),
+    )
+
+
+def handed_off() -> ColumnElement[bool]:
+    """The candidate is handed to the recruiter: marked handled or taken over, or a hand-off
+    still waiting in Needs you."""
+    return or_(
+        Candidate.stage == "handed_off",
+        and_(
+            Candidate.stage != "declined",
+            exists().where(
+                Decision.candidate_id == Candidate.id,
+                Decision.kind == "handoff",
+                Decision.status == "open",
+            ),
+        ),
+    )
+
+
+async def contacted_among(
+    session: AsyncSession, candidate_ids: Sequence[uuid.UUID]
+) -> set[uuid.UUID]:
+    if not candidate_ids:
+        return set()
+    found = await session.scalars(
+        select(Candidate.id).where(Candidate.id.in_(candidate_ids), contacted())
+    )
+    return set(found.all())
 
 
 def rate(replied: int, contacted: int) -> int | None:
@@ -132,15 +171,23 @@ async def for_searches(
         f.sourced += 1
         brief = briefs[s_id]
         if stage in CHOSEN or (
-            stage not in ("skipped", "declined") and fit is not None and fit >= brief.line.value
+            stage not in ("skipped", "declined", "bounced")
+            and fit is not None
+            and fit >= brief.line.value
         ):
             qualified.add(c_id)
         if stage == "interested":
             interested.add(c_id)
-        if stage == "handed_off":
-            f.handed_off += 1
         if _local_day(created_at, tz) == today:
             by_search[s_id].added_today += 1
+
+    handed = await session.execute(
+        select(Candidate.search_id, func.count())
+        .where(Candidate.search_id.in_(ids), handed_off())
+        .group_by(Candidate.search_id)
+    )
+    for s_id, n in handed.all():
+        funnels[s_id].handed_off = int(n)
 
     # Sequence messages sent, per candidate and per day.
     sent = (

@@ -26,7 +26,7 @@ from app.tables import Search, User
 REFERENCE = re.compile(r"\[(\w+) card(?:: ([^\]\n]{1,200}))?\]")
 # How much text to hold back after a "[" before deciding it isn't a reference.
 LONGEST = 240
-FILTERS = ("proposed", "new", "approved", "skipped", "contacted", "declined", "all")
+FILTERS = ("proposed", "new", "approved", "skipped", "contacted", "declined", "bounced", "all")
 
 
 @dataclass

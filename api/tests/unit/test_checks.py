@@ -11,6 +11,7 @@ from app.activities.candidate import check_in_time
 from app.activity import day_start
 from app.checks import next_day, quiet_until
 from app.outreach import parse_unsubscribe, render, unsubscribe_token
+from app.refusals import BadArgs
 from app.replies import check_text
 from app.routes.never_contact import normalize
 from app.shapes import Footer, QuietHours, Rules
@@ -166,3 +167,23 @@ def test_the_email_as_rendered() -> None:
 def test_check_text_folds_a_subject_onto_one_line() -> None:
     assert check_text("email", "Hello\nthere", "body") == ("Hello there", "body")
     assert check_text("email", " A\r\n\tB ", " body ") == ("A B", "body")
+
+
+def test_check_text_holds_an_inmail_to_linkedin_limits() -> None:
+    assert check_text("linkedin", " Payments\nrole ", " Hi Maya ", inmail=True) == (
+        "Payments role",
+        "Hi Maya",
+    )
+    assert check_text("linkedin", "Payments", "x" * 1_900, inmail=True)[1] == "x" * 1_900
+    with pytest.raises(BadArgs, match="Add a subject line for the InMail"):
+        check_text("linkedin", " ", "Hi Maya", inmail=True)
+    with pytest.raises(BadArgs, match="InMail subjects are limited to 200 characters"):
+        check_text("linkedin", "s" * 201, "Hi Maya", inmail=True)
+    with pytest.raises(
+        BadArgs, match=r"InMails are limited to 1,900 characters\. This one has 1,901\."
+    ):
+        check_text("linkedin", "Payments", "x" * 1_901, inmail=True)
+    # A connection note stays at 300 characters and has no subject.
+    assert check_text("linkedin", "Payments", "Hi Maya") == (None, "Hi Maya")
+    with pytest.raises(BadArgs, match="LinkedIn notes are limited to 300 characters"):
+        check_text("linkedin", "", "x" * 301)

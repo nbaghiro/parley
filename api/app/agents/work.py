@@ -27,8 +27,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import get_args
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, Select, SQLColumnExpression, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app import addresses, candidates, outreach, replies, scoring, signals, turns
 from app.activity import RUN_FINISHED, record, tokens_today
@@ -51,7 +52,7 @@ from app.cards import people as people_card
 from app.cards import person as person_card
 from app.cards import proposal as proposal_card
 from app.db import get_sessionmaker
-from app.people import excluded
+from app.people import elsewhere, excluded
 from app.providers.people import people_search
 from app.replies import Thread
 from app.settings import get_settings
@@ -65,6 +66,7 @@ from app.shapes import (
     dump,
     effective_rules,
 )
+from app.stage import ENDED
 from app.status import first_name
 from app.tables import Activity, Candidate, Decision, Json, Message, Person, Search, User
 
@@ -294,24 +296,53 @@ async def earlier_attempts(session: AsyncSession, search: Search, key: str) -> E
     return found
 
 
+# How long a Find more whose signal never reached the search workflow is still acted on
+# (`pending_more`): reconcile wakes the workflow within the hour, well inside it.
+PENDING_FOR = timedelta(days=1)
+
+
+def _last_ask(
+    search_id: uuid.UUID | SQLColumnExpression[uuid.UUID], within: timedelta | None
+) -> Select[datetime]:
+    """When the recruiter last asked for more people (Find more), counting only an ask made
+    since the search last searched a provider (and within `within`, when given)."""
+    ask, run = aliased(Activity), aliased(Activity)
+    searched = (
+        select(func.max(run.created_at))
+        .where(
+            run.search_id == search_id,
+            run.verb == RUN_FINISHED,
+            run.data["searched"].astext == "true",
+        )
+        .scalar_subquery()
+    )
+    query = select(func.max(ask.created_at)).where(
+        ask.search_id == search_id,
+        ask.verb == "search.find_more",
+        or_(searched.is_(None), ask.created_at > searched),
+    )
+    if within is not None:
+        query = query.where(ask.created_at > func.now() - within)
+    return query
+
+
 async def asked_for_more(session: AsyncSession, search: Search) -> bool:
     """Whether the recruiter asked for more people (Find more) since the search last searched a
     provider."""
-    asked = await session.scalar(
-        select(func.max(Activity.created_at)).where(
-            Activity.search_id == search.id, Activity.verb == "search.find_more"
-        )
-    )
-    if asked is None:
-        return False
-    searched = await session.scalar(
-        select(func.max(Activity.created_at)).where(
-            Activity.search_id == search.id,
-            Activity.verb == RUN_FINISHED,
-            Activity.data["searched"].astext == "true",
-        )
-    )
-    return searched is None or asked > searched
+    return await session.scalar(_last_ask(search.id, None)) is not None
+
+
+async def pending_more(session: AsyncSession, search_id: uuid.UUID) -> datetime | None:
+    """The Find more the search workflow still has to act on, if any: the ask is stored with the
+    search (its `search.find_more` row, written with the request), so it's answered even when
+    its signal was lost. The workflow keeps the time of the last one it acted on, so a delivered
+    signal and the stored ask run one round."""
+    return await session.scalar(_last_ask(search_id, PENDING_FOR))
+
+
+def has_pending_more(search_id: SQLColumnExpression[uuid.UUID]) -> ColumnElement[bool]:
+    """`pending_more` as a condition on a query over searches, for reconcile."""
+    return _last_ask(search_id, PENDING_FOR).scalar_subquery().is_not(None)
 
 
 async def may_search(session: AsyncSession, user: User, search: Search, waiting: int) -> bool:
@@ -567,6 +598,7 @@ async def write_trigger(
                     "day": step.day,
                     "channel": step.channel,
                     "label": step.label,
+                    **({"inmail": True} if step.inmail else {}),
                 }
             )
             + "</step>",
@@ -602,6 +634,14 @@ async def write_step(
         if info is None or search.status != "running" or c.stage not in ("approved", "contacted"):
             return None
         if p.do_not_contact is not None or excluded(rules, p) is not None:
+            return None
+        held = await elsewhere(session, c) if number == 0 else None
+        if held is not None:
+            await candidates.set_aside(
+                session, c, p, why=held.note(p.name, user.rules.quiet_hours.tz)
+            )
+            await session.commit()
+            await signals.deliver(session)
             return None
         pending = await outreach.pending_for(session, c.id)
         if pending is not None:
@@ -801,7 +841,7 @@ async def read_reply(
             not quiet
             and reading.intent in ANSWERED_INTENTS
             and not reading.handoff
-            and t.candidate.stage not in ("declined", "handed_off")
+            and t.candidate.stage not in ("handed_off", *ENDED)
             and t.search.status != "closed"
             and not await replies.superseded(session, reply)
         ):

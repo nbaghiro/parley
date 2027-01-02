@@ -191,6 +191,64 @@ test("the security page describes sign-in as it works: a password, a code or Goo
     await expect(page.getByRole("main")).not.toContainText("no Parley password");
     await expect(page.getByRole("main")).not.toContainText("has none of its own");
     await expect(
-        page.getByRole("heading", { name: "Your Google and LinkedIn passwords stay with them" }),
+        page.getByRole("heading", { name: "Your Google password stays with Google" }),
     ).toBeVisible();
+});
+
+test("the security and privacy pages match the product: no provider keys, LinkedIn sent by hand, deletion in Settings", async ({
+    page,
+}) => {
+    await page.goto("/security");
+    const main = page.getByRole("main");
+    await expect(main).not.toContainText(/provider key/i);
+    await expect(page.getByRole("heading", { name: "Keys and connections" })).toHaveCount(0);
+    await expect(page.locator("#gmail")).toContainText("Parley encrypts your Gmail grant");
+    await expect(page.locator("#linkedin")).toContainText("send it from LinkedIn yourself");
+    await expect(page.locator("#deleting")).toContainText(
+        "Delete your account at the foot of Settings",
+    );
+
+    await page.goto("/privacy");
+    await expect(main).not.toContainText(/provider key/i);
+    await expect(page.locator("#rights")).toContainText(
+        "To delete your account, use Delete account at the foot of Settings",
+    );
+    await expect(page.locator("#providers")).not.toContainText("connected account");
+});
+
+test("no public page says Parley connects to LinkedIn or sends and reads messages there", async ({
+    page,
+}) => {
+    const claims = [
+        /connect (?:your )?LinkedIn/i,
+        /messages from your (?:own )?LinkedIn/i,
+        /replies on Gmail and LinkedIn/i,
+        /From your LinkedIn/,
+    ];
+    for (const path of ["/", "/how-it-works", "/pricing", "/security", "/privacy", "/terms"]) {
+        await page.goto(path);
+        const main = page.getByRole("main");
+        await expect(main).toContainText("InMail");
+        for (const claim of claims) await expect(main).not.toContainText(claim);
+    }
+    await page.goto("/pricing");
+    await expect(page.getByRole("main")).toContainText(
+        "Parley drafts connection notes and InMails, and you copy them, send them from your own LinkedIn account and mark them sent.",
+    );
+});
+
+test("the public pages list the parleyhq.ai addresses", async ({ page }) => {
+    for (const [path, addresses] of [
+        ["/contact", ["support@parleyhq.ai", "privacy@parleyhq.ai"]],
+        ["/privacy", ["privacy@parleyhq.ai"]],
+        ["/terms", ["support@parleyhq.ai"]],
+        ["/security", ["privacy@parleyhq.ai"]],
+    ] as const) {
+        await page.goto(path);
+        for (const address of addresses)
+            await expect(
+                page.getByRole("main").locator(`a[href="mailto:${address}"]`).first(),
+            ).toHaveText(address);
+        await expect(page.getByRole("main")).not.toContainText("galleo.app");
+    }
 });

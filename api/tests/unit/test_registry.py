@@ -45,6 +45,7 @@ def test_the_planner_has_the_tools_of_section_4_1() -> None:
         "pause",
         "resume",
         "close_search",
+        "send_now",
         "decide",
         "find_more",
         "rewrite_draft",
@@ -91,7 +92,9 @@ def test_effects_match_what_tools_do() -> None:
 
 
 def test_no_tool_can_send_a_message() -> None:
-    assert not [n for n in REGISTRY if "send" in n]
+    # Send now only asks the person's sequence to send, which runs every send check first.
+    assert [n for n in REGISTRY if "send" in n] == ["send_now"]
+    assert REGISTRY["send_now"].effects == {"write", "signal"}
     sending = re.compile(r"sending\.(deliver|prepare|send_now|mark_sent)|gmail\.send|\.send\(")
     for module in (planner, sourcer, writer):
         source = inspect.getsource(module)

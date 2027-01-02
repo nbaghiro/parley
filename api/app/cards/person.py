@@ -40,6 +40,7 @@ from app.cards import draft as draft_card
 from app.cards import reply as reply_card
 from app.cards.base import Args, CardData, Ref, key_of, ref_uuid
 from app.cards.people import Reach, left_out, reach_of
+from app.people import elsewhere
 from app.refusals import ActionRefused, BadArgs
 from app.shapes import NextStep, Origin, Profile, VerdictResult, effective_rules
 from app.stage import CONTACTED, IN_OUTREACH, MOVES, set_stage
@@ -191,7 +192,9 @@ async def card(session: AsyncSession, user: User, c: Candidate, p: Person, s: Se
     step = c.next_step
     waiting = await waiting_message(session, c)
     working = open_search and stage in IN_OUTREACH
-    out = left_out(user.rules, p)
+    # Another search has them: the sheet says which, in place of the next step.
+    held = await elsewhere(session, c, approved=True) if stage in ("new", "skipped") else None
+    out = left_out(user.rules, p) or held is not None
     return PersonCard(
         key=key_of(TYPE, ref),
         ref=ref,
@@ -215,7 +218,7 @@ async def card(session: AsyncSession, user: User, c: Candidate, p: Person, s: Se
         origin=p.origin,
         do_not_contact=p.do_not_contact,
         next_step=step,
-        next_step_line=status.step_line(step, p.name, tz),
+        next_step_line=held.note(p.name, tz) if held else status.step_line(step, p.name, tz),
         paused=candidates.is_paused(user, s, c),
         waiting_message_id=str(waiting.id) if waiting else None,
         decision_id=str(chosen.id) if chosen else None,
@@ -362,6 +365,7 @@ async def take_over(session: AsyncSession, user: User, ref: Ref, args: Args) -> 
             "approved": "hasn't been written to yet. Pause or skip them instead",
             "handed_off": "already handed to you",
             "declined": "declined",
+            "bounced": "unreachable at every address",
             "skipped": "skipped",
         }.get(c.stage, "not in a conversation")
         raise ActionRefused(f"{p.name} is {words}.")

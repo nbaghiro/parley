@@ -1,7 +1,5 @@
 /* Facts the public pages share: who runs Parley, how to reach us, the plan's price and the date
-   the legal pages took effect. The domain isn't chosen yet, so the contact addresses come from
-   the build's environment (VITE_SUPPORT_EMAIL, VITE_PRIVACY_EMAIL) and otherwise follow the
-   host the site is served from. */
+   the legal pages took effect. */
 
 export const COMPANY = {
     legalName: "GalleoApp, Inc.",
@@ -10,21 +8,8 @@ export const COMPANY = {
         "the Province of British Columbia and the federal laws of Canada that apply there",
 };
 
-function hostAddress(local: string): string {
-    const host =
-        typeof window === "undefined"
-            ? "localhost"
-            : window.location.hostname.replace(/^www\./, "");
-    return `${local}@${host}`;
-}
-
-/** The build's address when it set a non-empty one, otherwise `<local>@<host>`. */
-function address(configured: string | undefined, local: string): string {
-    return configured !== undefined && configured !== "" ? configured : hostAddress(local);
-}
-
-export const SUPPORT_EMAIL = address(import.meta.env.VITE_SUPPORT_EMAIL, "support");
-export const PRIVACY_EMAIL = address(import.meta.env.VITE_PRIVACY_EMAIL, "privacy");
+export const SUPPORT_EMAIL = "support@parleyhq.ai";
+export const PRIVACY_EMAIL = "privacy@parleyhq.ai";
 
 export const PLAN = {
     name: "Parley",

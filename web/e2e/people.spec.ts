@@ -40,9 +40,12 @@ test("People lists everyone across searches, filters by stage and finds by name"
         String(everyone.length),
     );
 
-    const contacted = everyone.filter((r) => r.stage === "contacted");
+    // Contacted is everyone Parley has emailed, as on Today (handover.spec.ts has someone who
+    // replied since).
+    const contacted = await peopleIn(request, account, undefined, "contacted");
     await tabs.getByRole("tab", { name: /^Contacted/ }).click();
     await expect(page).toHaveURL(/stage=contacted/);
+    await expect(tabs.getByRole("tab", { selected: true })).toContainText(String(contacted.length));
     await expect(list.getByRole("listitem")).toHaveCount(contacted.length);
 
     await tabs.getByRole("tab", { name: /^Everyone/ }).click();

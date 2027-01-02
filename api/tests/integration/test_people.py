@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import AsyncClient, Response
@@ -27,7 +28,17 @@ from app.signals import RecordingClient
 from app.tables import Activity, Candidate, Decision, Message, Person, PersonEmail, Search, User
 from tests import outreach
 from tests.conftest import MakeUser
-from tests.helpers import at_once, queued_for_rows, resolve, run_tool, sign_in, verbs
+from tests.helpers import (
+    at_once,
+    items,
+    obj,
+    queued_for_rows,
+    resolve,
+    run_tool,
+    sign_in,
+    string,
+    verbs,
+)
 from tests.helpers import card as card_of
 
 
@@ -88,6 +99,28 @@ async def test_finding_someone_again_matches_their_person_row(
     assert await session.scalar(select(func.count()).select_from(Person)) == 1
     added = (await session.scalars(select(Activity).where(Activity.verb == "people.added"))).all()
     assert [r.data["count"] for r in added] == [1, 1]
+
+
+async def test_two_searches_finding_the_same_new_person_at_once_share_one_person_row(
+    session: AsyncSession, make_user: MakeUser
+) -> None:
+    a, b = await two_searches(session, make_user)
+    url = "https://www.linkedin.com/in/maya-okafor"
+
+    async def add(search: Search) -> people.Added:
+        async with get_sessionmaker()() as s:
+            found = await s.get(Search, search.id)
+            assert found is not None
+            out = await people.add_to_search(
+                s, found, [incoming("Maya Okafor", linkedin=url)], actor="parley"
+            )
+            await s.commit()
+            return out
+
+    first, second = await asyncio.gather(add(a), add(b))
+    assert len(first.candidates) == len(second.candidates) == 1
+    assert first.candidates[0].person_id == second.candidates[0].person_id
+    assert await session.scalar(select(func.count()).select_from(Person)) == 1
 
 
 async def test_name_and_company_match_when_nothing_contradicts(
@@ -468,7 +501,7 @@ async def test_never_contact_stops_everything_waiting(
         session, person, "by_you", actor="you", why="On your never-contact list"
     )
     await session.commit()
-    assert [x.id for x in stopped.declined] == [c.id]
+    assert [x.id for x in stopped.ended] == [c.id]
     await session.refresh(m)
     await session.refresh(c)
     assert (m.status, c.stage) == ("cancelled", "declined")
@@ -609,6 +642,7 @@ async def test_people_across_searches_filtered_by_stage_search_and_name(
     sign_in(client, setup.user)
     other = await _second_search(session, setup)
     maya = await outreach.candidate(session, setup, stage="contacted")
+    await outreach.message(session, setup, maya, status="sent", sent_at=datetime.now(UTC))
     maya.next_step = NextStep(
         kind="send", label="Follow-up", at=datetime.now(UTC) + timedelta(days=2)
     )
@@ -661,6 +695,55 @@ async def test_people_across_searches_filtered_by_stage_search_and_name(
     assert [p["name"] for p in rest["people"]] == ["Maya Okafor"]
     assert rest["before"] is None
     assert (await client.get("/api/people", params={"stage": "lost"})).status_code == 422
+
+
+async def test_contacted_counts_everyone_emailed_and_handed_off_counts_a_waiting_hand_off(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup = await outreach.ready(session, make_user)
+    sign_in(client, setup.user)
+    maya = await outreach.candidate(session, setup, stage="contacted")
+    await outreach.message(session, setup, maya, status="sent", sent_at=datetime.now(UTC))
+    ana = await outreach.candidate(session, setup, name="Ana Lee", stage="interested")
+    await outreach.message(session, setup, ana, status="sent", sent_at=datetime.now(UTC))
+    await outreach.reply(session, setup, ana, body="Happy to talk.", intent="interested")
+    await decisions.ask(
+        session,
+        user_id=setup.user.id,
+        kind="handoff",
+        workflow_id=signals.candidate_workflow(ana.id),
+        key=f"handoff:{ana.id}",
+        search_id=setup.search.id,
+        candidate_id=ana.id,
+        payload={"why": "Interested", "rule": ""},
+        label="Handed to you",
+    )
+    # Approved with the intro drafted but not sent: not contacted yet.
+    dan = await outreach.candidate(session, setup, name="Dan Ray", stage="approved")
+    await outreach.message(session, setup, dan, status="approved")
+    await session.commit()
+
+    page = (await client.get("/api/people")).json()
+    assert page["everyone"] == 3
+    assert page["counts"]["contacted"] == 2
+    assert page["counts"]["handed_off"] == 1
+    assert page["counts"]["interested"] == 1
+    contacted = (await client.get("/api/people", params={"stage": "contacted"})).json()
+    assert sorted(p["name"] for p in contacted["people"]) == ["Ana Lee", "Maya Okafor"]
+    assert contacted["total"] == 2
+    handed = (await client.get("/api/people", params={"stage": "handed_off"})).json()
+    assert [(p["name"], p["handoff_waiting"]) for p in handed["people"]] == [("Ana Lee", True)]
+
+    pipeline = (await client.get(f"/api/searches/{setup.search.id}")).json()["pipeline"]
+    assert (pipeline["contacted"], pipeline["handed_off"]) == (2, 1)
+    funnel = obj((await card_of(client, f"stats:search:{setup.search.id}"))["funnel"])
+    assert (funnel["contacted"], funnel["handed_off"]) == (2, 1)
+    shown = await card_of(client, f"people:search:{setup.search.id}:contacted")
+    assert sorted(string(obj(r)["name"]) for r in items(shown["rows"])) == [
+        "Ana Lee",
+        "Maya Okafor",
+    ]
+    assert obj(shown["counts"])["contacted"] == 2
 
 
 async def test_the_person_sheet_shows_every_search_and_the_timeline(
@@ -1319,3 +1402,113 @@ async def test_an_ask_withdrawn_by_an_exclusion_still_holds_someone_back_without
     assert r.status_code == 200, r.text
     assert (await search_acts.look(str(setup.search.id))).waiting == 0
     assert await search_acts.rescore(str(setup.search.id)) == 0
+
+
+async def _in_two_searches(
+    session: AsyncSession, make_user: MakeUser, *, stage: str = "contacted"
+) -> tuple[outreach.Setup, Candidate, Candidate, Search]:
+    """Maya in the setup's search at `stage`, and new in a second open search."""
+    setup = await outreach.ready(session, make_user, autonomy="intros")
+    first = await outreach.candidate(session, setup, stage=stage)
+    ledger = Search(
+        user_id=setup.user.id,
+        title="Staff Engineer, Ledger",
+        brief=payments_brief(),
+        status="running",
+    )
+    session.add(ledger)
+    await session.flush()
+    second = Candidate(
+        user_id=setup.user.id,
+        search_id=ledger.id,
+        person_id=first.person_id,
+        verdicts=first.verdicts,
+        fit=first.fit,
+        stage="new",
+    )
+    session.add(second)
+    await session.commit()
+    return setup, first, second, ledger
+
+
+async def test_a_person_another_search_is_writing_to_isnt_asked_about_or_approved_here(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup, first, second, ledger = await _in_two_searches(session, make_user)
+    sign_in(client, setup.user)
+    await outreach.message(session, setup, first, status="sent", sent_at=datetime.now(UTC))
+    maya = await outreach.person_of(session, second)
+    assert await candidates.propose(session, setup.user, ledger, second, maya) == "left_out"
+    await session.commit()
+    assert await session.scalar(select(func.count()).select_from(Decision)) == 0
+
+    note = (
+        "Maya is in your Senior Backend Engineer, Payments search, so Parley won't write to "
+        "them from this one."
+    )
+    r = await client.post(
+        "/api/act", json={"verb": "approve", "ref": f"person:candidate:{second.id}"}
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["message"] == note
+    await session.refresh(second)
+    assert second.stage == "new"
+    person = await card_of(client, f"person:candidate:{second.id}")
+    assert (person["next_step_line"], person["can_approve"]) == (note, False)
+    listed = await card_of(client, f"people:search:{ledger.id}:all")
+    rows = [obj(r) for r in items(listed["rows"])]
+    assert [(r["left_out"], r["can_approve"]) for r in rows] == [(note, False)]
+    everyone = (await client.get("/api/people", params={"search": str(ledger.id)})).json()
+    assert [p["next_step_line"] for p in everyone["people"]] == [note]
+
+
+async def test_after_a_search_ends_with_someone_no_other_search_writes_to_them_for_90_days(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup, first, second, _ = await _in_two_searches(session, make_user)
+    sign_in(client, setup.user)
+    setup.search.status = "closed"
+    setup.search.closed_reason = "filled"
+    wrote = datetime.now(UTC) - timedelta(days=30)
+    intro = await outreach.message(session, setup, first, status="sent", sent_at=wrote)
+    tz = setup.user.rules.quiet_hours.tz
+    free = (wrote + timedelta(days=90)).astimezone(ZoneInfo(tz))
+    r = await client.post(
+        "/api/act", json={"verb": "approve", "ref": f"person:candidate:{second.id}"}
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["message"] == (
+        "Parley wrote to Maya for your Senior Backend Engineer, Payments search. Another search "
+        f"can write to them from {free.strftime('%b')} {free.day}."
+    )
+
+    intro.sent_at = datetime.now(UTC) - timedelta(days=91)
+    await session.commit()
+    r = await client.post(
+        "/api/act", json={"verb": "approve", "ref": f"person:candidate:{second.id}"}
+    )
+    assert r.status_code == 200, r.text
+    await session.refresh(second)
+    assert second.stage == "approved"
+
+
+async def test_approving_someone_in_one_search_withdraws_the_other_searches_asks(
+    client: AsyncClient, make_user: MakeUser, session: AsyncSession
+) -> None:
+    setup, first, second, ledger = await _in_two_searches(session, make_user, stage="new")
+    sign_in(client, setup.user)
+    for c, s in ((first, setup.search), (second, ledger)):
+        p = await outreach.person_of(session, c)
+        assert await candidates.propose(session, setup.user, s, c, p) == "asked"
+    await session.commit()
+    r = await client.post(
+        "/api/act", json={"verb": "approve", "ref": f"person:candidate:{first.id}"}
+    )
+    assert r.status_code == 200, r.text
+    left = await decisions.open_for(session, user_id=setup.user.id, kind="person")
+    assert left == []
+    r = await client.post(
+        "/api/act", json={"verb": "approve", "ref": f"person:candidate:{second.id}"}
+    )
+    assert r.status_code == 409
+    assert "is in your Senior Backend Engineer, Payments search" in r.json()["detail"]["message"]

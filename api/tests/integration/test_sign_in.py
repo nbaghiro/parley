@@ -5,6 +5,7 @@ The ones about Neon itself (down, refusing to delete a user) run the real provid
 faked Neon server in `tests/neon.py`.
 """
 
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -709,6 +710,45 @@ async def test_a_code_sign_in_removes_a_strangers_unproven_password(
     assert (await web.get("/api/me")).status_code == 200
 
 
+async def test_a_new_account_takes_the_browsers_time_zone_and_keeps_it(
+    web: AsyncClient, stand_in: StandIn
+) -> None:
+    """The zone the browser names at its first sign-in starts the account's quiet hours and
+    summary time. Later sign-ins from elsewhere leave it alone, and a name Python doesn't know
+    falls back to the default."""
+    web.headers["X-Time-Zone"] = "America/Vancouver"
+    await signed_up(web)
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Vancouver"
+
+    web.cookies.clear()
+    web.headers["X-Time-Zone"] = "America/Halifax"
+    r = await web.post(
+        "/api/auth/sign-in", json={"email": "riley@example.com", "password": PASSWORD}
+    )
+    assert r.json()["next"] == "signed-in"
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Vancouver"
+
+    web.cookies.clear()
+    web.headers["X-Time-Zone"] = "Mars/Olympus_Mons"
+    await signed_up(web, "sam@example.com")
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Toronto"
+
+
+async def test_google_brings_the_browsers_time_zone_through_the_redirects(
+    web: AsyncClient, stand_in: StandIn
+) -> None:
+    r = await web.get("/api/auth/google", params={"return": "/today", "zone": "America/Denver"})
+    token = r.headers["location"].split("token=", 1)[1]
+    r = await web.get(
+        "/api/auth/stand-in/google/answer",
+        params={"token": token, "answer": "approve", "email": "jo@example.com", "name": "Jo"},
+    )
+    r = await web.get(on_site(r.headers["location"]))
+    assert r.headers["location"] == "/today"
+    assert "Max-Age=0" in (set_cookie(r, "parley_google_zone") or "")
+    assert (await web.get("/api/me")).json()["rules"]["quiet_hours"]["tz"] == "America/Denver"
+
+
 async def test_google_removes_a_strangers_unproven_password(
     web: AsyncClient, stand_in: StandIn
 ) -> None:
@@ -757,12 +797,36 @@ async def test_a_strangers_sign_up_name_doesnt_survive_the_owners_password_reset
     me = (await web.get("/api/me")).json()
     assert me["user"]["name"] == "vic"
     assert me["rules"]["footer"]["name"] == "vic"
-    # The password the owner chose still signs in.
+    # The password the owner chose still signs in, and Neon Auth no longer holds the
+    # stranger's name either, so it doesn't come back on the next sign-in.
     web.cookies.clear()
     r = await web.post(
         "/api/auth/sign-in", json={"email": "vic@example.com", "password": "owner pw 12"}
     )
-    assert r.json()["next"] == "signed-in"
+    assert r.json() == {"next": "signed-in", "user": {"email": "vic@example.com", "name": "vic"}}
+    assert stand_in.accounts["vic@example.com"].name == "vic"
+
+
+async def test_neon_renames_a_strangers_sign_up_after_the_owners_reset(
+    web: AsyncClient, neon: FakeNeon
+) -> None:
+    """On Neon the rename is Better Auth's `update-user`, sent with the session that the
+    owner's confirmation opened."""
+    stranger = {"name": "Not Vic", "email": "vic@example.com", "password": "stranger pw 1"}
+    assert (await web.post("/api/auth/sign-up", json=stranger)).json() == {"next": "code"}
+    await web.post("/api/auth/reset", json={"email": "vic@example.com"})
+    r = await web.post(
+        "/api/auth/reset",
+        json={"email": "vic@example.com", "code": NEON_CODE, "password": "owner pw 12"},
+    )
+    assert r.json() == {"next": "verify", "user": None}
+    r = await web.post("/api/auth/verify", json={"email": "vic@example.com", "code": NEON_CODE})
+    assert r.json() == {"next": "signed-in", "user": {"email": "vic@example.com", "name": "vic"}}
+    assert neon.accounts["vic@example.com"].name == "vic"
+    renamed = [q for q in neon.requests if q.url.path.endswith("/update-user")]
+    assert len(renamed) == 1
+    assert json.loads(renamed[0].content) == {"name": "vic"}
+    assert identity.NEON_SESSION in str(renamed[0].headers["cookie"])
 
 
 async def test_a_sign_up_keeps_its_name_when_its_code_is_entered(
